@@ -881,12 +881,16 @@ public class BMSPlayerInputProcessor {
 		private final Array<KeyInputLog> keylog;
 		
 		private final KeyInputLog[] logpool;
-		private int poolindex;
+		private int exportedSlots;
 
 		public KeyLogger() {
 			keylog = new Array<KeyInputLog>(INITIAL_LOG_COUNT);
 			logpool = new KeyInputLog[INITIAL_LOG_COUNT];
-			clear();
+			refill(logpool.length);
+		}
+
+		private void refill(int count) {
+			for (int i = 0; i < count; i++) logpool[i] = new KeyInputLog();
 		}
 		
 		/**
@@ -897,8 +901,7 @@ public class BMSPlayerInputProcessor {
 		 * @param pressed 押されたかどうか
 		 */
 		public synchronized void add(long presstime, int keycode, boolean pressed) {
-			final KeyInputLog log = poolindex < logpool.length ? logpool[poolindex] : new KeyInputLog();
-			poolindex++;
+			final KeyInputLog log = keylog.size < logpool.length ? logpool[keylog.size] : new KeyInputLog();
 			log.setData(presstime, keycode, pressed);
 			keylog.add(log);
 		}
@@ -908,9 +911,9 @@ public class BMSPlayerInputProcessor {
 		 */
 		public synchronized void clear() {
 			keylog.clear();
-			for(int i = 0;i < logpool.length;i++) {
-				logpool[i] = new KeyInputLog();
-			}
+			// Replay arrays retain the original entries. Replace only the prefix they can still reference.
+			refill(exportedSlots);
+			exportedSlots = 0;
 		}
 		
 		/**
@@ -918,6 +921,8 @@ public class BMSPlayerInputProcessor {
 		 * @return
 		 */
 		public synchronized KeyInputLog[] toArray() {
+			// The log only grows between clears, so the latest snapshot covers every earlier one.
+			exportedSlots = Math.min(keylog.size, logpool.length);
 			return keylog.toArray(KeyInputLog.class);
 		}
 	}

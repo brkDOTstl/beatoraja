@@ -4,10 +4,10 @@ import java.lang.management.GarbageCollectorMXBean;
 import java.lang.management.ManagementFactory;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Locale;
 import java.util.function.LongSupplier;
 import java.util.function.Supplier;
 import java.util.logging.Logger;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 import com.badlogic.gdx.ApplicationListener;
@@ -172,32 +172,43 @@ public final class FramePacingDiagnostics implements AutoCloseable {
         glVersion = safeGlString(GL20.GL_VERSION);
     }
 
+    private static final Pattern ALLOWED_JVM_ARG = Pattern.compile(
+            "-Xm[sx][0-9]+[kKmMgGtT]?"
+                    + "|-XX:[+-](?:Use(?:G1|Z|Shenandoah|Parallel|Serial)GC|ZGenerational|AlwaysPreTouch)"
+                    + "|-XX:MaxGCPauseMillis=[0-9]+");
+
     private static String safeGlString(int name) {
         try {
             String value = Gdx.gl.glGetString(name);
             return value != null && !value.isEmpty() ? value : "unknown";
-        } catch (RuntimeException | Error e) {
+        } catch (RuntimeException | LinkageError e) {
             return "unknown";
         }
     }
 
-    static String runtimeEnvironmentSummary() {
-        String javaVersion = System.getProperty("java.version", "unknown");
-        String vmName = System.getProperty("java.vm.name", "unknown");
-        String gcs = ManagementFactory.getGarbageCollectorMXBeans().stream()
-                .map(GarbageCollectorMXBean::getName)
-                .collect(Collectors.joining("+"));
-        List<String> vmArgs = ManagementFactory.getRuntimeMXBean().getInputArguments().stream()
-                .filter(a -> {
-                    String lower = a.toLowerCase(Locale.ROOT);
-                    return !lower.startsWith("-dbeatoraja.ir.")
-                            && !lower.contains("password")
-                            && !lower.contains("token")
-                            && !lower.contains("secret");
-                })
+    static List<String> filterAllowedJvmArgs(List<String> inputArguments) {
+        return inputArguments.stream()
+                .filter(arg -> arg != null && ALLOWED_JVM_ARG.matcher(arg).matches())
                 .collect(Collectors.toList());
-        return "java=" + javaVersion + " (" + vmName + "), gc=" + (gcs.isEmpty() ? "unknown" : gcs)
-                + ", jvmArgs=" + vmArgs;
+    }
+
+    static String runtimeEnvironmentSummary() {
+        return runtimeEnvironmentSummary(
+                System.getProperty("java.version", "unknown"),
+                System.getProperty("java.vm.name", "unknown"),
+                ManagementFactory.getGarbageCollectorMXBeans().stream()
+                        .map(GarbageCollectorMXBean::getName)
+                        .collect(Collectors.joining("+")),
+                Runtime.getRuntime().maxMemory() / (1024L * 1024L),
+                ManagementFactory.getRuntimeMXBean().getInputArguments());
+    }
+
+    static String runtimeEnvironmentSummary(String javaVersion, String vmName, String gcNames,
+            long maxHeapMiB, List<String> inputArguments) {
+        List<String> allowedArgs = filterAllowedJvmArgs(inputArguments);
+        return "java=" + javaVersion + " (" + vmName + "), gc=" + (gcNames.isEmpty() ? "unknown" : gcNames)
+                + ", maxHeapMiB=" + maxHeapMiB
+                + ", jvmArgs=" + allowedArgs;
     }
 
     String glVendor() { return glVendor; }

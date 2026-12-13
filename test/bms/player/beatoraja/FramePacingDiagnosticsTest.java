@@ -93,6 +93,23 @@ public final class FramePacingDiagnosticsTest {
         near(d.snapshot().focused().interval().p999UpperMs(), 160);
         check("unknown".equals(d.glRenderer()) && FramePacingDiagnostics.runtimeEnvironmentSummary().contains("java="),
                 "Safe headless GL metadata fallback and JVM summary");
+        String summary = FramePacingDiagnostics.runtimeEnvironmentSummary(
+                "17.0.21.1", "OpenJDK 64-Bit Server VM", "ZGC", 4096,
+                List.of("-Xms1g", "-Xmx4g", "-XX:+UseZGC", "-XX:+ZGenerational",
+                        "-XX:MaxGCPauseMillis=5",
+                        "-Dcustom.privateValue=do-not-log",
+                        "-javaagent:C:\\Users\\private\\agent.jar",
+                        "-Duser.home=C:\\Users\\private",
+                        "-XX:FlightRecorderOptions=filename=C:\\private\\trace.jfr"));
+        check(summary.contains("maxHeapMiB=4096")
+                && summary.contains("-Xms1g") && summary.contains("-Xmx4g")
+                && summary.contains("-XX:+UseZGC") && summary.contains("-XX:+ZGenerational")
+                && summary.contains("-XX:MaxGCPauseMillis=5"),
+                "Allowlisted heap and GC flags retained");
+        check(!summary.contains("custom.privateValue") && !summary.contains("do-not-log")
+                && !summary.contains("javaagent") && !summary.contains("user.home")
+                && !summary.contains("FlightRecorderOptions") && !summary.contains("private"),
+                "Arbitrary -D properties, agent flags and local paths excluded");
         d.close();
     }
     private static void lifecycle() throws Exception {

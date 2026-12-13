@@ -78,8 +78,9 @@ No GPU queries, glFinish, swap calls or native callback replacements are added.
   1000 / interval.meanMs; it is not a display presentation FPS measurement.
 - The startup enabled log also captures one-time OpenGL context strings
   (`glVendor`, `glRenderer`, `glVersion` on the GL owner thread during `create()`)
-  and JVM runtime metadata (`java`, `gc`, filtered `jvmArgs`) to verify GPU routing
-  and collector configuration without affecting the per-frame path.
+  and JVM runtime metadata (`java`, `gc`, `maxHeapMiB`, and strictly allowlisted
+  heap/GC flags only — excluding arbitrary `-D` properties, agents and local paths)
+  to verify GPU routing and collector configuration without affecting the per-frame path.
 - `intervalDelta`: absolute difference between adjacent stable intervals, not
   signed drift. `overNominal` counts stable intervals exceeding 1.5 times the
   larger of configured cap period and requested-VSync refresh period. This is a

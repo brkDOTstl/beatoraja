@@ -43,8 +43,13 @@ public class LaneRenderer implements Disposable {
 
 	private float hispeedmargin = 0.25f;
 
+	private static final boolean ENABLE_SPEED_FAST_PATH =
+			!"false".equalsIgnoreCase(System.getProperty("beatoraja.laneSpeedFastPath", "true"));
+
 	private BMSModel model;
 	private TimeLine[] timelines;
+	private TimeLine[] speedTimelines;
+	private boolean speedTimelinesMonotonic = true;
 
 	private int pos;
 	private final NotePositionSmoother notePositionSmoother;
@@ -121,10 +126,20 @@ public class LaneRenderer implements Disposable {
 		pos = 0;
 		this.model = model;
 		List<TimeLine> tls = new ArrayList<TimeLine>();
+		List<TimeLine> speedTls = new ArrayList<TimeLine>();
 		double cbpm = model.getBpm();
 		double cscr = 1.0;
 		double cspd = 1.0;
+		long lastSpeedTime = Long.MIN_VALUE;
+		boolean monotonicSpeed = true;
 		for (TimeLine tl : model.getAllTimeLines()) {
+			if (tl.hasSpeedObj()) {
+				if (tl.getMicroTime() < lastSpeedTime) {
+					monotonicSpeed = false;
+				}
+				lastSpeedTime = tl.getMicroTime();
+				speedTls.add(tl);
+			}
 			if (cbpm != tl.getBPM() || tl.getMicroStop() > 0 || cscr != tl.getScroll() || cspd != tl.getSpeed() || tl.hasSpeedObj() || tl.getSectionLine()) {
 				tls.add(tl);
 			} else if (tl.existNote() || tl.existHiddenNote()) {
@@ -135,6 +150,8 @@ public class LaneRenderer implements Disposable {
 			cspd = tl.getSpeed();
 		}
 		this.timelines = tls.toArray(new TimeLine[tls.size()]);
+		this.speedTimelines = speedTls.toArray(new TimeLine[speedTls.size()]);
+		this.speedTimelinesMonotonic = monotonicSpeed;
 		// Logger.getGlobal().info("省略したTimeLine数:" +
 		// (model.getAllTimeLines().length - timelines.length) + " / " +
 		// model.getAllTimeLines().length);
@@ -283,20 +300,59 @@ public class LaneRenderer implements Disposable {
 	 * @param nextTimeline 現在時刻より後にある最初のタイムラインのインデックス
 	 * @return speed value
 	 */
-	private double getCurrentSpeed(long microtime, int nextTimeline) {
+	double getCurrentSpeed(long microtime, int nextTimeline) {
+		return getCurrentSpeed(microtime, nextTimeline, ENABLE_SPEED_FAST_PATH);
+	}
+
+	double getCurrentSpeed(long microtime, int nextTimeline, boolean useFastPath) {
 		double speed = 1.0;
 		TimeLine prev = null;
 		TimeLine next = null;
-		for (TimeLine tl : timelines) {
-			if (!tl.hasSpeedObj()) {
-				continue;
+		if (useFastPath && speedTimelines != null) {
+			if (speedTimelines.length == 0) {
+				return 1.0;
 			}
-			if (tl.getMicroTime() <= microtime) {
-				speed = tl.getSpeed();
-				prev = tl;
+			if (speedTimelinesMonotonic) {
+				int lo = 0;
+				int hi = speedTimelines.length;
+				while (lo < hi) {
+					int mid = (lo + hi) >>> 1;
+					if (speedTimelines[mid].getMicroTime() <= microtime) {
+						lo = mid + 1;
+					} else {
+						hi = mid;
+					}
+				}
+				if (lo > 0) {
+					prev = speedTimelines[lo - 1];
+					speed = prev.getSpeed();
+				}
+				if (lo < speedTimelines.length) {
+					next = speedTimelines[lo];
+				}
 			} else {
-				next = tl;
-				break;
+				for (TimeLine tl : speedTimelines) {
+					if (tl.getMicroTime() <= microtime) {
+						speed = tl.getSpeed();
+						prev = tl;
+					} else {
+						next = tl;
+						break;
+					}
+				}
+			}
+		} else {
+			for (TimeLine tl : timelines) {
+				if (!tl.hasSpeedObj()) {
+					continue;
+				}
+				if (tl.getMicroTime() <= microtime) {
+					speed = tl.getSpeed();
+					prev = tl;
+				} else {
+					next = tl;
+					break;
+				}
 			}
 		}
 		if (next == null) {

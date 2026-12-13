@@ -22,6 +22,8 @@ public class SkinNote extends SkinObject {
 	
 	private LaneRenderer renderer;
 	private long time;
+	private long microtime;
+	private boolean hasMicrotime;
 
 	public SkinNote(SkinSource[] note, SkinSource[][] longnote, SkinSource[] minenote) {
 		setSources(note, longnote, minenote);
@@ -59,6 +61,8 @@ public class SkinNote extends SkinObject {
 			renderer = player.getLanerender();
 		}
 		this.time = time;
+		this.microtime = state.timer.getNowMicroTime();
+		this.hasMicrotime = true;
 		super.prepare(time, state);
 		for(SkinLane lane : lanes) {
 			lane.prepare(time, state);
@@ -66,7 +70,11 @@ public class SkinNote extends SkinObject {
 	}
 
 	public void draw(SkinObjectRenderer sprite) {
-		renderer.drawLane(sprite, time, lanes, this.getOffsets(), getOffsetCenter());
+		if (hasMicrotime && microtime / 1000L == time) {
+			renderer.drawLaneMicro(sprite, microtime, lanes, this.getOffsets(), getOffsetCenter());
+		} else {
+			renderer.drawLane(sprite, time, lanes, this.getOffsets(), getOffsetCenter());
+		}
 	}
 
 	boolean canMigrateSize(int widthDelta, int heightDelta, int widthOffset, int heightOffset) {

@@ -53,6 +53,7 @@ public final class SkinHitErrorVisualizer extends SkinObject {
 	private int[] judgeArea;
 
 	private int currentindex = -1;
+	private boolean textureDirty = true;
 
 	private int index;
 	private long[] recent;
@@ -99,6 +100,7 @@ public final class SkinHitErrorVisualizer extends SkinObject {
 			model = resource.getBMSModel();
 			judgeArea = currentArea;
 			currentindex = -1;
+			textureDirty = true;
 			ema = 0L;
 		}
 		
@@ -126,6 +128,7 @@ public final class SkinHitErrorVisualizer extends SkinObject {
 			}
 		}
 		currentindex = index;
+		textureDirty = true;
 	}
 
 	private boolean canDrawGpuQuads() {
@@ -188,7 +191,6 @@ public final class SkinHitErrorVisualizer extends SkinObject {
 	}
 
 	private void drawGpuQuads(SkinObjectRenderer sprite) {
-		updateEMAIfIndexChanged();
 		if (color.a == 0f || recent == null || recent.length == 0) {
 			return;
 		}
@@ -282,6 +284,9 @@ public final class SkinHitErrorVisualizer extends SkinObject {
 	}
 
 	public void draw(SkinObjectRenderer sprite) {
+		// A fade can switch paths between two draws of the same judgment.
+		// Advance EMA once, even if the Pixmap needs a separate refresh.
+		updateEMAIfIndexChanged();
 		if (canDrawGpuQuads()) {
 			drawGpuQuads(sprite);
 			return;
@@ -290,8 +295,9 @@ public final class SkinHitErrorVisualizer extends SkinObject {
 			shape = new Pixmap(width, windowLength * 2, Pixmap.Format.RGBA8888);
 		}
 
-		if (shapetex == null || currentindex != index) {
+		if (shapetex == null || textureDirty) {
 			updateTexture();
+			textureDirty = false;
 		}
 
 		draw(sprite, shapetex);
@@ -345,11 +351,6 @@ public final class SkinHitErrorVisualizer extends SkinObject {
 		shape.fillRectangle((width - lineWidth) / 2, 0, lineWidth, windowLength * 2);
 
 		if (emaMode != 0) {
-			long last = recent[index];
-			// Ignore misses
-			if (last != Long.MIN_VALUE && (last > judgeArea[6] && last < judgeArea[7])) {
-				updateEMA(last);
-			}
 			int x = (width - lineWidth) / 2
 					+ (int) (MathUtils.clamp(ema.intValue(), -center, center) * -judgeWidthRate);
 			int w = (int) (width * 0.01);
@@ -373,7 +374,6 @@ public final class SkinHitErrorVisualizer extends SkinObject {
 		} else {
 			shapetex.getTexture().draw(shape, 0, 0);
 		}
-		currentindex = index;
 	}
 
 

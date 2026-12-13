@@ -26,7 +26,45 @@ public final class SkinRenderHotPathTest {
         testLegacyFallbackFlags();
         testGpuHitErrorVisualizerParityAndZeroUpload();
         testGpuHitErrorPixelEquivalenceEdgeClipAndTranslucentFallback();
+        testHitErrorAlphaTransitions();
         System.out.println("SkinRenderHotPathTest passed (setFilter cache, linear/SDF shader batching, GPU HitErrorVisualizer pixel parity, edge clip & translucent fallback)");
+    }
+
+    private static void testHitErrorAlphaTransitions() throws Exception {
+        var uploads = new AtomicInteger();
+        try (var env = new CountingGlEnvironment(new AtomicInteger(), new AtomicInteger(), uploads)) {
+            var v = createVisualizer();
+            try {
+                var renderer = createRenderer(TrackingBatch.create(), null);
+                long[] recent = new long[100];
+                Arrays.fill(recent, Long.MIN_VALUE);
+                int[] area = {-18, 18, -40, 40, -100, 100, -200, 200};
+                recent[0] = 100;
+                injectHitErrorState(v, recent, 0, area);
+                v.draw(renderer);
+                check((Long) getField(v, "ema") == 10L, "First sample advances EMA");
+                v.color.a = 0.5f;
+                v.draw(renderer);
+                check((Long) getField(v, "ema") == 10L, "First fallback must not repeat the GPU sample");
+
+                // The cached Pixmap contains sample 0. Sample 1 arrives while fully opaque.
+                int before = uploads.get();
+                v.color.a = 1f;
+                recent[1] = -90;
+                injectHitErrorState(v, recent, 1, area);
+                v.draw(renderer);
+                check(uploads.get() == before, "GPU sample should not upload a Pixmap");
+                v.color.a = 0.5f;
+                v.draw(renderer);
+                v.draw(renderer);
+                check(uploads.get() == before + 1, "Refresh stale fallback pixels exactly once after a GPU sample");
+                check((Long) getField(v, "ema") == 0L, "Fading must not count a judgment twice");
+                var pixels = (com.badlogic.gdx.graphics.Pixmap) getField(v, "shape");
+                check((pixels.getPixel(158, 30) & 255) != 0, "Fallback displays the latest hit");
+            } finally {
+                v.dispose();
+            }
+        }
     }
 
     private static void testSetFilterAndShaderBatching() throws Exception {

@@ -85,11 +85,21 @@ public class PortAudioDriver extends AbstractAudioDriver<PCM> implements Runnabl
 		return message;
 	}
 
+	@FunctionalInterface
+	interface FallbackStreamOpener {
+		StreamOpenResult open(AudioConfig audioConfig, int framesPerBuffer, int flags);
+	}
+
 	public PortAudioDriver(Config config) {
-		this(config, WasapiConfig.fromSystemProperties(), null);
+		this(config, WasapiConfig.fromSystemProperties(), null, null, 0L, 0L);
 	}
 
 	PortAudioDriver(Config config, WasapiConfig wasapiConfig, WasapiBackend injectedWasapiBackend) {
+		this(config, wasapiConfig, injectedWasapiBackend, null, 0L, 0L);
+	}
+
+	PortAudioDriver(Config config, WasapiConfig wasapiConfig, WasapiBackend injectedWasapiBackend,
+			FallbackStreamOpener injectedPortAudioFallback, long wasapiInitTimeoutMs, long wasapiJoinTimeoutMs) {
 		super(config.getSongResourceGen());
 		AudioConfig audioConfig = config.getAudioConfig();
 		channels = 2;
@@ -107,7 +117,20 @@ public class PortAudioDriver extends AbstractAudioDriver<PCM> implements Runnabl
 		inputs.setMasterEqualizer(audioConfig.getEqualizerSettings());
 		inputs.setEffects(audioConfig.getEffectSettings());
 
-		WindowsWasapiEngine openedWasapi = tryStartWasapi(audioConfig, wasapiConfig, injectedWasapiBackend);
+		WindowsWasapiEngine openedWasapi;
+		try {
+			openedWasapi = tryStartWasapi(audioConfig, wasapiConfig, injectedWasapiBackend,
+					wasapiInitTimeoutMs, wasapiJoinTimeoutMs);
+		} catch (RuntimeException | Error e) {
+			stop = true;
+			inputs.close();
+			AudioDiagnostics diag = diagnostics;
+			if (diag != null) {
+				diag.close();
+				diagnostics = null;
+			}
+			throw e;
+		}
 		if (openedWasapi != null) {
 			this.wasapiEngine = openedWasapi;
 			this.stream = null;
@@ -119,6 +142,26 @@ public class PortAudioDriver extends AbstractAudioDriver<PCM> implements Runnabl
 
 		mixer = new Thread(this, "PortAudio Mixer");
 		mixer.setPriority(Thread.MAX_PRIORITY);
+		if (injectedPortAudioFallback != null) {
+			try {
+				StreamOpenResult openResult = injectedPortAudioFallback.open(audioConfig, framesPerBuffer, flags);
+				setSampleRate(openResult.sampleRate());
+				stream = new StreamLifecycle(openResult.stream(), () -> { });
+				buffer = new float[openResult.framesPerBuffer() * channels];
+				stream.start();
+				diagnostics = AudioDiagnostics.createIfEnabled("PortAudio", audioConfig, getSampleRate(), channels,
+						openResult.framesPerBuffer());
+				if (diagnostics != null) diagnostics.start();
+				mixer.start();
+				return;
+			} catch (RuntimeException | Error e) {
+				stop = true;
+				inputs.close();
+				if (diagnostics != null) diagnostics.close();
+				if (stream != null) stream.close();
+				throw e;
+			}
+		}
 		DeviceInfo[] devices = acquireDevices();
 		try {
 			int deviceId = getDeviceId(audioConfig, devices);
@@ -148,7 +191,7 @@ public class PortAudioDriver extends AbstractAudioDriver<PCM> implements Runnabl
 	}
 
 	private WindowsWasapiEngine tryStartWasapi(AudioConfig audioConfig, WasapiConfig wasapiConfig,
-			WasapiBackend injectedBackend) {
+			WasapiBackend injectedBackend, long initTimeoutMs, long joinTimeoutMs) {
 		if (wasapiConfig == null || !wasapiConfig.isEnabled()) {
 			return null;
 		}
@@ -161,7 +204,7 @@ public class PortAudioDriver extends AbstractAudioDriver<PCM> implements Runnabl
 		if (backend == null) {
 			return null;
 		}
-		WindowsWasapiEngine engine = WindowsWasapiEngine.open(
+		WindowsWasapiEngine.OpenAttempt attempt = WindowsWasapiEngine.openAttempt(
 				backend,
 				wasapiConfig,
 				audioConfig.getDriverName(),
@@ -169,15 +212,33 @@ public class PortAudioDriver extends AbstractAudioDriver<PCM> implements Runnabl
 				inputs::mix,
 				this::getGlobalPitch,
 				this::getTimeStretchRate,
+				System::nanoTime,
+				initTimeoutMs,
+				joinTimeoutMs,
 				() -> {
 					stop = true;
 					inputs.close();
 					AudioDiagnostics diag = diagnostics;
 					if (diag != null) diag.close();
 				});
-		if (engine == null) {
-			return null;
+		switch (attempt.outcome()) {
+			case SKIPPED, FALLBACK_SAFE -> {
+				return null;
+			}
+			case DEVICE_IDENTITY_UNRESOLVED -> {
+				throw new IllegalStateException("WASAPI explicit device identity could not be resolved ("
+						+ attempt.detail() + "); refusing PortAudio fallback to avoid switching audio devices");
+			}
+			case CLEANUP_UNCONFIRMED -> {
+				throw new IllegalStateException("WASAPI initialization cleanup not confirmed ("
+						+ attempt.detail() + "); refusing unsafe PortAudio fallback");
+			}
+			case READY -> {
+				// Proceed to wire diagnostics and start the engine.
+			}
 		}
+
+		WindowsWasapiEngine engine = attempt.engine();
 		try {
 			WindowsWasapiEngine.OpenInfo info = engine.getOpenInfo();
 			setSampleRate(info.sampleRate());
@@ -186,26 +247,38 @@ public class PortAudioDriver extends AbstractAudioDriver<PCM> implements Runnabl
 			engine.setDiagnostics(diagnostics);
 			if (diagnostics != null) diagnostics.start();
 			if (engine.start()) {
+				engine.confirmActiveOwner();
 				return engine;
 			}
-			Logger.getGlobal().warning("WASAPI stream failed to start; falling back to PortAudio");
+			Logger.getGlobal().warning("WASAPI stream failed to start; verifying cleanup before fallback");
 		} catch (RuntimeException | Error e) {
 			Logger.getGlobal().log(java.util.logging.Level.WARNING,
-					"WASAPI startup failed; falling back to PortAudio", e);
+					"WASAPI startup failed; verifying cleanup", e);
+			if (diagnostics != null) {
+				diagnostics.close();
+				diagnostics = null;
+			}
+			boolean exited = engine.abortAndConfirmExited();
 			if (e instanceof Error) {
-				if (diagnostics != null) {
-					diagnostics.close();
-					diagnostics = null;
-				}
-				engine.dispose();
 				throw e;
 			}
+			if (!exited) {
+				IllegalStateException unconfirmed = new IllegalStateException(
+						"WASAPI startup failed and worker cleanup was not confirmed; refusing unsafe PortAudio fallback", e);
+				throw unconfirmed;
+			}
+			return null;
 		}
 		if (diagnostics != null) {
 			diagnostics.close();
 			diagnostics = null;
 		}
-		engine.dispose();
+		boolean exited = engine.abortAndConfirmExited();
+		if (!exited) {
+			throw new IllegalStateException(
+					"WASAPI stream start did not complete and worker cleanup was not confirmed; refusing unsafe PortAudio fallback");
+		}
+		Logger.getGlobal().warning("WASAPI stream failed to start (worker exited cleanly); falling back to PortAudio");
 		return null;
 	}
 
@@ -495,7 +568,7 @@ public class PortAudioDriver extends AbstractAudioDriver<PCM> implements Runnabl
 		}
 	}
 
-	private record StreamOpenResult(BlockingStream stream, int deviceId, DeviceInfo deviceInfo, int sampleRate, int framesPerBuffer) {
+	record StreamOpenResult(BlockingStream stream, int deviceId, DeviceInfo deviceInfo, int sampleRate, int framesPerBuffer) {
 	}
 
 	private static int getDeviceId(AudioConfig config, DeviceInfo[] devices) {

@@ -36,6 +36,16 @@ final class WindowsWasapiEngine {
         CREATED, INITIALIZING, READY, RUNNING, STOPPING, FAILED, CLOSED
     }
 
+    enum OpenOutcome {
+        READY,
+        SKIPPED,
+        FALLBACK_SAFE,
+        DEVICE_IDENTITY_UNRESOLVED,
+        CLEANUP_UNCONFIRMED
+    }
+
+    record OpenAttempt(OpenOutcome outcome, WindowsWasapiEngine engine, String detail) { }
+
     record OpenInfo(
             WasapiConfig.Mode activeMode,
             String endpointId,
@@ -84,8 +94,14 @@ final class WindowsWasapiEngine {
     private volatile OpenInfo openInfo;
     private volatile Throwable initFailure;
     private volatile String initFailureReason;
+    private volatile boolean initIdentityUnresolved;
     private volatile boolean startSucceeded;
     private volatile Summary summary;
+
+    private final Object exitHookLock = new Object();
+    private boolean workerExited;
+    private boolean exitHookArmed;
+    private boolean ownershipRevoked;
 
     private final AtomicBoolean startCalled = new AtomicBoolean();
     private final AtomicReference<WasapiBackend.SessionContext> activeSession = new AtomicReference<>();
@@ -121,11 +137,11 @@ final class WindowsWasapiEngine {
     }
 
     /**
-     * Attempts to initialize the WASAPI stream on a dedicated COM MTA worker thread.
-     * Returns null if initialization fails (after ensuring the worker exits and cleans up),
-     * allowing PortAudioDriver to fall back cleanly to standard PortAudio with zero dual mixing.
+     * Attempts to initialize the WASAPI stream on a dedicated COM MTA worker thread, returning a
+     * structured outcome so callers can distinguish safe PortAudio fallback from unconfirmed
+     * cleanup or unresolved explicit device identity.
      */
-    static WindowsWasapiEngine open(
+    static OpenAttempt openAttempt(
             WasapiBackend backend,
             WasapiConfig config,
             String configuredDriverName,
@@ -138,12 +154,13 @@ final class WindowsWasapiEngine {
             long joinTimeoutMs,
             Runnable onWorkerExit) {
         if (backend == null || config == null || !config.isEnabled()) {
-            return null;
+            return new OpenAttempt(OpenOutcome.SKIPPED, null, "WASAPI disabled or native backend unavailable");
         }
         if (WasapiConfig.isExplicitNonWasapiHostApi(configuredDriverName)) {
             Logger.getGlobal().info("WASAPI skipped: configured audio device uses non-WASAPI host API ("
                     + configuredDriverName + ")");
-            return null;
+            return new OpenAttempt(OpenOutcome.SKIPPED, null,
+                    "configured device uses non-WASAPI host API (" + configuredDriverName + ")");
         }
 
         WindowsWasapiEngine engine = new WindowsWasapiEngine(backend, config, configuredDriverName,
@@ -164,19 +181,55 @@ final class WindowsWasapiEngine {
         }
 
         if (!ready) {
-            Logger.getGlobal().warning("WASAPI initialization timed out after " + waitMs
-                    + "ms; falling back to PortAudio");
-            engine.dispose();
-            return null;
+            String reason = "WASAPI initialization timed out after " + waitMs + "ms";
+            boolean exited = engine.abortAndConfirmExited();
+            if (!exited) {
+                Logger.getGlobal().warning(reason + " and worker did not exit cleanly within "
+                        + engine.joinTimeoutMs + "ms");
+                return new OpenAttempt(OpenOutcome.CLEANUP_UNCONFIRMED, null,
+                        reason + " (worker still alive after " + engine.joinTimeoutMs + "ms)");
+            }
+            Logger.getGlobal().warning(reason + "; worker exited cleanly, falling back to PortAudio");
+            return new OpenAttempt(OpenOutcome.FALLBACK_SAFE, null, reason);
         }
         if (engine.openInfo == null || engine.state != State.READY) {
             String reason = engine.initFailureReason != null ? engine.initFailureReason
                     : (engine.initFailure != null ? engine.initFailure.toString() : "unknown initialization failure");
+            boolean identityUnresolved = engine.initIdentityUnresolved;
+            boolean exited = engine.abortAndConfirmExited();
+            if (!exited) {
+                Logger.getGlobal().warning("WASAPI initialization failed (" + reason
+                        + ") and worker did not exit cleanly within " + engine.joinTimeoutMs + "ms");
+                return new OpenAttempt(OpenOutcome.CLEANUP_UNCONFIRMED, null,
+                        reason + " (worker still alive after " + engine.joinTimeoutMs + "ms)");
+            }
+            if (identityUnresolved) {
+                Logger.getGlobal().warning("WASAPI explicit device identity unresolved (" + reason + ")");
+                return new OpenAttempt(OpenOutcome.DEVICE_IDENTITY_UNRESOLVED, null, reason);
+            }
             Logger.getGlobal().warning("WASAPI initialization failed (" + reason + "); falling back to PortAudio");
-            engine.dispose();
-            return null;
+            return new OpenAttempt(OpenOutcome.FALLBACK_SAFE, null, reason);
         }
-        return engine;
+        return new OpenAttempt(OpenOutcome.READY, engine, "ready");
+    }
+
+    /** Convenience wrapper returning the READY engine or null when not READY. */
+    static WindowsWasapiEngine open(
+            WasapiBackend backend,
+            WasapiConfig config,
+            String configuredDriverName,
+            int configuredSampleRate,
+            MixCallback mixCallback,
+            DoubleSupplier globalPitchSupplier,
+            DoubleSupplier timeStretchSupplier,
+            LongSupplier nanoClock,
+            long initTimeoutMs,
+            long joinTimeoutMs,
+            Runnable onWorkerExit) {
+        OpenAttempt attempt = openAttempt(backend, config, configuredDriverName, configuredSampleRate,
+                mixCallback, globalPitchSupplier, timeStretchSupplier, nanoClock,
+                initTimeoutMs, joinTimeoutMs, onWorkerExit);
+        return attempt.outcome() == OpenOutcome.READY ? attempt.engine() : null;
     }
 
     static WindowsWasapiEngine open(
@@ -246,7 +299,57 @@ final class WindowsWasapiEngine {
         } finally {
             if (interrupted) Thread.currentThread().interrupt();
         }
-        return done && startSucceeded;
+        synchronized (exitHookLock) {
+            if (done && startSucceeded && !stopRequested && !ownershipRevoked) {
+                return true;
+            }
+            ownershipRevoked = true;
+            exitHookArmed = false;
+        }
+        if (!stopRequested) {
+            stopRequestedNanos = nanoClock.getAsLong();
+            stopRequested = true;
+        }
+        WasapiBackend.SessionContext session = activeSession.get();
+        if (session != null) {
+            session.signalStop();
+        }
+        return false;
+    }
+
+    /**
+     * Commits ownership of shared driver resources (AudioMixer / AudioDiagnostics) to this
+     * running WASAPI worker. Until called, worker exit will never invoke onWorkerExit, preventing
+     * a failed or timed-out WASAPI attempt from closing a fallback PortAudio backend.
+     */
+    void confirmActiveOwner() {
+        boolean runNow = false;
+        synchronized (exitHookLock) {
+            if (ownershipRevoked || stopRequested) {
+                return;
+            }
+            exitHookArmed = true;
+            if (workerExited) {
+                runNow = true;
+                exitHookArmed = false;
+            }
+        }
+        if (runNow && onWorkerExit != null) {
+            try { onWorkerExit.run(); } catch (Throwable ignored) { }
+        }
+    }
+
+    /**
+     * Permanently disarms onWorkerExit, requests shutdown, and waits up to joinTimeoutMs for the
+     * worker thread to exit. Returns true only when worker cleanup is confirmed complete.
+     */
+    boolean abortAndConfirmExited() {
+        synchronized (exitHookLock) {
+            ownershipRevoked = true;
+            exitHookArmed = false;
+        }
+        dispose();
+        return !worker.isAlive();
     }
 
     /**
@@ -304,6 +407,11 @@ final class WindowsWasapiEngine {
             WasapiConfig.EndpointMatch match = WasapiConfig.matchEndpoint(configuredDriverName, endpoints);
             if (match.status() != WasapiConfig.MatchStatus.MATCHED || match.endpoint() == null) {
                 initFailureReason = match.status() + ": " + match.detail();
+                boolean explicitTarget = configuredDriverName != null && !configuredDriverName.isBlank();
+                if (match.status() == WasapiConfig.MatchStatus.AMBIGUOUS_NAME
+                        || (explicitTarget && match.status() == WasapiConfig.MatchStatus.NOT_FOUND)) {
+                    initIdentityUnresolved = true;
+                }
                 state = State.FAILED;
                 return;
             }
@@ -351,8 +459,14 @@ final class WindowsWasapiEngine {
                 return;
             }
             started = true;
-            startSucceeded = true;
-            state = State.RUNNING;
+            synchronized (exitHookLock) {
+                if (ownershipRevoked || stopRequested) {
+                    terminationReason = "cancelled-during-start";
+                    return;
+                }
+                startSucceeded = true;
+                state = State.RUNNING;
+            }
             startResultLatch.countDown();
             terminationReason = "stopped";
 
@@ -534,7 +648,15 @@ final class WindowsWasapiEngine {
                         openInfo.activeMode(), openInfo.endpointId(), attempts, completed, underflow, timeout,
                         fatal, cancelled, delayedWakes, stopToExitMs, terminationReason));
             }
-            if (onWorkerExit != null && started) {
+            boolean runExitHook = false;
+            synchronized (exitHookLock) {
+                workerExited = true;
+                if (exitHookArmed && !ownershipRevoked) {
+                    runExitHook = true;
+                    exitHookArmed = false;
+                }
+            }
+            if (runExitHook && onWorkerExit != null) {
                 try { onWorkerExit.run(); } catch (Throwable ignored) { }
             }
         }
@@ -803,7 +925,8 @@ final class WindowsWasapiEngine {
     }
 
     private static boolean isTransientBufferError(int hr) {
-        return hr == WasapiBackend.AUDCLNT_E_BUFFER_TOO_LARGE
+        return hr == WasapiBackend.AUDCLNT_E_BUFFER_ERROR
+                || hr == WasapiBackend.AUDCLNT_E_BUFFER_TOO_LARGE
                 || hr == WasapiBackend.AUDCLNT_E_BUFFER_OPERATION_PENDING;
     }
 

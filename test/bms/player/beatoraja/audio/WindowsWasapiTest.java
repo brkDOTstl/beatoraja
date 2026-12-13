@@ -15,6 +15,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 
+import com.portaudio.BlockingStream;
 import bms.player.beatoraja.AudioConfig;
 import bms.player.beatoraja.Config;
 
@@ -39,9 +40,13 @@ public final class WindowsWasapiTest {
         assertInitStepFailureCleanupTable();
         assertCancelBeforeStart();
         assertRuntimeFaultTerminationAndRecovery();
+        assertBufferErrorRecoveryAndFatalCap();
         assertJoinTimeoutWorkerOwnsCleanup();
+        assertStartTimeoutOwnershipAndRefusedFallback();
+        assertInitTimeoutOwnershipAndRefusedFallback();
+        assertExplicitDeviceIdentityEnforcedAcrossBackends();
         assertPortAudioDriverIntegrationHeadless();
-        System.out.println("WindowsWasapiTest passed (config, endpoint identity, converter, state machine, faults, cleanup)");
+        System.out.println("WindowsWasapiTest passed (config, endpoint identity, converter, state machine, faults, cross-backend handoff, cleanup)");
     }
 
     private static void assertConfigAndPeriodAlignment() {
@@ -604,6 +609,7 @@ public final class WindowsWasapiTest {
             e.setDiagnostics(diag);
             b.enqueueWait(WasapiBackend.WaitOutcome.AUDIO_READY);
             check(e.start(), "starts");
+            e.confirmActiveOwner();
             check(exited.await(5, TimeUnit.SECONDS), "exits immediately on DEVICE_INVALIDATED");
             e.dispose();
             check(e.getSummary().fatal() == 1 && e.getSummary().attempts() == 1,
@@ -626,6 +632,7 @@ public final class WindowsWasapiTest {
                     exited::countDown);
             b.enqueueWait(WasapiBackend.WaitOutcome.AUDIO_READY);
             check(e.start(), "starts");
+            e.confirmActiveOwner();
             check(exited.await(5, TimeUnit.SECONDS), "exits on ReleaseBuffer failure");
             e.dispose();
             check(e.getSummary().fatal() == 1 && e.getSummary().terminationReason().startsWith("releaseBuffer-failed"),
@@ -645,6 +652,7 @@ public final class WindowsWasapiTest {
                     exited::countDown);
             b.enqueueWait(WasapiBackend.WaitOutcome.AUDIO_READY);
             check(e.start(), "starts");
+            e.confirmActiveOwner();
             check(exited.await(5, TimeUnit.SECONDS), "exits on GetCurrentPadding failure");
             e.dispose();
             check(e.getSummary().fatal() == 1 && e.getSummary().terminationReason().startsWith("padding-failed"),
@@ -663,6 +671,7 @@ public final class WindowsWasapiTest {
                     exited::countDown);
             b.enqueueWait(WasapiBackend.WaitOutcome.ERROR);
             check(e.start(), "starts");
+            e.confirmActiveOwner();
             check(exited.await(5, TimeUnit.SECONDS), "exits on wait error");
             e.dispose();
             check(e.getSummary().fatal() == 1 && "wait-error".equals(e.getSummary().terminationReason()),
@@ -686,6 +695,7 @@ public final class WindowsWasapiTest {
                 b.enqueueWait(WasapiBackend.WaitOutcome.TIMEOUT);
             }
             check(e.start(), "starts");
+            e.confirmActiveOwner();
             check(exited.await(5, TimeUnit.SECONDS), "exits after MAX_CONSECUTIVE_TIMEOUTS");
             e.dispose();
             var s = e.getSummary();
@@ -715,6 +725,7 @@ public final class WindowsWasapiTest {
                 b.enqueueWait(WasapiBackend.WaitOutcome.AUDIO_READY);
             }
             check(e.start(), "starts");
+            e.confirmActiveOwner();
             check(exited.await(5, TimeUnit.SECONDS), "exits after transient buffer error cap");
             e.dispose();
             var s = e.getSummary();
@@ -725,6 +736,45 @@ public final class WindowsWasapiTest {
             b.assertZeroLeaks("runtime transient buffer error cap");
             diag.close();
         }
+    }
+
+    private static void assertBufferErrorRecoveryAndFatalCap() throws Exception {
+        // AUDCLNT_E_BUFFER_ERROR (0x88890018): single/transient errors must wait for next pass and recover;
+        // MAX_CONSECUTIVE_TRANSIENT_BUFFER_ERRORS consecutive errors must terminate cleanly with fatal=1.
+        FakeWasapiBackend b = new FakeWasapiBackend();
+        b.endpoints = List.of(new WasapiConfig.EndpointInfo("{ep-1}", "DAC", true));
+        b.runtimeAcquireHrQueue.add(WasapiBackend.AUDCLNT_E_BUFFER_ERROR);
+        b.runtimeAcquireHrQueue.add(WasapiBackend.S_OK);
+        for (int i = 0; i < WindowsWasapiEngine.MAX_CONSECUTIVE_TRANSIENT_BUFFER_ERRORS; i++) {
+            b.runtimeAcquireHrQueue.add(WasapiBackend.AUDCLNT_E_BUFFER_ERROR);
+        }
+        CountDownLatch exited = new CountDownLatch(1);
+        AudioDiagnostics diag = new AudioDiagnostics("test", 48000, 144, 60000);
+        WindowsWasapiEngine e = WindowsWasapiEngine.open(
+                b, new WasapiConfig(WasapiConfig.Mode.EXCLUSIVE, 144), "", 48000,
+                (o, f, p, r) -> { }, () -> 1.0, () -> 1.0, System::nanoTime, 3000L, 2000L,
+                exited::countDown);
+        e.setDiagnostics(diag);
+        for (int i = 0; i < 2 + WindowsWasapiEngine.MAX_CONSECUTIVE_TRANSIENT_BUFFER_ERRORS; i++) {
+            b.enqueueWait(WasapiBackend.WaitOutcome.AUDIO_READY);
+        }
+        check(e.start(), "starts");
+        e.confirmActiveOwner();
+        check(exited.await(5, TimeUnit.SECONDS), "exits after AUDCLNT_E_BUFFER_ERROR cap");
+        e.dispose();
+        var s = e.getSummary();
+        check(s.completed() == 1
+                && s.underflow() == 1 + WindowsWasapiEngine.MAX_CONSECUTIVE_TRANSIENT_BUFFER_ERRORS
+                && s.fatal() == 1
+                && s.terminationReason().contains("0x88890018"),
+                "AUDCLNT_E_BUFFER_ERROR single recovery + consecutive fatal cap: " + s);
+        check(diag.snapshot().writes() == 2 + WindowsWasapiEngine.MAX_CONSECUTIVE_TRANSIENT_BUFFER_ERRORS
+                && diag.snapshot().underflow() == WindowsWasapiEngine.MAX_CONSECUTIVE_TRANSIENT_BUFFER_ERRORS
+                && diag.snapshot().returnedFrames() == 144
+                && diag.snapshot().fatal() == 1,
+                "AudioDiagnostics counts transient underflows, recovered frames, and terminal fatal: " + diag.snapshot());
+        b.assertZeroLeaks("AUDCLNT_E_BUFFER_ERROR recovery and cap");
+        diag.close();
     }
 
     private static void assertJoinTimeoutWorkerOwnsCleanup() throws Exception {
@@ -764,6 +814,283 @@ public final class WindowsWasapiTest {
         check(!engine.isWorkerAlive(), "worker exits once unblocked");
         check(backend.sessionCloseCalls.get() == 1, "session closed exactly once by worker");
         backend.assertZeroLeaks("join-timeout deferred worker cleanup");
+    }
+
+    private static void assertStartTimeoutOwnershipAndRefusedFallback() throws Exception {
+        // 1. Engine-level reproduction: start() times out while client.start() is blocked ->
+        // abortAndConfirmExited() returns false; releasing client.start() later MUST NOT invoke onWorkerExit or mixCallback!
+        {
+            FakeWasapiBackend b = new FakeWasapiBackend();
+            b.endpoints = List.of(new WasapiConfig.EndpointInfo("{ep-1}", "DAC", true));
+            CountDownLatch inStart = new CountDownLatch(1);
+            CountDownLatch releaseStart = new CountDownLatch(1);
+            b.blockingStartHook = () -> {
+                inStart.countDown();
+                try { releaseStart.await(5, TimeUnit.SECONDS); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+                return WasapiBackend.S_OK;
+            };
+            AtomicInteger exitHookCalls = new AtomicInteger();
+            AtomicInteger mixCalls = new AtomicInteger();
+            WindowsWasapiEngine e = WindowsWasapiEngine.open(
+                    b, new WasapiConfig(WasapiConfig.Mode.EXCLUSIVE, 144), "", 48000,
+                    (o, f, p, r) -> mixCalls.incrementAndGet(), () -> 1.0, () -> 1.0,
+                    System::nanoTime, 1000L, 40L, exitHookCalls::incrementAndGet);
+            check(e != null, "engine ready");
+            check(!e.start(), "start() must return false on timeout");
+            check(inStart.await(5, TimeUnit.SECONDS), "worker entered client.start()");
+            check(!e.abortAndConfirmExited(), "abortAndConfirmExited must report false while worker is stuck in Start()");
+
+            // Release delayed Start() returning S_OK; worker must stop cleanly without firing onWorkerExit or mixing.
+            releaseStart.countDown();
+            waitUntilWorkerExits(e);
+            check(exitHookCalls.get() == 0, "stale worker MUST NOT invoke onWorkerExit after start timeout");
+            check(mixCalls.get() == 0, "stale worker MUST NOT render frames after start timeout");
+            check("cancelled-during-start".equals(e.getSummary().terminationReason()),
+                    "unexpected terminationReason: " + e.getSummary());
+            check(b.stopCalls.get() == 1, "delayed Start() returning S_OK must still call client.stop() on teardown");
+            b.assertZeroLeaks("engine start timeout stale completion");
+        }
+
+        // 2. Cross-backend PortAudioDriver test: start() timeout with unconfirmed worker exit MUST refuse fallback!
+        {
+            FakeWasapiBackend b = new FakeWasapiBackend();
+            b.endpoints = List.of(new WasapiConfig.EndpointInfo("{ep-1}", "DAC", true));
+            CountDownLatch releaseStart = new CountDownLatch(1);
+            b.blockingStartHook = () -> {
+                try { releaseStart.await(5, TimeUnit.SECONDS); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+                return WasapiBackend.S_OK;
+            };
+            AtomicInteger fallbackCalls = new AtomicInteger();
+            Config cfg = configFor("");
+            try {
+                expectIllegalState(() -> new PortAudioDriver(
+                        cfg, new WasapiConfig(WasapiConfig.Mode.EXCLUSIVE, 144), b,
+                        (ac, frames, flags) -> {
+                            fallbackCalls.incrementAndGet();
+                            return fakePortAudioResult();
+                        }, 1000L, 40L));
+                check(fallbackCalls.get() == 0,
+                        "PortAudioDriver MUST refuse unsafe PortAudio fallback when old WASAPI worker is still alive");
+            } finally {
+                releaseStart.countDown();
+            }
+            waitUntilZeroLeaks(b, "PortAudioDriver start-timeout worker teardown");
+        }
+
+        // 3. Cross-backend PortAudioDriver test: clean start failure (worker confirmed exited) safely falls back to PortAudio!
+        {
+            FakeWasapiBackend b = new FakeWasapiBackend();
+            b.endpoints = List.of(new WasapiConfig.EndpointInfo("{ep-1}", "DAC", true));
+            b.startHr = WasapiBackend.AUDCLNT_E_DEVICE_INVALIDATED;
+            AtomicInteger fallbackCalls = new AtomicInteger();
+            FakePortAudioStream paStream = new FakePortAudioStream();
+            PortAudioDriver driver = new PortAudioDriver(
+                    configFor(""), new WasapiConfig(WasapiConfig.Mode.EXCLUSIVE, 144), b,
+                    (ac, frames, flags) -> {
+                        fallbackCalls.incrementAndGet();
+                        return new PortAudioDriver.StreamOpenResult(paStream, 0, null, 48000, 128);
+                    }, 1000L, 500L);
+            try {
+                check(fallbackCalls.get() == 1, "clean start failure with confirmed exit safely falls back to PortAudio");
+                check(driver.getWasapiOpenInfo() == null, "driver is now backed by PortAudio");
+                b.assertZeroLeaks("clean start failure before PortAudio fallback");
+            } finally {
+                driver.dispose();
+            }
+            check(paStream.closed.get() == 1, "fallback PortAudio stream closed cleanly");
+        }
+    }
+
+    private static void assertInitTimeoutOwnershipAndRefusedFallback() throws Exception {
+        FakeWasapiBackend b = new FakeWasapiBackend();
+        b.endpoints = List.of(new WasapiConfig.EndpointInfo("{ep-1}", "DAC", true));
+        CountDownLatch releaseEnum = new CountDownLatch(1);
+        b.blockingEnumerateHook = () -> {
+            try { releaseEnum.await(5, TimeUnit.SECONDS); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+        };
+
+        AtomicInteger fallbackCalls = new AtomicInteger();
+        try {
+            expectIllegalState(() -> new PortAudioDriver(
+                    configFor(""), new WasapiConfig(WasapiConfig.Mode.EXCLUSIVE, 144), b,
+                    (ac, frames, flags) -> {
+                        fallbackCalls.incrementAndGet();
+                        return fakePortAudioResult();
+                    }, 40L, 40L));
+            check(fallbackCalls.get() == 0,
+                    "PortAudioDriver MUST refuse PortAudio fallback when WASAPI init worker did not exit");
+        } finally {
+            releaseEnum.countDown();
+        }
+        waitUntilZeroLeaks(b, "init-timeout worker teardown");
+    }
+
+    private static void assertExplicitDeviceIdentityEnforcedAcrossBackends() throws Exception {
+        List<WasapiConfig.EndpointInfo> endpoints = List.of(
+                new WasapiConfig.EndpointInfo("{ep-default}", "Default Speaker", true),
+                new WasapiConfig.EndpointInfo("{ep-dup-1}", "Duplicate USB DAC", false),
+                new WasapiConfig.EndpointInfo("{ep-dup-2}", "Duplicate USB DAC", false)
+        );
+
+        // Case 1: opt-in EXCLUSIVE + missing explicit device -> DEVICE_IDENTITY_UNRESOLVED, NO PortAudio fallback!
+        {
+            FakeWasapiBackend b = new FakeWasapiBackend();
+            b.endpoints = endpoints;
+            var attempt = WindowsWasapiEngine.openAttempt(b, new WasapiConfig(WasapiConfig.Mode.EXCLUSIVE, 144),
+                    "Windows WASAPI : Missing DAC", 48000, (o, f, p, r) -> { }, () -> 1.0, () -> 1.0,
+                    System::nanoTime, 1000L, 500L, null);
+            check(attempt.outcome() == WindowsWasapiEngine.OpenOutcome.DEVICE_IDENTITY_UNRESOLVED,
+                    "missing explicit device must return DEVICE_IDENTITY_UNRESOLVED: " + attempt);
+            AtomicInteger fallbackCalls = new AtomicInteger();
+            expectIllegalState(() -> new PortAudioDriver(
+                    configFor("Windows WASAPI : Missing DAC"),
+                    new WasapiConfig(WasapiConfig.Mode.EXCLUSIVE, 144), b,
+                    (ac, frames, flags) -> {
+                        fallbackCalls.incrementAndGet();
+                        return fakePortAudioResult();
+                    }, 1000L, 500L));
+            check(fallbackCalls.get() == 0, "missing explicit WASAPI device MUST NOT fall back to PortAudio default speaker");
+            b.assertZeroLeaks("missing explicit device");
+        }
+
+        // Case 2: opt-in SHARED_LOWLATENCY + duplicate friendlyName -> DEVICE_IDENTITY_UNRESOLVED, NO PortAudio fallback!
+        {
+            FakeWasapiBackend b = new FakeWasapiBackend();
+            b.endpoints = endpoints;
+            var attempt = WindowsWasapiEngine.openAttempt(b, new WasapiConfig(WasapiConfig.Mode.SHARED_LOWLATENCY, 336),
+                    "Windows WASAPI : Duplicate USB DAC", 48000, (o, f, p, r) -> { }, () -> 1.0, () -> 1.0,
+                    System::nanoTime, 1000L, 500L, null);
+            check(attempt.outcome() == WindowsWasapiEngine.OpenOutcome.DEVICE_IDENTITY_UNRESOLVED,
+                    "duplicate friendlyName must return DEVICE_IDENTITY_UNRESOLVED: " + attempt);
+            AtomicInteger fallbackCalls = new AtomicInteger();
+            expectIllegalState(() -> new PortAudioDriver(
+                    configFor("Windows WASAPI : Duplicate USB DAC"),
+                    new WasapiConfig(WasapiConfig.Mode.SHARED_LOWLATENCY, 336), b,
+                    (ac, frames, flags) -> {
+                        fallbackCalls.incrementAndGet();
+                        return fakePortAudioResult();
+                    }, 1000L, 500L));
+            check(fallbackCalls.get() == 0, "ambiguous WASAPI device MUST NOT fall back to PortAudio first match");
+            b.assertZeroLeaks("ambiguous explicit device");
+        }
+
+        // Case 3: default wasapiMode=OFF -> existing PortAudio behavior is completely untouched!
+        {
+            FakeWasapiBackend b = new FakeWasapiBackend();
+            b.endpoints = endpoints;
+            AtomicInteger fallbackCalls = new AtomicInteger();
+            PortAudioDriver driver = new PortAudioDriver(
+                    configFor("Windows WASAPI : Missing DAC"),
+                    new WasapiConfig(WasapiConfig.Mode.OFF, 0), b,
+                    (ac, frames, flags) -> {
+                        fallbackCalls.incrementAndGet();
+                        return fakePortAudioResult();
+                    }, 1000L, 500L);
+            try {
+                check(fallbackCalls.get() == 1 && b.sessionOpenCalls.get() == 0,
+                        "wasapiMode=OFF must leave PortAudio behavior completely untouched");
+            } finally {
+                driver.dispose();
+            }
+        }
+
+        // Case 4: opt-in EXCLUSIVE + explicit ASIO device -> WASAPI skipped, PortAudio ASIO path untouched!
+        {
+            FakeWasapiBackend b = new FakeWasapiBackend();
+            b.endpoints = endpoints;
+            AtomicInteger fallbackCalls = new AtomicInteger();
+            PortAudioDriver driver = new PortAudioDriver(
+                    configFor("ASIO : Focusrite USB ASIO"),
+                    new WasapiConfig(WasapiConfig.Mode.EXCLUSIVE, 144), b,
+                    (ac, frames, flags) -> {
+                        fallbackCalls.incrementAndGet();
+                        return fakePortAudioResult();
+                    }, 1000L, 500L);
+            try {
+                check(fallbackCalls.get() == 1 && b.sessionOpenCalls.get() == 0,
+                        "ASIO device must bypass WASAPI and use PortAudio untouched");
+            } finally {
+                driver.dispose();
+            }
+        }
+
+        // Case 5: opt-in EXCLUSIVE + valid matched device where Exclusive+Shared both fail init -> safe fallback!
+        {
+            FakeWasapiBackend b = new FakeWasapiBackend();
+            b.endpoints = endpoints;
+            b.exclusiveInitHrOverride = WasapiBackend.AUDCLNT_E_UNSUPPORTED_FORMAT;
+            b.sharedInitHrOverride = WasapiBackend.AUDCLNT_E_UNSUPPORTED_FORMAT;
+            AtomicInteger fallbackCalls = new AtomicInteger();
+            PortAudioDriver driver = new PortAudioDriver(
+                    configFor("Windows WASAPI : Default Speaker"),
+                    new WasapiConfig(WasapiConfig.Mode.EXCLUSIVE, 144), b,
+                    (ac, frames, flags) -> {
+                        fallbackCalls.incrementAndGet();
+                        return fakePortAudioResult();
+                    }, 1000L, 500L);
+            try {
+                check(fallbackCalls.get() == 1, "matched device with unsupported format safely falls back to PortAudio");
+                b.assertZeroLeaks("matched device safe PortAudio fallback");
+            } finally {
+                driver.dispose();
+            }
+        }
+    }
+
+    private static Config configFor(String driverName) {
+        Config config = new Config();
+        AudioConfig audioConfig = new AudioConfig();
+        audioConfig.setDriverName(driverName);
+        audioConfig.setSampleRate(48000);
+        audioConfig.setDeviceBufferSize(128);
+        audioConfig.setDeviceSimultaneousSources(16);
+        config.setAudioConfig(audioConfig);
+        return config;
+    }
+
+    private static PortAudioDriver.StreamOpenResult fakePortAudioResult() {
+        return new PortAudioDriver.StreamOpenResult(new FakePortAudioStream(), 0, null, 48000, 128);
+    }
+
+    private static void waitUntilWorkerExits(WindowsWasapiEngine engine) throws InterruptedException {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while (engine.isWorkerAlive() && System.nanoTime() < deadline) {
+            Thread.sleep(5);
+        }
+        check(!engine.isWorkerAlive(), "WASAPI worker failed to exit after unblock");
+    }
+
+    private static void waitUntilZeroLeaks(FakeWasapiBackend backend, String context) throws InterruptedException {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while ((backend.openSessions.get() > 0 || backend.openClients.get() > 0 || backend.openRenderClients.get() > 0)
+                && System.nanoTime() < deadline) {
+            Thread.sleep(5);
+        }
+        backend.assertZeroLeaks(context);
+    }
+
+    private static void expectIllegalState(Runnable action) {
+        try {
+            action.run();
+            throw new AssertionError("Expected IllegalStateException");
+        } catch (IllegalStateException expected) {
+        }
+    }
+
+    private static final class FakePortAudioStream extends BlockingStream {
+        final AtomicInteger closed = new AtomicInteger();
+        private volatile boolean aborted;
+
+        @Override public boolean isStopped() { return aborted; }
+        @Override public int getWriteAvailable() { return 512; }
+        @Override public void start() { }
+        @Override public boolean write(float[] buffer, int frames) {
+            if (aborted) throw new RuntimeException("Aborted");
+            try { Thread.sleep(10); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+            return false;
+        }
+        @Override public void abort() { aborted = true; }
+        @Override public void close() { closed.incrementAndGet(); }
     }
 
     private static void assertPortAudioDriverIntegrationHeadless() throws Exception {
@@ -859,6 +1186,8 @@ public final class WindowsWasapiTest {
         final Object waitLock = new Object();
         volatile Runnable onWaitStop;
         volatile Runnable onReleaseBuffer;
+        volatile Runnable blockingEnumerateHook;
+        volatile java.util.function.IntSupplier blockingStartHook;
         volatile java.util.function.Supplier<WaitOutcome> blockingWaitHook;
 
         final AtomicInteger sessionOpenCalls = new AtomicInteger();
@@ -904,6 +1233,9 @@ public final class WindowsWasapiTest {
         @Override
         public List<WasapiConfig.EndpointInfo> enumerateRenderEndpoints(SessionContext session) {
             ((FakeSession) session).assertOwnerThread();
+            if (blockingEnumerateHook != null) {
+                blockingEnumerateHook.run();
+            }
             return endpoints;
         }
 
@@ -1080,6 +1412,9 @@ public final class WindowsWasapiTest {
             public int start() {
                 session.assertOwnerThread();
                 startCalls.incrementAndGet();
+                if (blockingStartHook != null) {
+                    return blockingStartHook.getAsInt();
+                }
                 return startHr;
             }
 

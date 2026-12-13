@@ -1,14 +1,19 @@
 package bms.player.beatoraja;
 
+import java.lang.management.GarbageCollectorMXBean;
+import java.lang.management.ManagementFactory;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.function.LongSupplier;
 import java.util.function.Supplier;
 import java.util.logging.Logger;
+import java.util.stream.Collectors;
 
 import com.badlogic.gdx.ApplicationListener;
 import com.badlogic.gdx.Gdx;
 import com.badlogic.gdx.backends.lwjgl3.Lwjgl3Graphics;
+import com.badlogic.gdx.graphics.GL20;
 import org.lwjgl.glfw.GLFW;
 
 /** Opt-in CPU-side observations; never changes swap interval, FPS, input clocks or audio pacing. */
@@ -28,6 +33,7 @@ public final class FramePacingDiagnostics implements AutoCloseable {
     private long refreshAt;
     private boolean haveRefresh;
     private volatile boolean closed;
+    private volatile String glVendor = "unknown", glRenderer = "unknown", glVersion = "unknown";
     private Thread reporter;
 
     public static FramePacingDiagnostics createIfEnabled(Config config) {
@@ -56,7 +62,7 @@ public final class FramePacingDiagnostics implements AutoCloseable {
     ApplicationListener wrapWithClock(ApplicationListener listener, LongSupplier clock, Supplier<Context> environment) {
         return new ApplicationListener() {
             @Override public void create() {
-                try { listener.create(); start(); }
+                try { listener.create(); observeGraphicsInfo(); start(); }
                 catch (RuntimeException | Error e) { close(); throw e; }
             }
             @Override public void render() {
@@ -159,6 +165,45 @@ public final class FramePacingDiagnostics implements AutoCloseable {
                 List.copyOf(events));
     }
 
+    private void observeGraphicsInfo() {
+        if (Gdx.gl == null) return;
+        glVendor = safeGlString(GL20.GL_VENDOR);
+        glRenderer = safeGlString(GL20.GL_RENDERER);
+        glVersion = safeGlString(GL20.GL_VERSION);
+    }
+
+    private static String safeGlString(int name) {
+        try {
+            String value = Gdx.gl.glGetString(name);
+            return value != null && !value.isEmpty() ? value : "unknown";
+        } catch (RuntimeException | Error e) {
+            return "unknown";
+        }
+    }
+
+    static String runtimeEnvironmentSummary() {
+        String javaVersion = System.getProperty("java.version", "unknown");
+        String vmName = System.getProperty("java.vm.name", "unknown");
+        String gcs = ManagementFactory.getGarbageCollectorMXBeans().stream()
+                .map(GarbageCollectorMXBean::getName)
+                .collect(Collectors.joining("+"));
+        List<String> vmArgs = ManagementFactory.getRuntimeMXBean().getInputArguments().stream()
+                .filter(a -> {
+                    String lower = a.toLowerCase(Locale.ROOT);
+                    return !lower.startsWith("-dbeatoraja.ir.")
+                            && !lower.contains("password")
+                            && !lower.contains("token")
+                            && !lower.contains("secret");
+                })
+                .collect(Collectors.toList());
+        return "java=" + javaVersion + " (" + vmName + "), gc=" + (gcs.isEmpty() ? "unknown" : gcs)
+                + ", jvmArgs=" + vmArgs;
+    }
+
+    String glVendor() { return glVendor; }
+    String glRenderer() { return glRenderer; }
+    String glVersion() { return glVersion; }
+
     synchronized void start() {
         if (reporter != null || closed) return;
         reporter = new Thread(() -> {
@@ -166,6 +211,8 @@ public final class FramePacingDiagnostics implements AutoCloseable {
                 Logger.getGlobal().info("Frame pacing diagnostics enabled : requestedVsync=" + requestedVsync
                         + ", configuredFps=" + configuredFps + ", idleFps=" + Math.max(1, configuredFps)
                         + ", longFrameMs=" + longFrameNanos / 1e6
+                        + ", glVendor=" + glVendor + ", glRenderer=" + glRenderer + ", glVersion=" + glVersion
+                        + ", " + runtimeEnvironmentSummary()
                         + ", GPUTimeMeasured=false, swapWaitMeasured=false, hardwareLatencyMeasured=false");
                 while (!closed) { Thread.sleep(intervalMillis); if (!closed) report(); }
             } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
@@ -192,7 +239,7 @@ public final class FramePacingDiagnostics implements AutoCloseable {
 
     public record Context(String state, boolean focused, boolean minimized, boolean fullscreen, int width, int height, int refreshHz) { }
     record LongFrame(long sequence, long startNanos, long endNanos, double intervalMs, double renderMs, double outsideRenderMs, Context context) { }
-    record Times(long count, double meanMs, double stddevMs, double maxMs, double p50UpperMs, double p95UpperMs, double p99UpperMs) { }
+    record Times(long count, double meanMs, double stddevMs, double maxMs, double p50UpperMs, double p95UpperMs, double p99UpperMs, double p999UpperMs) { }
     record GroupSnapshot(Times interval, Times render, Times outsideRender, Times intervalDelta, long overNominal) { }
     record Snapshot(long frames, long failures, long longFrames, long evictedLongFrames, long boundaries, long transitions,
             Context lastContext, GroupSnapshot focused, GroupSnapshot unfocused, GroupSnapshot minimized,
@@ -224,6 +271,6 @@ public final class FramePacingDiagnostics implements AutoCloseable {
             return 0;
         }
         Times snapshot() { return new Times(count, mean / 1e6, count > 0 ? Math.sqrt(Math.max(0, m2 / count)) / 1e6 : 0,
-                max / 1e6, percentile(.5), percentile(.95), percentile(.99)); }
+                max / 1e6, percentile(.5), percentile(.95), percentile(.99), percentile(.999)); }
     }
 }

@@ -137,7 +137,7 @@ public final class MicrosecondNoteScrollTest {
     }
 
     private static void near(float actual, float expected, float eps, String label) {
-        if (Math.abs(actual - expected) > eps) {
+        if (!Float.isFinite(actual) || !Float.isFinite(expected) || Math.abs(actual - expected) > eps) {
             throw new AssertionError(label + ": expected=" + expected + " actual=" + actual);
         }
     }

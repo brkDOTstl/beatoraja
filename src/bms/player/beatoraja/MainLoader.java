@@ -224,6 +224,7 @@ public class MainLoader extends Application {
 
 					public void create() {
 						main.create();
+						applyRuntimeVsyncForegroundFps(main.getConfig());
 						DistributionDiagnostics.event("game-create-complete");
 					}
 				}, frames, () -> main.getCurrentState() != null ? main.getCurrentState().type.name() : "STARTUP"), cfg) {
@@ -242,15 +243,39 @@ public class MainLoader extends Application {
 		}
 	}
 
+	static final String VSYNC_FOREGROUND_CAP_PROPERTY = "beatoraja.vsyncForegroundCap";
+
+	static int effectiveForegroundFps(boolean vsync, int maxFramePerSecond, int refreshHz) {
+		if ("legacy".equalsIgnoreCase(System.getProperty(VSYNC_FOREGROUND_CAP_PROPERTY))) {
+			return maxFramePerSecond;
+		}
+		if (!vsync || maxFramePerSecond <= 0 || refreshHz <= 0) {
+			return maxFramePerSecond;
+		}
+		return maxFramePerSecond < refreshHz ? maxFramePerSecond : 0;
+	}
+
+	static void applyRuntimeVsyncForegroundFps(Config config) {
+		if (Gdx.graphics instanceof com.badlogic.gdx.backends.lwjgl3.Lwjgl3Graphics graphics) {
+			int refreshHz = GlfwWindowSupport.refreshRate(graphics);
+			graphics.setForegroundFPS(effectiveForegroundFps(config.isVsync(), config.getMaxFramePerSecond(), refreshHz));
+		}
+	}
+
 	static Lwjgl3ApplicationConfiguration createApplicationConfiguration(Config config) {
+		return createApplicationConfiguration(config, 0);
+	}
+
+	static Lwjgl3ApplicationConfiguration createApplicationConfiguration(Config config, int knownRefreshHz) {
 		var cfg = new Lwjgl3ApplicationConfiguration();
 		int width = config.getResolution().width;
 		int height = config.getResolution().height;
 		cfg.setWindowedMode(width, height);
 		cfg.setDecorated(config.getDisplaymode() != Config.DisplayMode.BORDERLESS);
-		StartupMonitor.configure(cfg, config);
+		int monitorRefreshHz = StartupMonitor.configure(cfg, config);
+		int targetRefreshHz = monitorRefreshHz > 0 ? monitorRefreshHz : knownRefreshHz;
 		cfg.useVsync(config.isVsync());
-		cfg.setForegroundFPS(config.getMaxFramePerSecond());
+		cfg.setForegroundFPS(effectiveForegroundFps(config.isVsync(), config.getMaxFramePerSecond(), targetRefreshHz));
 		cfg.setIdleFPS(Math.max(1, config.getMaxFramePerSecond()));
 		cfg.setPauseWhenMinimized(false);
 		cfg.setHdpiMode(HdpiMode.Logical);

@@ -1,5 +1,7 @@
 package bms.player.beatoraja.input.keyboard;
 
+import java.lang.management.ManagementFactory;
+import java.lang.management.ThreadMXBean;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.util.HashSet;
@@ -25,18 +27,23 @@ import org.lwjgl.system.windows.WinBase;
 import org.lwjgl.system.windows.WindowProc;
 
 /**
- * Optional, foreground-only Windows WM_INPUT (Raw Input) keyboard receiver running on a dedicated
+ * Optional, foreground-gated Windows WM_INPUT (Raw Input) keyboard receiver running on a dedicated
  * message-only window thread (HWND_MESSAGE + GetMessageW, 0% idle CPU).
  *
- * Security & compatibility invariants:
+ * Security, locking & compatibility invariants:
  * - Strictly opt-in via -Dbeatoraja.windowsRawKeyboard=true (default false).
  * - Never sets RIDEV_NOLEGACY (menus, UI, shortcuts, IME/textmode, KeyConfiguration stay on GLFW).
- * - Registers RIDEV_INPUTSINK dynamically ONLY while focused, non-minimized, non-overlay, and
- *   having assigned gameplay lane keys (textmode empties assignments and immediately unregisters).
- * - Immediately calls RIDEV_REMOVE upon focus loss, minimize, overlay, textmode, handle change,
- *   or close, and verifies GetForegroundWindow() == gameHwnd before reading GetRawInputData.
- * - Verifies GetRegisteredRawInputDevices has no other HWND owning (0x01, 0x06) before registering;
- *   automatically falls back to GLFW KeyboardEventQueue on any conflict or Win32 failure.
+ * - Single-lock discipline (stateLock -> queue; never reversed) prevents lock-order deadlocks.
+ * - Deactivation (focus loss, minimize, overlay, textmode, handle change, close) synchronously cuts
+ *   off application enqueueing via volatile ActiveState and posts asynchronous WM_APP_SYNC to run
+ *   RIDEV_REMOVE on the worker thread. (During the brief async window before RIDEV_REMOVE executes,
+ *   WM_INPUT skips GetRawInputData and calls DefWindowProcW only.)
+ * - Checks GetRegisteredRawInputDevices ownership before registration, periodically while active
+ *   (to detect mid-run external takeover on the same process), and before RIDEV_REMOVE (never
+ *   unregistering another HWND's registration). Note: Win32 provides no atomic check-and-register
+ *   CAS for RegisterRawInputDevices, so a concurrent registration race between check and register
+ *   is mitigated by post-registration and periodic ownership verification rather than prevented atomically.
+ * - Arrival timestamps record System.nanoTime() when the app receives WM_INPUT (NOT hardware latency).
  */
 public final class WindowsRawKeyboard implements AutoCloseable {
     public static final String ENABLED_PROPERTY = "beatoraja.windowsRawKeyboard";
@@ -59,12 +66,15 @@ public final class WindowsRawKeyboard implements AutoCloseable {
     private static final int RAWINPUTHEADER_SIZE = 24;
     private static final int RAWINPUT_KEYBOARD_SIZE = 40;
     private static final int RAW_BUFFER_CAPACITY = 64;
+    private static final long OWNERSHIP_POLL_INTERVAL_NANOS = 250_000_000L;
 
     private static final AtomicInteger CLASS_SEQUENCE = new AtomicInteger();
     // Retain native WindowProc callback if worker thread fails to join on shutdown.
     private static final Set<WindowsRawKeyboard> RETAINED = new HashSet<>();
 
-    private record ActiveState(long epoch, boolean active, long gameHwnd) {
+    enum RawOwnership { NONE, OWNED_BY_SELF, OWNED_BY_OTHER }
+
+    private record ActiveState(long sessionEpoch, boolean active, long gameHwnd) {
         static final ActiveState INACTIVE = new ActiveState(0L, false, 0L);
     }
 
@@ -79,13 +89,13 @@ public final class WindowsRawKeyboard implements AutoCloseable {
     private final long fnGetForegroundWindow;
     private final long fnPostQuitMessage;
 
+    // Single synchronization monitor (strict lock order: stateLock -> queue).
     private final Object stateLock = new Object();
-    private final Object syncLock = new Object();
     private volatile ActiveState activeState = ActiveState.INACTIVE;
     private volatile boolean available = true;
     private volatile boolean closed;
 
-    // Desired state guarded by stateLock
+    // Desired state & sync generation counters guarded solely by stateLock.
     private long desiredGameHwnd;
     private boolean desiredWindowActive;
     private boolean desiredOverlayActive;
@@ -93,11 +103,12 @@ public final class WindowsRawKeyboard implements AutoCloseable {
     private boolean[] pendingGlfwHeldSnapshot;
     private long requestedSyncGen;
     private long completedSyncGen;
+    private long lastOwnershipCheckNanos;
 
     // Owned by worker thread after start
     private volatile long rawHwnd;
     private long hInstance;
-    private boolean registered;
+    private volatile boolean registered;
     private WindowProc windowProc;
     private final Thread workerThread;
     private final CountDownLatch readyLatch = new CountDownLatch(1);
@@ -108,12 +119,17 @@ public final class WindowsRawKeyboard implements AutoCloseable {
     private ByteBuffer rawSizeBuffer;
     private ByteBuffer deviceBuffer;
 
-    // Lightweight diagnostic counters (written by worker thread / read at close)
+    // Lightweight diagnostic counters (no hot-path allocations)
     private volatile long eventsDroppedInactive;
     private volatile long eventsDroppedForegroundMismatch;
+    private volatile long foregroundCheckCount;
+    private volatile long foregroundCheckTotalNanos;
     private volatile long registrations;
     private volatile long unregistrations;
+    private volatile long unregisterFailures;
     private volatile long conflicts;
+    private volatile long runtimeTakeovers;
+    private volatile long workerCpuNanos = -1L;
 
     public static boolean isEnabledProperty() {
         return Boolean.getBoolean(ENABLED_PROPERTY);
@@ -151,7 +167,7 @@ public final class WindowsRawKeyboard implements AutoCloseable {
             long fnMapVirtualKey = requireFunction(user, "MapVirtualKeyW");
             long fnPostQuit = requireFunction(user, "PostQuitMessage");
 
-            if (hasOtherRawKeyboardOwner(fnGetRegistered, 0L)) {
+            if (inspectRawKeyboardOwnership(fnGetRegistered, 0L) == RawOwnership.OWNED_BY_OTHER) {
                 Logger.getGlobal().warning("Windows raw keyboard disabled: (0x01, 0x06) already registered by another HWND in this process (e.g. JINPUT/DirectInput; select an SDL controller backend such as SDL_RAW to use Windows Raw Input keyboard); falling back to GLFW");
                 return null;
             }
@@ -167,7 +183,7 @@ public final class WindowsRawKeyboard implements AutoCloseable {
                 raw.close();
                 return null;
             }
-            Logger.getGlobal().info("Windows raw keyboard initialized (opt-in WM_INPUT, foreground-only dynamic RIDEV_INPUTSINK)");
+            Logger.getGlobal().info("Windows raw keyboard initialized (opt-in WM_INPUT, foreground-gated dynamic RIDEV_INPUTSINK)");
             return raw;
         } catch (RuntimeException | LinkageError error) {
             Logger.getGlobal().log(Level.WARNING, "Windows raw keyboard disabled; falling back to GLFW", error);
@@ -228,38 +244,86 @@ public final class WindowsRawKeyboard implements AutoCloseable {
         return queue.isOverflowed();
     }
 
+    /**
+     * Periodically verifies on the GLFW render thread that no other in-process HWND has replaced
+     * our (0x01, 0x06) Raw Input registration while active. Returns false if ownership was lost.
+     */
+    public boolean verifyOwnershipIfDue(long nowNanos) {
+        if (!available || closed) return false;
+        if (nowNanos - lastOwnershipCheckNanos < OWNERSHIP_POLL_INTERVAL_NANOS) {
+            return true;
+        }
+        lastOwnershipCheckNanos = nowNanos;
+        return verifyOwnershipNow();
+    }
+
+    /** Deterministic ownership verification (safe from GLFW thread and tests). */
+    public boolean verifyOwnershipNow() {
+        if (!available || closed) return false;
+        ActiveState state = activeState;
+        long selfHwnd = rawHwnd;
+        if (!state.active || selfHwnd == 0L) {
+            return available && !closed;
+        }
+        RawOwnership owner = inspectRawKeyboardOwnership(fnGetRegisteredRawInputDevices, selfHwnd);
+        if (owner == RawOwnership.OWNED_BY_SELF) {
+            return true;
+        }
+        long postHwnd = 0L;
+        synchronized (stateLock) {
+            // Re-check under stateLock in case deactivation or handle change ran concurrently.
+            if (!available || closed || !activeState.active || rawHwnd != selfHwnd) {
+                return available && !closed;
+            }
+            if (owner == RawOwnership.OWNED_BY_OTHER) {
+                runtimeTakeovers++;
+                conflicts++;
+                available = false;
+                deactivateImmediateLocked();
+                postHwnd = markSyncRequestedLocked();
+                Logger.getGlobal().warning("Windows raw keyboard ownership of (0x01, 0x06) was replaced by another HWND in this process; preserving external registration and falling back to GLFW");
+            } else {
+                // Unexpected external RIDEV_REMOVE while we believed we were active; fall back safely.
+                runtimeTakeovers++;
+                available = false;
+                deactivateImmediateLocked();
+                postHwnd = markSyncRequestedLocked();
+                Logger.getGlobal().warning("Windows raw keyboard registration for (0x01, 0x06) disappeared unexpectedly; falling back to GLFW");
+            }
+        }
+        postSyncMessage(postHwnd);
+        return false;
+    }
+
     public void configureAssignments(int[] assignments, boolean[] glfwHeldSnapshot) {
+        long postHwnd = 0L;
         synchronized (stateLock) {
             boolean wasDesired = desiredActiveLocked();
-            boolean any = queue.configure(assignments, System.nanoTime());
-            long newEpoch = queue.currentEpoch();
+            boolean any = queue.configureNow(assignments);
             desiredHasAssignedKeys = any;
             boolean nowDesired = desiredActiveLocked();
             if (!nowDesired) {
                 deactivateImmediateLocked();
             } else if (!wasDesired) {
                 pendingGlfwHeldSnapshot = glfwHeldSnapshot != null ? glfwHeldSnapshot.clone() : null;
-                activeState = new ActiveState(newEpoch, false, desiredGameHwnd);
-            } else if (activeState.active) {
-                activeState = new ActiveState(newEpoch, true, activeState.gameHwnd);
+                activeState = new ActiveState(queue.currentSessionEpoch(), false, desiredGameHwnd);
             }
             if (wasDesired != nowDesired) {
-                requestSyncLocked();
+                postHwnd = markSyncRequestedLocked();
             }
         }
+        postSyncMessage(postHwnd);
     }
 
     public void clearPending() {
         synchronized (stateLock) {
-            long newEpoch = queue.clearPending(System.nanoTime());
-            ActiveState cur = activeState;
-            if (cur.active) {
-                activeState = new ActiveState(newEpoch, true, cur.gameHwnd);
-            }
+            // clearPending keeps sessionEpoch unchanged so in-flight BREAKs reconcile physical state.
+            queue.clearPendingNow();
         }
     }
 
     public void updateActivity(boolean windowActive, boolean overlayActive, boolean[] glfwHeldSnapshot) {
+        long postHwnd = 0L;
         synchronized (stateLock) {
             if (desiredWindowActive == windowActive && desiredOverlayActive == overlayActive) return;
             boolean wasDesired = desiredActiveLocked();
@@ -269,39 +333,44 @@ public final class WindowsRawKeyboard implements AutoCloseable {
             if (!nowDesired) {
                 deactivateImmediateLocked();
                 if (wasDesired) {
-                    requestSyncLocked();
+                    postHwnd = markSyncRequestedLocked();
                 }
             } else {
                 // Always suppress held keys across focus/overlay reactivation even if already registered.
                 pendingGlfwHeldSnapshot = glfwHeldSnapshot != null ? glfwHeldSnapshot.clone() : null;
-                activeState = new ActiveState(queue.currentEpoch(), false, desiredGameHwnd);
-                requestSyncLocked();
+                activeState = new ActiveState(queue.currentSessionEpoch(), false, desiredGameHwnd);
+                postHwnd = markSyncRequestedLocked();
             }
         }
+        postSyncMessage(postHwnd);
     }
 
     public void resetSuppressHeld(boolean[] glfwHeldSnapshot) {
+        long postHwnd = 0L;
         synchronized (stateLock) {
             if (desiredActiveLocked()) {
                 pendingGlfwHeldSnapshot = glfwHeldSnapshot != null ? glfwHeldSnapshot.clone() : null;
-                activeState = new ActiveState(queue.currentEpoch(), false, desiredGameHwnd);
-                requestSyncLocked();
+                activeState = new ActiveState(queue.currentSessionEpoch(), false, desiredGameHwnd);
+                postHwnd = markSyncRequestedLocked();
             } else {
                 deactivateImmediateLocked();
             }
         }
+        postSyncMessage(postHwnd);
     }
 
     public void updateWindowHandle(long glfwWindow, boolean[] glfwHeldSnapshot) {
         long newHwnd = glfwWindow != 0L ? GLFWNativeWin32.glfwGetWin32Window(glfwWindow) : 0L;
+        long postHwnd = 0L;
         synchronized (stateLock) {
             desiredGameHwnd = newHwnd;
             deactivateImmediateLocked();
             if (desiredActiveLocked()) {
                 pendingGlfwHeldSnapshot = glfwHeldSnapshot != null ? glfwHeldSnapshot.clone() : null;
             }
-            requestSyncLocked();
+            postHwnd = markSyncRequestedLocked();
         }
+        postSyncMessage(postHwnd);
     }
 
     private boolean desiredActiveLocked() {
@@ -315,27 +384,30 @@ public final class WindowsRawKeyboard implements AutoCloseable {
         queue.bumpEpochAndResetSuppressHeld(null, null, null);
     }
 
-    private void requestSyncLocked() {
+    private long markSyncRequestedLocked() {
         long hwnd = rawHwnd;
-        if (closed || hwnd == 0L) return;
-        synchronized (syncLock) {
-            requestedSyncGen++;
+        if (closed || hwnd == 0L) return 0L;
+        requestedSyncGen++;
+        return hwnd;
+    }
+
+    private static void postSyncMessage(long hwnd) {
+        if (hwnd != 0L) {
+            User32.PostMessage(null, hwnd, WM_APP_SYNC, 0L, 0L);
         }
-        User32.PostMessage(null, hwnd, WM_APP_SYNC, 0L, 0L);
     }
 
     /** Package-private deterministic synchronization barrier for Win32 lifecycle tests. */
     boolean awaitSync(long timeoutMs) throws InterruptedException {
-        long target;
-        synchronized (syncLock) {
-            target = requestedSyncGen;
+        synchronized (stateLock) {
+            long target = requestedSyncGen;
             long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs);
             while (completedSyncGen < target && !closed) {
                 long remainingNs = deadline - System.nanoTime();
                 if (remainingNs <= 0L) return false;
                 long ms = remainingNs / 1_000_000L;
                 int ns = (int) (remainingNs % 1_000_000L);
-                syncLock.wait(ms, ns);
+                stateLock.wait(ms, ns);
             }
             return completedSyncGen >= target;
         }
@@ -343,12 +415,6 @@ public final class WindowsRawKeyboard implements AutoCloseable {
 
     boolean isRegisteredForTest() {
         return registered;
-    }
-
-    private boolean desiredActiveSnapshot() {
-        synchronized (stateLock) {
-            return desiredActiveLocked();
-        }
     }
 
     private void runMessageLoop() {
@@ -411,6 +477,7 @@ public final class WindowsRawKeyboard implements AutoCloseable {
             }
         } finally {
             activeState = ActiveState.INACTIVE;
+            workerCpuNanos = queryCurrentThreadCpuNanos();
             try {
                 if (registered) {
                     unregisterRawKeyboardOnWorker();
@@ -427,9 +494,9 @@ public final class WindowsRawKeyboard implements AutoCloseable {
             if (rawBuffer != null) { MemoryUtil.memFree(rawBuffer); rawBuffer = null; }
             if (rawSizeBuffer != null) { MemoryUtil.memFree(rawSizeBuffer); rawSizeBuffer = null; }
             if (deviceBuffer != null) { MemoryUtil.memFree(deviceBuffer); deviceBuffer = null; }
-            synchronized (syncLock) {
+            synchronized (stateLock) {
                 completedSyncGen = requestedSyncGen;
-                syncLock.notifyAll();
+                stateLock.notifyAll();
             }
         }
     }
@@ -465,7 +532,11 @@ public final class WindowsRawKeyboard implements AutoCloseable {
             eventsDroppedInactive++;
             return;
         }
-        if (JNI.callP(fnGetForegroundWindow) != state.gameHwnd) {
+        long fgStart = System.nanoTime();
+        long fgHwnd = JNI.callP(fnGetForegroundWindow);
+        foregroundCheckCount++;
+        foregroundCheckTotalNanos += Math.max(0L, System.nanoTime() - fgStart);
+        if (fgHwnd != state.gameHwnd) {
             eventsDroppedForegroundMismatch++;
             return;
         }
@@ -487,28 +558,26 @@ public final class WindowsRawKeyboard implements AutoCloseable {
         if (gdxKey <= 0 || gdxKey >= WindowsRawKeyTranslator.GDX_KEY_COUNT) return;
 
         boolean down = WindowsRawKeyTranslator.isDown(flags);
-        queue.offerRawScancode(scancode, gdxKey, down, arrivalNanos, state.epoch);
+        queue.offerRawScancode(scancode, gdxKey, down, arrivalNanos, state.sessionEpoch);
     }
 
     private void applyRegistrationState() {
         long genObserved;
-        synchronized (syncLock) {
+        boolean wantActive;
+        long targetGameHwnd;
+        boolean[] glfwHeld;
+        synchronized (stateLock) {
             genObserved = requestedSyncGen;
-            if (genObserved <= completedSyncGen && registered == desiredActiveSnapshot()) {
+            wantActive = desiredActiveLocked();
+            if (genObserved <= completedSyncGen && registered == wantActive) {
                 return;
             }
+            targetGameHwnd = desiredGameHwnd;
+            glfwHeld = pendingGlfwHeldSnapshot;
+            pendingGlfwHeldSnapshot = null;
         }
-        try {
-            boolean wantActive;
-            long targetGameHwnd;
-            boolean[] glfwHeld;
-            synchronized (stateLock) {
-                wantActive = desiredActiveLocked();
-                targetGameHwnd = desiredGameHwnd;
-                glfwHeld = pendingGlfwHeldSnapshot;
-                pendingGlfwHeldSnapshot = null;
-            }
 
+        try {
             if (!wantActive) {
                 activeState = ActiveState.INACTIVE;
                 if (registered) {
@@ -517,17 +586,23 @@ public final class WindowsRawKeyboard implements AutoCloseable {
                 return;
             }
 
-            // Re-verify conflict before every registration (in case another component registered dynamically).
-            if (!registered && hasOtherRawKeyboardOwner(fnGetRegisteredRawInputDevices, rawHwnd)) {
+            // Always check current OS ownership (both before initial registration and when already registered).
+            RawOwnership owner = inspectRawKeyboardOwnership(fnGetRegisteredRawInputDevices, rawHwnd);
+            if (owner == RawOwnership.OWNED_BY_OTHER) {
                 conflicts++;
+                if (registered) runtimeTakeovers++;
+                registered = false;
                 available = false;
                 activeState = ActiveState.INACTIVE;
                 Logger.getGlobal().warning("Windows raw keyboard conflict on (0x01, 0x06) (owned by another HWND in this process, e.g. JINPUT/DirectInput; select an SDL controller backend such as SDL_RAW to use Windows Raw Input keyboard); falling back to GLFW");
                 return;
             }
+            if (owner == RawOwnership.NONE) {
+                registered = false;
+            }
 
             boolean[] osHeld = sampleOsHeldByScancode();
-            long newEpoch = queue.bumpEpochAndResetSuppressHeld(osHeld, scancodeToGdxKey, glfwHeld);
+            long newSessionEpoch = queue.bumpEpochAndResetSuppressHeld(osHeld, scancodeToGdxKey, glfwHeld);
 
             if (!registered) {
                 if (!registerRawKeyboardOnWorker(rawHwnd)) {
@@ -536,25 +611,36 @@ public final class WindowsRawKeyboard implements AutoCloseable {
                     Logger.getGlobal().warning("RegisterRawInputDevices(RIDEV_INPUTSINK) failed; falling back to GLFW");
                     return;
                 }
-            }
-
-            synchronized (stateLock) {
-                if (desiredActiveLocked() && desiredGameHwnd == targetGameHwnd) {
-                    // Use currentEpoch() in case configureAssignments/clearPending ran during registration.
-                    activeState = new ActiveState(queue.currentEpoch(), true, targetGameHwnd);
-                } else {
+                // Post-registration verification catches concurrent takeover in the check->register window.
+                if (inspectRawKeyboardOwnership(fnGetRegisteredRawInputDevices, rawHwnd) != RawOwnership.OWNED_BY_SELF) {
+                    conflicts++;
+                    runtimeTakeovers++;
+                    registered = false;
+                    available = false;
                     activeState = ActiveState.INACTIVE;
-                    if (registered) {
-                        unregisterRawKeyboardOnWorker();
-                    }
+                    Logger.getGlobal().warning("Windows raw keyboard ownership lost immediately after registration; falling back to GLFW");
+                    return;
                 }
             }
+
+            boolean shouldUnregister = false;
+            synchronized (stateLock) {
+                if (desiredActiveLocked() && desiredGameHwnd == targetGameHwnd) {
+                    activeState = new ActiveState(newSessionEpoch, true, targetGameHwnd);
+                } else {
+                    activeState = ActiveState.INACTIVE;
+                    shouldUnregister = registered;
+                }
+            }
+            if (shouldUnregister) {
+                unregisterRawKeyboardOnWorker();
+            }
         } finally {
-            synchronized (syncLock) {
+            synchronized (stateLock) {
                 if (genObserved > completedSyncGen) {
                     completedSyncGen = genObserved;
                 }
-                syncLock.notifyAll();
+                stateLock.notifyAll();
             }
         }
     }
@@ -587,25 +673,50 @@ public final class WindowsRawKeyboard implements AutoCloseable {
 
     private void unregisterRawKeyboardOnWorker() {
         if (!registered || deviceBuffer == null) return;
+        // Verify we still own (0x01, 0x06) before RIDEV_REMOVE so we never clobber another HWND's registration.
+        RawOwnership owner = inspectRawKeyboardOwnership(fnGetRegisteredRawInputDevices, rawHwnd);
+        if (owner == RawOwnership.OWNED_BY_OTHER) {
+            boolean newlyDetected = available;
+            registered = false;
+            available = false;
+            if (newlyDetected) {
+                runtimeTakeovers++;
+                conflicts++;
+            }
+            Logger.getGlobal().warning("Windows raw keyboard skipped RIDEV_REMOVE because another HWND now owns (0x01, 0x06)");
+            return;
+        }
+        if (owner == RawOwnership.NONE) {
+            registered = false;
+            return;
+        }
         deviceBuffer.putShort(0, USAGE_PAGE_GENERIC);
         deviceBuffer.putShort(2, USAGE_GENERIC_KEYBOARD);
         deviceBuffer.putInt(4, RIDEV_REMOVE);
         deviceBuffer.putLong(8, 0L); // Win32 requires hwndTarget == NULL for RIDEV_REMOVE
-        JNI.callPI(MemoryUtil.memAddress(deviceBuffer), 1, RAWINPUTDEVICE_SIZE, fnRegisterRawInputDevices);
-        registered = false;
-        unregistrations++;
+        int ok = JNI.callPI(MemoryUtil.memAddress(deviceBuffer), 1, RAWINPUTDEVICE_SIZE, fnRegisterRawInputDevices);
+        if (ok != 0) {
+            registered = false;
+            unregistrations++;
+        } else {
+            unregisterFailures++;
+            registered = inspectRawKeyboardOwnership(fnGetRegisteredRawInputDevices, rawHwnd) == RawOwnership.OWNED_BY_SELF;
+            Logger.getGlobal().warning("RegisterRawInputDevices(RIDEV_REMOVE) returned 0; registeredStillOwned=" + registered);
+        }
     }
 
     @Override
     public void close() {
+        long hwndToClose;
         synchronized (stateLock) {
             if (closed) return;
             closed = true;
             deactivateImmediateLocked();
+            hwndToClose = rawHwnd;
+            stateLock.notifyAll();
         }
-        long hwnd = rawHwnd;
-        if (hwnd != 0L) {
-            User32.PostMessage(null, hwnd, WM_APP_CLOSE, 0L, 0L);
+        if (hwndToClose != 0L) {
+            User32.PostMessage(null, hwndToClose, WM_APP_CLOSE, 0L, 0L);
         }
         boolean joined = false;
         boolean interrupted = false;
@@ -629,48 +740,63 @@ public final class WindowsRawKeyboard implements AutoCloseable {
             Logger.getGlobal().warning("Windows raw keyboard worker did not exit cleanly; retaining WindowProc callback");
         }
         RawKeyboardQueue.Stats stats = queue.statsSnapshot();
+        double fgMeanUs = foregroundCheckCount > 0
+                ? (double) foregroundCheckTotalNanos / (foregroundCheckCount * 1000.0) : 0.0;
+        double workerCpuMs = workerCpuNanos >= 0L ? workerCpuNanos / 1_000_000.0 : -1.0;
         Logger.getGlobal().info(String.format(
-                "Windows raw keyboard summary: accepted=%d, suppressedRepeat=%d, suppressedHeld=%d, "
-                        + "droppedInactive=%d, droppedForeground=%d, droppedEpoch=%d, droppedDisabled=%d, "
-                        + "registrations=%d, unregistrations=%d, conflicts=%d, rawToPollCount=%d, "
-                        + "rawToPollMeanUs=%.1f, rawToPollMaxUs=%d",
+                "Windows raw keyboard summary [arrivalIsAppReceiveTime=true, hardwareLatencyMeasured=false]: "
+                        + "accepted=%d, suppressedRepeat=%d, suppressedHeld=%d, droppedInactive=%d, "
+                        + "droppedForeground=%d, droppedEpoch=%d, droppedPreClear=%d, reconciledPreClearBreak=%d, "
+                        + "droppedDisabled=%d, registrations=%d, unregistrations=%d, unregisterFailures=%d, "
+                        + "conflicts=%d, runtimeTakeovers=%d, fgChecks=%d, fgCheckMeanUs=%.2f, workerCpuMs=%.2f, "
+                        + "rawToPollCount=%d, rawToPollMeanUs=%.1f, rawToPollP50<=%d, rawToPollP95<=%d, "
+                        + "rawToPollP99<=%d, rawToPollMaxUs=%d",
                 stats.eventsAccepted(), stats.eventsSuppressedRepeat(), stats.eventsSuppressedHeld(),
                 eventsDroppedInactive, eventsDroppedForegroundMismatch, stats.eventsDroppedEpoch(),
-                stats.eventsDroppedDisabled(), registrations, unregistrations, conflicts,
-                stats.pollDelayCount(), stats.meanPollDelayUs(), stats.pollDelayMaxUs()));
+                stats.eventsDroppedPreClear(), stats.eventsReconciledPreClearBreak(),
+                stats.eventsDroppedDisabled(), registrations, unregistrations, unregisterFailures,
+                conflicts, runtimeTakeovers, foregroundCheckCount, fgMeanUs, workerCpuMs,
+                stats.pollDelayCount(), stats.meanPollDelayUs(), stats.pollDelayP50UpperUs(),
+                stats.pollDelayP95UpperUs(), stats.pollDelayP99UpperUs(), stats.pollDelayMaxUs()));
     }
 
-    static boolean hasOtherRawKeyboardOwner(long fnGetRegistered, long selfHwnd) {
+    static RawOwnership inspectRawKeyboardOwnership(long fnGetRegistered, long selfHwnd) {
         try (MemoryStack stack = MemoryStack.stackPush()) {
             ByteBuffer countBuf = stack.calloc(4).order(ByteOrder.nativeOrder());
             long countAddr = MemoryUtil.memAddress(countBuf);
             int query = JNI.callPPI(0L, countAddr, RAWINPUTDEVICE_SIZE, fnGetRegistered);
             int count = countBuf.getInt(0);
-            if (count <= 0) return false;
-            // Safety cap against absurd OS value
+            if (count <= 0) return RawOwnership.NONE;
             if (count > 256) count = 256;
             ByteBuffer listBuf = MemoryUtil.memAlloc(count * RAWINPUTDEVICE_SIZE).order(ByteOrder.nativeOrder());
             try {
                 countBuf.putInt(0, count);
                 int returned = JNI.callPPI(MemoryUtil.memAddress(listBuf), countAddr, RAWINPUTDEVICE_SIZE, fnGetRegistered);
-                if (returned <= 0) return query == -1;
+                if (returned <= 0) {
+                    return query == -1 ? RawOwnership.OWNED_BY_OTHER : RawOwnership.NONE;
+                }
+                RawOwnership found = RawOwnership.NONE;
                 for (int i = 0; i < returned; i++) {
                     int base = i * RAWINPUTDEVICE_SIZE;
                     short page = listBuf.getShort(base);
                     short usage = listBuf.getShort(base + 2);
                     long target = listBuf.getLong(base + 8);
-                    if (page == USAGE_PAGE_GENERIC && usage == USAGE_GENERIC_KEYBOARD && target != selfHwnd) {
-                        return true;
+                    if (page == USAGE_PAGE_GENERIC && usage == USAGE_GENERIC_KEYBOARD) {
+                        if (selfHwnd != 0L && target == selfHwnd) {
+                            found = RawOwnership.OWNED_BY_SELF;
+                        } else {
+                            return RawOwnership.OWNED_BY_OTHER;
+                        }
                     }
                 }
-                return false;
+                return found;
             } finally {
                 MemoryUtil.memFree(listBuf);
             }
         }
     }
 
-    /** Package-private diagnostic query for tests verifying zero lingering Win32 registrations. */
+    /** Package-private diagnostic query for tests verifying OS raw keyboard registration counts. */
     static int countRegisteredRawKeyboards() {
         if (!isWindowsOs() || Pointer.POINTER_SIZE != 8) return 0;
         long fnGetRegistered = requireFunction(User32.getLibrary(), "GetRegisteredRawInputDevices");
@@ -699,6 +825,16 @@ public final class WindowsRawKeyboard implements AutoCloseable {
                 MemoryUtil.memFree(listBuf);
             }
         }
+    }
+
+    private static long queryCurrentThreadCpuNanos() {
+        try {
+            ThreadMXBean bean = ManagementFactory.getThreadMXBean();
+            if (bean.isCurrentThreadCpuTimeSupported()) {
+                return bean.getCurrentThreadCpuTime();
+            }
+        } catch (RuntimeException ignored) { }
+        return -1L;
     }
 
     private static long requireFunction(SharedLibrary library, String name) {

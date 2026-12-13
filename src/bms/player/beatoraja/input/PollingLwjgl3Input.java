@@ -97,8 +97,11 @@ public final class PollingLwjgl3Input extends DefaultLwjgl3Input {
                     GLFW.glfwGetWindowAttrib(handle, GLFW.GLFW_ICONIFIED) == GLFW.GLFW_TRUE);
         }
         super.update();
-        if (rawKeyboardBound && (rawKeyboard == null || !rawKeyboard.isAvailable())) {
-            fallbackToLegacyKeyboard();
+        if (rawKeyboardBound) {
+            WindowsRawKeyboard raw = rawKeyboard;
+            if (raw == null || !raw.isAvailable() || !raw.verifyOwnershipIfDue(System.nanoTime())) {
+                fallbackToLegacyKeyboard();
+            }
         }
         if (windowDiagnostics != null) windowDiagnostics.sample();
         if ((keyboardEvents.isOverflowed()
@@ -399,7 +402,7 @@ public final class PollingLwjgl3Input extends DefaultLwjgl3Input {
         testRawKeyboardQueue = queue;
         if (queue != null) {
             keyboardEvents.configure(EMPTY_KEYBOARD_ASSIGNMENTS, keys);
-            queue.configure(assignedKeyboardKeys, System.nanoTime());
+            queue.configureNow(assignedKeyboardKeys);
         } else {
             keyboardEvents.configure(assignedKeyboardKeys, keys);
         }
@@ -411,7 +414,7 @@ public final class PollingLwjgl3Input extends DefaultLwjgl3Input {
         assignedKeyboardKeys = assignments == null ? EMPTY_KEYBOARD_ASSIGNMENTS : assignments.clone();
         if (testRawKeyboardQueue != null) {
             keyboardEvents.configure(EMPTY_KEYBOARD_ASSIGNMENTS, keys);
-            testRawKeyboardQueue.configure(assignedKeyboardKeys, System.nanoTime());
+            testRawKeyboardQueue.configureNow(assignedKeyboardKeys);
             return;
         }
         if (rawKeyboard != null && rawKeyboard.isAvailable()) {
@@ -428,7 +431,7 @@ public final class PollingLwjgl3Input extends DefaultLwjgl3Input {
 
     public void resetKeyboardEvents() {
         if (testRawKeyboardQueue != null) {
-            testRawKeyboardQueue.clearPending(System.nanoTime());
+            testRawKeyboardQueue.clearPendingNow();
             return;
         }
         if (rawKeyboard != null && rawKeyboardBound && rawKeyboard.isAvailable()) {

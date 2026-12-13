@@ -1,7 +1,13 @@
 package bms.player.beatoraja.input.keyboard;
 
+import java.lang.management.ManagementFactory;
+import java.lang.management.ThreadMXBean;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 
 import bms.player.beatoraja.input.KeyboardQueueTestSupport;
 import bms.player.beatoraja.input.PollingLwjgl3Input;
@@ -24,9 +30,13 @@ import org.lwjgl.system.windows.User32;
  * Live Win32 + GLFW lifecycle test for Phase 2C WindowsRawKeyboard:
  * - Opt-in disabled by default (zero Raw Input registrations)
  * - Dynamic RIDEV_INPUTSINK registration ONLY while focused + non-minimized + non-overlay + assigned
- * - Immediate RIDEV_REMOVE on focus loss, minimize, overlay, textmode (empty keys), and dispose
- * - Zero legacy KeyboardEventQueue overflow while Raw Input is active
- * - Startup & runtime per-process (0x01, 0x06) conflict detection + clean fallback to GLFW
+ * - Synchronous enqueue cutoff + asynchronous RIDEV_REMOVE verified after awaitSync on focus loss,
+ *   minimize, overlay, textmode (empty keys), and dispose
+ * - Concurrent state/sync stress test verifying zero lock-order deadlocks via ThreadMXBean
+ * - Active runtime external takeover (WITHOUT deactivating first!): verifies fallback to GLFW,
+ *   held-key parity across handoff (no duplicate DOWN / no lost UP), AND preservation of external
+ *   owner's registration after Raw shutdown
+ * - Startup conflict detection & clean shutdown
  */
 public final class Lwjgl3WindowsRawKeyboardTest {
     private static final int RAWINPUTDEVICE_SIZE = 16;
@@ -38,10 +48,10 @@ public final class Lwjgl3WindowsRawKeyboardTest {
             return;
         }
         runDefaultOptOutPhase();
-        runOptInLifecycleAndConflictPhase();
+        runOptInLifecycleConcurrencyAndActiveTakeoverPhase();
         check(WindowsRawKeyboard.countRegisteredRawKeyboards() == 0,
                 "Zero lingering OS raw keyboard registrations after all phases");
-        System.out.println("Lwjgl3WindowsRawKeyboardTest passed (opt-in default off, dynamic RIDEV_INPUTSINK/RIDEV_REMOVE lifecycle, conflict fallback, clean shutdown)");
+        System.out.println("Lwjgl3WindowsRawKeyboardTest passed (opt-in default off, dynamic RIDEV_INPUTSINK/async RIDEV_REMOVE lifecycle, deadlock-free concurrency stress, active takeover fallback preserving external owner, held-key handoff parity)");
     }
 
     private static void runDefaultOptOutPhase() {
@@ -55,7 +65,7 @@ public final class Lwjgl3WindowsRawKeyboardTest {
         });
     }
 
-    private static void runOptInLifecycleAndConflictPhase() {
+    private static void runOptInLifecycleConcurrencyAndActiveTakeoverPhase() {
         System.setProperty(WindowsRawKeyboard.ENABLED_PROPERTY, "true");
         try {
             runWindowedTest("Phase 2C Raw Keyboard Lifecycle", input -> {
@@ -86,11 +96,11 @@ public final class Lwjgl3WindowsRawKeyboardTest {
                 check(!input.getKeyboardEvents().isOverflowed(),
                         "Legacy KeyboardEventQueue stays empty and never overflows while raw owns lanes");
 
-                // Focus loss -> immediate RIDEV_REMOVE
+                // Focus loss -> synchronous enqueue cutoff + async RIDEV_REMOVE
                 KeyboardQueueTestSupport.windowActivity(input, false, false);
-                check(raw.awaitSync(2000), "Focus-loss sync completes");
+                check(raw.awaitSync(2000), "Focus-loss async sync completes");
                 check(!raw.isRegisteredForTest() && WindowsRawKeyboard.countRegisteredRawKeyboards() == 0,
-                        "Focus loss immediately unregisters (0x01, 0x06) from OS");
+                        "Focus loss unregisters (0x01, 0x06) from OS after async sync");
 
                 // Focus regain -> re-register
                 KeyboardQueueTestSupport.windowActivity(input, true, false);
@@ -98,33 +108,33 @@ public final class Lwjgl3WindowsRawKeyboardTest {
                 check(raw.isRegisteredForTest() && WindowsRawKeyboard.countRegisteredRawKeyboards() == 1,
                         "Focus regain re-registers (0x01, 0x06)");
 
-                // Minimize -> immediate RIDEV_REMOVE
+                // Minimize -> async RIDEV_REMOVE
                 KeyboardQueueTestSupport.windowActivity(input, true, true);
-                check(raw.awaitSync(2000), "Minimize sync completes");
+                check(raw.awaitSync(2000), "Minimize async sync completes");
                 check(!raw.isRegisteredForTest() && WindowsRawKeyboard.countRegisteredRawKeyboards() == 0,
-                        "Minimize immediately unregisters (0x01, 0x06) from OS");
+                        "Minimize unregisters (0x01, 0x06) from OS after async sync");
 
                 // Restore -> re-register
                 KeyboardQueueTestSupport.windowActivity(input, true, false);
                 check(raw.awaitSync(2000), "Restore sync completes");
                 check(WindowsRawKeyboard.countRegisteredRawKeyboards() == 1, "Restore re-registers");
 
-                // Overlay open -> immediate RIDEV_REMOVE
+                // Overlay open -> async RIDEV_REMOVE
                 KeyboardQueueTestSupport.setOverlayActive(input, true);
-                check(raw.awaitSync(2000), "Overlay-open sync completes");
+                check(raw.awaitSync(2000), "Overlay-open async sync completes");
                 check(!raw.isRegisteredForTest() && WindowsRawKeyboard.countRegisteredRawKeyboards() == 0,
-                        "Overlay open immediately unregisters (0x01, 0x06) from OS");
+                        "Overlay open unregisters (0x01, 0x06) from OS after async sync");
 
                 // Overlay close -> re-register
                 KeyboardQueueTestSupport.setOverlayActive(input, false);
                 check(raw.awaitSync(2000), "Overlay-close sync completes");
                 check(WindowsRawKeyboard.countRegisteredRawKeyboards() == 1, "Overlay close re-registers");
 
-                // Text/IME mode (empty assignments) -> immediate RIDEV_REMOVE
+                // Text/IME mode (empty assignments) -> async RIDEV_REMOVE
                 input.configureKeyboardEvents(new int[0]);
-                check(raw.awaitSync(2000), "Textmode-enter sync completes");
+                check(raw.awaitSync(2000), "Textmode-enter async sync completes");
                 check(!raw.isRegisteredForTest() && WindowsRawKeyboard.countRegisteredRawKeyboards() == 0,
-                        "Text/IME mode immediately unregisters (0x01, 0x06) from OS");
+                        "Text/IME mode unregisters (0x01, 0x06) from OS after async sync");
 
                 // Exit text/IME mode -> re-register
                 input.configureKeyboardEvents(lanes);
@@ -137,32 +147,56 @@ public final class Lwjgl3WindowsRawKeyboardTest {
                 check(WindowsRawKeyboard.countRegisteredRawKeyboards() == 1,
                         "windowHandleChanged retains single clean registration");
 
-                // Runtime conflict detection: deactivate, register (0x01, 0x06) externally on GLFW HWND, then reactivate
-                KeyboardQueueTestSupport.windowActivity(input, false, false);
-                check(raw.awaitSync(2000), "Deactivate before conflict test");
-                check(WindowsRawKeyboard.countRegisteredRawKeyboards() == 0, "Unregistered before external claim");
+                // Codex P1 #1 regression: concurrent config/activity/clear/sync stress must NEVER deadlock
+                runConcurrencyDeadlockStress(raw, lanes);
+                raw.configureAssignments(lanes, null);
+                raw.updateActivity(true, false, null);
+                check(raw.awaitSync(2000), "Post-stress reactivation sync completes");
+                check(raw.isRegisteredForTest() && WindowsRawKeyboard.countRegisteredRawKeyboards() == 1,
+                        "Clean active state restored after concurrency stress");
+
+                // Codex P1 #2 regression: ACTIVE external takeover (WITHOUT deactivating Raw Input first!)
+                // Hold S in GLFW before takeover to verify held-key handoff parity (no duplicate DOWN / no lost UP).
+                keyCb.invoke(glfwHandle, GLFW.GLFW_KEY_S, 0x1F, GLFW.GLFW_PRESS, 0);
+                input.update();
+                check(raw.isRegisteredForTest() && input.isRawKeyboardActive(),
+                        "Raw keyboard remains ACTIVE right before external takeover");
 
                 long gameHwnd = GLFWNativeWin32.glfwGetWin32Window(glfwHandle);
-                check(registerExternalRawKeyboard(gameHwnd), "External (0x01, 0x06) claim on gameHwnd succeeds");
+                check(registerExternalRawKeyboard(gameHwnd),
+                        "External component takes over (0x01, 0x06) on gameHwnd while Raw Input is ACTIVE");
                 try {
-                    // Startup conflict check must also reject a fresh instance cleanly
+                    // Startup conflict check must also refuse a fresh instance cleanly
                     WindowsRawKeyboard blocked = WindowsRawKeyboard.create(glfwHandle, input::getGdxKeyCode);
                     check(blocked == null, "Startup conflict check refuses duplicate (0x01, 0x06) cleanly");
 
-                    // Reactivating existing instance must detect conflict and fall back to GLFW
-                    KeyboardQueueTestSupport.windowActivity(input, true, false);
-                    check(raw.awaitSync(2000), "Conflict reactivation sync completes");
-                    check(!raw.isAvailable() && !raw.isRegisteredForTest(),
-                            "Runtime conflict marks WindowsRawKeyboard unavailable");
+                    // Ownership check detects active takeover immediately; update() closes Raw and falls back to GLFW
+                    check(!raw.verifyOwnershipNow(), "verifyOwnershipNow detects active external takeover");
+                    check(!raw.isAvailable(), "Active takeover marks WindowsRawKeyboard unavailable");
                     input.update();
                     check(!input.isRawKeyboardActive(),
-                            "PollingLwjgl3Input falls back to legacy GLFW KeyboardEventQueue on conflict");
+                            "PollingLwjgl3Input falls back to legacy GLFW KeyboardEventQueue after active takeover");
 
-                    // Verify legacy GLFW queue resumed accepting lane events after fallback
+                    // CRITICAL (Codex P1 #2): Raw cleanup/close MUST NOT unregister the external owner!
+                    check(WindowsRawKeyboard.countRegisteredRawKeyboards() == 1,
+                            "External owner's (0x01, 0x06) registration preserved after Raw fallback & close");
+
+                    // Held-key handoff parity: S was already held -> current=true produces NO duplicate DOWN,
+                    // and physical GLFW release delivers clean UP!
+                    check(input.getKeyboardEvents().pollReady(Keys.S, true, 1000L, Long.MIN_VALUE, 0) == -1,
+                            "Already-held S emits NO duplicate DOWN after Raw->GLFW fallback");
+                    keyCb.invoke(glfwHandle, GLFW.GLFW_KEY_S, 0x1F, GLFW.GLFW_RELEASE, 0);
+                    input.update();
+                    check(input.getKeyboardEvents().pollReady(Keys.S, true, 1100L, Long.MIN_VALUE, 0) == 0,
+                            "Already-held S delivers clean UP after Raw->GLFW fallback");
+
+                    // Fresh press on Z also works on legacy GLFW after fallback
                     keyCb.invoke(glfwHandle, GLFW.GLFW_KEY_Z, 0x2C, GLFW.GLFW_PRESS, 0);
                     input.update();
-                    check(input.getKeyboardEvents().pollReady(Keys.Z, false, 1000L, Long.MIN_VALUE, 0) == 1,
-                            "Legacy KeyboardEventQueue delivers Z press after fallback");
+                    check(input.getKeyboardEvents().pollReady(Keys.Z, false, 1200L, Long.MIN_VALUE, 0) == 1,
+                            "Legacy KeyboardEventQueue delivers fresh Z press after active takeover fallback");
+                    keyCb.invoke(glfwHandle, GLFW.GLFW_KEY_Z, 0x2C, GLFW.GLFW_RELEASE, 0);
+                    input.update();
                 } finally {
                     unregisterExternalRawKeyboard();
                 }
@@ -170,6 +204,72 @@ public final class Lwjgl3WindowsRawKeyboardTest {
         } finally {
             System.clearProperty(WindowsRawKeyboard.ENABLED_PROPERTY);
         }
+    }
+
+    private static void runConcurrencyDeadlockStress(WindowsRawKeyboard raw, int[] lanes) throws Exception {
+        int[] empty = new int[0];
+        AtomicBoolean stop = new AtomicBoolean();
+        AtomicReference<Throwable> error = new AtomicReference<>();
+        CountDownLatch started = new CountDownLatch(3);
+
+        Thread tConfig = new Thread(() -> {
+            started.countDown();
+            try {
+                for (int i = 0; i < 200 && !stop.get(); i++) {
+                    raw.configureAssignments((i & 1) == 0 ? lanes : empty, null);
+                    raw.clearPending();
+                }
+            } catch (Throwable t) {
+                error.compareAndSet(null, t);
+            }
+        }, "raw-stress-config");
+
+        Thread tActivity = new Thread(() -> {
+            started.countDown();
+            try {
+                for (int i = 0; i < 200 && !stop.get(); i++) {
+                    raw.updateActivity((i & 1) == 0, (i & 2) != 0, null);
+                    raw.resetSuppressHeld(null);
+                }
+            } catch (Throwable t) {
+                error.compareAndSet(null, t);
+            }
+        }, "raw-stress-activity");
+
+        Thread tAwait = new Thread(() -> {
+            started.countDown();
+            try {
+                for (int i = 0; i < 80 && !stop.get(); i++) {
+                    raw.awaitSync(200);
+                }
+            } catch (Throwable t) {
+                error.compareAndSet(null, t);
+            }
+        }, "raw-stress-await");
+
+        tConfig.start();
+        tActivity.start();
+        tAwait.start();
+        check(started.await(2, TimeUnit.SECONDS), "Stress threads started");
+
+        ThreadMXBean mx = ManagementFactory.getThreadMXBean();
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        while ((tConfig.isAlive() || tActivity.isAlive() || tAwait.isAlive()) && System.nanoTime() < deadline) {
+            long[] deadlocked = mx.findDeadlockedThreads();
+            if (deadlocked != null && deadlocked.length > 0) {
+                stop.set(true);
+                throw new AssertionError("Deadlock detected during WindowsRawKeyboard stress test!");
+            }
+            Thread.sleep(10);
+        }
+        stop.set(true);
+        tConfig.join(2000);
+        tActivity.join(2000);
+        tAwait.join(2000);
+        check(!tConfig.isAlive() && !tActivity.isAlive() && !tAwait.isAlive(),
+                "All concurrency stress threads finished cleanly without deadlock");
+        check(error.get() == null, "Zero errors during concurrency stress: " + error.get());
+        check(mx.findDeadlockedThreads() == null, "No deadlocked threads after stress");
     }
 
     private interface TestBody {

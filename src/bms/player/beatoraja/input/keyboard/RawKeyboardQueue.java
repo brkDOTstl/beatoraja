@@ -1,22 +1,33 @@
 package bms.player.beatoraja.input.keyboard;
 
 import java.util.Arrays;
+import java.util.function.LongSupplier;
 
 /**
- * Epoch-guarded, immediately-committed per-key FIFO for Windows Raw Input gameplay lane keys.
+ * Session-epoch-guarded, immediately-committed per-key FIFO for Windows Raw Input gameplay lane keys.
  *
  * Unlike KeyboardEventQueue, edges become visible to the polling thread immediately upon
- * WM_INPUT arrival without waiting for the render-thread GLFW publish boundary, while preserving
- * repeat suppression, held-key suppression across focus/overlay/IME boundaries, JIS dual-scancode
- * OR-release semantics, per-key duration chatter collapse, overflow safety, and global
- * chronological multi-lane draining.
+ * WM_INPUT arrival without waiting for the render-thread GLFW publish boundary, while preserving:
+ * - Two-level epoch isolation: sessionEpoch drops events from dead focus/overlay/textmode sessions,
+ *   while clearWatermarkNanos isolates pre-clear/pre-song judgments WITHOUT dropping in-flight
+ *   physical state updates or causing stuck keys on cross-clear BREAK edges.
+ * - Per-scancode OS auto-repeat filtering and dual-scancode alias OR-release (e.g. Backslash/Yen).
+ * - Activation held-key suppression (without inflating heldCountByKey) + clean release unblock.
+ * - Per-key duration chatter collapse, overflow safety, global chronological multi-lane draining,
+ *   and zero-allocation raw-to-poll latency percentile tracking.
  */
 public final class RawKeyboardQueue {
     public static final int KEYS = WindowsRawKeyTranslator.GDX_KEY_COUNT;
     public static final int SCANCODES = WindowsRawKeyTranslator.SCANCODE_TABLE_SIZE;
     public static final int DEFAULT_CAPACITY = 256;
 
+    // Upper-bound histogram buckets in microseconds for zero-alloc raw->poll delay percentiles.
+    static final long[] DELAY_BUCKET_UPPER_US = {
+        50L, 100L, 250L, 500L, 750L, 1000L, 1500L, 2000L, 4000L, 8000L, Long.MAX_VALUE
+    };
+
     private final int capacity;
+    private final LongSupplier nanoClock;
     private final boolean[] events;
     private final long[] eventNanos;
     private final int[] head = new int[KEYS];
@@ -27,7 +38,10 @@ public final class RawKeyboardQueue {
     private final int[] heldCountByKey = new int[KEYS];
     private final boolean[] suppressedUntilRelease = new boolean[KEYS];
 
-    private long epoch = 1L;
+    /** Incremented ONLY on focus/overlay/textmode/handle/close deactivation or reactivation. */
+    private long sessionEpoch = 1L;
+    /** Monotonic watermark set on clearPending()/configure(); isolates pre-clear judgment presses. */
+    private long clearWatermarkNanos = Long.MIN_VALUE;
     private boolean overflow;
 
     // Lightweight diagnostic counters (no hot-path allocations)
@@ -35,34 +49,48 @@ public final class RawKeyboardQueue {
     private long eventsSuppressedRepeat;
     private long eventsSuppressedHeld;
     private long eventsDroppedEpoch;
+    private long eventsDroppedPreClear;
+    private long eventsReconciledPreClearBreak;
     private long eventsDroppedDisabled;
     private long pollDelayCount;
     private long pollDelayTotalUs;
     private long pollDelayMaxUs;
+    private final long[] pollDelayBuckets = new long[DELAY_BUCKET_UPPER_US.length];
 
     public RawKeyboardQueue() {
-        this(DEFAULT_CAPACITY);
+        this(DEFAULT_CAPACITY, System::nanoTime);
     }
 
     public RawKeyboardQueue(int capacity) {
+        this(capacity, System::nanoTime);
+    }
+
+    RawKeyboardQueue(int capacity, LongSupplier nanoClock) {
         if (capacity < 1) throw new IllegalArgumentException("capacity");
         this.capacity = capacity;
+        this.nanoClock = nanoClock != null ? nanoClock : System::nanoTime;
         this.events = new boolean[KEYS * capacity];
         this.eventNanos = new long[KEYS * capacity];
     }
 
+    public synchronized long currentSessionEpoch() {
+        return sessionEpoch;
+    }
+
+    /** Backwards-compatible alias for tests querying the active session epoch. */
     public synchronized long currentEpoch() {
-        return epoch;
+        return sessionEpoch;
     }
 
     /**
-     * Bumps the epoch, clears all pending events, resets physical tracking, and marks any keys
-     * already physically held at activation time as suppressed until their physical release.
+     * Bumps sessionEpoch (hard focus/overlay/textmode boundary), clears all pending events, resets
+     * physical tracking, and marks keys physically held at activation time as suppressed until release.
      */
     public synchronized long bumpEpochAndResetSuppressHeld(boolean[] osHeldByScancode,
             int[] scancodeToGdxKey, boolean[] glfwHeldByKey) {
         clearRingBuffers();
-        epoch++;
+        sessionEpoch++;
+        clearWatermarkNanos = Long.MIN_VALUE;
         Arrays.fill(physicalHeldByScancode, false);
         Arrays.fill(heldCountByKey, 0);
         Arrays.fill(suppressedUntilRelease, false);
@@ -87,12 +115,16 @@ public final class RawKeyboardQueue {
                 }
             }
         }
-        return epoch;
+        return sessionEpoch;
+    }
+
+    public synchronized boolean configureNow(int[] assignments) {
+        return configure(assignments, nanoClock.getAsLong());
     }
 
     /**
-     * Configures assigned lane keys, bumps epoch to discard stale queued events, and seeds the
-     * logical held baseline for enabled keys (matching KeyboardEventQueue.configure semantics).
+     * Configures assigned lane keys, advances clearWatermarkNanos to discard stale queued events,
+     * and seeds the logical held baseline for enabled keys (without dropping physical state tracking).
      *
      * @return true if at least one valid gameplay lane key is enabled
      */
@@ -108,30 +140,41 @@ public final class RawKeyboardQueue {
             }
         }
         clearRingBuffers();
-        epoch++;
-        seedLogicalState(nowNanos);
+        advanceClearWatermarkLocked(nowNanos);
+        seedLogicalStateLocked(clearWatermarkNanos);
         return anyEnabled;
+    }
+
+    public synchronized long clearPendingNow() {
+        return clearPending(nanoClock.getAsLong());
     }
 
     /**
      * Clears pending pre-song/pre-clear queued events on kbinput.clear() / setStartTime() while
-     * preserving live physical held tracking and seeding logical held state at nowNanos.
+     * keeping sessionEpoch intact so in-flight BREAK packets reconcile physical state cleanly
+     * instead of leaving keys stuck down.
      */
     public synchronized long clearPending(long nowNanos) {
         clearRingBuffers();
-        epoch++;
-        seedLogicalState(nowNanos);
-        return epoch;
+        advanceClearWatermarkLocked(nowNanos);
+        seedLogicalStateLocked(clearWatermarkNanos);
+        return sessionEpoch;
     }
 
-    private void seedLogicalState(long nowNanos) {
+    private void advanceClearWatermarkLocked(long nowNanos) {
+        if (clearWatermarkNanos == Long.MIN_VALUE || nowNanos - clearWatermarkNanos > 0L) {
+            clearWatermarkNanos = nowNanos;
+        }
+    }
+
+    private void seedLogicalStateLocked(long baselineNanos) {
         if (overflow) return;
         for (int key = 1; key < KEYS; key++) {
             if (!enabled[key]) continue;
             boolean logicalDown = heldCountByKey[key] > 0 && !suppressedUntilRelease[key];
             int slot = key * capacity;
             events[slot] = logicalDown;
-            eventNanos[slot] = nowNanos;
+            eventNanos[slot] = baselineNanos;
             size[key] = 1;
         }
     }
@@ -143,17 +186,23 @@ public final class RawKeyboardQueue {
 
     /**
      * Offers a translated raw keyboard scancode edge from the Win32 WM_INPUT thread.
-     * Tracks physical held state across all scancodes (even when temporarily disabled) so
-     * repeat filtering and JIS dual-scancode aliases remain exact across reconfigurations.
+     *
+     * Events from an obsolete focus/overlay/textmode sessionEpoch are dropped completely.
+     * Events in the active sessionEpoch ALWAYS update physical scancode tracking so clearPending()
+     * (e.g. setStartTime()) can never desynchronize held state or strand a held key; pre-clear
+     * MAKE edges are discarded after updating physical state, while pre-clear BREAK edges reconcile
+     * the baseline at clearWatermarkNanos so held keys release cleanly without phantom pre-song presses.
      */
     public synchronized void offerRawScancode(int scancode, int gdxKey, boolean down,
-            long arrivalNanos, long expectedEpoch) {
+            long arrivalNanos, long expectedSessionEpoch) {
         if (overflow) return;
-        if (expectedEpoch != epoch) {
+        if (expectedSessionEpoch != sessionEpoch) {
             eventsDroppedEpoch++;
             return;
         }
         if (scancode <= 0 || scancode >= SCANCODES || gdxKey <= 0 || gdxKey >= KEYS) return;
+
+        boolean preClear = clearWatermarkNanos != Long.MIN_VALUE && arrivalNanos - clearWatermarkNanos < 0L;
 
         if (down) {
             if (physicalHeldByScancode[scancode]) {
@@ -170,6 +219,11 @@ public final class RawKeyboardQueue {
             if (prevHeld > 0) {
                 return;
             }
+            if (preClear) {
+                // Physical state updated, but do not leak a pre-song press into the cleared stream.
+                eventsDroppedPreClear++;
+                return;
+            }
             enqueueLocked(gdxKey, true, arrivalNanos);
         } else {
             boolean wasHeldScan = physicalHeldByScancode[scancode];
@@ -181,12 +235,36 @@ public final class RawKeyboardQueue {
             }
             if (heldCountByKey[gdxKey] > 0) {
                 // Another physical key mapped to the same GDX keycode (e.g. Backslash + Yen) is still held.
+                // Never bypass reference counting, even when suppressedUntilRelease is active.
                 return;
             }
-            // Clear suppression and still enqueue UP so heldDigitsAtEntry or keystate can unblock cleanly.
+            // Clear suppression and enqueue UP so heldDigitsAtEntry or keystate can unblock cleanly.
             suppressedUntilRelease[gdxKey] = false;
+            if (preClear) {
+                eventsReconciledPreClearBreak++;
+                reconcilePreClearReleaseLocked(gdxKey, clearWatermarkNanos);
+                return;
+            }
             enqueueLocked(gdxKey, false, arrivalNanos);
         }
+    }
+
+    /**
+     * Reconciles an in-flight physical BREAK whose arrivalNanos preceded clearWatermarkNanos.
+     * Replaces an unpolled synthetic DOWN baseline in-place (preventing phantom pre-song taps),
+     * or enqueues UP at clearWatermarkNanos so a previously held key releases cleanly at t >= 0.
+     */
+    private void reconcilePreClearReleaseLocked(int key, long baselineNanos) {
+        if (!enabled[key]) {
+            eventsDroppedDisabled++;
+            return;
+        }
+        int base = key * capacity;
+        if (size[key] == 1 && events[base + head[key]] && eventNanos[base + head[key]] == baselineNanos) {
+            events[base + head[key]] = false;
+            return;
+        }
+        enqueueLocked(key, false, baselineNanos);
     }
 
     private void enqueueLocked(int key, boolean down, long arrivalNanos) {
@@ -250,7 +328,8 @@ public final class RawKeyboardQueue {
 
     /**
      * Atomically selects and consumes the single earliest-timestamp eligible edge across all assigned
-     * lanes, collapsing chatter on duration-deferred lanes. Zero allocations on the polling path.
+     * lanes, collapsing chatter on duration-deferred lanes (never dispatching early when
+     * eligibleMicro > nowMicro). Zero allocations on the polling path.
      *
      * @return lane index (0..laneKeys.length-1) if an edge was consumed; -1 if no eligible edge remains.
      */
@@ -309,12 +388,21 @@ public final class RawKeyboardQueue {
         outPressed[0] = pressed;
         outEventNanos[0] = rawNanos;
         if (pollNowNanos > 0L && rawNanos > 0L && pollNowNanos >= rawNanos) {
-            long delayUs = (pollNowNanos - rawNanos) / 1000L;
-            pollDelayCount++;
-            pollDelayTotalUs += delayUs;
-            if (delayUs > pollDelayMaxUs) pollDelayMaxUs = delayUs;
+            recordPollDelayLocked((pollNowNanos - rawNanos) / 1000L);
         }
         return bestLane;
+    }
+
+    private void recordPollDelayLocked(long delayUs) {
+        pollDelayCount++;
+        pollDelayTotalUs += delayUs;
+        if (delayUs > pollDelayMaxUs) pollDelayMaxUs = delayUs;
+        for (int i = 0; i < DELAY_BUCKET_UPPER_US.length; i++) {
+            if (delayUs <= DELAY_BUCKET_UPPER_US[i]) {
+                pollDelayBuckets[i]++;
+                break;
+            }
+        }
     }
 
     public synchronized boolean isOverflowed() {
@@ -323,12 +411,29 @@ public final class RawKeyboardQueue {
 
     public synchronized Stats statsSnapshot() {
         return new Stats(eventsAccepted, eventsSuppressedRepeat, eventsSuppressedHeld,
-                eventsDroppedEpoch, eventsDroppedDisabled, pollDelayCount, pollDelayTotalUs, pollDelayMaxUs);
+                eventsDroppedEpoch, eventsDroppedPreClear, eventsReconciledPreClearBreak,
+                eventsDroppedDisabled, pollDelayCount, pollDelayTotalUs, pollDelayMaxUs,
+                percentileUpperUsLocked(0.50), percentileUpperUsLocked(0.95), percentileUpperUsLocked(0.99));
+    }
+
+    private long percentileUpperUsLocked(double quantile) {
+        if (pollDelayCount == 0L) return 0L;
+        long target = Math.max(1L, (long) Math.ceil(pollDelayCount * quantile));
+        long cumulative = 0L;
+        for (int i = 0; i < pollDelayBuckets.length; i++) {
+            cumulative += pollDelayBuckets[i];
+            if (cumulative >= target) {
+                long upper = DELAY_BUCKET_UPPER_US[i];
+                return upper == Long.MAX_VALUE ? pollDelayMaxUs : upper;
+            }
+        }
+        return pollDelayMaxUs;
     }
 
     public record Stats(long eventsAccepted, long eventsSuppressedRepeat, long eventsSuppressedHeld,
-            long eventsDroppedEpoch, long eventsDroppedDisabled,
-            long pollDelayCount, long pollDelayTotalUs, long pollDelayMaxUs) {
+            long eventsDroppedEpoch, long eventsDroppedPreClear, long eventsReconciledPreClearBreak,
+            long eventsDroppedDisabled, long pollDelayCount, long pollDelayTotalUs, long pollDelayMaxUs,
+            long pollDelayP50UpperUs, long pollDelayP95UpperUs, long pollDelayP99UpperUs) {
         public double meanPollDelayUs() {
             return pollDelayCount > 0 ? (double) pollDelayTotalUs / pollDelayCount : 0.0;
         }

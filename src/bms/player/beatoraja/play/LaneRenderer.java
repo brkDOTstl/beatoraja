@@ -38,6 +38,9 @@ import static bms.player.beatoraja.skin.SkinProperty.*;
  */
 public class LaneRenderer implements Disposable {
 	
+	private static final boolean ENABLE_MICROSECOND_NOTE_SCROLL =
+			!"false".equalsIgnoreCase(System.getProperty("beatoraja.microsecondNoteScroll", "true"));
+
 	private final int side;
 	private float basehispeed;
 
@@ -358,16 +361,29 @@ public class LaneRenderer implements Disposable {
 	}
 
 	public void drawLane(SkinObjectRenderer sprite, long time, SkinLane[] lanes, SkinOffset[] offsets, int offsetcenter) {
+		drawLane(sprite, time, false, lanes, offsets, offsetcenter);
+	}
+
+	void drawLaneMicro(SkinObjectRenderer sprite, long nowMicrotime, SkinLane[] lanes, SkinOffset[] offsets, int offsetcenter) {
+		if (!ENABLE_MICROSECOND_NOTE_SCROLL) {
+			drawLane(sprite, nowMicrotime / 1000L, false, lanes, offsets, offsetcenter);
+			return;
+		}
+		drawLane(sprite, nowMicrotime, true, lanes, offsets, offsetcenter);
+	}
+
+	private void drawLane(SkinObjectRenderer sprite, long rawTime, boolean isMicro,
+			SkinLane[] lanes, SkinOffset[] offsets, int offsetcenter) {
         if (main.isBattle() && main.getLanerender(1) != this && main.getLanerender(1) != null) {
             final int half = lanes.length / 2;
-            drawLaneSide(sprite, time, lanes, offsets, offsetcenter, 0, half);
-            main.getLanerender(1).drawLaneSide(sprite, time, lanes, offsets, offsetcenter, half, lanes.length);
+            drawLaneSide(sprite, rawTime, isMicro, lanes, offsets, offsetcenter, 0, half);
+            main.getLanerender(1).drawLaneSide(sprite, rawTime, isMicro, lanes, offsets, offsetcenter, half, lanes.length);
         } else {
-            drawLaneSide(sprite, time, lanes, offsets, offsetcenter, 0, lanes.length);
+            drawLaneSide(sprite, rawTime, isMicro, lanes, offsets, offsetcenter, 0, lanes.length);
         }
     }
 
-    private void drawLaneSide(SkinObjectRenderer sprite, long time, SkinLane[] lanes, SkinOffset[] offsets,
+    private void drawLaneSide(SkinObjectRenderer sprite, long rawTime, boolean isMicro, SkinLane[] lanes, SkinOffset[] offsets,
             int offsetcenter, int firstLane, int laneLimit) {
 		final PlaySkin skin = (PlaySkin) main.getSkin();
 		final boolean anchored = offsetcenter >= 1 && offsetcenter <= 9;
@@ -385,14 +401,24 @@ public class LaneRenderer implements Disposable {
 			offsetX -= offsetW * SkinObject.getOffsetCenterX(offsetcenter);
 			offsetY -= offsetH * SkinObject.getOffsetCenterY(offsetcenter);
 		}
-		
-		time = (main.timer.isTimerOn(TIMER_PLAY) ? time - main.timer.getTimer(TIMER_PLAY) : 
-			(main.timer.isTimerOn(141) ? time - main.timer.getTimer(141) : 0)) + config.getJudgetiming();
+
+		final long time;
+		final long microtime;
 		if (main.getState() == BMSPlayer.STATE_PRACTICE) {
 			time = main.getPracticeConfiguration().getPracticeProperty().starttime;
+			microtime = time * 1000L;
 			pos = 0;
+		} else if (isMicro) {
+			final long playMicro = main.timer.isTimerOn(TIMER_PLAY)
+					? rawTime - main.timer.getMicroTimer(TIMER_PLAY)
+					: (main.timer.isTimerOn(141) ? rawTime - main.timer.getMicroTimer(141) : 0L);
+			microtime = playMicro + config.getJudgetiming() * 1000L;
+			time = microtime / 1000L;
+		} else {
+			time = (main.timer.isTimerOn(TIMER_PLAY) ? rawTime - main.timer.getTimer(TIMER_PLAY)
+					: (main.timer.isTimerOn(141) ? rawTime - main.timer.getTimer(141) : 0L)) + config.getJudgetiming();
+			microtime = time * 1000L;
 		}
-		final long microtime = time * 1000;
 		final boolean showTimeline = (main.getState() == BMSPlayer.STATE_PRACTICE);
 
 		final float hispeed = main.getState() != BMSPlayer.STATE_PRACTICE ? playconfig.getHispeed() : 1.0f;

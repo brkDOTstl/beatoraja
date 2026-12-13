@@ -24,8 +24,13 @@ import java.util.Optional;
  */
 public final class SkinHitErrorVisualizer extends SkinObject {
 
+	static final String GPU_HIT_ERROR_PROPERTY = "beatoraja.gpuHitError";
+
 	private TextureRegion shapetex = null;
 	private Pixmap shape = null;
+	private TextureRegion whiteTex = null;
+	private TextureRegion emaTriangleTex = null;
+	private final Color drawColor = new Color();
 
 	private Color[] JColor;
 
@@ -100,11 +105,176 @@ public final class SkinHitErrorVisualizer extends SkinObject {
 		recent = ((BMSPlayer)state).getJudgeManager().getRecentJudges();
 	}
 
+	static boolean isGpuHitErrorEnabled() {
+		return !"false".equalsIgnoreCase(System.getProperty(GPU_HIT_ERROR_PROPERTY));
+	}
+
 	private void updateEMA (long value) {
 		ema = ema + (long) (alpha * (value - ema));
 	}
-	
+
+	private void updateEMAIfIndexChanged() {
+		if (currentindex == index) {
+			return;
+		}
+		if (emaMode != 0 && recent != null && index >= 0 && index < recent.length && judgeArea != null && judgeArea.length > 7) {
+			long last = recent[index];
+			// Ignore misses
+			if (last != Long.MIN_VALUE && (last > judgeArea[6] && last < judgeArea[7])) {
+				updateEMA(last);
+			}
+		}
+		currentindex = index;
+	}
+
+	private boolean canDrawGpuQuads() {
+		StretchType st = getStretch();
+		return isGpuHitErrorEnabled() && angle == 0
+				&& (st == null || st == StretchType.STRETCH)
+				&& width > 0 && windowLength > 0;
+	}
+
+	private void ensureGpuTextures() {
+		if (whiteTex == null) {
+			Pixmap px = new Pixmap(1, 1, Pixmap.Format.RGBA8888);
+			px.setColor(Color.WHITE);
+			px.fill();
+			whiteTex = new TextureRegion(new Texture(px));
+			px.dispose();
+		}
+		if ((emaMode == 2 || emaMode == 3) && emaTriangleTex == null) {
+			int w = (int) (width * 0.01);
+			if (w % 2 != 0) {
+				w++;
+			}
+			int triW = Math.max(1, w * 2 + 1);
+			int triH = Math.max(1, (windowLength * 2) / 3 + 1);
+			Pixmap px = new Pixmap(triW, triH, Pixmap.Format.RGBA8888);
+			px.setColor(Color.CLEAR);
+			px.fill();
+			px.setColor(Color.WHITE);
+			px.fillTriangle(w, (windowLength * 2) / 3, w * 2, 0, 0, 0);
+			emaTriangleTex = new TextureRegion(new Texture(px));
+			px.dispose();
+		}
+	}
+
+	private void drawClippedQuad(SkinObjectRenderer sprite, float scaleX, float scaleY, int totalH,
+			int px, int py, int pw, int ph, float r, float g, float b, float a) {
+		int x0 = Math.max(0, px);
+		int x1 = Math.min(width, px + pw);
+		int y0 = Math.max(0, py);
+		int y1 = Math.min(totalH, py + ph);
+		if (x1 <= x0 || y1 <= y0) {
+			return;
+		}
+		float finalAlpha = a * color.a;
+		if (finalAlpha <= 0f) {
+			return;
+		}
+		drawColor.set(r * color.r, g * color.g, b * color.b, finalAlpha);
+		float sx = region.x + x0 * scaleX;
+		float sy = region.y + (totalH - y1) * scaleY;
+		float sw = (x1 - x0) * scaleX;
+		float sh = (y1 - y0) * scaleY;
+		sprite.setColor(drawColor);
+		sprite.draw(whiteTex, sx, sy, sw, sh);
+	}
+
+	private void drawGpuQuads(SkinObjectRenderer sprite) {
+		updateEMAIfIndexChanged();
+		if (color.a == 0f || recent == null || recent.length == 0) {
+			return;
+		}
+		ensureGpuTextures();
+
+		final int totalH = windowLength * 2;
+		final float scaleX = region.width / width;
+		final float scaleY = region.height / totalH;
+
+		sprite.setBlend(getBlend());
+		sprite.setType(getImageType());
+
+		// Individual note hiterror
+		if (hiterrorMode) {
+			for (int i = windowLength; i > 0; i--) {
+				int j = -windowLength + i + index;
+				int cycle = ((j % recent.length + recent.length) % recent.length);
+				long judge = recent[cycle];
+				if (judge == Long.MIN_VALUE) {
+					continue;
+				}
+				float cr, cg, cb, ca;
+				if (colorMode) {
+					if (judgeArea == null || judgeArea.length < 8) {
+						continue;
+					}
+					Color jc;
+					if (judge > judgeArea[0] && judge < judgeArea[1]) {
+						jc = JColor[0];
+					} else if (judge > judgeArea[2] && judge < judgeArea[3]) {
+						jc = JColor[1];
+					} else if (judge > judgeArea[4] && judge < judgeArea[5]) {
+						jc = JColor[2];
+					} else if (judge > judgeArea[6] && judge < judgeArea[7]) {
+						jc = JColor[3];
+					} else {
+						jc = JColor[4];
+					}
+					cr = jc.r; cg = jc.g; cb = jc.b; ca = jc.a;
+				} else {
+					cr = lineColor.r; cg = lineColor.g; cb = lineColor.b;
+					ca = MathUtils.clamp(lineColor.a * i / (1.0f * windowLength / 2), 0f, 1f);
+				}
+				int x = (width - lineWidth) / 2
+						+ (int) (MathUtils.clamp(judge, -center, center) * -judgeWidthRate);
+				if (drawDecay) {
+					drawClippedQuad(sprite, scaleX, scaleY, totalH, x, windowLength - i, lineWidth, i * 2, cr, cg, cb, ca);
+				} else {
+					drawClippedQuad(sprite, scaleX, scaleY, totalH, x, 0, lineWidth, recent.length * 2, cr, cg, cb, ca);
+				}
+			}
+		}
+
+		// Centre line
+		drawClippedQuad(sprite, scaleX, scaleY, totalH,
+				(width - lineWidth) / 2, 0, lineWidth, totalH,
+				centerColor.r, centerColor.g, centerColor.b, centerColor.a);
+
+		if (emaMode != 0) {
+			int x = (width - lineWidth) / 2
+					+ (int) (MathUtils.clamp(ema.intValue(), -center, center) * -judgeWidthRate);
+			if (emaMode == 1 || emaMode == 3) {
+				drawClippedQuad(sprite, scaleX, scaleY, totalH, x, 0, lineWidth, totalH,
+						emaColor.r, emaColor.g, emaColor.b, emaColor.a);
+			}
+			if ((emaMode == 2 || emaMode == 3) && emaTriangleTex != null) {
+				int w = (int) (width * 0.01);
+				if (w % 2 != 0) {
+					w++;
+				}
+				int cx = x + (lineWidth / 2);
+				int triW = emaTriangleTex.getRegionWidth();
+				int triH = emaTriangleTex.getRegionHeight();
+				float finalAlpha = emaColor.a * color.a;
+				if (finalAlpha > 0f) {
+					drawColor.set(emaColor.r * color.r, emaColor.g * color.g, emaColor.b * color.b, finalAlpha);
+					sprite.setColor(drawColor);
+					sprite.draw(emaTriangleTex,
+							region.x + (cx - w) * scaleX,
+							region.y + (totalH - triH) * scaleY,
+							triW * scaleX,
+							triH * scaleY);
+				}
+			}
+		}
+	}
+
 	public void draw(SkinObjectRenderer sprite) {
+		if (canDrawGpuQuads()) {
+			drawGpuQuads(sprite);
+			return;
+		}
 		if (shape == null) {
 			shape = new Pixmap(width, windowLength * 2, Pixmap.Format.RGBA8888);
 		}
@@ -202,6 +372,10 @@ public final class SkinHitErrorVisualizer extends SkinObject {
 		shapetex = null;
 		Optional.ofNullable(shape).ifPresent(Pixmap::dispose);
 		shape = null;
+		Optional.ofNullable(whiteTex).ifPresent(t -> t.getTexture().dispose());
+		whiteTex = null;
+		Optional.ofNullable(emaTriangleTex).ifPresent(t -> t.getTexture().dispose());
+		emaTriangleTex = null;
 	}
 
 	/**

@@ -606,7 +606,17 @@ public class Skin {
 			sprite.setColor(Color.WHITE);
 		}
 
+		static final String RENDER_BATCH_OPT_PROPERTY = "beatoraja.skinRenderBatchOpt";
+
+		private static boolean isRenderBatchOptEnabled() {
+			return !"false".equalsIgnoreCase(System.getProperty(RENDER_BATCH_OPT_PROPERTY));
+		}
+
 		public SpriteBatch getSpriteBatch() {
+			if (isRenderBatchOptEnabled() && shaders[current] != shaders[TYPE_NORMAL]) {
+				sprite.setShader(shaders[TYPE_NORMAL]);
+				current = TYPE_NORMAL;
+			}
 			return sprite;
 		}
 
@@ -738,7 +748,11 @@ public class Skin {
 			textureWidth = image.getWidth();
 			textureHeight = image.getHeight();
 			if(type == TYPE_LINEAR || type == TYPE_FFMPEG || type == TYPE_DISTANCE_FIELD) {
-				image.setFilter(TextureFilter.Linear, TextureFilter.Linear);
+				if (!isRenderBatchOptEnabled()
+						|| image.getMinFilter() != TextureFilter.Linear
+						|| image.getMagFilter() != TextureFilter.Linear) {
+					image.setFilter(TextureFilter.Linear, TextureFilter.Linear);
+				}
 			}
 		}
 		
@@ -815,15 +829,22 @@ public class Skin {
 			// (~30 draw calls per frame on the result screen). restoreNormalBlend resets it after the whole skin.
 
 			if (type == TYPE_DISTANCE_FIELD || type == TYPE_LINEAR) {
-				sprite.setShader(null);
-				current = TYPE_NORMAL;
+				if (!isRenderBatchOptEnabled()) {
+					sprite.setShader(null);
+					current = TYPE_NORMAL;
+				}
 				type = TYPE_NORMAL;
 			}
 		}
 
-		/** スキンを描き終えたら通常の合成へ戻す(後続のメッセージ表示などのため)。 / Back to normal blending after the skin (for the message overlay and other later drawing). */
+		/** スキンを描き終えたら通常の合成とシェーダーへ戻す(後続のメッセージ表示などのため)。 / Back to normal blending and default shader after the skin (for the message overlay and other later drawing). */
 		void restoreNormalBlend() {
 			sprite.setBlendFunction(GL20.GL_SRC_ALPHA, GL20.GL_ONE_MINUS_SRC_ALPHA);
+			if (isRenderBatchOptEnabled() && shaders[current] != shaders[TYPE_NORMAL]) {
+				sprite.setShader(shaders[TYPE_NORMAL]);
+				current = TYPE_NORMAL;
+			}
+			type = TYPE_NORMAL;
 		}
 
 		public int getType() {

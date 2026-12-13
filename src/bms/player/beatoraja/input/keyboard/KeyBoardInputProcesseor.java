@@ -76,6 +76,11 @@ public class KeyBoardInputProcesseor extends BMSPlayerInputDevice implements Inp
 	private int duration;
 	private int[] queuedGameKeys = new int[0];
 	private final long[] keyboardEventTimes = new long[256];
+	private long lastRawDispatchedMicro = Long.MIN_VALUE;
+	private boolean[] rawSkipLanes = new boolean[0];
+	private boolean[] rawDeferredLanes = new boolean[0];
+	private final long[] rawEventNanos = new long[1];
+	private final boolean[] rawEventPressed = new boolean[1];
 
 	public KeyBoardInputProcesseor(BMSPlayerInputProcessor bmsPlayerInputProcessor, KeyboardConfig config, Resolution resolution) {
 		super(bmsPlayerInputProcessor, Type.KEYBOARD);
@@ -199,6 +204,7 @@ public class KeyBoardInputProcesseor extends BMSPlayerInputDevice implements Inp
 		// Arrays.fill(keystate, false);
 		Arrays.fill(keytime, Long.MIN_VALUE);
 		Arrays.fill(keyboardEventTimes, Long.MIN_VALUE);
+		lastRawDispatchedMicro = Long.MIN_VALUE;
 		Arrays.fill(suppressedTextControlKeys, false);
 		lastPressedKey = -1;
 		mouseScratchInput.clear();
@@ -216,53 +222,63 @@ public class KeyBoardInputProcesseor extends BMSPlayerInputDevice implements Inp
     }
 
 	public synchronized void poll(final long microtime) {
-		final InputDiagnostics diagnostics = Gdx.input instanceof PollingLwjgl3Input input ? input.getDiagnostics() : null;
+		pollInternal(microtime, bmsPlayerInputProcessor.getStartTime());
+	}
+
+	private void pollInternal(final long microtime, final long origin) {
+		final PollingLwjgl3Input pollingInput = Gdx.input instanceof PollingLwjgl3Input input ? input : null;
+		final InputDiagnostics diagnostics = pollingInput != null ? pollingInput.getDiagnostics() : null;
 		if (!imeTextMode && !shortcutEditorActive)
 			shortcuts.poll(KeyBoardInputProcesseor::physicalPressed, KeyBoardInputProcesseor::currentlyHeldModifiers, textmode);
 		if (!textmode) {
-			for (int i = 0; i < keys.length; i++) {
-				if(keys[i] < 0) {
-					continue;
-				}
-				int digit = KeyboardShortcut.isDigit(keys[i]) ? keys[i] - Keys.NUM_0 : -1;
-				if (Gdx.input instanceof PollingLwjgl3Input input) {
-					int value;
-					if (digit >= 0 && heldDigitsAtEntry[digit]) {
-						// Discard the held baseline, but keep a new press after its release in the same FIFO.
-						if (input.getKeyboardEvents().pollReady(keys[i], true, microtime, Long.MIN_VALUE, 0) != 0)
-							continue;
-						heldDigitsAtEntry[digit] = false;
+			final RawKeyboardQueue rawQueue = pollingInput != null ? pollingInput.getActiveRawKeyboardQueue() : null;
+			if (rawQueue != null) {
+				pollRawLaneKeys(rawQueue, pollingInput, diagnostics, microtime, origin);
+			} else {
+				for (int i = 0; i < keys.length; i++) {
+					if(keys[i] < 0) {
+						continue;
 					}
-					while ((value = input.getKeyboardEvents().pollReady(keys[i], keystate[keys[i]], microtime,
-							keyboardEventTimes[keys[i]], duration)) >= 0) {
-						if (diagnostics != null) {
-							diagnostics.keyboardEventRead(keys[i], input.getKeyboardEvents().callbackTime(keys[i]),
-									input.getKeyboardEvents().publicationTime(keys[i]), System.nanoTime());
-							diagnostics.keyboardDecision(keys[i], true, System.nanoTime());
+					int digit = KeyboardShortcut.isDigit(keys[i]) ? keys[i] - Keys.NUM_0 : -1;
+					if (pollingInput != null) {
+						int value;
+						if (digit >= 0 && heldDigitsAtEntry[digit]) {
+							// Discard the held baseline, but keep a new press after its release in the same FIFO.
+							if (pollingInput.getKeyboardEvents().pollReady(keys[i], true, microtime, Long.MIN_VALUE, 0) != 0)
+								continue;
+							heldDigitsAtEntry[digit] = false;
 						}
-						keystate[keys[i]] = value != 0;
-						keytime[keys[i]] = microtime;
-						keyboardEventTimes[keys[i]] = microtime;
-						var timing = input.getKeyboardEvents().lastTrace(keys[i]);
-						bmsPlayerInputProcessor.keyboardKeyChanged(microtime, i, value != 0,
-								timing != null ? new KeyboardTimingTrace.Accepted(timing, System.nanoTime()) : null);
-						bmsPlayerInputProcessor.setAnalogState(i, false, 0);
+						while ((value = pollingInput.getKeyboardEvents().pollReady(keys[i], keystate[keys[i]], microtime,
+								keyboardEventTimes[keys[i]], duration)) >= 0) {
+							if (diagnostics != null) {
+								diagnostics.keyboardEventRead(keys[i], pollingInput.getKeyboardEvents().callbackTime(keys[i]),
+										pollingInput.getKeyboardEvents().publicationTime(keys[i]), System.nanoTime());
+								diagnostics.keyboardDecision(keys[i], true, System.nanoTime());
+							}
+							keystate[keys[i]] = value != 0;
+							keytime[keys[i]] = microtime;
+							keyboardEventTimes[keys[i]] = microtime;
+							var timing = pollingInput.getKeyboardEvents().lastTrace(keys[i]);
+							bmsPlayerInputProcessor.keyboardKeyChanged(microtime, i, value != 0,
+									timing != null ? new KeyboardTimingTrace.Accepted(timing, System.nanoTime()) : null);
+							bmsPlayerInputProcessor.setAnalogState(i, false, 0);
+						}
+						if (value == -2 && diagnostics != null) diagnostics.keyboardDecision(keys[i], false, System.nanoTime());
+						continue;
 					}
-					if (value == -2 && diagnostics != null) diagnostics.keyboardDecision(keys[i], false, System.nanoTime());
-					continue;
-				}
-				final boolean pressed = Gdx.input.isKeyPressed(keys[i]);
-				if (digit >= 0 && heldDigitsAtEntry[digit]) {
-					if (!pressed) heldDigitsAtEntry[digit] = false;
-					continue;
-				}
-				if (diagnostics != null && pressed != keystate[keys[i]])
-					diagnostics.keyboardDecision(keys[i], microtime >= keytime[keys[i]] + duration * 1000, System.nanoTime());
-				if (pressed != keystate[keys[i]] && microtime >= keytime[keys[i]] + duration * 1000) {
-					keystate[keys[i]] = pressed;
-					keytime[keys[i]] = microtime;
-					keyChanged(microtime, i, pressed);
-					this.bmsPlayerInputProcessor.setAnalogState(i, false, 0);
+					final boolean pressed = Gdx.input.isKeyPressed(keys[i]);
+					if (digit >= 0 && heldDigitsAtEntry[digit]) {
+						if (!pressed) heldDigitsAtEntry[digit] = false;
+						continue;
+					}
+					if (diagnostics != null && pressed != keystate[keys[i]])
+						diagnostics.keyboardDecision(keys[i], microtime >= keytime[keys[i]] + duration * 1000, System.nanoTime());
+					if (pressed != keystate[keys[i]] && microtime >= keytime[keys[i]] + duration * 1000) {
+						keystate[keys[i]] = pressed;
+						keytime[keys[i]] = microtime;
+						keyChanged(microtime, i, pressed);
+						this.bmsPlayerInputProcessor.setAnalogState(i, false, 0);
+					}
 				}
 			}
 
@@ -299,8 +315,77 @@ public class KeyBoardInputProcesseor extends BMSPlayerInputDevice implements Inp
 		mouseScratchInput.poll(microtime);
 	}
 
+	private void pollRawLaneKeys(RawKeyboardQueue rawQueue, PollingLwjgl3Input pollingInput,
+			InputDiagnostics diagnostics, long microtime, long origin) {
+		if (rawSkipLanes.length < keys.length) {
+			rawSkipLanes = new boolean[keys.length];
+			rawDeferredLanes = new boolean[keys.length];
+		}
+		Arrays.fill(rawSkipLanes, 0, keys.length, false);
+		Arrays.fill(rawDeferredLanes, 0, keys.length, false);
+
+		for (int i = 0; i < keys.length; i++) {
+			if (keys[i] < 0) continue;
+			int digit = KeyboardShortcut.isDigit(keys[i]) ? keys[i] - Keys.NUM_0 : -1;
+			if (digit >= 0 && heldDigitsAtEntry[digit]) {
+				if (rawQueue.pollReady(keys[i], true, microtime, Long.MIN_VALUE, 0, rawEventNanos) != 0) {
+					rawSkipLanes[i] = true;
+				} else {
+					heldDigitsAtEntry[digit] = false;
+				}
+			}
+		}
+
+		final KeyboardTimingTrace trace = pollingInput.getKeyboardTrace();
+		final long pollNowNanos = System.nanoTime();
+		int lane;
+		while ((lane = rawQueue.pollEarliestReady(keys, keystate, keyboardEventTimes, rawSkipLanes,
+				microtime, origin, duration, pollNowNanos, rawEventNanos, rawEventPressed, rawDeferredLanes)) >= 0) {
+			final int gdxKey = keys[lane];
+			final boolean pressed = rawEventPressed[0];
+			final long arrivalNanos = rawEventNanos[0];
+
+			long eventMicro = Math.min(microtime, arrivalNanos / 1000L - origin);
+			if (duration > 0 && keyboardEventTimes[gdxKey] != Long.MIN_VALUE) {
+				eventMicro = Math.max(eventMicro, keyboardEventTimes[gdxKey] + duration * 1000L);
+			}
+			if (lastRawDispatchedMicro != Long.MIN_VALUE) {
+				eventMicro = Math.max(eventMicro, lastRawDispatchedMicro);
+			}
+			if (eventMicro > microtime) {
+				eventMicro = microtime;
+			}
+			lastRawDispatchedMicro = eventMicro;
+
+			final long readNanos = (diagnostics != null || trace != null) ? System.nanoTime() : 0L;
+			if (diagnostics != null) {
+				diagnostics.keyboardEventRead(gdxKey, arrivalNanos, arrivalNanos, readNanos);
+				diagnostics.keyboardDecision(gdxKey, true, readNanos);
+			}
+			keystate[gdxKey] = pressed;
+			keytime[gdxKey] = eventMicro;
+			keyboardEventTimes[gdxKey] = eventMicro;
+			KeyboardTimingTrace.Accepted accepted = null;
+			if (trace != null) {
+				var edge = trace.unmatched(arrivalNanos);
+				edge.publishedNanos = arrivalNanos;
+				accepted = new KeyboardTimingTrace.Accepted(edge, readNanos);
+			}
+			bmsPlayerInputProcessor.keyboardKeyChanged(eventMicro, lane, pressed, accepted);
+			bmsPlayerInputProcessor.setAnalogState(lane, false, 0);
+		}
+		if (diagnostics != null) {
+			long decisionNanos = System.nanoTime();
+			for (int i = 0; i < keys.length; i++) {
+				if (rawDeferredLanes[i] && keys[i] >= 0) {
+					diagnostics.keyboardDecision(keys[i], false, decisionNanos);
+				}
+			}
+		}
+	}
+
 	public synchronized void poll(long microtime, long origin) {
-		if (origin == bmsPlayerInputProcessor.getStartTime()) poll(microtime);
+		if (origin == bmsPlayerInputProcessor.getStartTime()) pollInternal(microtime, origin);
 	}
 
 	private boolean controlState(int key) {

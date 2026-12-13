@@ -169,6 +169,9 @@ tasks.named<JavaExec>("run") {
     providers.gradleProperty("windowsKeyboardTiming").orNull?.let {
         systemProperty("beatoraja.windowsKeyboardTiming", it)
     }
+    providers.gradleProperty("windowsRawKeyboard").orNull?.let {
+        systemProperty("beatoraja.windowsRawKeyboard", it)
+    }
     providers.gradleProperty("textInputDiagnostics").orNull?.let {
         systemProperty("beatoraja.textInputDiagnostics", it)
     }
@@ -385,6 +388,7 @@ val regressionClasses = listOf(
     "bms.player.beatoraja.input.keyboard.KeyboardTimingTraceTest",
     "bms.player.beatoraja.input.keyboard.SelectShortcutTest",
     "bms.player.beatoraja.input.keyboard.WindowsKeyboardMappingTest",
+    "bms.player.beatoraja.input.keyboard.WindowsRawKeyboardTest",
     "bms.player.beatoraja.input.InputDiagnosticsTest",
     "bms.player.beatoraja.input.controller.ControllerInputDiagnosticsTest",
     "bms.player.beatoraja.input.controller.ControllerEventQueueTest",
@@ -1170,6 +1174,16 @@ tasks.register<JavaExec>("lwjgl3WindowsKeyboardTest") {
     systemProperty("beatoraja.windowsCapsLockDiagnostics", "true")
     timeout.set(Duration.ofMinutes(3))
     if (System.getProperty("os.name").startsWith("Mac")) jvmArgs("-XstartOnFirstThread")
+}
+
+tasks.register<JavaExec>("lwjgl3WindowsRawKeyboardTest") {
+    group = "verification"
+    description = "Verify Windows opt-in WM_INPUT Raw Input lifecycle, dynamic RIDEV_INPUTSINK/RIDEV_REMOVE, conflict fallback and shutdown."
+    onlyIf { System.getProperty("os.name").startsWith("Windows") }
+    dependsOn(tasks.testClasses)
+    classpath = sourceSets.test.get().runtimeClasspath
+    mainClass.set("bms.player.beatoraja.input.keyboard.Lwjgl3WindowsRawKeyboardTest")
+    timeout.set(Duration.ofMinutes(3))
 }
 
 tasks.register<JavaExec>("lwjgl3InputShutdownSmokeTest") {

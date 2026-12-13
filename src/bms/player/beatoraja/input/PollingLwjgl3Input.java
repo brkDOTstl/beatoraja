@@ -6,7 +6,9 @@ import bms.player.beatoraja.input.mouse.MouseScratchPosition;
 
 import bms.player.beatoraja.input.keyboard.KeyboardEventQueue;
 import bms.player.beatoraja.input.keyboard.KeyboardTimingTrace;
+import bms.player.beatoraja.input.keyboard.RawKeyboardQueue;
 import bms.player.beatoraja.input.keyboard.WindowsKeyboardMapping;
+import bms.player.beatoraja.input.keyboard.WindowsRawKeyboard;
 
 import java.util.concurrent.atomic.AtomicIntegerArray;
 
@@ -36,8 +38,13 @@ public final class PollingLwjgl3Input extends DefaultLwjgl3Input {
     private volatile java.util.function.Consumer<Boolean> activityListener;
     private final InputDiagnostics diagnostics = InputDiagnostics.createIfEnabled();
     private Lwjgl3InputCallbacks callbacks;
+    private static final int[] EMPTY_KEYBOARD_ASSIGNMENTS = new int[0];
     private final KeyboardTimingTrace keyboardTrace;
     private final KeyboardEventQueue keyboardEvents;
+    private volatile WindowsRawKeyboard rawKeyboard;
+    private volatile RawKeyboardQueue testRawKeyboardQueue;
+    private int[] assignedKeyboardKeys = EMPTY_KEYBOARD_ASSIGNMENTS;
+    private volatile boolean rawKeyboardBound;
     private boolean overflowReported;
     private boolean scratchOverflowReported;
     private final WindowDiagnostics windowDiagnostics = WindowDiagnostics.createIfEnabled();
@@ -75,6 +82,10 @@ public final class PollingLwjgl3Input extends DefaultLwjgl3Input {
         iconified = GLFW.glfwGetWindowAttrib(handle, GLFW.GLFW_ICONIFIED) == GLFW.GLFW_TRUE;
         windowInputActive = focused && !iconified;
         callbacks = new Lwjgl3InputCallbacks(window.getWindowHandle(), this, diagnostics);
+        rawKeyboard = WindowsRawKeyboard.createIfEnabled(windowsKeyboard, handle, this::getGdxKeyCode);
+        if (rawKeyboard != null) {
+            rawKeyboard.updateActivity(windowInputActive, overlayActive, null);
+        }
     }
 
     @Override public void update() {
@@ -86,8 +97,16 @@ public final class PollingLwjgl3Input extends DefaultLwjgl3Input {
                     GLFW.glfwGetWindowAttrib(handle, GLFW.GLFW_ICONIFIED) == GLFW.GLFW_TRUE);
         }
         super.update();
+        if (rawKeyboardBound) {
+            WindowsRawKeyboard raw = rawKeyboard;
+            if (raw == null || !raw.isAvailable() || !raw.verifyOwnershipIfDue(System.nanoTime())) {
+                fallbackToLegacyKeyboard();
+            }
+        }
         if (windowDiagnostics != null) windowDiagnostics.sample();
-        if (keyboardEvents.isOverflowed() && !overflowReported) {
+        if ((keyboardEvents.isOverflowed()
+                || (rawKeyboard != null && rawKeyboard.isOverflowed())
+                || (testRawKeyboardQueue != null && testRawKeyboardQueue.isOverflowed())) && !overflowReported) {
             overflowReported = true;
             java.util.logging.Logger.getGlobal().severe("Keyboard event queue overflow; stopping to avoid lost releases or invalid scores");
             Gdx.app.exit();
@@ -208,6 +227,9 @@ public final class PollingLwjgl3Input extends DefaultLwjgl3Input {
         for (int i = 0; i < buttons.length(); i++) buttons.set(i, 0);
         pressedCount = 0;
         keyboardEvents.reset(keys);
+        if (rawKeyboard != null) {
+            rawKeyboard.updateActivity(active, overlayActive, snapshotGlfwHeldKeys());
+        }
         resetMouseScratchDeltas();
         invalidateMouseScratchCenter();
         var listener = activityListener;
@@ -263,10 +285,17 @@ public final class PollingLwjgl3Input extends DefaultLwjgl3Input {
 
     void setOverlayActive(boolean active) {
         overlayActive = active;
-        resetBindingInput();
+        resetBindingInputInternal(false);
+        if (rawKeyboard != null) {
+            rawKeyboard.updateActivity(windowInputActive, overlayActive, snapshotGlfwHeldKeysIfOwner());
+        }
     }
 
     void resetBindingInput() {
+        resetBindingInputInternal(true);
+    }
+
+    private void resetBindingInputInternal(boolean syncRaw) {
         for (int i = 0; i < keys.length(); i++) {
             suppressedKeys[i] = super.isKeyPressed(i);
             keys.set(i, 0);
@@ -274,6 +303,9 @@ public final class PollingLwjgl3Input extends DefaultLwjgl3Input {
         pressedCount = 0;
         invalidateMouseScratchCenter();
         resetMouseScratchDeltas();
+        if (syncRaw && rawKeyboard != null) {
+            rawKeyboard.resetSuppressHeld(snapshotGlfwHeldKeysIfOwner());
+        }
     }
 
     public void setMouseScratchEnabled(boolean enabled) {
@@ -353,8 +385,88 @@ public final class PollingLwjgl3Input extends DefaultLwjgl3Input {
     public String keyName(int key) { return WindowsKeyboardMapping.keyName(windowsKeyboard, key); }
     public FramePacingDiagnostics getFrameDiagnostics() { return frameDiagnostics; }
     public KeyboardEventQueue getKeyboardEvents() { return keyboardEvents; }
-    public void configureKeyboardEvents(int[] assignments) { keyboardEvents.configure(assignments, keys); }
-    public void resetKeyboardEvents() { keyboardEvents.reset(keys); }
+    public KeyboardTimingTrace getKeyboardTrace() { return keyboardTrace; }
+
+    public RawKeyboardQueue getActiveRawKeyboardQueue() {
+        RawKeyboardQueue testQueue = testRawKeyboardQueue;
+        if (testQueue != null) return testQueue;
+        WindowsRawKeyboard raw = rawKeyboard;
+        return raw != null && rawKeyboardBound && raw.isAvailable() ? raw.getQueue() : null;
+    }
+
+    public boolean isRawKeyboardActive() {
+        return getActiveRawKeyboardQueue() != null;
+    }
+
+    void setTestRawKeyboardQueue(RawKeyboardQueue queue) {
+        testRawKeyboardQueue = queue;
+        if (queue != null) {
+            keyboardEvents.configure(EMPTY_KEYBOARD_ASSIGNMENTS, keys);
+            queue.configureNow(assignedKeyboardKeys);
+        } else {
+            keyboardEvents.configure(assignedKeyboardKeys, keys);
+        }
+    }
+
+    WindowsRawKeyboard getWindowsRawKeyboardForTest() { return rawKeyboard; }
+
+    public void configureKeyboardEvents(int[] assignments) {
+        assignedKeyboardKeys = assignments == null ? EMPTY_KEYBOARD_ASSIGNMENTS : assignments.clone();
+        if (testRawKeyboardQueue != null) {
+            keyboardEvents.configure(EMPTY_KEYBOARD_ASSIGNMENTS, keys);
+            testRawKeyboardQueue.configureNow(assignedKeyboardKeys);
+            return;
+        }
+        if (rawKeyboard != null && rawKeyboard.isAvailable()) {
+            if (!rawKeyboardBound) {
+                rawKeyboardBound = true;
+                keyboardEvents.configure(EMPTY_KEYBOARD_ASSIGNMENTS, keys);
+            }
+            rawKeyboard.configureAssignments(assignedKeyboardKeys, snapshotGlfwHeldKeysIfOwner());
+        } else {
+            rawKeyboardBound = false;
+            keyboardEvents.configure(assignedKeyboardKeys, keys);
+        }
+    }
+
+    public void resetKeyboardEvents() {
+        if (testRawKeyboardQueue != null) {
+            testRawKeyboardQueue.clearPendingNow();
+            return;
+        }
+        if (rawKeyboard != null && rawKeyboardBound && rawKeyboard.isAvailable()) {
+            rawKeyboard.clearPending();
+        } else {
+            keyboardEvents.reset(keys);
+        }
+    }
+
+    private void fallbackToLegacyKeyboard() {
+        rawKeyboardBound = false;
+        WindowsRawKeyboard failed = rawKeyboard;
+        rawKeyboard = null;
+        if (failed != null) {
+            failed.close();
+        }
+        keyboardEvents.configure(assignedKeyboardKeys, keys);
+    }
+
+    private boolean[] snapshotGlfwHeldKeys() {
+        boolean[] held = new boolean[keys.length()];
+        for (int i = 0; i < held.length; i++) {
+            held[i] = super.isKeyPressed(i);
+        }
+        return held;
+    }
+
+    private boolean[] snapshotGlfwHeldKeysIfOwner() {
+        if (Thread.currentThread() == owner) return snapshotGlfwHeldKeys();
+        boolean[] held = new boolean[keys.length()];
+        for (int i = 0; i < held.length; i++) {
+            held[i] = keys.get(i) != 0;
+        }
+        return held;
+    }
 
     @Override public void windowHandleChanged(long handle) {
         // Called by the superclass constructor before our fields are initialized.
@@ -368,12 +480,18 @@ public final class PollingLwjgl3Input extends DefaultLwjgl3Input {
         invalidateMouseScratchCenter();
         if (diagnostics != null) diagnostics.mouseScratch().resetCallbacks();
         if (keyboardEvents != null) callbacks = new Lwjgl3InputCallbacks(handle, this, diagnostics);
+        if (rawKeyboard != null) rawKeyboard.updateWindowHandle(handle, snapshotGlfwHeldKeysIfOwner());
     }
 
     @Override public void dispose() {
         try {
             activityListener = null;
             resetMouseScratchDeltas();
+            if (rawKeyboard != null) {
+                rawKeyboard.close();
+                rawKeyboard = null;
+                rawKeyboardBound = false;
+            }
             if (callbacks != null) {
                 callbacks.close(true);
                 callbacks = null;

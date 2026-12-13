@@ -175,11 +175,34 @@ public final class WindowsRawKeyboardTest {
         check(queue.pollReady(Keys.BACKSLASH, false, 300L, Long.MIN_VALUE, 0, outNanos) == 1 && outNanos[0] == 240_000L,
                 "Shared-VK Backslash/Yen does not stick after single physical release");
 
-        // Suppressed release must NOT bypass dual-scancode refcount when second physical key is still held
-        boolean[] supHeld = new boolean[SCANCODE_TABLE_SIZE];
-        supHeld[0x02B] = true;
-        long ep3 = queue.bumpEpochAndResetSuppressHeld(supHeld, scanToGdx, null);
-        // Both physical sources observe MAKE while suppressed (heldCount becomes 2, still suppressed)
+        // Exact Codex #68 regression: BOTH 0x2B and 0x7D held at activation, NO prior MAKE on either ->
+        // releasing 0x2B MUST NOT prematurely unsuppress still-held 0x7D when 0x7D sends repeat MAKE!
+        boolean[] bothHeld = new boolean[SCANCODE_TABLE_SIZE];
+        bothHeld[0x02B] = true;
+        bothHeld[0x07D] = true;
+        long epNoMake = queue.bumpEpochAndResetSuppressHeld(bothHeld, scanToGdx, null);
+        // Release 0x2B with ZERO prior MAKE observed in this session
+        queue.offerRawScancode(0x02B, Keys.BACKSLASH, false, 260_000L, epNoMake);
+        check(queue.pollReady(Keys.BACKSLASH, false, 300L, Long.MIN_VALUE, 0, outNanos) == -1,
+                "Releasing 0x2B while current=false emits no event");
+        // Still-held 0x7D now sends OS repeat MAKE -> MUST remain suppressed (no phantom DOWN!)
+        queue.offerRawScancode(0x07D, Keys.BACKSLASH, true, 270_000L, epNoMake);
+        queue.offerRawScancode(0x07D, Keys.BACKSLASH, true, 275_000L, epNoMake);
+        check(queue.pollReady(Keys.BACKSLASH, false, 300L, Long.MIN_VALUE, 0, outNanos) == -1,
+                "Codex #68: still-held alias 0x7D repeat MAKE remains suppressed after 0x2B BREAK (no phantom DOWN)");
+        // clearPending while 0x7D is still held ONLY under suppression must NOT seed phantom DOWN!
+        queue.clearPending(280_000L);
+        check(queue.pollReady(Keys.BACKSLASH, false, 300L, Long.MIN_VALUE, 0, outNanos) == -1,
+                "clearPending does not seed logical DOWN for a suppressed-held alias");
+        // Physical release of 0x7D finally clears its suppression; fresh MAKE on 0x7D succeeds
+        queue.offerRawScancode(0x07D, Keys.BACKSLASH, false, 285_000L, epNoMake);
+        queue.pollReady(Keys.BACKSLASH, false, 300L, Long.MIN_VALUE, 0, outNanos);
+        queue.offerRawScancode(0x07D, Keys.BACKSLASH, true, 290_000L, epNoMake);
+        check(queue.pollReady(Keys.BACKSLASH, false, 300L, Long.MIN_VALUE, 0, outNanos) == 1 && outNanos[0] == 290_000L,
+                "Fresh 0x7D press succeeds after physical 0x7D release");
+
+        // Suppressed release must also respect dual-scancode refcount when BOTH aliases sent MAKE
+        long ep3 = queue.bumpEpochAndResetSuppressHeld(bothHeld, scanToGdx, null);
         queue.offerRawScancode(0x02B, Keys.BACKSLASH, true, 300_000L, ep3);
         queue.offerRawScancode(0x07D, Keys.BACKSLASH, true, 305_000L, ep3);
         check(queue.pollReady(Keys.BACKSLASH, false, 400L, Long.MIN_VALUE, 0, outNanos) == -1,
@@ -192,6 +215,20 @@ public final class WindowsRawKeyboardTest {
         queue.offerRawScancode(0x07D, Keys.BACKSLASH, false, 320_000L, ep3);
         check(queue.pollReady(Keys.BACKSLASH, true, 400L, Long.MIN_VALUE, 0, outNanos) == 0 && outNanos[0] == 320_000L,
                 "Releasing final physical alias under suppression cleanly emits UP");
+
+        // Suppressed 0x2B release must NOT release an active unsuppressed 0x7D press
+        boolean[] onlyBackslashHeld = new boolean[SCANCODE_TABLE_SIZE];
+        onlyBackslashHeld[0x02B] = true;
+        long ep4 = queue.bumpEpochAndResetSuppressHeld(onlyBackslashHeld, scanToGdx, null);
+        queue.offerRawScancode(0x07D, Keys.BACKSLASH, true, 330_000L, ep4);
+        check(queue.pollReady(Keys.BACKSLASH, false, 400L, Long.MIN_VALUE, 0, outNanos) == 1 && outNanos[0] == 330_000L,
+                "Unsuppressed alias 0x7D presses BACKSLASH while 0x2B is suppressed");
+        queue.offerRawScancode(0x02B, Keys.BACKSLASH, false, 335_000L, ep4);
+        check(queue.pollReady(Keys.BACKSLASH, true, 400L, 330L, 0, outNanos) == -1,
+                "Releasing suppressed 0x2B does not release active unsuppressed 0x7D");
+        queue.offerRawScancode(0x07D, Keys.BACKSLASH, false, 340_000L, ep4);
+        check(queue.pollReady(Keys.BACKSLASH, true, 400L, 330L, 0, outNanos) == 0 && outNanos[0] == 340_000L,
+                "Releasing unsuppressed 0x7D cleanly emits UP");
 
         // Overflow protection (capacity = 4)
         var tiny = new RawKeyboardQueue(2);

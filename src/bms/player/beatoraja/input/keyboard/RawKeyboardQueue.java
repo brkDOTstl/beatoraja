@@ -35,8 +35,11 @@ public final class RawKeyboardQueue {
     private final boolean[] enabled = new boolean[KEYS];
 
     private final boolean[] physicalHeldByScancode = new boolean[SCANCODES];
-    private final int[] heldCountByKey = new int[KEYS];
-    private final boolean[] suppressedUntilRelease = new boolean[KEYS];
+    private final boolean[] physicalHeldSuppressedByScancode = new boolean[SCANCODES];
+    private final boolean[] suppressedByScancode = new boolean[SCANCODES];
+    private final int[] unsuppressedHeldCountByKey = new int[KEYS];
+    private final int[] suppressedHeldCountByKey = new int[KEYS];
+    private final boolean[] suppressedUntilReleaseByKey = new boolean[KEYS];
 
     /** Incremented ONLY on focus/overlay/textmode/handle/close deactivation or reactivation. */
     private long sessionEpoch = 1L;
@@ -92,26 +95,33 @@ public final class RawKeyboardQueue {
         sessionEpoch++;
         clearWatermarkNanos = Long.MIN_VALUE;
         Arrays.fill(physicalHeldByScancode, false);
-        Arrays.fill(heldCountByKey, 0);
-        Arrays.fill(suppressedUntilRelease, false);
+        Arrays.fill(physicalHeldSuppressedByScancode, false);
+        Arrays.fill(suppressedByScancode, false);
+        Arrays.fill(unsuppressedHeldCountByKey, 0);
+        Arrays.fill(suppressedHeldCountByKey, 0);
+        Arrays.fill(suppressedUntilReleaseByKey, false);
 
+        boolean[] hasScancodeSuppressionForKey = null;
         if (osHeldByScancode != null && scancodeToGdxKey != null) {
+            hasScancodeSuppressionForKey = new boolean[KEYS];
             int limit = Math.min(SCANCODES, Math.min(osHeldByScancode.length, scancodeToGdxKey.length));
             for (int scan = 1; scan < limit; scan++) {
                 if (!osHeldByScancode[scan]) continue;
                 int key = scancodeToGdxKey[scan];
                 if (key > 0 && key < KEYS) {
-                    // Only suppress until physical release; do not inflate heldCountByKey across
-                    // dual-scancode aliases (e.g. Backslash + Yen sharing one VK).
-                    suppressedUntilRelease[key] = true;
+                    // Track suppression per physical scancode so releasing one alias (e.g. 0x2B)
+                    // cannot prematurely unsuppress a still-held alias (e.g. 0x7D), while also
+                    // avoiding inflated heldCountByKey on single-key shared-VK releases.
+                    suppressedByScancode[scan] = true;
+                    hasScancodeSuppressionForKey[key] = true;
                 }
             }
         }
         if (glfwHeldByKey != null) {
             int limit = Math.min(KEYS, glfwHeldByKey.length);
             for (int key = 1; key < limit; key++) {
-                if (glfwHeldByKey[key]) {
-                    suppressedUntilRelease[key] = true;
+                if (glfwHeldByKey[key] && (hasScancodeSuppressionForKey == null || !hasScancodeSuppressionForKey[key])) {
+                    suppressedUntilReleaseByKey[key] = true;
                 }
             }
         }
@@ -171,7 +181,7 @@ public final class RawKeyboardQueue {
         if (overflow) return;
         for (int key = 1; key < KEYS; key++) {
             if (!enabled[key]) continue;
-            boolean logicalDown = heldCountByKey[key] > 0 && !suppressedUntilRelease[key];
+            boolean logicalDown = unsuppressedHeldCountByKey[key] > 0;
             int slot = key * capacity;
             events[slot] = logicalDown;
             eventNanos[slot] = baselineNanos;
@@ -210,13 +220,16 @@ public final class RawKeyboardQueue {
                 return;
             }
             physicalHeldByScancode[scancode] = true;
-            int prevHeld = heldCountByKey[gdxKey];
-            heldCountByKey[gdxKey] = prevHeld + 1;
-            if (suppressedUntilRelease[gdxKey]) {
+            boolean suppressed = suppressedByScancode[scancode] || suppressedUntilReleaseByKey[gdxKey];
+            physicalHeldSuppressedByScancode[scancode] = suppressed;
+            if (suppressed) {
+                suppressedHeldCountByKey[gdxKey]++;
                 eventsSuppressedHeld++;
                 return;
             }
-            if (prevHeld > 0) {
+            int prevUnsuppressed = unsuppressedHeldCountByKey[gdxKey];
+            unsuppressedHeldCountByKey[gdxKey] = prevUnsuppressed + 1;
+            if (prevUnsuppressed > 0) {
                 return;
             }
             if (preClear) {
@@ -227,19 +240,26 @@ public final class RawKeyboardQueue {
             enqueueLocked(gdxKey, true, arrivalNanos);
         } else {
             boolean wasHeldScan = physicalHeldByScancode[scancode];
+            boolean wasSuppressedHeld = physicalHeldSuppressedByScancode[scancode];
+            physicalHeldByScancode[scancode] = false;
+            physicalHeldSuppressedByScancode[scancode] = false;
+            suppressedByScancode[scancode] = false;
             if (wasHeldScan) {
-                physicalHeldByScancode[scancode] = false;
-                if (heldCountByKey[gdxKey] > 0) {
-                    heldCountByKey[gdxKey]--;
+                if (wasSuppressedHeld) {
+                    if (suppressedHeldCountByKey[gdxKey] > 0) {
+                        suppressedHeldCountByKey[gdxKey]--;
+                    }
+                } else if (unsuppressedHeldCountByKey[gdxKey] > 0) {
+                    unsuppressedHeldCountByKey[gdxKey]--;
                 }
             }
-            if (heldCountByKey[gdxKey] > 0) {
+            if (unsuppressedHeldCountByKey[gdxKey] > 0 || suppressedHeldCountByKey[gdxKey] > 0) {
                 // Another physical key mapped to the same GDX keycode (e.g. Backslash + Yen) is still held.
-                // Never bypass reference counting, even when suppressedUntilRelease is active.
+                // Never bypass reference counting, even when suppression is active.
                 return;
             }
-            // Clear suppression and enqueue UP so heldDigitsAtEntry or keystate can unblock cleanly.
-            suppressedUntilRelease[gdxKey] = false;
+            // Clear key-level fallback suppression and enqueue UP so heldDigitsAtEntry or keystate can unblock cleanly.
+            suppressedUntilReleaseByKey[gdxKey] = false;
             if (preClear) {
                 eventsReconciledPreClearBreak++;
                 reconcilePreClearReleaseLocked(gdxKey, clearWatermarkNanos);

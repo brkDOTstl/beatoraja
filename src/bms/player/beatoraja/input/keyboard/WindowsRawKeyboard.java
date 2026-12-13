@@ -39,8 +39,9 @@ import org.lwjgl.system.windows.WindowProc;
  *   RIDEV_REMOVE on the worker thread. (During the brief async window before RIDEV_REMOVE executes,
  *   WM_INPUT skips GetRawInputData and calls DefWindowProcW only.)
  * - Checks GetRegisteredRawInputDevices ownership before registration, periodically while active
- *   (to detect mid-run external takeover on the same process), and before RIDEV_REMOVE (never
- *   unregistering another HWND's registration). Note: Win32 provides no atomic check-and-register
+ *   (250ms delayed detection of mid-run external takeover on the same process — keypresses during
+ *   the detection window prior to fallback are not guaranteed lossless), and before RIDEV_REMOVE
+ *   (never unregistering another HWND's registration). Note: Win32 provides no atomic check-and-register
  *   CAS for RegisterRawInputDevices, so a concurrent registration race between check and register
  *   is mitigated by post-registration and periodic ownership verification rather than prevented atomically.
  * - Arrival timestamps record System.nanoTime() when the app receives WM_INPUT (NOT hardware latency).

@@ -14,6 +14,7 @@ public class JudgeEventQueue {
     private final boolean[] held = new boolean[256];
     private int head, size;
     private boolean active, overflow;
+    private volatile Runnable wakeListener;
 
     public JudgeEventQueue() { this(8192); }
 
@@ -49,13 +50,27 @@ public class JudgeEventQueue {
         }
     }
 
+    /** Registers an optional non-blocking wake callback invoked outside the queue lock after offer(). */
+    public void setWakeListener(Runnable listener) {
+        this.wakeListener = listener;
+    }
+
     public void offer(int key, boolean down, long time) {
         offer(key, down, time, null);
     }
 
-    synchronized void offer(int key, boolean down, long time, KeyboardTimingTrace.Accepted trace) {
-        if (!isQueued(key) || overflow) return;
-        if (size == keys.length) { overflow = true; return; }
+    void offer(int key, boolean down, long time, KeyboardTimingTrace.Accepted trace) {
+        if (enqueue(key, down, time, trace)) {
+            Runnable listener = wakeListener;
+            if (listener != null) {
+                listener.run();
+            }
+        }
+    }
+
+    private synchronized boolean enqueue(int key, boolean down, long time, KeyboardTimingTrace.Accepted trace) {
+        if (!isQueued(key) || overflow) return false;
+        if (size == keys.length) { overflow = true; return true; }
         int index = (head + size) % keys.length;
         keys[index] = key;
         pressed[index] = down;
@@ -63,6 +78,7 @@ public class JudgeEventQueue {
         if (trace != null && timing == null) timing = new KeyboardTimingTrace.Accepted[keys.length];
         if (timing != null) timing[index] = trace;
         size++;
+        return true;
     }
 
     /** Freeze a finite prefix so a busy producer cannot monopolize the judgment thread. */

@@ -765,6 +765,7 @@ public class BMSPlayer extends MainState {
 					state = STATE_PLAY;
 					obsPlayEndNotified = false;
 					timer.setMicroTimer(TIMER_PLAY, micronow - starttimeoffset * 1000);
+					timer.startPlayClock(micronow, starttimeoffset * 1000L, playspeed);
 					playTimeTracker.start(micronow, starttimeoffset * 1000, (long) (playtime - TIME_MARGIN) * 1000);
 					timer.setMicroTimer(TIMER_RHYTHM, micronow - starttimeoffset * 1000);
 
@@ -1026,6 +1027,7 @@ public class BMSPlayer extends MainState {
 				if (timer.getNowTime(TIMER_READY) > skin.getPlaystart()) {
 					state = STATE_PLAY;
 					timer.setMicroTimer(TIMER_PLAY, micronow);
+					timer.startPlayClock(micronow, 0L, playspeed);
 					timer.setMicroTimer(TIMER_RHYTHM, micronow);
 				}
 			}
@@ -1072,6 +1074,7 @@ public class BMSPlayer extends MainState {
 
 	public void setPlaySpeed(int playspeed) {
 		this.playspeed = playspeed;
+		timer.updatePlayClockRate(playspeed);
 		if (main.getConfig().getAudioConfig().getFastForward() == FrequencyType.FREQUENCY) {
 			main.getAudioProcessor().setGlobalPitch(playspeed / 100f);
 		}

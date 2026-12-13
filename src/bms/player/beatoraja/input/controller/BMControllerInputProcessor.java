@@ -154,6 +154,10 @@ public class BMControllerInputProcessor extends BMSPlayerInputDevice {
 
 	public synchronized void poll(final long microtime) {
 		if (!enabled || !windowActive) return;
+        // The input clock changes origin when a chart starts. Restore the original
+        // monotonic sample time for scratch holds only. Score/replay edges stay relative.
+        final long scratchTime = analogScratchAlgorithm != null && bmsPlayerInputProcessor != null
+                ? microtime + bmsPlayerInputProcessor.getStartTime() : microtime;
         var queued = rawController();
         if (windowBaseline && queued != null && !queued.windowBaselineReady()) return;
         boolean rebaseline = queued != null && connectionGeneration != queued.connectionGeneration();
@@ -195,7 +199,7 @@ public class BMControllerInputProcessor extends BMSPlayerInputDevice {
                     case BMKeys.AXIS1_MINUS -> axis[0] < -0.9 || axis[3] < -0.9;
                     default -> false;
                 };
-                else buttonstate[button] = scratchInput((button - BMKeys.AXIS1_PLUS) / 2, button % 2 == 0, microtime);
+                else buttonstate[button] = scratchInput((button - BMKeys.AXIS1_PLUS) / 2, button % 2 == 0, scratchTime);
             }
             Arrays.fill(buttonchanged, false);
             resetEvents();
@@ -242,7 +246,7 @@ public class BMControllerInputProcessor extends BMSPlayerInputDevice {
 							buttonstate[button] = false;
 						}
 					} else {
-						buttonstate[button] = scratchInput((button - BMKeys.AXIS1_PLUS) / 2, (button - BMKeys.AXIS1_PLUS) % 2 == 0, microtime);
+						buttonstate[button] = scratchInput((button - BMKeys.AXIS1_PLUS) / 2, (button - BMKeys.AXIS1_PLUS) % 2 == 0, scratchTime);
 					}
 				}
 

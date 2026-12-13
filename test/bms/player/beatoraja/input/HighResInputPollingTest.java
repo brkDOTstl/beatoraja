@@ -152,11 +152,24 @@ public final class HighResInputPollingTest {
             check(Math.abs(rel1000 - rel500) <= 2000L,
                     "Scratch mode " + mode + " drifted between 1000Hz (" + rel1000 + "us) and 500Hz (" + rel500 + "us)");
             System.out.printf("  Analog scratch V%d (threshold=%d) release: 500Hz=%.1fms, 1000Hz=%.1fms, 2000Hz=%.1fms%n",
-                    mode + 1, threshold, rel500 / 1000.0, rel1000 / 1000.0, rel2000 / 1000.0);
+                    scratchVersion(mode), threshold, rel500 / 1000.0, rel1000 / 1000.0, rel2000 / 1000.0);
         }
     }
 
+    private static int scratchVersion(int mode) {
+        return mode == ControllerConfig.ANALOG_SCRATCH_VER_1 ? 1 : 2;
+    }
+
     private static long measureScratchReleaseMicros(int scratchMode, int threshold, long stepUs) throws Exception {
+        long continuous = measureScratchReleaseMicros(scratchMode, threshold, stepUs, false);
+        long acrossStart = measureScratchReleaseMicros(scratchMode, threshold, stepUs, true);
+        check(acrossStart == continuous, "Song start changed scratch V" + scratchVersion(scratchMode)
+                + " at " + stepUs + " us: expected " + continuous + ", got " + acrossStart);
+        return continuous;
+    }
+
+    private static long measureScratchReleaseMicros(int scratchMode, int threshold, long stepUs, boolean startSong)
+            throws Exception {
         final float[] axisValue = { 0.0f };
         Controller fakeController = new Controller() {
             @Override public boolean getButton(int buttonCode) { return false; }
@@ -202,19 +215,25 @@ public final class HighResInputPollingTest {
         BMControllerInputProcessor proc = new BMControllerInputProcessor(input, "FakeTurntable", fakeController, cfg);
         proc.setEnable(true);
 
-        // Baseline at t=0 with axis=0, then move axis to 0.125 at t=10_000us (10ms), then hold still until release.
-        long moveStart = 10_000L;
+        // Move once and hold still. Optionally change from uptime to chart time 10 ms later.
+        long moveStart = startSong ? 60_000_000L : 10_000L;
         proc.poll(0L);
         axisValue[0] = 0.125f;
         proc.poll(moveStart);
-        check(keyStates[7], "Scratch V" + (scratchMode + 1) + " should activate on 0->0.125 movement");
+        check(keyStates[7], "Scratch V" + scratchVersion(scratchMode) + " should activate on 0->0.125 movement");
+        long origin = 0L;
         for (long t = moveStart + stepUs; t <= moveStart + 300_000L; t += stepUs) {
-            proc.poll(t);
+            if (startSong && t == moveStart + 10_000L) {
+                origin = t;
+                KeyboardQueueTestSupport.set(input, BMSPlayerInputProcessor.class, "starttime", origin);
+                proc.clear();
+            }
+            proc.poll(t - origin);
             if (releaseMicro[0] >= 0) {
-                return releaseMicro[0] - moveStart;
+                return releaseMicro[0] + origin - moveStart;
             }
         }
-        throw new AssertionError("Scratch V" + (scratchMode + 1) + " never released within 300ms (stepUs=" + stepUs + ")");
+        throw new AssertionError("Scratch V" + scratchVersion(scratchMode) + " never released within 300ms (stepUs=" + stepUs + ")");
     }
 
     private static void testPacerClosedOnWorkerThreadEvenOnPollFailure() throws Exception {

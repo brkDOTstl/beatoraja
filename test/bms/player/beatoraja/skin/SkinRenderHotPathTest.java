@@ -25,7 +25,8 @@ public final class SkinRenderHotPathTest {
         testSetFilterAndShaderBatching();
         testLegacyFallbackFlags();
         testGpuHitErrorVisualizerParityAndZeroUpload();
-        System.out.println("SkinRenderHotPathTest passed (setFilter cache, linear/SDF shader batching, GPU HitErrorVisualizer & opt-outs)");
+        testGpuHitErrorPixelEquivalenceEdgeClipAndTranslucentFallback();
+        System.out.println("SkinRenderHotPathTest passed (setFilter cache, linear/SDF shader batching, GPU HitErrorVisualizer pixel parity, edge clip & translucent fallback)");
     }
 
     private static void testSetFilterAndShaderBatching() throws Exception {
@@ -170,6 +171,8 @@ public final class SkinRenderHotPathTest {
                     // Vertical bounds must strictly lie within [region.y, region.y + region.height]
                     check(d[1] >= 200f - 0.05f && d[1] + d[3] <= 260f + 0.05f,
                             "Quad y out of region bounds: y=" + d[1] + " h=" + d[3]);
+                    check(d[0] >= 100f - 0.05f && d[0] + d[2] <= 500f + 0.05f,
+                            "Quad x out of region bounds: x=" + d[0] + " w=" + d[2]);
                 }
 
                 // Zero glTexSubImage2D from GPU path alone (verify isolated fresh GPU run).
@@ -196,6 +199,156 @@ public final class SkinRenderHotPathTest {
                 System.clearProperty(SkinHitErrorVisualizer.GPU_HIT_ERROR_PROPERTY);
             }
         }
+    }
+
+    private static void testGpuHitErrorPixelEquivalenceEdgeClipAndTranslucentFallback() throws Exception {
+        com.badlogic.gdx.utils.GdxNativesLoader.load();
+        System.clearProperty(SkinHitErrorVisualizer.GPU_HIT_ERROR_PROPERTY);
+        try (var env = new CountingGlEnvironment(new AtomicInteger())) {
+            int width = 100;
+            int winLen = 20;
+            int height = winLen * 2;
+            long[] recent = new long[100];
+            Arrays.fill(recent, Long.MIN_VALUE);
+            int[] judgeArea = new int[] { -18, 18, -40, 40, -100, 100, -200, 200 };
+
+            // 1) Extreme left & right EMA values (-150ms and +150ms) must clip triangle strictly inside [region.x, region.x+width].
+            for (long extreme : new long[] { -150L, 150L, 0L }) {
+                SkinHitErrorVisualizer gpu = new SkinHitErrorVisualizer(
+                        width, 150, 2, 1, 1, 3,
+                        "FFFFFF80", "FFFFFFFF",
+                        "00FF00FF", "FFFF00FF", "FF8800FF", "FF0000FF", "880000FF",
+                        "00FFFFFF", 1.0f, winLen, 0, 1);
+                SkinHitErrorVisualizer legacy = new SkinHitErrorVisualizer(
+                        width, 150, 2, 1, 1, 3,
+                        "FFFFFF80", "FFFFFFFF",
+                        "00FF00FF", "FFFF00FF", "FF8800FF", "FF0000FF", "880000FF",
+                        "00FFFFFF", 1.0f, winLen, 0, 1);
+                try {
+                    gpu.region.set(0f, 0f, width, height);
+                    gpu.color.set(1f, 1f, 1f, 1f);
+                    legacy.region.set(0f, 0f, width, height);
+                    legacy.color.set(1f, 1f, 1f, 1f);
+
+                    Arrays.fill(recent, Long.MIN_VALUE);
+                    recent[0] = 0L;
+                    recent[1] = 0L; // overlaps recent[0] + center line
+                    recent[2] = extreme; // pushes EMA to extreme edge (alpha=1.0)
+                    injectHitErrorState(gpu, recent, 2, judgeArea);
+                    injectHitErrorState(legacy, recent, 2, judgeArea);
+
+                    TrackingBatch gpuBatch = TrackingBatch.create();
+                    SkinObjectRenderer gpuRenderer = createRenderer(gpuBatch, null);
+                    System.clearProperty(SkinHitErrorVisualizer.GPU_HIT_ERROR_PROPERTY);
+                    gpu.draw(gpuRenderer);
+
+                    TrackingBatch legacyBatch = TrackingBatch.create();
+                    SkinObjectRenderer legacyRenderer = createRenderer(legacyBatch, null);
+                    System.setProperty(SkinHitErrorVisualizer.GPU_HIT_ERROR_PROPERTY, "false");
+                    legacy.draw(legacyRenderer);
+                    System.clearProperty(SkinHitErrorVisualizer.GPU_HIT_ERROR_PROPERTY);
+
+                    // Verify EVERY GPU draw (including clipped EMA triangle) lies strictly inside [0, width] x [0, height].
+                    for (float[] d : gpuBatch.draws) {
+                        check(d[0] >= -0.05f && d[0] + d[2] <= width + 0.05f,
+                                "Clipped GPU draw x overflow at extreme=" + extreme + ": x=" + d[0] + " w=" + d[2]);
+                        check(d[1] >= -0.05f && d[1] + d[3] <= height + 0.05f,
+                                "Clipped GPU draw y overflow at extreme=" + extreme + ": y=" + d[1] + " h=" + d[3]);
+                    }
+
+                    // Pixel-level raster equivalence check (excluding triangle rasterizer sub-pixel edge):
+                    // verify opaque overlapping lines + center line match legacy Pixmap pixel-for-pixel.
+                    com.badlogic.gdx.graphics.Pixmap legacyPixmap = (com.badlogic.gdx.graphics.Pixmap) getField(legacy, "shape");
+                    check(legacyPixmap != null, "Legacy Pixmap expected");
+                    // Composite GPU whiteTex quads onto black background and compare center line & note bar rows
+                    int[][] gpuRgb = new int[height][width];
+                    for (int i = 0; i < gpuBatch.draws.size(); i++) {
+                        TextureRegion tr = gpuBatch.drawRegions.get(i);
+                        TextureRegion white = (TextureRegion) getField(gpu, "whiteTex");
+                        if (tr != white) continue;
+                        float[] d = gpuBatch.draws.get(i);
+                        Color c = gpuBatch.drawColors.get(i);
+                        int x0 = Math.max(0, Math.round(d[0]));
+                        int x1 = Math.min(width, Math.round(d[0] + d[2]));
+                        int py0 = Math.max(0, height - Math.round(d[1] + d[3]));
+                        int py1 = Math.min(height, height - Math.round(d[1]));
+                        for (int py = py0; py < py1; py++) {
+                            for (int px = x0; px < x1; px++) {
+                                gpuRgb[py][px] = blendOver(gpuRgb[py][px], c);
+                            }
+                        }
+                    }
+                    // Check bottom half rows (below EMA triangle height = height/3) where only bars + center line live:
+                    int triBottom = height / 3 + 2;
+                    for (int py = triBottom; py < height; py++) {
+                        for (int px = 0; px < width; px++) {
+                            int legacyRgba = legacyPixmap.getPixel(px, py);
+                            int legacyPremul = blendPixmapPixelOverBlack(legacyRgba);
+                            check(gpuRgb[py][px] == legacyPremul,
+                                    "Pixel mismatch at extreme=" + extreme + " (" + px + "," + py
+                                            + "): gpu=" + Integer.toHexString(gpuRgb[py][px])
+                                            + " legacy=" + Integer.toHexString(legacyPremul));
+                        }
+                    }
+                } finally {
+                    gpu.dispose();
+                    legacy.dispose();
+                    System.clearProperty(SkinHitErrorVisualizer.GPU_HIT_ERROR_PROPERTY);
+                }
+            }
+
+            // 2) Translucent object alpha (color.a = 0.5) MUST fall back to legacy Pixmap so overlapping opaque lines stay 0.5 (not 0.75).
+            SkinHitErrorVisualizer translucent = createVisualizer();
+            try {
+                translucent.color.set(1f, 1f, 1f, 0.5f);
+                recent[0] = 0L;
+                injectHitErrorState(translucent, recent, 0, judgeArea);
+                TrackingBatch batch = TrackingBatch.create();
+                translucent.draw(createRenderer(batch, null));
+                check(getField(translucent, "shape") != null && getField(translucent, "shapetex") != null,
+                        "Translucent color.a < 1 must fall back to legacy Pixmap compositing");
+                check(getField(translucent, "whiteTex") == null,
+                        "Translucent fallback should not allocate GPU quad textures");
+            } finally {
+                translucent.dispose();
+            }
+
+            // 3) Non-normal blend mode (additive blend = 2) MUST fall back to legacy Pixmap.
+            SkinHitErrorVisualizer additive = createVisualizer();
+            try {
+                KeyboardQueueTestSupport.set(additive, SkinObject.class, "dstblend", 2);
+                recent[0] = 0L;
+                injectHitErrorState(additive, recent, 0, judgeArea);
+                TrackingBatch batch = TrackingBatch.create();
+                additive.draw(createRenderer(batch, null));
+                check(getField(additive, "shape") != null && getField(additive, "shapetex") != null,
+                        "Non-normal blend mode must fall back to legacy Pixmap compositing");
+            } finally {
+                additive.dispose();
+            }
+        }
+    }
+
+    private static int blendOver(int dstRgb, Color src) {
+        int dr = (dstRgb >>> 16) & 0xFF;
+        int dg = (dstRgb >>> 8) & 0xFF;
+        int db = dstRgb & 0xFF;
+        float a = src.a;
+        int r = Math.round(src.r * 255f * a + dr * (1f - a));
+        int g = Math.round(src.g * 255f * a + dg * (1f - a));
+        int b = Math.round(src.b * 255f * a + db * (1f - a));
+        return (r << 16) | (g << 8) | b;
+    }
+
+    private static int blendPixmapPixelOverBlack(int rgba8888) {
+        int sr = (rgba8888 >>> 24) & 0xFF;
+        int sg = (rgba8888 >>> 16) & 0xFF;
+        int sb = (rgba8888 >>> 8) & 0xFF;
+        float a = (rgba8888 & 0xFF) / 255f;
+        int r = Math.round(sr * a);
+        int g = Math.round(sg * a);
+        int b = Math.round(sb * a);
+        return (r << 16) | (g << 8) | b;
     }
 
     private static SkinHitErrorVisualizer createVisualizer() {
@@ -238,6 +391,8 @@ public final class SkinRenderHotPathTest {
 
     static final class TrackingBatch extends SpriteBatch {
         List<float[]> draws;
+        List<TextureRegion> drawRegions;
+        List<Color> drawColors;
         Color color;
         ShaderProgram currentShader;
         int setShaderCalls;
@@ -246,6 +401,8 @@ public final class SkinRenderHotPathTest {
         static TrackingBatch create() throws Exception {
             TrackingBatch b = KeyboardQueueTestSupport.allocate(TrackingBatch.class);
             b.draws = new ArrayList<>();
+            b.drawRegions = new ArrayList<>();
+            b.drawColors = new ArrayList<>();
             b.color = new Color(Color.WHITE);
             return b;
         }
@@ -260,9 +417,13 @@ public final class SkinRenderHotPathTest {
         }
         @Override public void draw(TextureRegion region, float x, float y, float width, float height) {
             draws.add(new float[] { x, y, width, height });
+            drawRegions.add(region);
+            drawColors.add(new Color(color));
         }
         @Override public void draw(Texture texture, float x, float y, float width, float height) {
             draws.add(new float[] { x, y, width, height });
+            drawRegions.add(null);
+            drawColors.add(new Color(color));
         }
     }
 

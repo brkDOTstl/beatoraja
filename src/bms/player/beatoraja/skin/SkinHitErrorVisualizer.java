@@ -30,6 +30,7 @@ public final class SkinHitErrorVisualizer extends SkinObject {
 	private Pixmap shape = null;
 	private TextureRegion whiteTex = null;
 	private TextureRegion emaTriangleTex = null;
+	private final TextureRegion emaTriangleDrawRegion = new TextureRegion();
 	private final Color drawColor = new Color();
 
 	private Color[] JColor;
@@ -129,7 +130,12 @@ public final class SkinHitErrorVisualizer extends SkinObject {
 
 	private boolean canDrawGpuQuads() {
 		StretchType st = getStretch();
-		return isGpuHitErrorEnabled() && angle == 0
+		// Overlapping quads only match Pixmap offscreen compositing when object alpha is opaque
+		// (alpha=1) and normal alpha blending (blend=0) is used; translucent/additive skins fall back.
+		return isGpuHitErrorEnabled()
+				&& angle == 0
+				&& color.a >= 1f
+				&& getBlend() == 0
 				&& (st == null || st == StretchType.STRETCH)
 				&& width > 0 && windowLength > 0;
 	}
@@ -256,14 +262,19 @@ public final class SkinHitErrorVisualizer extends SkinObject {
 				int cx = x + (lineWidth / 2);
 				int triW = emaTriangleTex.getRegionWidth();
 				int triH = emaTriangleTex.getRegionHeight();
+				int triLeft = cx - w;
+				int clipL = Math.max(0, -triLeft);
+				int clipR = Math.max(0, (triLeft + triW) - width);
+				int visW = triW - clipL - clipR;
 				float finalAlpha = emaColor.a * color.a;
-				if (finalAlpha > 0f) {
+				if (visW > 0 && finalAlpha > 0f) {
 					drawColor.set(emaColor.r * color.r, emaColor.g * color.g, emaColor.b * color.b, finalAlpha);
 					sprite.setColor(drawColor);
-					sprite.draw(emaTriangleTex,
-							region.x + (cx - w) * scaleX,
+					emaTriangleDrawRegion.setRegion(emaTriangleTex, clipL, 0, visW, triH);
+					sprite.draw(emaTriangleDrawRegion,
+							region.x + (triLeft + clipL) * scaleX,
 							region.y + (totalH - triH) * scaleY,
-							triW * scaleX,
+							visW * scaleX,
 							triH * scaleY);
 				}
 			}

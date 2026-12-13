@@ -90,6 +90,12 @@ public class BMControllerInputProcessor extends BMSPlayerInputDevice {
 	 */
 	AnalogScratchAlgorithm[] analogScratchAlgorithm = null;
 
+    public static final String TIME_BASED_ANALOG_SCRATCH_PROPERTY = "beatoraja.timeBasedAnalogScratch";
+
+    static boolean isTimeBasedAnalogScratchEnabled() {
+        return !"false".equalsIgnoreCase(System.getProperty(TIME_BASED_ANALOG_SCRATCH_PROPERTY));
+    }
+
     /**
      * tick: 皿の最小の動き
      * INFINITAS, DAO, YuanCon -> 0.00787
@@ -148,6 +154,10 @@ public class BMControllerInputProcessor extends BMSPlayerInputDevice {
 
 	public synchronized void poll(final long microtime) {
 		if (!enabled || !windowActive) return;
+        // The input clock changes origin when a chart starts. Restore the original
+        // monotonic sample time for scratch holds only. Score/replay edges stay relative.
+        final long scratchTime = analogScratchAlgorithm != null && bmsPlayerInputProcessor != null
+                ? microtime + bmsPlayerInputProcessor.getStartTime() : microtime;
         var queued = rawController();
         if (windowBaseline && queued != null && !queued.windowBaselineReady()) return;
         boolean rebaseline = queued != null && connectionGeneration != queued.connectionGeneration();
@@ -189,7 +199,7 @@ public class BMControllerInputProcessor extends BMSPlayerInputDevice {
                     case BMKeys.AXIS1_MINUS -> axis[0] < -0.9 || axis[3] < -0.9;
                     default -> false;
                 };
-                else buttonstate[button] = scratchInput((button - BMKeys.AXIS1_PLUS) / 2, button % 2 == 0);
+                else buttonstate[button] = scratchInput((button - BMKeys.AXIS1_PLUS) / 2, button % 2 == 0, scratchTime);
             }
             Arrays.fill(buttonchanged, false);
             resetEvents();
@@ -236,7 +246,7 @@ public class BMControllerInputProcessor extends BMSPlayerInputDevice {
 							buttonstate[button] = false;
 						}
 					} else {
-						buttonstate[button] = scratchInput((button - BMKeys.AXIS1_PLUS) / 2, (button - BMKeys.AXIS1_PLUS) % 2 == 0);
+						buttonstate[button] = scratchInput((button - BMKeys.AXIS1_PLUS) / 2, (button - BMKeys.AXIS1_PLUS) % 2 == 0, scratchTime);
 					}
 				}
 
@@ -371,7 +381,7 @@ public class BMControllerInputProcessor extends BMSPlayerInputDevice {
         return (int)(analogDiff > 0 ? Math.ceil(analogDiff) : Math.floor(analogDiff));
     }
 
-	private boolean scratchInput(int axisIndex, boolean plus) { //int button) {
+	private boolean scratchInput(int axisIndex, boolean plus, long microtime) { //int button) {
 		final AnalogScratchAlgorithm[] analogScratchAlgorithm = this.analogScratchAlgorithm;
 		if (analogScratchAlgorithm == null) {
 			// アナログ皿を使わない
@@ -382,7 +392,7 @@ public class BMControllerInputProcessor extends BMSPlayerInputDevice {
             }
 		} else {
 			// アナログ皿
-            return analogScratchAlgorithm[axisIndex].analogScratchInput(axis[axisIndex], plus);
+            return analogScratchAlgorithm[axisIndex].analogScratchInput(axis[axisIndex], plus, microtime);
 		}
 	}
 
@@ -505,22 +515,27 @@ public class BMControllerInputProcessor extends BMSPlayerInputDevice {
 
 
     private static interface AnalogScratchAlgorithm {
-        public boolean analogScratchInput(float currentScratchX, boolean plus);
+        public boolean analogScratchInput(float currentScratchX, boolean plus, long microtime);
         void reset(float position);
     }
 
     private static final class AnalogScratchAlgorithmVersion1 implements AnalogScratchAlgorithm {
         @Override public void reset(float position) {
-            oldScratchX = position; counter = 1; scratchActive = rightMoveScratching = false;
+            oldScratchX = position; counter = 1; lastMoveMicro = Long.MIN_VALUE;
+            scratchActive = rightMoveScratching = false;
         }
         /**
          * アナログ皿の閾値
          */
         private int analogScratchThreshold;
         /**
-         * スクラッチ停止カウンタ
+         * スクラッチ停止カウンタ (legacy poll-count fallback)
          */
         private long counter = 1;
+        /**
+         * 最後に軸移動を観測した microtime (time-based mode; 1000us = 1 nominal 1kHz poll = 2 sub-steps)
+         */
+        private long lastMoveMicro = Long.MIN_VALUE;
         /**
          * アナログスクラッチ位置(-1<->0<->1)
          */
@@ -538,14 +553,18 @@ public class BMControllerInputProcessor extends BMSPlayerInputDevice {
             this.analogScratchThreshold = analogScratchThreshold;
         }
 
-        public boolean analogScratchInput(float currentScratchX, boolean plus) {
+        public boolean analogScratchInput(float currentScratchX, boolean plus, long microtime) {
             if (oldScratchX > 1) {
                 oldScratchX = currentScratchX;
+                lastMoveMicro = Long.MIN_VALUE;
                 scratchActive = false;
                 return false;
             }
 
+            final boolean timeBased = isTimeBasedAnalogScratchEnabled();
+            boolean moved = false;
             if (oldScratchX != currentScratchX) {
+                moved = true;
                 // アナログスクラッチ位置の移動が発生した場合
                 boolean nowRight = false;
                 if (oldScratchX < currentScratchX) {
@@ -570,20 +589,31 @@ public class BMControllerInputProcessor extends BMSPlayerInputDevice {
                 }
 
                 counter = 0;
+                lastMoveMicro = microtime;
                 oldScratchX = currentScratchX;
             }
 
-            // counter > Threshold ... Stop Scratching.
-            if (counter > this.analogScratchThreshold && scratchActive) {
-                scratchActive = false;
-                counter = 0;
-            }
+            if (timeBased) {
+                if (!moved && scratchActive && lastMoveMicro != Long.MIN_VALUE) {
+                    long elapsedTicks = Math.max(0L, microtime - lastMoveMicro) * 2L / 1000L;
+                    if (elapsedTicks > this.analogScratchThreshold) {
+                        scratchActive = false;
+                        lastMoveMicro = Long.MIN_VALUE;
+                    }
+                }
+            } else {
+                // counter > Threshold ... Stop Scratching.
+                if (counter > this.analogScratchThreshold && scratchActive) {
+                    scratchActive = false;
+                    counter = 0;
+                }
 
-            if (counter == Long.MAX_VALUE) {
-                counter = 0;
-            }
+                if (counter == Long.MAX_VALUE) {
+                    counter = 0;
+                }
 
-            counter++;
+                counter++;
+            }
 
             if(plus) {
                 return scratchActive && rightMoveScratching;
@@ -595,7 +625,8 @@ public class BMControllerInputProcessor extends BMSPlayerInputDevice {
 
     private static final class AnalogScratchAlgorithmVersion2 implements AnalogScratchAlgorithm {
         @Override public void reset(float position) {
-            oldScratchX = position; counter = 1; analogScratchTickCounter = 0;
+            oldScratchX = position; counter = 1; lastMoveMicro = Long.MIN_VALUE;
+            analogScratchTickCounter = 0;
             scratchActive = rightMoveScratching = false;
         }
         /**
@@ -603,9 +634,13 @@ public class BMControllerInputProcessor extends BMSPlayerInputDevice {
          */
         private int analogScratchThreshold;
         /**
-         * スクラッチ停止カウンタ
+         * スクラッチ停止カウンタ (legacy poll-count fallback)
          */
         private long counter = 1;
+        /**
+         * 最後に軸移動を観測した microtime (time-based mode; 1000us = 1 nominal 1kHz poll = 2 sub-steps)
+         */
+        private long lastMoveMicro = Long.MIN_VALUE;
         /**
          * （モード２）閾値以内の皿の移動数(２回->スクラッチ)
          */
@@ -627,14 +662,18 @@ public class BMControllerInputProcessor extends BMSPlayerInputDevice {
             this.analogScratchThreshold = analogScratchThreshold;
         }
 
-        public boolean analogScratchInput(float currentScratchX, boolean plus) {
+        public boolean analogScratchInput(float currentScratchX, boolean plus, long microtime) {
             if (oldScratchX > 1) {
                 oldScratchX = currentScratchX;
+                lastMoveMicro = Long.MIN_VALUE;
                 scratchActive = false;
                 return false;
             }
 
+            final boolean timeBased = isTimeBasedAnalogScratchEnabled();
+            boolean moved = false;
             if (oldScratchX != currentScratchX) {
+                moved = true;
                 // アナログスクラッチ位置の移動が発生した場合
                 int ticks = computeAnalogDiff(oldScratchX, currentScratchX);
                 boolean nowRight = (ticks >= 0);
@@ -645,8 +684,10 @@ public class BMControllerInputProcessor extends BMSPlayerInputDevice {
                     scratchActive = false;
                     analogScratchTickCounter = 0;
                 } else if (!scratchActive) {
-                    // 移動無し→回転の場合
-                    if (analogScratchTickCounter == 0 || counter <= this.analogScratchThreshold) {
+                    long elapsed = timeBased
+                            ? (lastMoveMicro == Long.MIN_VALUE ? 0L : Math.max(0L, microtime - lastMoveMicro) * 2L / 1000L)
+                            : counter;
+                    if (analogScratchTickCounter == 0 || elapsed <= this.analogScratchThreshold) {
                         analogScratchTickCounter += Math.abs(ticks);
                     }
                     // scratchActive=true
@@ -657,17 +698,29 @@ public class BMControllerInputProcessor extends BMSPlayerInputDevice {
                 }
 
                 counter = 0;
+                lastMoveMicro = microtime;
                 oldScratchX = currentScratchX;
             }
 
-            // counter > 2*Threshold ... Stop Scratching.
-            if (counter > this.analogScratchThreshold*2) {
-                scratchActive = false;
-                analogScratchTickCounter = 0;
-                counter = 0;
-            }
+            if (timeBased) {
+                if (!moved && lastMoveMicro != Long.MIN_VALUE) {
+                    long elapsedTicks = Math.max(0L, microtime - lastMoveMicro) * 2L / 1000L;
+                    if (elapsedTicks > (long) this.analogScratchThreshold * 2L) {
+                        scratchActive = false;
+                        analogScratchTickCounter = 0;
+                        lastMoveMicro = Long.MIN_VALUE;
+                    }
+                }
+            } else {
+                // counter > 2*Threshold ... Stop Scratching.
+                if (counter > this.analogScratchThreshold*2) {
+                    scratchActive = false;
+                    analogScratchTickCounter = 0;
+                    counter = 0;
+                }
 
-            counter++;
+                counter++;
+            }
 
             if(plus) {
                 return scratchActive && rightMoveScratching;

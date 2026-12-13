@@ -9,13 +9,22 @@ import static org.lwjgl.sdl.SDLHints.*;
 
 /** SDL3 joystick API, isolated from the existing SDL2/Jamepad GameController backend. */
 final class SdlRawNative implements SdlRawSource {
+    static final String SDL_EVENT_BATCH_PROPERTY = "beatoraja.sdlEventBatch";
+    static final int DEFAULT_EVENT_BATCH_SIZE = 64;
     private static final int SUBSYSTEMS = SDL_INIT_JOYSTICK | SDL_INIT_EVENTS;
     private final Thread owner = Thread.currentThread();
     private final boolean async;
     private final String previousAutoUpdate;
     private final SdlDeviceRegistry registry = new SdlDeviceRegistry(SDLJoystick::SDL_CloseJoystick);
+    private final int eventBatchSize;
     private SDL_Event event;
+    private SDL_Event.Buffer eventBatch;
+    private int batchIndex, batchCount;
     private boolean closed;
+
+    static int configuredBatchSize() {
+        return "false".equalsIgnoreCase(System.getProperty(SDL_EVENT_BATCH_PROPERTY)) ? 1 : DEFAULT_EVENT_BATCH_SIZE;
+    }
 
     SdlRawNative() {
         this(false);
@@ -23,6 +32,7 @@ final class SdlRawNative implements SdlRawSource {
 
     SdlRawNative(boolean async) {
         this.async = async;
+        this.eventBatchSize = configuredBatchSize();
         previousAutoUpdate = async ? SDL_GetHint(SDL_HINT_AUTO_UPDATE_JOYSTICKS) : null;
         if (!SDL_InitSubSystem(SUBSYSTEMS)) throw new IllegalStateException("SDL_RAW init failed: " + SDL_GetError());
         try {
@@ -33,11 +43,16 @@ final class SdlRawNative implements SdlRawSource {
                 if (ids == null) throw new IllegalStateException("SDL_RAW enumeration failed: " + SDL_GetError());
                 for (int i = 0; i < ids.remaining(); i++) open(ids.get(i));
             } finally { if (ids != null) SDLStdinc.SDL_free(ids); }
-            event = SDL_Event.calloc();
+            if (async) {
+                eventBatch = SDL_Event.calloc(eventBatchSize);
+            } else {
+                event = SDL_Event.calloc();
+            }
             SDL_SetJoystickEventsEnabled(true);
         } catch (RuntimeException | Error failure) {
             registry.close();
             if (event != null) event.free();
+            if (eventBatch != null) eventBatch.free();
             SDL_QuitSubSystem(SUBSYSTEMS);
             restoreAutoUpdate();
             throw failure;
@@ -77,19 +92,24 @@ final class SdlRawNative implements SdlRawSource {
     public Device[] devices() { return registry.devices(); }
     public long inventoryVersion() { return registry.version(); }
     public void update() { checkAcquisition(); SDL_UpdateJoysticks(); }
-    private boolean readEvent() {
-        if (!async) return SDL_PollEvent(event);
-        // Unlike PollEvent, PeepEvents never pumps the main-thread window event loop.
-        int count = nSDL_PeepEvents(event.address(), 1, SDL_GETEVENT,
-                SDL_EVENT_JOYSTICK_AXIS_MOTION, SDL_EVENT_JOYSTICK_UPDATE_COMPLETE);
-        if (count < 0) throw new IllegalStateException("SDL_RAW_ASYNC event read failed: " + SDL_GetError());
-        return count != 0;
+    private long nextEventAddress() {
+        if (!async) return SDL_PollEvent(event) ? event.address() : 0L;
+        if (batchIndex >= batchCount) {
+            // Unlike PollEvent, PeepEvents never pumps the main-thread window event loop.
+            int count = nSDL_PeepEvents(eventBatch.address(), eventBatchSize, SDL_GETEVENT,
+                    SDL_EVENT_JOYSTICK_AXIS_MOTION, SDL_EVENT_JOYSTICK_UPDATE_COMPLETE);
+            if (count < 0) throw new IllegalStateException("SDL_RAW_ASYNC event read failed: " + SDL_GetError());
+            batchIndex = 0;
+            batchCount = count;
+            if (count == 0) return 0L;
+        }
+        return eventBatch.address(batchIndex++);
     }
     public boolean next(Event target) {
         checkAcquisition();
-        while (readEvent()) {
-            long address = event.address();
-            switch (event.type()) {
+        long address;
+        while ((address = nextEventAddress()) != 0L) {
+            switch (SDL_Event.ntype(address)) {
                 case SDL_EVENT_JOYSTICK_ADDED -> {
                     int id = SDL_JoyDeviceEvent.nwhich(address);
                     if (open(id)) { target.device = id; target.type = Event.ADDED; return true; }
@@ -133,7 +153,11 @@ final class SdlRawNative implements SdlRawSource {
         closed = true;
         try { registry.close(); }
         finally {
-            try { event.free(); SDL_QuitSubSystem(SUBSYSTEMS); }
+            try {
+                if (event != null) event.free();
+                if (eventBatch != null) eventBatch.free();
+                SDL_QuitSubSystem(SUBSYSTEMS);
+            }
             finally { restoreAutoUpdate(); }
         }
     }

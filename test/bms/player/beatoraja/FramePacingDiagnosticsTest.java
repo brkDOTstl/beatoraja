@@ -24,9 +24,9 @@ public final class FramePacingDiagnosticsTest {
             check(FramePacingDiagnostics.intervalMillis() == 1000, "Minimum interval");
             System.setProperty("beatoraja.frameDiagnostics.intervalMillis", "999999");
             check(FramePacingDiagnostics.intervalMillis() == 60000, "Maximum interval");
-            accounting(); lifecycle(); concurrency();
+            accounting(); tailPercentiles(); lifecycle(); concurrency();
         } finally { restore("beatoraja.frameDiagnostics", old); restore("beatoraja.frameDiagnostics.intervalMillis", interval); }
-        System.out.println("FramePacingDiagnosticsTest passed (synthetic intervals, jitter, boundaries, input age and listener compatibility)");
+        System.out.println("FramePacingDiagnosticsTest passed (synthetic intervals, jitter, p99.9, boundaries, input age and listener compatibility)");
     }
     private static void accounting() {
         var d = diagnostics();
@@ -64,6 +64,53 @@ public final class FramePacingDiagnosticsTest {
         try { s.recentLongFrames().clear(); throw new AssertionError(); } catch (UnsupportedOperationException expected) { }
         d.close(); d.frame(ms(10000), ms(10001), ACTIVE, false);
         check(d.snapshot().frames() == s.frames(), "Ignore post-close observations");
+    }
+    private static void tailPercentiles() {
+        var d = diagnostics();
+        long t = 0;
+        // 1001 frames -> 1000 intervals: 998 at 8ms, 2 tail spikes at 40ms -> p99=8ms, p99.9=40ms.
+        d.frame(t, t + ms(1), ACTIVE, false);
+        for (int i = 0; i < 998; i++) {
+            t += ms(8);
+            d.frame(t, t + ms(1), ACTIVE, false);
+        }
+        for (int i = 0; i < 2; i++) {
+            t += ms(40);
+            d.frame(t, t + ms(1), ACTIVE, false);
+        }
+        var interval = d.snapshot().focused().interval();
+        check(interval.count() == 1000, "1000 steady intervals");
+        near(interval.p50UpperMs(), 8);
+        near(interval.p95UpperMs(), 8);
+        near(interval.p99UpperMs(), 8);
+        near(interval.p999UpperMs(), 40);
+        // Overflow bin (>128ms) resolves to observed max.
+        t += ms(160);
+        d.frame(t, t + ms(1), ACTIVE, false);
+        near(d.snapshot().focused().interval().p999UpperMs(), 40);
+        t += ms(160);
+        d.frame(t, t + ms(1), ACTIVE, false);
+        near(d.snapshot().focused().interval().p999UpperMs(), 160);
+        check("unknown".equals(d.glRenderer()) && FramePacingDiagnostics.runtimeEnvironmentSummary().contains("java="),
+                "Safe headless GL metadata fallback and JVM summary");
+        String summary = FramePacingDiagnostics.runtimeEnvironmentSummary(
+                "17.0.21.1", "OpenJDK 64-Bit Server VM", "ZGC", 4096,
+                List.of("-Xms1g", "-Xmx4g", "-XX:+UseZGC", "-XX:+ZGenerational",
+                        "-XX:MaxGCPauseMillis=5",
+                        "-Dcustom.privateValue=do-not-log",
+                        "-javaagent:C:\\Users\\private\\agent.jar",
+                        "-Duser.home=C:\\Users\\private",
+                        "-XX:FlightRecorderOptions=filename=C:\\private\\trace.jfr"));
+        check(summary.contains("maxHeapMiB=4096")
+                && summary.contains("-Xms1g") && summary.contains("-Xmx4g")
+                && summary.contains("-XX:+UseZGC") && summary.contains("-XX:+ZGenerational")
+                && summary.contains("-XX:MaxGCPauseMillis=5"),
+                "Allowlisted heap and GC flags retained");
+        check(!summary.contains("custom.privateValue") && !summary.contains("do-not-log")
+                && !summary.contains("javaagent") && !summary.contains("user.home")
+                && !summary.contains("FlightRecorderOptions") && !summary.contains("private"),
+                "Arbitrary -D properties, agent flags and local paths excluded");
+        d.close();
     }
     private static void lifecycle() throws Exception {
         var d = diagnostics();

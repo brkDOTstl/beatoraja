@@ -10,6 +10,7 @@ import bms.model.Mode;
 import bms.player.beatoraja.MainState;
 import bms.player.beatoraja.TimerManager;
 import bms.player.beatoraja.input.JudgeEventQueue;
+import bms.player.beatoraja.input.KeyInputLog;
 import bms.player.beatoraja.input.KeyboardQueueTestSupport;
 import bms.player.beatoraja.ir.IRScoreData;
 import bms.player.beatoraja.play.KeyboardJudgeCompatibilityTest.Fixture;
@@ -33,6 +34,7 @@ public final class RealtimeJudgeClockTest {
         testRenderSnapshotFrozenWhileRealtimeAdvances();
         testPlaySpeedRateChangesMonotonic();
         testClearAndOptOutFallback();
+        testReplayClockWithShortTaps();
         testJudgeThreadEventDrivenWakeupWithoutRenderFrames();
         testWakeListenerInvokedOutsideLock();
         System.out.println("RealtimeJudgeClockTest passed (render decoupling, playspeed continuity, instant event wakeup, opt-out & parity)");
@@ -136,6 +138,43 @@ public final class RealtimeJudgeClockTest {
         check(model != null && model.getMode() == Mode.BEAT_7K, "Expected 7K model");
         BMSPlayerRule.validate(model);
         return model;
+    }
+
+    private static void testReplayClockWithShortTaps() throws Exception {
+        // Two keys pressed and released one millisecond apart inside a single 120 Hz frame.
+        // A legacy slot sees only the release. FIFO keys keep both edges at their original times.
+        replayShortTaps(null, null, null, 0, false);
+        replayShortTaps(new int[]{0}, null, null, 2, false);
+        replayShortTaps(null, new int[]{0}, new int[]{1}, 4, true);
+    }
+
+    private static void replayShortTaps(int[] keyboard, int[] controller, int[] mouse, int expectedEx, boolean useRealtime)
+            throws Exception {
+        var model = decodeChart();
+        var f = new Fixture(model, false);
+        f.input.beginInputJudge(keyboard, controller, mouse, true);
+        var log = new KeyInputLog[]{
+                new KeyInputLog(1_963_000L, 0, true), new KeyInputLog(1_963_000L, 1, true),
+                new KeyInputLog(1_964_000L, 0, false), new KeyInputLog(1_964_000L, 1, false)
+        };
+        long[] frames = {1_999_000L, 2_008_333L, 4_100_000L, 20_000_000L};
+        long[] realtime = {1_999_000L, 2_000_000L, 2_001_000L, 4_100_000L, 20_000_000L};
+        var reads = new AtomicInteger();
+        var timer = new TimerManager(() -> realtime[reads.getAndIncrement()] * 1000L) {
+            int frame;
+            @Override public long getNowMicroTime(int id) {
+                return id == TIMER_PLAY ? frames[frame++] : super.getNowMicroTime(id);
+            }
+        };
+        timer.setMicroTimer(TIMER_PLAY, 0L);
+        timer.startPlayClock(0L, 0L, 100);
+        KeyboardQueueTestSupport.set(f.player, MainState.class, "timer", timer);
+        var processor = new KeyInputProccessor(f.player, new LaneProperty(model.getMode()));
+        processor.new JudgeThread(model.getAllTimeLines(), log, 37).run();
+        var score = new IRScoreData(f.judge.getScoreData());
+        check(score.getExscore() == expectedEx, "Short replay taps expected EX " + expectedEx
+                + ", got " + score.getExscore());
+        check((reads.get() > 0) == useRealtime, "Only fully queued replays can use the realtime clock");
     }
 
     private static void testJudgeThreadEventDrivenWakeupWithoutRenderFrames() throws Exception {

@@ -192,6 +192,18 @@ class KeyInputProccessor {
 
 		private static final long IDLE_SWEEP_US = 1000L;
 
+		// A legacy replay slot keeps only the last edge in a render step.
+		// Splitting that step can turn a missed short tap into a hit. Mixed
+		// replays share one timeline, so one legacy key pins the whole replay.
+		private boolean canUseRealtimeClock(JudgeEventQueue queue) {
+			if (keylog == null) return true;
+			if (queue == null) return false;
+			for (KeyInputLog event : keylog) {
+				if (!queue.isQueued(event.getKeycode())) return false;
+			}
+			return true;
+		}
+
 		@Override
 		public void run() {
 			int index = 0;
@@ -203,7 +215,8 @@ class KeyInputProccessor {
 			final long lasttime = timelines[timelines.length - 1].getMicroTime() + BMSPlayer.TIME_MARGIN * 1000;
 
 			final Thread self = Thread.currentThread();
-			final boolean wakeEnabled = bms.player.beatoraja.TimerManager.isRealtimeJudgeClockEnabled();
+			final boolean allowRealtime = canUseRealtimeClock(queue);
+			final boolean wakeEnabled = keylog == null && bms.player.beatoraja.TimerManager.isRealtimeJudgeClockEnabled();
 			if (queue != null && wakeEnabled) {
 				queue.setWakeListener(() -> LockSupport.unpark(self));
 			}
@@ -211,7 +224,7 @@ class KeyInputProccessor {
 			long prevtime = -1;
 			try {
 				while (!stop) {
-					final boolean realtime = player.timer.hasRealtimePlayClock();
+					final boolean realtime = allowRealtime && player.timer.hasRealtimePlayClock();
 					long mtime = realtime
 							? player.timer.getRealtimePlayMicroTime()
 							: player.timer.getNowMicroTime(TIMER_PLAY);

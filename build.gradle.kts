@@ -154,6 +154,8 @@ tasks.named<JavaExec>("run") {
         }
     }
     providers.gradleProperty("audioDiagnostics").orNull?.let { systemProperty("beatoraja.audioDiagnostics", it) }
+    providers.gradleProperty("wasapiMode").orNull?.let { systemProperty("beatoraja.wasapiMode", it) }
+    providers.gradleProperty("wasapiBufferFrames").orNull?.let { systemProperty("beatoraja.wasapiBufferFrames", it) }
     providers.gradleProperty("notePositionSmoothing").orNull?.let {
         systemProperty("beatoraja.notePositionSmoothing", it)
     }
@@ -414,6 +416,7 @@ val regressionClasses = listOf(
     "bms.player.beatoraja.select.BarSorterConfigurationTest",
     "bms.player.beatoraja.select.ModeFilterTest",
     "bms.player.beatoraja.audio.PortAudioStreamLifecycleTest",
+    "bms.player.beatoraja.audio.WindowsWasapiTest",
     "bms.player.beatoraja.video.FFmpegProcessorLifecycleTest",
     "bms.player.beatoraja.launcher.ConfigurationRangeTest",
     "bms.player.beatoraja.config.KeyConfigurationControllerAssignmentTest",

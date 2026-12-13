@@ -33,7 +33,8 @@ public class PortAudioDriver extends AbstractAudioDriver<PCM> implements Runnabl
 	private final float[] buffer;
 	
 	private final Thread mixer;
-	private AudioDiagnostics diagnostics;
+	private final WindowsWasapiEngine wasapiEngine;
+	private volatile AudioDiagnostics diagnostics;
 
 	public static synchronized DeviceInfo[] getDevices() {
 		if(devices == null) {
@@ -85,6 +86,10 @@ public class PortAudioDriver extends AbstractAudioDriver<PCM> implements Runnabl
 	}
 
 	public PortAudioDriver(Config config) {
+		this(config, WasapiConfig.fromSystemProperties(), null);
+	}
+
+	PortAudioDriver(Config config, WasapiConfig wasapiConfig, WasapiBackend injectedWasapiBackend) {
 		super(config.getSongResourceGen());
 		AudioConfig audioConfig = config.getAudioConfig();
 		channels = 2;
@@ -98,11 +103,22 @@ public class PortAudioDriver extends AbstractAudioDriver<PCM> implements Runnabl
 		// Keep PortAudio clipping enabled as a safety net behind the mixer clamp (#903).
 		int flags = PortAudio.FLAG_DITHER_OFF;
 
-		mixer = new Thread(this, "PortAudio Mixer");
-		mixer.setPriority(Thread.MAX_PRIORITY);
 		inputs = new AudioMixer(audioConfig.getDeviceSimultaneousSources(), channels);
 		inputs.setMasterEqualizer(audioConfig.getEqualizerSettings());
 		inputs.setEffects(audioConfig.getEffectSettings());
+
+		WindowsWasapiEngine openedWasapi = tryStartWasapi(audioConfig, wasapiConfig, injectedWasapiBackend);
+		if (openedWasapi != null) {
+			this.wasapiEngine = openedWasapi;
+			this.stream = null;
+			this.buffer = null;
+			this.mixer = null;
+			return;
+		}
+		this.wasapiEngine = null;
+
+		mixer = new Thread(this, "PortAudio Mixer");
+		mixer.setPriority(Thread.MAX_PRIORITY);
 		DeviceInfo[] devices = acquireDevices();
 		try {
 			int deviceId = getDeviceId(audioConfig, devices);
@@ -129,6 +145,76 @@ public class PortAudioDriver extends AbstractAudioDriver<PCM> implements Runnabl
 			}
 			throw e;
 		}
+	}
+
+	private WindowsWasapiEngine tryStartWasapi(AudioConfig audioConfig, WasapiConfig wasapiConfig,
+			WasapiBackend injectedBackend) {
+		if (wasapiConfig == null || !wasapiConfig.isEnabled()) {
+			return null;
+		}
+		if (WasapiConfig.isExplicitNonWasapiHostApi(audioConfig.getDriverName())) {
+			Logger.getGlobal().info("WASAPI skipped: configured audio device uses non-WASAPI host API ("
+					+ audioConfig.getDriverName() + ")");
+			return null;
+		}
+		WasapiBackend backend = injectedBackend != null ? injectedBackend : WindowsWasapiNativeBackend.getOrCreate();
+		if (backend == null) {
+			return null;
+		}
+		WindowsWasapiEngine engine = WindowsWasapiEngine.open(
+				backend,
+				wasapiConfig,
+				audioConfig.getDriverName(),
+				audioConfig.getSampleRate(),
+				inputs::mix,
+				this::getGlobalPitch,
+				this::getTimeStretchRate,
+				() -> {
+					stop = true;
+					inputs.close();
+					AudioDiagnostics diag = diagnostics;
+					if (diag != null) diag.close();
+				});
+		if (engine == null) {
+			return null;
+		}
+		try {
+			WindowsWasapiEngine.OpenInfo info = engine.getOpenInfo();
+			setSampleRate(info.sampleRate());
+			diagnostics = AudioDiagnostics.createIfEnabled("WASAPI-" + info.activeMode(), audioConfig,
+					getSampleRate(), channels, info.periodFrames());
+			engine.setDiagnostics(diagnostics);
+			if (diagnostics != null) diagnostics.start();
+			if (engine.start()) {
+				return engine;
+			}
+			Logger.getGlobal().warning("WASAPI stream failed to start; falling back to PortAudio");
+		} catch (RuntimeException | Error e) {
+			Logger.getGlobal().log(java.util.logging.Level.WARNING,
+					"WASAPI startup failed; falling back to PortAudio", e);
+			if (e instanceof Error) {
+				if (diagnostics != null) {
+					diagnostics.close();
+					diagnostics = null;
+				}
+				engine.dispose();
+				throw e;
+			}
+		}
+		if (diagnostics != null) {
+			diagnostics.close();
+			diagnostics = null;
+		}
+		engine.dispose();
+		return null;
+	}
+
+	WindowsWasapiEngine.OpenInfo getWasapiOpenInfo() {
+		return wasapiEngine != null ? wasapiEngine.getOpenInfo() : null;
+	}
+
+	WindowsWasapiEngine.Summary getWasapiSummary() {
+		return wasapiEngine != null ? wasapiEngine.getSummary() : null;
 	}
 
 	private static PortAudioAsioDiagnostics.BufferSizes getAsioBufferSizes(int deviceId, DeviceInfo deviceInfo) {
@@ -907,6 +993,7 @@ public class PortAudioDriver extends AbstractAudioDriver<PCM> implements Runnabl
 	}
 
 	public void run() {
+		if (stream == null) return;
 		try {
 			stream.run(this::runMixer);
 		} catch (Throwable e) {
@@ -914,7 +1001,8 @@ public class PortAudioDriver extends AbstractAudioDriver<PCM> implements Runnabl
 		} finally {
 			stop = true;
 			inputs.close();
-			if (diagnostics != null) diagnostics.close();
+			AudioDiagnostics diag = diagnostics;
+			if (diag != null) diag.close();
 		}
 	}
 
@@ -975,6 +1063,16 @@ public class PortAudioDriver extends AbstractAudioDriver<PCM> implements Runnabl
 
 	public void dispose() {
 		stop = true;
+		if (wasapiEngine != null) {
+			wasapiEngine.dispose();
+			if (!wasapiEngine.isWorkerAlive()) {
+				inputs.close();
+				AudioDiagnostics diag = diagnostics;
+				if (diag != null) diag.close();
+			}
+			super.dispose();
+			return;
+		}
 		StreamLifecycle currentStream = stream;
 		if(currentStream != null) {
 			currentStream.abort();

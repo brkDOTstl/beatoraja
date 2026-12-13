@@ -94,7 +94,7 @@ final class WindowsWasapiEngine {
     private volatile OpenInfo openInfo;
     private volatile Throwable initFailure;
     private volatile String initFailureReason;
-    private volatile boolean initIdentityUnresolved;
+    private volatile boolean explicitEndpointResolved;
     private volatile boolean startSucceeded;
     private volatile Summary summary;
 
@@ -180,31 +180,21 @@ final class WindowsWasapiEngine {
             if (interrupted) Thread.currentThread().interrupt();
         }
 
-        if (!ready) {
-            String reason = "WASAPI initialization timed out after " + waitMs + "ms";
+        boolean explicitTarget = configuredDriverName != null && !configuredDriverName.isBlank();
+        if (!ready || engine.openInfo == null || engine.state != State.READY) {
             boolean exited = engine.abortAndConfirmExited();
-            if (!exited) {
-                Logger.getGlobal().warning(reason + " and worker did not exit cleanly within "
-                        + engine.joinTimeoutMs + "ms");
-                return new OpenAttempt(OpenOutcome.CLEANUP_UNCONFIRMED, null,
-                        reason + " (worker still alive after " + engine.joinTimeoutMs + "ms)");
-            }
-            Logger.getGlobal().warning(reason + "; worker exited cleanly, falling back to PortAudio");
-            return new OpenAttempt(OpenOutcome.FALLBACK_SAFE, null, reason);
-        }
-        if (engine.openInfo == null || engine.state != State.READY) {
             String reason = engine.initFailureReason != null ? engine.initFailureReason
-                    : (engine.initFailure != null ? engine.initFailure.toString() : "unknown initialization failure");
-            boolean identityUnresolved = engine.initIdentityUnresolved;
-            boolean exited = engine.abortAndConfirmExited();
+                    : (engine.initFailure != null ? engine.initFailure.toString()
+                            : (!ready ? "WASAPI initialization timed out after " + waitMs + "ms"
+                                    : "unknown initialization failure"));
             if (!exited) {
-                Logger.getGlobal().warning("WASAPI initialization failed (" + reason
-                        + ") and worker did not exit cleanly within " + engine.joinTimeoutMs + "ms");
+                Logger.getGlobal().warning("WASAPI initialization did not complete cleanly (" + reason
+                        + "); worker still alive after " + engine.joinTimeoutMs + "ms");
                 return new OpenAttempt(OpenOutcome.CLEANUP_UNCONFIRMED, null,
                         reason + " (worker still alive after " + engine.joinTimeoutMs + "ms)");
             }
-            if (identityUnresolved) {
-                Logger.getGlobal().warning("WASAPI explicit device identity unresolved (" + reason + ")");
+            if (explicitTarget && !engine.explicitEndpointResolved) {
+                Logger.getGlobal().warning("WASAPI explicit device identity not confirmed (" + reason + ")");
                 return new OpenAttempt(OpenOutcome.DEVICE_IDENTITY_UNRESOLVED, null, reason);
             }
             Logger.getGlobal().warning("WASAPI initialization failed (" + reason + "); falling back to PortAudio");
@@ -407,14 +397,10 @@ final class WindowsWasapiEngine {
             WasapiConfig.EndpointMatch match = WasapiConfig.matchEndpoint(configuredDriverName, endpoints);
             if (match.status() != WasapiConfig.MatchStatus.MATCHED || match.endpoint() == null) {
                 initFailureReason = match.status() + ": " + match.detail();
-                boolean explicitTarget = configuredDriverName != null && !configuredDriverName.isBlank();
-                if (match.status() == WasapiConfig.MatchStatus.AMBIGUOUS_NAME
-                        || (explicitTarget && match.status() == WasapiConfig.MatchStatus.NOT_FOUND)) {
-                    initIdentityUnresolved = true;
-                }
                 state = State.FAILED;
                 return;
             }
+            explicitEndpointResolved = true;
 
             WasapiConfig.EndpointInfo endpoint = match.endpoint();
             NegotiatedStream negotiated = negotiateAndOpen(session, endpoint);

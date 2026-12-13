@@ -1035,6 +1035,66 @@ public final class WindowsWasapiTest {
                 driver.dispose();
             }
         }
+
+        // Case 6: init timeout during enum -> signalStop unblocks enum within join window -> NOT_FOUND (empty)
+        // MUST return DEVICE_IDENTITY_UNRESOLVED and refuse PortAudio fallback (fallbackCalls == 0)!
+        {
+            for (boolean ambiguous : new boolean[] {false, true}) {
+                FakeWasapiBackend b = new FakeWasapiBackend();
+                b.endpoints = ambiguous ? endpoints : List.of();
+                CountDownLatch stopSignaled = new CountDownLatch(1);
+                b.onSignalStop = stopSignaled::countDown;
+                b.blockingEnumerateHook = () -> {
+                    try { stopSignaled.await(5, TimeUnit.SECONDS); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+                };
+                String target = ambiguous ? "Windows WASAPI : Duplicate USB DAC" : "Windows WASAPI : Missing DAC";
+
+                var attempt = WindowsWasapiEngine.openAttempt(b, new WasapiConfig(WasapiConfig.Mode.EXCLUSIVE, 144),
+                        target, 48000, (o, f, p, r) -> { }, () -> 1.0, () -> 1.0,
+                        System::nanoTime, 40L, 1000L, null);
+                check(attempt.outcome() == WindowsWasapiEngine.OpenOutcome.DEVICE_IDENTITY_UNRESOLVED,
+                        "init timeout then resolved " + (ambiguous ? "ambiguous" : "missing")
+                                + " must be DEVICE_IDENTITY_UNRESOLVED, got " + attempt);
+                b.assertZeroLeaks("init timeout then unresolved attempt (ambiguous=" + ambiguous + ")");
+
+                // Cross-backend PortAudioDriver check: fallbackCalls MUST be 0
+                CountDownLatch stopSignaled2 = new CountDownLatch(1);
+                b.onSignalStop = stopSignaled2::countDown;
+                b.blockingEnumerateHook = () -> {
+                    try { stopSignaled2.await(5, TimeUnit.SECONDS); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+                };
+                AtomicInteger fallbackCalls = new AtomicInteger();
+                expectIllegalState(() -> new PortAudioDriver(
+                        configFor(target), new WasapiConfig(WasapiConfig.Mode.EXCLUSIVE, 144), b,
+                        (ac, frames, flags) -> {
+                            fallbackCalls.incrementAndGet();
+                            return fakePortAudioResult();
+                        }, 40L, 1000L));
+                check(fallbackCalls.get() == 0,
+                        "init timeout then " + (ambiguous ? "ambiguous" : "missing")
+                                + " MUST NOT fall back to PortAudio");
+                b.assertZeroLeaks("init timeout then unresolved cross-backend (ambiguous=" + ambiguous + ")");
+            }
+        }
+
+        // Case 7: init timeout BEFORE explicit device identity is ever checked (cancelled right after beginSession)
+        // Even though worker exits cleanly within join window, unconfirmed explicit identity MUST NOT fall back!
+        {
+            FakeWasapiBackend b = new FakeWasapiBackend();
+            b.endpoints = endpoints;
+            b.beginSessionDelayMs = 80L;
+            AtomicInteger fallbackCalls = new AtomicInteger();
+            expectIllegalState(() -> new PortAudioDriver(
+                    configFor("Windows WASAPI : Missing DAC"),
+                    new WasapiConfig(WasapiConfig.Mode.EXCLUSIVE, 144), b,
+                    (ac, frames, flags) -> {
+                        fallbackCalls.incrementAndGet();
+                        return fakePortAudioResult();
+                    }, 30L, 1000L));
+            check(fallbackCalls.get() == 0,
+                    "unconfirmed explicit device identity after init timeout MUST NOT fall back to PortAudio");
+            b.assertZeroLeaks("init timeout before enum unconfirmed explicit identity");
+        }
     }
 
     private static Config configFor(String driverName) {
@@ -1163,6 +1223,7 @@ public final class WindowsWasapiTest {
                 480, 48, 336, 480);
 
         boolean throwOnBeginSession;
+        long beginSessionDelayMs;
         boolean activateReturnsNull;
         boolean periodsReturnsNull;
         boolean renderClientReturnsNull;
@@ -1185,6 +1246,7 @@ public final class WindowsWasapiTest {
         final Deque<WaitOutcome> waitQueue = new ArrayDeque<>();
         final Object waitLock = new Object();
         volatile Runnable onWaitStop;
+        volatile Runnable onSignalStop;
         volatile Runnable onReleaseBuffer;
         volatile Runnable blockingEnumerateHook;
         volatile java.util.function.IntSupplier blockingStartHook;
@@ -1222,6 +1284,9 @@ public final class WindowsWasapiTest {
         @Override
         public SessionContext beginThreadSession() {
             sessionOpenCalls.incrementAndGet();
+            if (beginSessionDelayMs > 0L) {
+                try { Thread.sleep(beginSessionDelayMs); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+            }
             if (throwOnBeginSession) {
                 throw new IllegalStateException("injected beginThreadSession failure");
             }
@@ -1270,6 +1335,7 @@ public final class WindowsWasapiTest {
 
             @Override
             public void signalStop() {
+                if (onSignalStop != null) onSignalStop.run();
                 synchronized (waitLock) {
                     stopped = true;
                     waitLock.notifyAll();

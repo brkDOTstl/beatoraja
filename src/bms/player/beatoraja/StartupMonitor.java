@@ -64,28 +64,29 @@ public final class StartupMonitor {
         return monitors.length == 0 ? -1 : 0;
     }
 
-    static void configure(Lwjgl3ApplicationConfiguration target, Config config) {
+    static int configure(Lwjgl3ApplicationConfiguration target, Config config) {
         // Preserve automatic window startup and headless configuration tests without initializing GLFW.
-        if (config.getStartupMonitor() == null && config.getDisplaymode() != Config.DisplayMode.FULLSCREEN) return;
+        if (config.getStartupMonitor() == null && config.getDisplaymode() != Config.DisplayMode.FULLSCREEN) return 0;
         var monitors = Lwjgl3ApplicationConfiguration.getMonitors();
         boolean positioned = GlfwWindowSupport.hasWindowPosition();
         var info = snapshot(monitors, positioned);
         int index = resolve(config.getStartupMonitor(), info);
         if (index < 0) {
             Logger.getGlobal().warning("No startup monitor available; using automatic window placement");
-            return;
+            return 0;
         }
         if (config.getStartupMonitor() != null && find(config.getStartupMonitor(), info) < 0)
             Logger.getGlobal().warning("Startup monitor unavailable or ambiguous: " + config.getStartupMonitor().name
                     + "; falling back to primary monitor: " + info[index].name);
         var modes = config.getDisplaymode() == Config.DisplayMode.FULLSCREEN
                 ? Lwjgl3ApplicationConfiguration.getDisplayModes(monitors[index]) : new Graphics.DisplayMode[0];
-        apply(target, config, info[index], modes, positioned);
+        int refreshHz = apply(target, config, info[index], modes, positioned);
         Logger.getGlobal().info("Startup monitor selected: name=" + info[index].name + ", primary=" + info[index].primary
                 + ", position=" + info[index].x + "," + info[index].y + ", windowPositionSupported=" + positioned);
+        return refreshHz;
     }
 
-    static void apply(Lwjgl3ApplicationConfiguration target, Config config, Info monitor,
+    static int apply(Lwjgl3ApplicationConfiguration target, Config config, Info monitor,
             Graphics.DisplayMode[] modes, boolean positioned) {
         int width = config.getResolution().width, height = config.getResolution().height;
         if (positioned) {
@@ -96,10 +97,14 @@ public final class StartupMonitor {
         }
         if (config.getDisplaymode() == Config.DisplayMode.FULLSCREEN) {
             var mode = MainLoader.selectDisplayMode(modes, width, height);
-            if (mode != null) target.setFullscreenMode(mode);
-            else Logger.getGlobal().warning("Requested fullscreen resolution unavailable on " + monitor.name
+            if (mode != null) {
+                target.setFullscreenMode(mode);
+                return mode.refreshRate;
+            }
+            Logger.getGlobal().warning("Requested fullscreen resolution unavailable on " + monitor.name
                     + "; using windowed mode: " + width + "x" + height);
         }
+        return monitor.desktop != null ? monitor.desktop.refreshRate : 0;
     }
 
     static WindowModeController.Bounds centered(Info monitor, int width, int height) {

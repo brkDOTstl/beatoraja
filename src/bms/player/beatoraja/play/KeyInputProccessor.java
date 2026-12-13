@@ -3,6 +3,7 @@ package bms.player.beatoraja.play;
 import static bms.player.beatoraja.skin.SkinProperty.*;
 
 import java.util.List;
+import java.util.concurrent.locks.LockSupport;
 import java.util.logging.Logger;
 
 import bms.model.BMSModel;
@@ -10,6 +11,7 @@ import bms.model.TimeLine;
 import bms.player.beatoraja.BMSPlayerMode;
 import bms.player.beatoraja.MainController;
 import bms.player.beatoraja.input.BMSPlayerInputProcessor;
+import bms.player.beatoraja.input.JudgeEventQueue;
 import bms.player.beatoraja.input.KeyInputLog;
 import bms.player.beatoraja.skin.SkinPropertyMapper;
 
@@ -149,6 +151,7 @@ class KeyInputProccessor {
 			keyBeamStop = true;
 			isJudgeStarted = false;
 			judge.stop = true;
+			LockSupport.unpark(judge);
 			judge.interrupt();
 			try { judge.join(1000); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
 			if (judge.isAlive()) throw new IllegalStateException("Judgment thread did not stop");
@@ -187,51 +190,82 @@ class KeyInputProccessor {
 			this.microMarginTime = milliMarginTime * 1000;
 		}
 
+		private static final long IDLE_SWEEP_US = 1000L;
+
 		@Override
 		public void run() {
 			int index = 0;
 
 			long maxJudgeStepUs = 0;
 			final BMSPlayerInputProcessor input = player.main.getInputProcessor();
+			final JudgeEventQueue queue = input != null ? input.getJudgeEventQueue() : null;
 			final AbstractJudgeManager judge = player.getJudgeManager();
 			final long lasttime = timelines[timelines.length - 1].getMicroTime() + BMSPlayer.TIME_MARGIN * 1000;
 
+			final Thread self = Thread.currentThread();
+			final boolean wakeEnabled = bms.player.beatoraja.TimerManager.isRealtimeJudgeClockEnabled();
+			if (queue != null && wakeEnabled) {
+				queue.setWakeListener(() -> LockSupport.unpark(self));
+			}
+
 			long prevtime = -1;
-			while (!stop) {
-//				final long time = player.main.getNowTime(TIMER_PLAY);
-				final long mtime = player.timer.getNowMicroTime(TIMER_PLAY);
-				if (mtime != prevtime) {
-					// リプレイデータ再生
-					if (keylog != null) {
-						while (index < keylog.length && keylog[index].getTime() + microMarginTime <= mtime) {
-							final KeyInputLog key = keylog[index];
-							// if(input.getKeystate()[key.keycode] ==
-							// key.pressed) {
-							// System.out.println("押し離しが行われていません : key - " +
-							// key.keycode + " pressed - " + key.pressed +
-							// " time - " + key.time);
-							// }
-							input.setKeyState(key.getKeycode(), key.isPressed(), key.getTime() + microMarginTime);
-							index++;
+			try {
+				while (!stop) {
+					final boolean realtime = player.timer.hasRealtimePlayClock();
+					long mtime = realtime
+							? player.timer.getRealtimePlayMicroTime()
+							: player.timer.getNowMicroTime(TIMER_PLAY);
+					if (realtime && prevtime != -1 && mtime < prevtime) {
+						mtime = prevtime;
+					}
+
+					final boolean hasInput = queue != null && queue.available() > 0;
+					final boolean replayDue = keylog != null && index < keylog.length
+							&& keylog[index].getTime() + microMarginTime <= mtime;
+					final boolean shouldUpdate = realtime
+							? (prevtime == -1 || hasInput || replayDue || (mtime - prevtime) >= IDLE_SWEEP_US || mtime >= lasttime)
+							: (mtime != prevtime);
+
+					if (shouldUpdate) {
+						// リプレイデータ再生
+						if (keylog != null) {
+							while (index < keylog.length && keylog[index].getTime() + microMarginTime <= mtime) {
+								final KeyInputLog key = keylog[index];
+								input.setKeyState(key.getKeycode(), key.isPressed(), key.getTime() + microMarginTime);
+								index++;
+							}
+						}
+
+						judge.update(mtime, secondaryJudging);
+
+						if (prevtime != -1) {
+							maxJudgeStepUs = Math.max(maxJudgeStepUs, mtime - prevtime);
+						}
+
+						prevtime = mtime;
+					} else if (realtime) {
+						long waitUs = IDLE_SWEEP_US - Math.max(0L, mtime - prevtime);
+						if (keylog != null && index < keylog.length) {
+							long untilReplay = (keylog[index].getTime() + microMarginTime) - mtime;
+							if (untilReplay > 0L && untilReplay < waitUs) {
+								waitUs = untilReplay;
+							}
+						}
+						LockSupport.parkNanos(Math.max(50_000L, waitUs * 1000L));
+					} else {
+						try {
+							sleep(0, 500000);
+						} catch (InterruptedException e) {
 						}
 					}
 
-					judge.update(mtime, secondaryJudging);
-
-					if (prevtime != -1) {
-						maxJudgeStepUs = Math.max(maxJudgeStepUs, mtime - prevtime);
-					}
-
-					prevtime = mtime;
-				} else {
-					try {
-						sleep(0, 500000);
-					} catch (InterruptedException e) {
+					if (mtime >= lasttime) {
+						break;
 					}
 				}
-
-				if (mtime >= lasttime) {
-					break;
+			} finally {
+				if (queue != null && wakeEnabled) {
+					queue.setWakeListener(null);
 				}
 			}
 

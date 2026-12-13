@@ -112,12 +112,12 @@ final class InputPollingThread implements AutoCloseable {
             long nextDeadline = clockNanos.getAsLong();
             while (!stopping) {
                 long now = clockNanos.getAsLong();
-                if (now < nextDeadline - HighResPacer.EARLY_TOLERANCE_NANOS) {
+                while (!stopping && now < nextDeadline - HighResPacer.EARLY_TOLERANCE_NANOS) {
                     pacer.waitUntil(nextDeadline, () -> stopping);
-                    if (stopping) {
-                        break;
-                    }
                     now = clockNanos.getAsLong();
+                }
+                if (stopping) {
+                    break;
                 }
                 poll.run();
                 nextDeadline += periodNanos;

@@ -116,6 +116,8 @@ interface HighResPacer extends AutoCloseable {
             }
         }
 
+        private static final long KERNEL_QUANTUM_GUARD_NANOS = 500_000L;
+
         @Override
         public void waitUntil(long deadlineNanos, BooleanSupplier stopping) {
             long h = handle;
@@ -126,14 +128,26 @@ interface HighResPacer extends AutoCloseable {
             if (remaining <= EARLY_TOLERANCE_NANOS) {
                 return;
             }
-            long clampedNs = Math.min(remaining, MAX_SINGLE_WAIT_NANOS);
-            // Negative relative time in 100ns units
-            dueTime.put(0, -Math.max(1L, clampedNs / 100L));
-            int ok = JNI.invokePPPPI(h, dueTimeAddress, 0, 0L, 0L, 0, Kernel32Holder.SET_WAITABLE_TIMER);
-            if (ok != 0) {
-                JNI.invokePI(h, WAIT_SAFETY_TIMEOUT_MS, Kernel32Holder.WAIT_FOR_SINGLE_OBJECT);
-            } else {
-                ParkPacer.INSTANCE.waitUntil(deadlineNanos, stopping);
+            if (remaining > KERNEL_QUANTUM_GUARD_NANOS) {
+                long clampedNs = Math.min(remaining, MAX_SINGLE_WAIT_NANOS);
+                // Negative relative time in 100ns units
+                dueTime.put(0, -Math.max(1L, clampedNs / 100L));
+                int ok = JNI.invokePPPPI(h, dueTimeAddress, 0, 0L, 0L, 0, Kernel32Holder.SET_WAITABLE_TIMER);
+                if (ok != 0) {
+                    JNI.invokePI(h, WAIT_SAFETY_TIMEOUT_MS, Kernel32Holder.WAIT_FOR_SINGLE_OBJECT);
+                } else {
+                    ParkPacer.INSTANCE.waitUntil(deadlineNanos, stopping);
+                    return;
+                }
+                remaining = deadlineNanos - System.nanoTime();
+            }
+            // If the waitable timer woke slightly early (< 500us remaining), finish the short tail
+            // without re-arming a second kernel quantum so we neither poll early nor double-sleep.
+            while (!stopping.getAsBoolean()
+                    && remaining > EARLY_TOLERANCE_NANOS
+                    && remaining <= KERNEL_QUANTUM_GUARD_NANOS) {
+                Thread.onSpinWait();
+                remaining = deadlineNanos - System.nanoTime();
             }
         }
 

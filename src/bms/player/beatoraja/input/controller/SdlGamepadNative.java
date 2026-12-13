@@ -16,10 +16,13 @@ final class SdlGamepadNative implements SdlRawSource {
     private final Thread owner = Thread.currentThread();
     private final String previousAutoUpdate = SDL_GetHint(SDL_HINT_AUTO_UPDATE_JOYSTICKS);
     private final SdlDeviceRegistry registry = new SdlDeviceRegistry(SDLGamepad::SDL_CloseGamepad);
-    private SDL_Event event;
+    private final int eventBatchSize;
+    private SDL_Event.Buffer eventBatch;
+    private int batchIndex, batchCount;
     private boolean closed;
 
     SdlGamepadNative() {
+        this.eventBatchSize = SdlRawNative.configuredBatchSize();
         if (!SDL_InitSubSystem(SUBSYSTEMS)) throw new IllegalStateException("SDL_ASYNC init failed: " + SDL_GetError());
         try {
             if (!SDL_SetHint(SDL_HINT_AUTO_UPDATE_JOYSTICKS, "0"))
@@ -30,12 +33,12 @@ final class SdlGamepadNative implements SdlRawSource {
                 if (ids == null) throw new IllegalStateException("SDL_ASYNC enumeration failed: " + SDL_GetError());
                 for (int i = 0; i < ids.remaining(); i++) open(ids.get(i));
             } finally { if (ids != null) SDLStdinc.SDL_free(ids); }
-            event = SDL_Event.calloc();
+            eventBatch = SDL_Event.calloc(eventBatchSize);
             SDLJoystick.SDL_SetJoystickEventsEnabled(true);
             SDL_SetGamepadEventsEnabled(true);
         } catch (RuntimeException | Error failure) {
             registry.close();
-            if (event != null) event.free();
+            if (eventBatch != null) eventBatch.free();
             SDL_QuitSubSystem(SUBSYSTEMS);
             restoreHint();
             throw failure;
@@ -92,25 +95,31 @@ final class SdlGamepadNative implements SdlRawSource {
     public boolean next(Event target) {
         checkOpen();
         while (true) {
-            // Gamepad events are generated from joystick events by SDL's event watcher.
-            // Drain both queues, forwarding only mapped buttons; otherwise raw events accumulate forever.
-            int count = nSDL_PeepEvents(event.address(), 1, SDL_GETEVENT,
-                    SDL_EVENT_JOYSTICK_AXIS_MOTION, SDL_EVENT_GAMEPAD_STEAM_HANDLE_UPDATED);
-            if (count < 0) throw new IllegalStateException("SDL_ASYNC event read failed: " + SDL_GetError());
-            if (count == 0) return false;
-            if (event.type() == SDL_EVENT_GAMEPAD_ADDED) {
-                int id = SDL_GamepadDeviceEvent.nwhich(event.address());
+            if (batchIndex >= batchCount) {
+                // Gamepad events are generated from joystick events by SDL's event watcher.
+                // Drain both queues in batches, forwarding only mapped buttons; otherwise raw events accumulate forever.
+                int count = nSDL_PeepEvents(eventBatch.address(), eventBatchSize, SDL_GETEVENT,
+                        SDL_EVENT_JOYSTICK_AXIS_MOTION, SDL_EVENT_GAMEPAD_STEAM_HANDLE_UPDATED);
+                if (count < 0) throw new IllegalStateException("SDL_ASYNC event read failed: " + SDL_GetError());
+                batchIndex = 0;
+                batchCount = count;
+                if (count == 0) return false;
+            }
+            long address = eventBatch.address(batchIndex++);
+            int type = SDL_Event.ntype(address);
+            if (type == SDL_EVENT_GAMEPAD_ADDED) {
+                int id = SDL_GamepadDeviceEvent.nwhich(address);
                 if (open(id)) { target.device = id; target.type = Event.ADDED; return true; }
-            } else if (event.type() == SDL_EVENT_GAMEPAD_REMOVED) {
-                target.device = SDL_GamepadDeviceEvent.nwhich(event.address()); target.type = Event.REMOVED;
+            } else if (type == SDL_EVENT_GAMEPAD_REMOVED) {
+                target.device = SDL_GamepadDeviceEvent.nwhich(address); target.type = Event.REMOVED;
                 registry.remove(target.device);
                 return true;
             }
-            if (event.type() == SDL_EVENT_GAMEPAD_BUTTON_DOWN || event.type() == SDL_EVENT_GAMEPAD_BUTTON_UP) {
-                int legacy = SdlGamepadCompatibility.legacyButton(Byte.toUnsignedInt(SDL_GamepadButtonEvent.nbutton(event.address())));
+            if (type == SDL_EVENT_GAMEPAD_BUTTON_DOWN || type == SDL_EVENT_GAMEPAD_BUTTON_UP) {
+                int legacy = SdlGamepadCompatibility.legacyButton(Byte.toUnsignedInt(SDL_GamepadButtonEvent.nbutton(address)));
                 if (legacy >= 0) {
-                    target.device = SDL_GamepadButtonEvent.nwhich(event.address()); target.type = Event.BUTTON;
-                    target.index = legacy; target.value = SDL_GamepadButtonEvent.ndown(event.address()) ? 1 : 0;
+                    target.device = SDL_GamepadButtonEvent.nwhich(address); target.type = Event.BUTTON;
+                    target.index = legacy; target.value = SDL_GamepadButtonEvent.ndown(address) ? 1 : 0;
                     return true;
                 }
             }
@@ -135,7 +144,10 @@ final class SdlGamepadNative implements SdlRawSource {
         closed = true;
         try { registry.close(); }
         finally {
-            try { event.free(); SDL_QuitSubSystem(SUBSYSTEMS); }
+            try {
+                if (eventBatch != null) eventBatch.free();
+                SDL_QuitSubSystem(SUBSYSTEMS);
+            }
             finally { restoreHint(); }
         }
     }

@@ -5,12 +5,12 @@ import bms.player.beatoraja.AudioConfig;
 
 /** Opt-in application-side observations. No audio data, native error consumption or playback control. */
 final class AudioDiagnostics implements AutoCloseable {
-    static final int RETURNED = 0, FAILED = 1, CANCELLED = 2;
+    static final int RETURNED = 0, FAILED = 1, CANCELLED = 2, UNDERFLOW = 3, TIMEOUT = 4;
     private final String description;
     private final int sampleRate, framesPerWrite;
     private final long intervalMillis;
     private final Timing mix = new Timing(), write = new Timing(), producerGap = new Timing(), play = new Timing();
-    private long attempts, completed, failed, cancelled, frames, firstStart, lastEnd;
+    private long attempts, completed, failed, cancelled, underflow, timeout, frames, firstStart, lastEnd;
     private boolean haveWrite;
     private long mixOverBudget, producerGapOverBudget, playAttempts, playRejected, playExceptions;
     private float lastPitch = 1, lastStretch = 1;
@@ -65,7 +65,7 @@ final class AudioDiagnostics implements AutoCloseable {
         if (reporter != null || closed) return;
         reporter = new Thread(() -> {
             try {
-                Logger.getGlobal().info("Audio diagnostics enabled [hardwareLatencyMeasured=false, underrunsMeasured=false,"
+                Logger.getGlobal().info("Audio diagnostics enabled [hardwareLatencyMeasured=false, hardwareUnderrunsMeasured=false,"
                         + " PCMNotLogged=true] " + description);
                 while (!closed) {
                     Thread.sleep(intervalMillis);
@@ -95,9 +95,16 @@ final class AudioDiagnostics implements AutoCloseable {
         write.add(Math.max(0, ended - writeStarted));
         lastEnd = ended;
         attempts++;
-        if (outcome == RETURNED) { completed++; frames += submittedFrames; }
-        else if (outcome == CANCELLED) cancelled++;
-        else failed++;
+        if (outcome == RETURNED || outcome == UNDERFLOW) {
+            completed++;
+            frames += submittedFrames;
+            if (outcome == UNDERFLOW) underflow++;
+        } else if (outcome == CANCELLED) {
+            cancelled++;
+        } else {
+            failed++;
+            if (outcome == TIMEOUT) timeout++;
+        }
         lastPitch = pitch; lastStretch = stretch;
     }
 
@@ -116,7 +123,8 @@ final class AudioDiagnostics implements AutoCloseable {
         return new Snapshot(attempts, completed, failed, cancelled, frames, seconds, elapsed,
                 elapsed > 0 ? seconds / elapsed : 0, mixOverBudget, producerGapOverBudget,
                 playAttempts, playRejected, playExceptions, lastPitch, lastStretch,
-                mix.snapshot(), write.snapshot(), producerGap.snapshot(), play.snapshot());
+                mix.snapshot(), write.snapshot(), producerGap.snapshot(), play.snapshot(),
+                underflow, timeout, failed - timeout);
     }
 
     private void report() {
@@ -134,7 +142,8 @@ final class AudioDiagnostics implements AutoCloseable {
             double submittedSeconds, double producerElapsedSeconds, double submissionRatio,
             long mixOverBudget, long producerGapOverBudget, long playAttempts, long playRejected,
             long playExceptions, float lastPitch, float lastStretch,
-            Times mix, Times write, Times producerGap, Times play) { }
+            Times mix, Times write, Times producerGap, Times play,
+            long underflow, long timeout, long fatal) { }
     record Times(long count, double meanUs, long maxUs, long p95UpperUs) { }
 
     private static final class Timing {

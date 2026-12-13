@@ -72,6 +72,15 @@ formatting and logging occur outside that section on the reporter thread.
   A normal return is **not proof of audible output**: AudioDevice returns void
   and may fail to acquire a native source without throwing. PortAudio outcomes
   also distinguish shutdown cancellation from a thrown write failure.
+- `underflow` counts PortAudio writes that returned with the output-underflow
+  flag. Those writes still contribute to `returned` and `returnedFrames`.
+  Each flag describes a write, so it cannot tell how many frames were lost
+  or whether a glitch was audible. Other backends lack this flag. Treat their
+  zero as unavailable.
+- `timeout` counts recoverable PortAudio `Wait timed out` failures.
+  `fatal` counts the remaining failed writes, including a startup readiness
+  deadline that stops the mixer. The totals satisfy
+  `failed = timeout + fatal` and `writes = returned + failed + cancelled`.
 - `returnedFrames`, `submittedSeconds`: data handed to normally returning writes,
   in frames and frames/sample-rate seconds. Not a playback-position counter.
 - `producerElapsedSeconds`, `submissionRatio`: time from first mix to last write

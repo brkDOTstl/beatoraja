@@ -209,12 +209,16 @@ public class PortAudioDriver extends AbstractAudioDriver<PCM> implements Runnabl
 		}
 
 		boolean write(float[] buffer, int frames) {
-			if (!beginOperation()) return false;
+			return writeOutcome(buffer, frames) != AudioDiagnostics.CANCELLED;
+		}
+
+		private int writeOutcome(float[] buffer, int frames) {
+			if (!beginOperation()) return AudioDiagnostics.CANCELLED;
 			try { return writeOpenStream(buffer, frames); }
 			finally { endOperation(); }
 		}
 
-		private boolean writeOpenStream(float[] buffer, int frames) {
+		private int writeOpenStream(float[] buffer, int frames) {
 			long attempt = ++writeAttempts;
 			int availableBefore = -1;
 			int available = -1;
@@ -233,7 +237,7 @@ public class PortAudioDriver extends AbstractAudioDriver<PCM> implements Runnabl
 					if (abortAttempted || closed || Thread.currentThread().isInterrupted()) {
 						writesCancelled++;
 						cancelled = true;
-						return false;
+						return AudioDiagnostics.CANCELLED;
 					}
 					available = nativeStream.getWriteAvailable();
 					if (availableBefore < 0) availableBefore = available;
@@ -252,17 +256,19 @@ public class PortAudioDriver extends AbstractAudioDriver<PCM> implements Runnabl
 				if (abortAttempted || closed || Thread.currentThread().isInterrupted()) {
 					writesCancelled++;
 					cancelled = true;
-					return false;
+					return AudioDiagnostics.CANCELLED;
 				}
 				nativeStarted = System.nanoTime();
 				waitNanos = startup ? nativeStarted - started : 0;
+				final boolean underflow;
 				try {
-					nativeStream.write(buffer, frames);
+					// JPortAudio reports a preceding output underflow on an otherwise completed write.
+					underflow = nativeStream.write(buffer, frames);
 				} catch (RuntimeException | Error e) {
 					if (abortAttempted || closed) {
 						writesCancelled++;
 						cancelled = true;
-						return false;
+						return AudioDiagnostics.CANCELLED;
 					}
 					timedOut = isWriteTimeout(e);
 					throw e;
@@ -273,7 +279,7 @@ public class PortAudioDriver extends AbstractAudioDriver<PCM> implements Runnabl
 					outputProgressObserved = true;
 					transitioned = true;
 				}
-				return true;
+				return underflow ? AudioDiagnostics.UNDERFLOW : AudioDiagnostics.RETURNED;
 			} finally {
 				long ended = System.nanoTime();
 				lastWriteNanos = ended - started;
@@ -934,18 +940,18 @@ public class PortAudioDriver extends AbstractAudioDriver<PCM> implements Runnabl
 					stop = true;
 					break;
 				}
-				if (!currentStream.write(buffer, frames)) {
-					outcome = AudioDiagnostics.CANCELLED;
+				outcome = currentStream.writeOutcome(buffer, frames);
+				if (outcome == AudioDiagnostics.CANCELLED) {
 					stop = true;
 					break;
 				}
-				outcome = AudioDiagnostics.RETURNED;
 				if (consecutiveTimeouts > 0) {
 					Logger.getGlobal().info("PortAudio stream write recovered after " + consecutiveTimeouts + " timeout(s)");
 					consecutiveTimeouts = 0;
 				}
 			} catch(Throwable e) {
 				if (!stop && isWriteTimeout(e)) {
+					outcome = AudioDiagnostics.TIMEOUT;
 					if (++consecutiveTimeouts == 1) {
 						Logger.getGlobal().warning("PortAudio stream write timed out; continuing on the same stream");
 					}

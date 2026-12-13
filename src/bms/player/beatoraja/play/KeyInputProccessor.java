@@ -191,7 +191,7 @@ class KeyInputProccessor {
 		public void run() {
 			int index = 0;
 
-			long frametime = 1;
+			long maxJudgeStepUs = 0;
 			final BMSPlayerInputProcessor input = player.main.getInputProcessor();
 			final AbstractJudgeManager judge = player.getJudgeManager();
 			final long lasttime = timelines[timelines.length - 1].getMicroTime() + BMSPlayer.TIME_MARGIN * 1000;
@@ -219,8 +219,7 @@ class KeyInputProccessor {
 					judge.update(mtime, secondaryJudging);
 
 					if (prevtime != -1) {
-						final long nowtime = mtime - prevtime;
-						frametime = nowtime < frametime ? frametime : nowtime;
+						maxJudgeStepUs = Math.max(maxJudgeStepUs, mtime - prevtime);
 					}
 
 					prevtime = mtime;
@@ -240,7 +239,7 @@ class KeyInputProccessor {
 				input.resetAllKeyState();
 			}
 
-			Logger.getGlobal().info("入力パフォーマンス(max ms) : " + frametime);
+			Logger.getGlobal().info("入力パフォーマンス(max ms) : " + maxJudgeStepUs / 1000.0);
 		}
 	}
 }

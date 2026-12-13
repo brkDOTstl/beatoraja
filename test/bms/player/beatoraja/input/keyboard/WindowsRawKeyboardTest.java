@@ -1,0 +1,398 @@
+package bms.player.beatoraja.input.keyboard;
+
+import java.util.Arrays;
+import java.util.HashMap;
+import java.util.Map;
+
+import bms.model.Mode;
+import bms.player.beatoraja.MainState.MainStateType;
+import bms.player.beatoraja.PlayModeConfig.KeyboardConfig;
+import bms.player.beatoraja.PlayerConfig;
+import bms.player.beatoraja.ReplayData;
+import bms.player.beatoraja.input.BMSPlayerInputProcessor;
+import bms.player.beatoraja.input.KeyboardJudgeQueue;
+import bms.player.beatoraja.input.KeyboardQueueTestSupport;
+import bms.player.beatoraja.input.PollingLwjgl3Input;
+import com.badlogic.gdx.Gdx;
+import com.badlogic.gdx.Input;
+import com.badlogic.gdx.Input.Keys;
+import com.badlogic.gdx.utils.Json;
+import org.lwjgl.glfw.GLFW;
+
+import static bms.player.beatoraja.input.keyboard.WindowsRawKeyTranslator.*;
+
+/**
+ * Deterministic headless regression suite for Phase 2C Windows Raw Input keyboard translation,
+ * RawKeyboardQueue semantics, chronological multi-lane chord merging, duration chatter collapse,
+ * monotonic timestamp clamping, held-digit unblocking, and ReplayData parity.
+ */
+public final class WindowsRawKeyboardTest {
+    public static void main(String[] args) throws Exception {
+        testTranslatorScancodesAndQuirks();
+        testQueueImmediateVisibilityRepeatHeldAndAliases();
+        testChronologicalMultiLaneChordDurationAndStartTime();
+        testHeldDigitUnblockUnderRawQueue();
+        System.out.println("WindowsRawKeyboardTest passed (translator, repeat/held/JIS aliases, chronological chord merge, duration, monotonicity, setStartTime, replay parity, heldDigitsAtEntry)");
+    }
+
+    private static void testTranslatorScancodesAndQuirks() {
+        check(normalizeScancode(0x2C, RI_KEY_MAKE, 'Z') == 0x02C, "Normal Z make scancode");
+        check(normalizeScancode(0x2C, RI_KEY_BREAK, 'Z') == 0x02C, "Normal Z break scancode");
+        check(isDown(RI_KEY_MAKE) && !isDown(RI_KEY_BREAK), "MAKE vs BREAK flag");
+
+        check(normalizeScancode(0x1D, RI_KEY_MAKE, 0x11) == 0x01D, "Left Control scancode");
+        check(normalizeScancode(0x1D, RI_KEY_MAKE | RI_KEY_E0, 0x11) == 0x11D, "Right Control E0 scancode");
+        check(normalizeScancode(0x4B, RI_KEY_MAKE | RI_KEY_E0, 0x25) == 0x14B, "Left Arrow E0 scancode");
+        check(normalizeScancode(0x1C, RI_KEY_MAKE | RI_KEY_E0, 0x0D) == 0x11C, "Numpad Enter E0 scancode");
+
+        check(normalizeScancode(0x2A, RI_KEY_MAKE, 0xFF) == -1, "VKey 0xFF fake shift/overrun ignored");
+        check(normalizeScancode(0x00, RI_KEY_MAKE, 0x41) == -1, "Zero makeCode ignored");
+
+        check(normalizeScancode(0x1D, RI_KEY_MAKE | RI_KEY_E1, 0x13) == 0x045, "Pause E1+0x1D normalized to 0x045");
+        check(normalizeScancode(0x45, RI_KEY_MAKE | RI_KEY_E1, 0x13) == -1, "Non-0x1D E1 ignored");
+        check(normalizeScancode(0x45, RI_KEY_MAKE, 0x90) == 0x145, "NumLock normalized to 0x145");
+        check(normalizeScancode(0x45, RI_KEY_BREAK, 0x90) == 0x145, "NumLock break normalized to 0x145");
+
+        // Build scancode->GDX table via synthetic GLFW callbacks and verify JIS overlay
+        Map<Integer, Integer> glfwToScan = Map.of(
+                GLFW.GLFW_KEY_Z, 0x02C,
+                GLFW.GLFW_KEY_S, 0x01F,
+                GLFW.GLFW_KEY_BACKSLASH, 0x02B,
+                GLFW.GLFW_KEY_ENTER, 0x01C,
+                GLFW.GLFW_KEY_KP_ENTER, 0x11C,
+                GLFW.GLFW_KEY_RIGHT_CONTROL, 0x11D,
+                GLFW.GLFW_KEY_NUM_LOCK, 0x145,
+                GLFW.GLFW_KEY_PAUSE, 0x045);
+        Map<Integer, Integer> glfwToGdx = Map.of(
+                GLFW.GLFW_KEY_Z, Keys.Z,
+                GLFW.GLFW_KEY_S, Keys.S,
+                GLFW.GLFW_KEY_BACKSLASH, Keys.BACKSLASH,
+                GLFW.GLFW_KEY_ENTER, Keys.ENTER,
+                GLFW.GLFW_KEY_KP_ENTER, Keys.NUMPAD_ENTER,
+                GLFW.GLFW_KEY_RIGHT_CONTROL, Keys.CONTROL_RIGHT,
+                GLFW.GLFW_KEY_NUM_LOCK, Keys.NUM_LOCK,
+                GLFW.GLFW_KEY_PAUSE, Keys.PAUSE);
+        int[] scanToGdx = buildScancodeToGdxKeyTable(
+                k -> glfwToScan.getOrDefault(k, -1),
+                k -> glfwToGdx.getOrDefault(k, Keys.UNKNOWN));
+        check(scanToGdx[0x02C] == Keys.Z && scanToGdx[0x01F] == Keys.S, "Standard GLFW scancodes mapped");
+        check(scanToGdx[0x11D] == Keys.CONTROL_RIGHT, "Extended RControl mapped");
+        check(scanToGdx[0x145] == Keys.NUM_LOCK && scanToGdx[0x045] == Keys.PAUSE, "NumLock and Pause distinct");
+        check(scanToGdx[0x073] == WindowsKeyboardMapping.RO, "JIS Ro overlaid");
+        check(scanToGdx[0x07D] == WindowsKeyboardMapping.YEN, "JIS Yen overlaid to Backslash");
+        check(scanToGdx[0x07B] == WindowsKeyboardMapping.NONCONVERT, "JIS Muhenkan overlaid");
+        check(scanToGdx[0x079] == WindowsKeyboardMapping.CONVERT, "JIS Henkan overlaid");
+
+        // Verify MAPVK_VSC_TO_VK_EX receives 0xE000 prefix for E0 scancodes and drops ambiguous VKs
+        Map<Integer, Integer> vscSeen = new HashMap<>();
+        int[] scanToVk = buildScancodeToVkTable(scanToGdx, vsc -> {
+            vscSeen.put(vsc, vsc);
+            if (vsc == 0x2C) return 'Z';
+            if (vsc == 0x2B || vsc == 0x7D) return 0xDC; // VK_OEM_5 shared only by same GDX key BACKSLASH
+            if (vsc == 0x1C || vsc == 0xE01C) return 0x0D; // VK_RETURN shared by distinct ENTER and NUMPAD_ENTER
+            if (vsc == 0xE01D) return 0xA3; // VK_RCONTROL
+            return 0;
+        });
+        check(scanToVk[0x02C] == 'Z', "Normal scancode VK mapped");
+        check(scanToVk[0x02B] == 0xDC && scanToVk[0x07D] == 0xDC, "Same-GDX-key alias retains VK");
+        check(scanToVk[0x01C] == 0 && scanToVk[0x11C] == 0, "Ambiguous VK_RETURN omitted to avoid twin false suppression");
+        check(vscSeen.containsKey(0xE01D) && scanToVk[0x11D] == 0xA3, "E0 scancode passes 0xE000 prefix to MapVirtualKeyW");
+        check(scanToVk[0x045] == 0x13 && scanToVk[0x145] == 0x90, "Pause and NumLock fixed VKs");
+        check(scanToVk[0x079] == 0x1C && scanToVk[0x07B] == 0x1D, "Convert/NonConvert fixed VKs");
+    }
+
+    private static void testQueueImmediateVisibilityRepeatHeldAndAliases() {
+        var queue = new RawKeyboardQueue(4);
+        long[] outNanos = new long[1];
+
+        // Configure Z and BACKSLASH
+        check(queue.configure(new int[]{Keys.Z, Keys.BACKSLASH}, 1000L), "At least one key enabled");
+        // Drain initial logical baseline (false)
+        check(queue.pollReady(Keys.Z, false, 10L, Long.MIN_VALUE, 0, outNanos) == -1, "Initial false matches current=false");
+
+        long ep = queue.currentEpoch();
+        // Immediate visibility without any render-frame publish()
+        queue.offerRawScancode(0x02C, Keys.Z, true, 50_000L, ep);
+        // Repeat MAKE on same scancode must be suppressed
+        queue.offerRawScancode(0x02C, Keys.Z, true, 60_000L, ep);
+        queue.offerRawScancode(0x02C, Keys.Z, true, 70_000L, ep);
+        check(queue.pollReady(Keys.Z, false, 100L, Long.MIN_VALUE, 0, outNanos) == 1 && outNanos[0] == 50_000L,
+                "First MAKE immediately visible with arrivalNanos");
+        check(queue.pollReady(Keys.Z, true, 100L, 50L, 0, outNanos) == -1, "Repeats suppressed");
+        check(queue.statsSnapshot().eventsSuppressedRepeat() == 2, "Repeat count tracked");
+
+        // Stale epoch must be dropped
+        queue.offerRawScancode(0x02C, Keys.Z, false, 80_000L, ep - 1);
+        check(queue.pollReady(Keys.Z, true, 100L, 50L, 0, outNanos) == -1, "Stale epoch dropped");
+        check(queue.statsSnapshot().eventsDroppedEpoch() == 1, "Epoch drop tracked");
+
+        // Physical BREAK works with current epoch
+        queue.offerRawScancode(0x02C, Keys.Z, false, 90_000L, ep);
+        check(queue.pollReady(Keys.Z, true, 100L, 50L, 0, outNanos) == 0 && outNanos[0] == 90_000L, "Release delivered");
+
+        // Dual-scancode JIS Backslash (0x2B) + Yen (0x7D) OR-release semantics
+        queue.offerRawScancode(0x02B, Keys.BACKSLASH, true, 110_000L, ep);
+        queue.offerRawScancode(0x07D, Keys.BACKSLASH, true, 120_000L, ep);
+        check(queue.pollReady(Keys.BACKSLASH, false, 200L, Long.MIN_VALUE, 0, outNanos) == 1 && outNanos[0] == 110_000L,
+                "First physical alias presses BACKSLASH");
+        check(queue.pollReady(Keys.BACKSLASH, true, 200L, 110L, 0, outNanos) == -1,
+                "Second physical alias does not duplicate press");
+        queue.offerRawScancode(0x02B, Keys.BACKSLASH, false, 130_000L, ep);
+        check(queue.pollReady(Keys.BACKSLASH, true, 200L, 110L, 0, outNanos) == -1,
+                "Releasing Backslash while Yen still held must NOT release BACKSLASH");
+        queue.offerRawScancode(0x07D, Keys.BACKSLASH, false, 140_000L, ep);
+        check(queue.pollReady(Keys.BACKSLASH, true, 200L, 110L, 0, outNanos) == 0 && outNanos[0] == 140_000L,
+                "Releasing second physical alias releases BACKSLASH");
+
+        // Held-key suppression on activation (Alt-Tab / overlay / IME exit), including dual-scancode VK
+        boolean[] osHeld = new boolean[SCANCODE_TABLE_SIZE];
+        int[] scanToGdx = new int[SCANCODE_TABLE_SIZE];
+        osHeld[0x02C] = true;
+        scanToGdx[0x02C] = Keys.Z;
+        osHeld[0x02B] = true;
+        osHeld[0x07D] = true; // Both Backslash and Yen report held for same VK_OEM_5
+        scanToGdx[0x02B] = Keys.BACKSLASH;
+        scanToGdx[0x07D] = Keys.BACKSLASH;
+        long ep2 = queue.bumpEpochAndResetSuppressHeld(osHeld, scanToGdx, null);
+        // Repeat MAKE while held must NOT emit press
+        queue.offerRawScancode(0x02C, Keys.Z, true, 200_000L, ep2);
+        queue.offerRawScancode(0x02C, Keys.Z, true, 205_000L, ep2);
+        check(queue.pollReady(Keys.Z, false, 300L, Long.MIN_VALUE, 0, outNanos) == -1,
+                "Suppressed held key emits no phantom press");
+        // Physical BREAK clears suppression and enqueues UP (matching current=false -> no-op, or unblocking current=true)
+        queue.offerRawScancode(0x02C, Keys.Z, false, 210_000L, ep2);
+        check(queue.pollReady(Keys.Z, true, 300L, Long.MIN_VALUE, 0, outNanos) == 0 && outNanos[0] == 210_000L,
+                "Physical BREAK clears suppression and delivers UP for held-state unblock");
+        // Next fresh tap is accepted
+        queue.offerRawScancode(0x02C, Keys.Z, true, 220_000L, ep2);
+        check(queue.pollReady(Keys.Z, false, 300L, Long.MIN_VALUE, 0, outNanos) == 1 && outNanos[0] == 220_000L,
+                "Fresh tap after physical release accepted");
+        // Releasing single Backslash after shared-VK activation must NOT stay stuck held!
+        queue.offerRawScancode(0x02B, Keys.BACKSLASH, false, 230_000L, ep2);
+        queue.pollReady(Keys.BACKSLASH, false, 300L, Long.MIN_VALUE, 0, outNanos);
+        queue.offerRawScancode(0x02B, Keys.BACKSLASH, true, 240_000L, ep2);
+        check(queue.pollReady(Keys.BACKSLASH, false, 300L, Long.MIN_VALUE, 0, outNanos) == 1 && outNanos[0] == 240_000L,
+                "Shared-VK Backslash/Yen does not stick after single physical release");
+
+        // Overflow protection (capacity = 4)
+        var tiny = new RawKeyboardQueue(2);
+        tiny.configure(new int[]{Keys.Z}, 0L);
+        long tep = tiny.currentEpoch();
+        // clear baseline slot first
+        tiny.pollReady(Keys.Z, false, 10L, Long.MIN_VALUE, 0, outNanos);
+        tiny.offerRawScancode(0x02C, Keys.Z, true, 10_000L, tep);
+        tiny.offerRawScancode(0x02C, Keys.Z, false, 20_000L, tep);
+        check(!tiny.isOverflowed(), "2 edges fit in capacity=2");
+        tiny.offerRawScancode(0x02C, Keys.Z, true, 30_000L, tep);
+        check(tiny.isOverflowed(), "3rd edge overflows capacity=2");
+        check(tiny.pollReady(Keys.Z, false, 50L, Long.MIN_VALUE, 0, outNanos) == -1, "Overflowed queue halts reads");
+    }
+
+    private static void testChronologicalMultiLaneChordDurationAndStartTime() throws Exception {
+        Input previousInput = Gdx.input;
+        try {
+            var rawQueue = new RawKeyboardQueue();
+            PollingLwjgl3Input polling = KeyboardQueueTestSupport.headlessRawPollingInput(rawQueue);
+            Gdx.input = polling;
+
+            var config = new KeyboardConfig(Mode.BEAT_7K, true);
+            Arrays.fill(config.getKeyAssign(), -1);
+            config.getKeyAssign()[0] = Keys.Z; // scan 0x2C
+            config.getKeyAssign()[1] = Keys.S; // scan 0x1F
+            config.getKeyAssign()[2] = Keys.X; // scan 0x2D
+            config.getKeyAssign()[3] = Keys.D; // scan 0x20
+            config.setDuration(0);
+            config.getMouseScratchConfig().setMouseScratchEnabled(false);
+
+            BMSPlayerInputProcessor input = KeyboardQueueTestSupport.input(config);
+            KeyBoardInputProcesseor keyboard = input.getKeyBoardInputProcesseor();
+
+            long origin = 1_000_000L; // 1.0s in micros
+            input.setStartTime(origin);
+            input.beginKeyboardJudge(null, false);
+            long ep = rawQueue.currentEpoch();
+
+            // Push multi-lane chord arriving out of lane-index order within one 1ms poll window
+            rawQueue.offerRawScancode(0x20, Keys.D, true,  (origin + 100L) * 1000L, ep); // lane 3 @ 100us
+            rawQueue.offerRawScancode(0x2C, Keys.Z, true,  (origin + 250L) * 1000L, ep); // lane 0 @ 250us
+            rawQueue.offerRawScancode(0x2D, Keys.X, true,  (origin + 400L) * 1000L, ep); // lane 2 @ 400us
+            rawQueue.offerRawScancode(0x20, Keys.D, false, (origin + 600L) * 1000L, ep); // lane 3 UP @ 600us
+            rawQueue.offerRawScancode(0x1F, Keys.S, true,  (origin + 750L) * 1000L, ep); // lane 1 @ 750us
+
+            keyboard.poll(1_000L, origin);
+
+            var batch = new KeyboardJudgeQueue.Batch();
+            input.getKeyboardJudgeQueue().drain(batch);
+            check(batch.size == 5, "All 5 chord edges drained in one poll, got " + batch.size);
+            int[] expectedLanes = {3, 0, 2, 3, 1};
+            boolean[] expectedPressed = {true, true, true, false, true};
+            long[] expectedTimes = {100L, 250L, 400L, 600L, 750L};
+            for (int i = 0; i < 5; i++) {
+                check(batch.keys[i] == expectedLanes[i]
+                        && batch.pressed[i] == expectedPressed[i]
+                        && batch.times[i] == expectedTimes[i],
+                        "Chronological chord mismatch at " + i + ": lane=" + batch.keys[i]
+                                + " pressed=" + batch.pressed[i] + " time=" + batch.times[i]);
+            }
+
+            // ReplayData .brd compression & restore parity check
+            var replay = new ReplayData();
+            replay.keyboardEventKeys = input.getKeyboardReplayKeys();
+            replay.keylog = input.getKeyInputLog();
+            check(replay.keylog.length == 5, "KeyInputLog captured all 5 chronological edges");
+            replay.shrink();
+            var json = new Json();
+            var restored = json.fromJson(ReplayData.class, json.toJson(replay));
+            check(restored.validate() && restored.keylog.length == 5, "Compressed replay valid with 5 edges");
+            for (int i = 0; i < 5; i++) {
+                check(restored.keylog[i].getKeycode() == expectedLanes[i]
+                        && restored.keylog[i].isPressed() == expectedPressed[i]
+                        && restored.keylog[i].getTime() == expectedTimes[i],
+                        "Replay parity at index " + i);
+            }
+
+            // Preemption lower-bound monotonic clamp + future upper-bound clamp
+            rawQueue.offerRawScancode(0x2C, Keys.Z, false, (origin + 700L) * 1000L, ep); // earlier than 750us!
+            rawQueue.offerRawScancode(0x1F, Keys.S, false, (origin + 2_500L) * 1000L, ep); // ahead of microtime=2000us!
+            keyboard.poll(2_000L, origin);
+            input.getKeyboardJudgeQueue().drain(batch);
+            check(batch.size == 2, "Clamped edges delivered");
+            check(batch.keys[0] == 0 && !batch.pressed[0] && batch.times[0] == 750L,
+                    "Late arrival clamped up to lastDispatchedMicro=750, got " + batch.times[0]);
+            check(batch.keys[1] == 1 && !batch.pressed[1] && batch.times[1] == 2_000L,
+                    "Future arrival clamped down to microtime=2000, got " + batch.times[1]);
+
+            // Release X so all keys are up
+            rawQueue.offerRawScancode(0x2D, Keys.X, false, (origin + 2_100L) * 1000L, ep);
+            keyboard.poll(2_500L, origin);
+            input.getKeyboardJudgeQueue().drain(batch);
+
+            // Duration chatter collapse + deferred release ordering (no regression!)
+            config.setDuration(10); // 10ms = 10_000us
+            keyboard.setConfig(config);
+            input.setStartTime(origin);
+            input.beginKeyboardJudge(null, false);
+            ep = rawQueue.currentEpoch();
+
+            rawQueue.offerRawScancode(0x2C, Keys.Z, true,  (origin + 10_000L) * 1000L, ep);
+            rawQueue.offerRawScancode(0x2C, Keys.Z, false, (origin + 12_000L) * 1000L, ep);
+            rawQueue.offerRawScancode(0x2C, Keys.Z, true,  (origin + 13_000L) * 1000L, ep);
+            rawQueue.offerRawScancode(0x2C, Keys.Z, false, (origin + 14_000L) * 1000L, ep);
+            keyboard.poll(15_000L, origin);
+            input.getKeyboardJudgeQueue().drain(batch);
+            check(batch.size == 1 && batch.keys[0] == 0 && batch.pressed[0] && batch.times[0] == 10_000L,
+                    "Duration accepts initial DOWN and defers chatter bounce");
+
+            // Another lane presses at 16_000us while lane 0 is deferred until 20_000us
+            rawQueue.offerRawScancode(0x1F, Keys.S, true, (origin + 16_000L) * 1000L, ep);
+            keyboard.poll(17_000L, origin);
+            input.getKeyboardJudgeQueue().drain(batch);
+            check(batch.size == 1 && batch.keys[0] == 1 && batch.pressed[0] && batch.times[0] == 16_000L,
+                    "Unaffected lane fires normally during another lane's duration window");
+
+            // At 20_500us duration expires (eligible at 20_000us): collapsed UP fires at 20_000us (NOT 14_000us!)
+            keyboard.poll(20_500L, origin);
+            input.getKeyboardJudgeQueue().drain(batch);
+            check(batch.size == 1 && batch.keys[0] == 0 && !batch.pressed[0] && batch.times[0] == 20_000L,
+                    "Deferred release fires at eligibleMicro=20_000us without regressing below 16_000us, got "
+                            + (batch.size > 0 ? batch.times[0] : -1));
+
+            // setStartTime() origin jump discards pre-song queued events and preserves held key release
+            config.setDuration(0);
+            keyboard.setConfig(config);
+            input.setStartTime(origin);
+            input.beginKeyboardJudge(null, false);
+            ep = rawQueue.currentEpoch();
+            // Press and hold lane 0 (Z) before song start
+            rawQueue.offerRawScancode(0x2C, Keys.Z, true, (origin + 30_000L) * 1000L, ep);
+            keyboard.poll(31_000L, origin);
+            input.getKeyboardJudgeQueue().drain(batch);
+            check(batch.size == 1 && input.getKeyState(0), "Lane 0 held before song start");
+            // Queue a pre-song press on lane 2 (X) that has NOT been polled yet
+            rawQueue.offerRawScancode(0x2D, Keys.X, true, (origin + 31_500L) * 1000L, ep);
+            // Song starts with new origin!
+            long songOrigin = 5_000_000L;
+            input.setStartTime(songOrigin);
+            input.beginKeyboardJudge(null, false);
+            long songEp = rawQueue.currentEpoch();
+            // Poll right after song start: lane 0 stays held (no duplicate DOWN); X was physically held so wait—
+            // clearPending syncs physicalHeld[X]=true at songStart, OR if X had released before setStartTime:
+            // let's test stale pre-song epoch edge is dropped AND lane 0 release works cleanly!
+            rawQueue.offerRawScancode(0x20, Keys.D, true, (origin + 31_800L) * 1000L, ep); // stale epoch -> dropped!
+            rawQueue.offerRawScancode(0x2C, Keys.Z, false, (songOrigin + 500L) * 1000L, songEp);
+            keyboard.poll(1_000L, songOrigin);
+            input.getKeyboardJudgeQueue().drain(batch);
+            // Must NOT contain stale lane 3 (D) event; lane 0 (Z) must cleanly release at 500us
+            boolean sawLane3 = false;
+            boolean sawLane0Up = false;
+            for (int i = 0; i < batch.size; i++) {
+                if (batch.keys[i] == 3) sawLane3 = true;
+                if (batch.keys[i] == 0 && !batch.pressed[i] && batch.times[i] == 500L) sawLane0Up = true;
+            }
+            check(!sawLane3, "Stale pre-song epoch event dropped after setStartTime");
+            check(sawLane0Up, "Held key from before setStartTime releases cleanly at 500us");
+        } finally {
+            Gdx.input = previousInput;
+        }
+    }
+
+    private static void testHeldDigitUnblockUnderRawQueue() throws Exception {
+        Input previousInput = Gdx.input;
+        try {
+            var rawQueue = new RawKeyboardQueue();
+            PollingLwjgl3Input polling = KeyboardQueueTestSupport.headlessRawPollingInput(rawQueue);
+            Gdx.input = polling;
+
+            var config = new KeyboardConfig(Mode.BEAT_7K, true);
+            Arrays.fill(config.getKeyAssign(), -1);
+            config.getKeyAssign()[0] = Keys.NUM_1; // scan 0x02
+            config.setDuration(0);
+            config.getMouseScratchConfig().setMouseScratchEnabled(false);
+
+            BMSPlayerInputProcessor input = KeyboardQueueTestSupport.input(config);
+            KeyBoardInputProcesseor keyboard = input.getKeyBoardInputProcesseor();
+
+            // Simulate NUM_1 physically held in GLFW snapshot when entering livePlay
+            var keysField = PollingLwjgl3Input.class.getDeclaredField("keys");
+            keysField.setAccessible(true);
+            var publishedKeys = (java.util.concurrent.atomic.AtomicIntegerArray) keysField.get(polling);
+            publishedKeys.set(Keys.NUM_1, 1);
+
+            keyboard.setShortcutContext(new PlayerConfig(), MainStateType.PLAY, true);
+            input.setStartTime(2_000_000L);
+            input.beginKeyboardJudge(null, false);
+
+            // Also simulate RawKeyboardQueue suppressing held NUM_1 on activation
+            boolean[] osHeld = new boolean[SCANCODE_TABLE_SIZE];
+            int[] scanToGdx = new int[SCANCODE_TABLE_SIZE];
+            osHeld[0x002] = true;
+            scanToGdx[0x002] = Keys.NUM_1;
+            long ep = rawQueue.bumpEpochAndResetSuppressHeld(osHeld, scanToGdx, null);
+
+            long origin = 2_000_000L;
+            // Repeat MAKE while held must not trigger note
+            rawQueue.offerRawScancode(0x002, Keys.NUM_1, true, (origin + 100L) * 1000L, ep);
+            keyboard.poll(200L, origin);
+            var batch = new KeyboardJudgeQueue.Batch();
+            input.getKeyboardJudgeQueue().drain(batch);
+            check(batch.size == 0, "Held digit at entry produces zero notes");
+
+            // Physical BREAK unblocks heldDigitsAtEntry AND fresh tap in same FIFO succeeds
+            publishedKeys.set(Keys.NUM_1, 0);
+            rawQueue.offerRawScancode(0x002, Keys.NUM_1, false, (origin + 300L) * 1000L, ep);
+            rawQueue.offerRawScancode(0x002, Keys.NUM_1, true,  (origin + 450L) * 1000L, ep);
+            rawQueue.offerRawScancode(0x002, Keys.NUM_1, false, (origin + 600L) * 1000L, ep);
+            keyboard.poll(800L, origin);
+            input.getKeyboardJudgeQueue().drain(batch);
+            check(batch.size == 2 && batch.keys[0] == 0 && batch.pressed[0] && batch.times[0] == 450L
+                    && batch.keys[1] == 0 && !batch.pressed[1] && batch.times[1] == 600L,
+                    "Physical release unblocks heldDigitsAtEntry and accepts fresh tap, got size=" + batch.size);
+        } finally {
+            Gdx.input = previousInput;
+        }
+    }
+
+    private static void check(boolean condition, String message) {
+        if (!condition) throw new AssertionError(message);
+    }
+}

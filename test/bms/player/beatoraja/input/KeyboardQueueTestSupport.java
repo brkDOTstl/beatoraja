@@ -3,6 +3,8 @@ package bms.player.beatoraja.input;
 import bms.player.beatoraja.input.mouse.SkinMouseInput;
 
 import bms.player.beatoraja.input.keyboard.KeyBoardInputProcesseor;
+import bms.player.beatoraja.input.keyboard.RawKeyboardQueue;
+import bms.player.beatoraja.input.keyboard.WindowsRawKeyboard;
 
 import java.lang.reflect.Field;
 import java.util.Arrays;
@@ -45,6 +47,39 @@ public final class KeyboardQueueTestSupport {
 
     public static PollingLwjgl3Input windowsKeyboardInput(com.badlogic.gdx.backends.lwjgl3.Lwjgl3Window window) {
         return new PollingLwjgl3Input(window, null, true, true);
+    }
+
+    public static void setTestRawKeyboardQueue(PollingLwjgl3Input input, RawKeyboardQueue queue) {
+        input.setTestRawKeyboardQueue(queue);
+    }
+
+    public static WindowsRawKeyboard getWindowsRawKeyboard(PollingLwjgl3Input input) {
+        return input.getWindowsRawKeyboardForTest();
+    }
+
+    public static void setOverlayActive(PollingLwjgl3Input input, boolean active) {
+        input.setOverlayActive(active);
+    }
+
+    public static void windowActivity(PollingLwjgl3Input input, boolean focused, boolean minimized) {
+        input.windowActivity(focused, minimized);
+    }
+
+    /** Allocates a headless PollingLwjgl3Input stub backed by a synthetic RawKeyboardQueue (no GLFW window). */
+    public static PollingLwjgl3Input headlessRawPollingInput(RawKeyboardQueue queue) throws Exception {
+        PollingLwjgl3Input input = allocate(PollingLwjgl3Input.class);
+        Class<?> type = PollingLwjgl3Input.class;
+        set(input, type, "owner", new Thread("fake-glfw-owner"));
+        set(input, type, "keys", new java.util.concurrent.atomic.AtomicIntegerArray(256));
+        set(input, type, "buttons", new java.util.concurrent.atomic.AtomicIntegerArray(5));
+        set(input, type, "scratch", new PollingLwjgl3Input.MouseDeltas());
+        set(input, type, "scratchGeometry", new bms.player.beatoraja.input.mouse.MouseScratchGeometry());
+        set(input, type, "scratchPosition", new bms.player.beatoraja.input.mouse.MouseScratchPosition());
+        set(input, type, "keyboardEvents", new bms.player.beatoraja.input.keyboard.KeyboardEventQueue());
+        set(input, type, "assignedKeyboardKeys", new int[0]);
+        set(input, type, "windowInputActive", true);
+        input.setTestRawKeyboardQueue(queue);
+        return input;
     }
 
     public static void includeJudgeKeys(JudgeEventQueue queue, int[] keys, boolean[] state) {

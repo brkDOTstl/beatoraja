@@ -20,6 +20,7 @@ public final class KeyboardJudgeCompatibilityTest {
         testGuideSEConfigRoundTrip();
         testLongNoteProvisionalGuideSE();
         testLongNoteAutoplayGuideSE();
+        testJudgeStepMilliseconds();
         for (eventSource = 0; eventSource < 3; eventSource++) {
             testNormalAndShortTap();
             testTimingWindows();
@@ -31,6 +32,33 @@ public final class KeyboardJudgeCompatibilityTest {
             testSplitJudgeDisplay();
         }
         System.out.println("KeyboardJudgeCompatibilityTest passed (normal/LN/CN/HCN, chords, legacy/new replay paths)");
+    }
+
+    private static void testJudgeStepMilliseconds() throws Exception {
+        var f = normal(false);
+        long end = 1_000_000L + BMSPlayer.TIME_MARGIN * 1000L;
+        set(f.player, MainState.class, "timer", new TimerManager() {
+            final long[] times = {end - 10_000, end - 1_667, end};
+            int index;
+            @Override public long getNowMicroTime(int id) {
+                return id == bms.player.beatoraja.skin.SkinProperty.TIMER_PLAY ? times[index++] : super.getNowMicroTime(id);
+            }
+        });
+        var output = new java.util.ArrayList<String>();
+        var handler = new java.util.logging.Handler() {
+            @Override public void publish(java.util.logging.LogRecord record) { output.add(record.getMessage()); }
+            @Override public void flush() { }
+            @Override public void close() { }
+        };
+        var logger = java.util.logging.Logger.getGlobal();
+        logger.addHandler(handler);
+        try {
+            var processor = new KeyInputProccessor(f.player, f.player.getLaneProperty());
+            processor.new JudgeThread(f.model.getAllTimeLines(), null, 0).run();
+            check(output.contains("入力パフォーマンス(max ms) : 8.333"), "Report maximum judge step in fractional ms");
+        } finally {
+            logger.removeHandler(handler);
+        }
     }
 
     private static void testSplitJudgeOptionNames() {

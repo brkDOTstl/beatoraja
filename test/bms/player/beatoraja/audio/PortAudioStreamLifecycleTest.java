@@ -23,6 +23,7 @@ public final class PortAudioStreamLifecycleTest {
         assertStartFailure();
         assertWriteFailure();
         assertMixerRecoversFromWriteTimeout();
+        assertMixerUnderflowAndCancellation();
         assertCloseFailure();
         assertShutdownDuringWrite();
         assertStreamInfoLogging();
@@ -337,6 +338,8 @@ public final class PortAudioStreamLifecycleTest {
         };
         var stream = new PortAudioDriver.StreamLifecycle(nativeStream, () -> nativeStream.events.add("release"));
         var driver = allocate(PortAudioDriver.class);
+        var diagnostics = new AudioDiagnostics("test", 48_000, 1, 5000);
+        set(driver, PortAudioDriver.class, "diagnostics", diagnostics);
         var inputs = new AudioMixer(1, 2);
         float[] samples = {0.125f, 0.125f, 0.25f, 0.25f, 0.5f, 0.5f};
         inputs.put(new FloatPCM(2, 48_000, 0, samples.length, samples), 0, 1, 1, false, AudioBus.KEY);
@@ -356,6 +359,53 @@ public final class PortAudioStreamLifecycleTest {
         var statistics = stream.getWriteStatistics();
         check(statistics.completed() == 1 && statistics.failed() == 3 && statistics.cancelled() == 0,
                 "Timeouts and fatal errors must count as failed writes");
+        var snapshot = diagnostics.snapshot();
+        check(snapshot.writes() == 4 && snapshot.returned() == 1 && snapshot.underflow() == 0
+                        && snapshot.failed() == 3 && snapshot.timeout() == 2 && snapshot.fatal() == 1
+                        && snapshot.cancelled() == 0 && snapshot.returnedFrames() == 1,
+                "Only recoverable native timeouts belong in the timeout counter");
+    }
+
+    private static void assertMixerUnderflowAndCancellation() throws Exception {
+        for (boolean enabled : new boolean[] {false, true}) {
+            var nativeStream = new FakeStream() {
+                PortAudioDriver.StreamLifecycle owner;
+                int writes;
+
+                @Override public boolean write(float[] buffer, int frames) {
+                    return switch (++writes) {
+                        case 1 -> true;  // PortAudio accepted the block after an underflow.
+                        case 2 -> false; // Ordinary completion.
+                        case 3 -> {
+                            owner.abort();
+                            throw new RuntimeException("Write aborted");
+                        }
+                        default -> throw new AssertionError("Mixer continued after cancellation");
+                    };
+                }
+            };
+            var stream = new PortAudioDriver.StreamLifecycle(nativeStream, () -> { });
+            nativeStream.owner = stream;
+            var driver = allocate(PortAudioDriver.class);
+            var diagnostics = enabled ? new AudioDiagnostics("test", 48_000, 16, 5000) : null;
+            set(driver, PortAudioDriver.class, "diagnostics", diagnostics);
+            set(driver, PortAudioDriver.class, "stream", stream);
+            set(driver, PortAudioDriver.class, "inputs", new AudioMixer(1, 2));
+            set(driver, PortAudioDriver.class, "buffer", new float[32]);
+            driver.setSampleRate(48_000);
+            driver.setGlobalPitch(1);
+            stream.start();
+            driver.run();
+            var stats = stream.getWriteStatistics();
+            check(nativeStream.writes == 3 && stats.completed() == 2 && stats.cancelled() == 1
+                            && stats.failed() == 0, "Underflow must not change playback or shutdown");
+            if (enabled) {
+                var s = diagnostics.snapshot();
+                check(s.writes() == 3 && s.returned() == 2 && s.returnedFrames() == 32 && s.underflow() == 1
+                                && s.cancelled() == 1 && s.failed() == 0 && s.timeout() == 0 && s.fatal() == 0,
+                        "Underflow is a subset of returned writes and cancellation is separate");
+            }
+        }
     }
 
     private static void assertCloseFailure() {

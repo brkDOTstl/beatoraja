@@ -216,11 +216,13 @@ public final class WindowsRawKeyboardTest {
         check(queue.pollReady(Keys.BACKSLASH, true, 400L, Long.MIN_VALUE, 0, outNanos) == 0 && outNanos[0] == 320_000L,
                 "Releasing final physical alias under suppression cleanly emits UP");
 
-        // Suppressed 0x2B release must NOT release an active unsuppressed 0x7D press
+        // Mixed active + suppressed alias: BOTH release orders (suppressed-first AND active-first / Codex #70)
         boolean[] onlyBackslashHeld = new boolean[SCANCODE_TABLE_SIZE];
         onlyBackslashHeld[0x02B] = true;
+        // Order A: release suppressed 0x2B first while active 0x7D stays held -> 0x7D must NOT release early
         long ep4 = queue.bumpEpochAndResetSuppressHeld(onlyBackslashHeld, scanToGdx, null);
-        queue.offerRawScancode(0x07D, Keys.BACKSLASH, true, 330_000L, ep4);
+        queue.offerRawScancode(0x02B, Keys.BACKSLASH, true, 328_000L, ep4); // suppressed repeat MAKE
+        queue.offerRawScancode(0x07D, Keys.BACKSLASH, true, 330_000L, ep4); // active fresh DOWN
         check(queue.pollReady(Keys.BACKSLASH, false, 400L, Long.MIN_VALUE, 0, outNanos) == 1 && outNanos[0] == 330_000L,
                 "Unsuppressed alias 0x7D presses BACKSLASH while 0x2B is suppressed");
         queue.offerRawScancode(0x02B, Keys.BACKSLASH, false, 335_000L, ep4);
@@ -229,6 +231,32 @@ public final class WindowsRawKeyboardTest {
         queue.offerRawScancode(0x07D, Keys.BACKSLASH, false, 340_000L, ep4);
         check(queue.pollReady(Keys.BACKSLASH, true, 400L, 330L, 0, outNanos) == 0 && outNanos[0] == 340_000L,
                 "Releasing unsuppressed 0x7D cleanly emits UP");
+
+        // Order B (exact Codex #70 repro): release active 0x7D FIRST while suppressed 0x2B remains held ->
+        // active release MUST emit UP immediately (suppressed 0x2B must never extend active logical hold!)
+        long ep5 = queue.bumpEpochAndResetSuppressHeld(onlyBackslashHeld, scanToGdx, null);
+        queue.offerRawScancode(0x02B, Keys.BACKSLASH, true, 350_000L, ep5); // suppressed repeat MAKE
+        check(queue.pollReady(Keys.BACKSLASH, false, 400L, Long.MIN_VALUE, 0, outNanos) == -1,
+                "Suppressed 0x2B repeat MAKE emits no DOWN");
+        queue.offerRawScancode(0x07D, Keys.BACKSLASH, true, 355_000L, ep5); // active fresh DOWN
+        check(queue.pollReady(Keys.BACKSLASH, false, 400L, Long.MIN_VALUE, 0, outNanos) == 1 && outNanos[0] == 355_000L,
+                "Active 0x7D emits DOWN while suppressed 0x2B is held");
+        queue.offerRawScancode(0x07D, Keys.BACKSLASH, false, 360_000L, ep5); // active release BEFORE suppressed release
+        check(queue.pollReady(Keys.BACKSLASH, true, 400L, 355L, 0, outNanos) == 0 && outNanos[0] == 360_000L,
+                "Codex #70: releasing active 0x7D emits UP immediately even while suppressed 0x2B stays held");
+        // Consistent with clearPending(): logical state is already UP (no extra UP or phantom DOWN)
+        queue.clearPending(365_000L);
+        check(queue.pollReady(Keys.BACKSLASH, false, 400L, 360L, 0, outNanos) == -1,
+                "clearPending agrees logical state is already UP while suppressed 0x2B remains held");
+        // Further repeats on still-held suppressed 0x2B stay suppressed; releasing 0x2B unlocks fresh press
+        queue.offerRawScancode(0x02B, Keys.BACKSLASH, true, 370_000L, ep5);
+        check(queue.pollReady(Keys.BACKSLASH, false, 400L, 360L, 0, outNanos) == -1,
+                "Still-held suppressed 0x2B emits no phantom DOWN after active 0x7D released");
+        queue.offerRawScancode(0x02B, Keys.BACKSLASH, false, 375_000L, ep5);
+        queue.pollReady(Keys.BACKSLASH, false, 400L, 360L, 0, outNanos);
+        queue.offerRawScancode(0x02B, Keys.BACKSLASH, true, 380_000L, ep5);
+        check(queue.pollReady(Keys.BACKSLASH, false, 400L, 360L, 0, outNanos) == 1 && outNanos[0] == 380_000L,
+                "Fresh 0x2B press works after physical 0x2B release");
 
         // Overflow protection (capacity = 4)
         var tiny = new RawKeyboardQueue(2);

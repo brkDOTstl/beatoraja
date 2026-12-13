@@ -244,22 +244,25 @@ public final class RawKeyboardQueue {
             physicalHeldByScancode[scancode] = false;
             physicalHeldSuppressedByScancode[scancode] = false;
             suppressedByScancode[scancode] = false;
-            if (wasHeldScan) {
-                if (wasSuppressedHeld) {
-                    if (suppressedHeldCountByKey[gdxKey] > 0) {
-                        suppressedHeldCountByKey[gdxKey]--;
-                    }
-                } else if (unsuppressedHeldCountByKey[gdxKey] > 0) {
+            if (wasHeldScan && !wasSuppressedHeld) {
+                if (unsuppressedHeldCountByKey[gdxKey] > 0) {
                     unsuppressedHeldCountByKey[gdxKey]--;
                 }
+                if (unsuppressedHeldCountByKey[gdxKey] > 0) {
+                    // Another active (unsuppressed) physical alias is still holding this key down.
+                    return;
+                }
+                // Active logical press transitioned DOWN -> UP; never let a suppressed alias extend it.
+            } else {
+                if (wasHeldScan && suppressedHeldCountByKey[gdxKey] > 0) {
+                    suppressedHeldCountByKey[gdxKey]--;
+                }
+                if (unsuppressedHeldCountByKey[gdxKey] > 0 || suppressedHeldCountByKey[gdxKey] > 0) {
+                    // Either an active alias is still held or another observed suppressed alias remains down.
+                    return;
+                }
+                suppressedUntilReleaseByKey[gdxKey] = false;
             }
-            if (unsuppressedHeldCountByKey[gdxKey] > 0 || suppressedHeldCountByKey[gdxKey] > 0) {
-                // Another physical key mapped to the same GDX keycode (e.g. Backslash + Yen) is still held.
-                // Never bypass reference counting, even when suppression is active.
-                return;
-            }
-            // Clear key-level fallback suppression and enqueue UP so heldDigitsAtEntry or keystate can unblock cleanly.
-            suppressedUntilReleaseByKey[gdxKey] = false;
             if (preClear) {
                 eventsReconciledPreClearBreak++;
                 reconcilePreClearReleaseLocked(gdxKey, clearWatermarkNanos);

@@ -699,11 +699,12 @@ public abstract class AbstractAudioDriver<T> implements AudioDriver {
             PCM wav = null;
             synchronized(pcmMap) {
 				for (SongResource resource : AudioDriver.getResources(key.resource)) {
-					wav = pcmMap.get(resource.cacheKey());
+					final String resourceKey = resource.cacheKey();
+					wav = pcmMap.get(resourceKey);
 					if (wav == null) {
 						wav = PCM.load(resource, AbstractAudioDriver.this);
 						if(wav != null) {
-							pcmMap.put(resource.cacheKey(), wav);
+							pcmMap.put(resourceKey, wav);
 						}
 					}
 					if (wav != null) {
@@ -790,11 +791,16 @@ public abstract class AbstractAudioDriver<T> implements AudioDriver {
 	 * 
 	 * @author exch
 	 */
-	private static class AudioKey {
+	static class AudioKey {
 		/**
 		 * Audio File path
 		 */
 		public final SongResource resource;
+		/**
+		 * Snapshotted cache key captured once at load-key creation so HashMap lookups do not
+		 * re-stat the filesystem while subsequent reloads still observe file size/mtime changes.
+		 */
+		final String cacheKey;
 		/**
 		 * Audio start time(us)
 		 */
@@ -807,20 +813,30 @@ public abstract class AbstractAudioDriver<T> implements AudioDriver {
 		 * Time stretch rate (1.0 = no stretch)
 		 */
 		public final float stretchRate;
+		private final int hashCode;
 
 		public AudioKey(SongResource resource, Note n, float stretchRate) {
+			this(resource, n.getMicroStarttime(), n.getMicroDuration(), stretchRate);
+		}
+
+		AudioKey(SongResource resource, long start, long duration, float stretchRate) {
 			this.resource = resource;
-			this.start = n.getMicroStarttime();
-			this.duration = n.getMicroDuration();
+			this.cacheKey = resource.cacheKey();
+			this.start = start;
+			this.duration = duration;
 			this.stretchRate = stretchRate;
+			this.hashCode = java.util.Objects.hash(this.cacheKey, start, duration, stretchRate);
 		}
 
 		public boolean equals(Object o) {
-			return o instanceof AudioKey key ? resource.cacheKey().equals(key.resource.cacheKey()) && start == key.start && duration == key.duration && stretchRate == key.stretchRate : false;
+			return o instanceof AudioKey key
+					? hashCode == key.hashCode && start == key.start && duration == key.duration
+							&& stretchRate == key.stretchRate && cacheKey.equals(key.cacheKey)
+					: false;
 		}
 		
 		public int hashCode() {
-			return java.util.Objects.hash(resource.cacheKey(), start, duration, stretchRate);
+			return hashCode;
 		}
 	}
 }

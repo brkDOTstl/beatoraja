@@ -2,7 +2,9 @@ package bms.player.beatoraja.song;
 
 import java.sql.Connection;
 import java.sql.SQLException;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.logging.Logger;
 
 import bms.player.beatoraja.Validatable;
@@ -11,6 +13,7 @@ import bms.player.beatoraja.SQLiteDatabaseAccessor;
 import org.apache.commons.dbutils.QueryRunner;
 import org.apache.commons.dbutils.ResultSetHandler;
 import org.apache.commons.dbutils.handlers.BeanListHandler;
+import org.apache.commons.dbutils.handlers.ScalarHandler;
 import org.sqlite.SQLiteConfig;
 import org.sqlite.SQLiteDataSource;
 import bms.player.beatoraja.PooledSQLiteDataSource;
@@ -53,17 +56,36 @@ public class SongInformationAccessor extends SQLiteDatabaseAccessor {
 				));
 		Class.forName("org.sqlite.JDBC");
 		SQLiteConfig conf = new SQLiteConfig();
-		conf.setSharedCache(true);
-		conf.setSynchronous(SynchronousMode.OFF);
-		// conf.setJournalMode(JournalMode.MEMORY);
+		conf.setBusyTimeout(5000);
+		conf.setTempStore(SQLiteConfig.TempStore.MEMORY);
+		conf.setSynchronous(SynchronousMode.NORMAL);
 		SQLiteDataSource source = new SQLiteDataSource(conf);
 		source.setUrl("jdbc:sqlite:" + filepath);
 		ds = new PooledSQLiteDataSource(source);
 		qr = new QueryRunner(ds);
 		try {
 			validate(qr);
+			enableWalMode();
 		} catch (SQLException e) {
 			Logger.getGlobal().severe("楽曲データベース初期化中の例外:" + e.getMessage());
+		}
+	}
+
+	private void enableWalMode() {
+		try {
+			qr.query("PRAGMA journal_mode=WAL", new ScalarHandler<>());
+		} catch (SQLException e) {
+			Logger.getGlobal().fine("SQLite WAL mode skipped : " + e.getMessage());
+		}
+	}
+
+	public void close() {
+		if (ds instanceof AutoCloseable closeable) {
+			try {
+				closeable.close();
+			} catch (Exception e) {
+				Logger.getGlobal().fine("SQLite songinfo database close failed : " + e.getMessage());
+			}
 		}
 	}
 
@@ -90,25 +112,36 @@ public class SongInformationAccessor extends SQLiteDatabaseAccessor {
 	}
 
 	public void getInformation(SongData[] songs) {
+		if (songs == null || songs.length == 0) {
+			return;
+		}
 		try {
 			StringBuilder str = new StringBuilder(songs.length * 64);
 			for (SongData song : songs) {
-				if(song.getSha256() != null) {
+				if (song != null && song.getSha256() != null && SQLiteSongDatabaseAccessor.isHexHash(song.getSha256())) {
 					if (str.length() > 0) {
 						str.append(',');
 					}
 					str.append('\'').append(song.getSha256()).append('\'');
 				}
 			}
+			if (str.length() == 0) {
+				return;
+			}
 
 			List<SongInformation> infos = Validatable.removeInvalidElements(qr
-					.query("SELECT * FROM information WHERE sha256 IN (" + str.toString() + ")", songhandler));
-			for(SongData song : songs) {
-				for(SongInformation info : infos) {
-					if(info.getSha256().equals(song.getSha256())) {
-						song.setInformation(info);
-						break;
-					}
+					.query("SELECT * FROM information WHERE sha256 IN (" + str + ")", songhandler));
+			Map<String, SongInformation> bySha256 = new HashMap<>(Math.max(16, infos.size() * 2));
+			for (SongInformation info : infos) {
+				bySha256.putIfAbsent(info.getSha256(), info);
+			}
+			for (SongData song : songs) {
+				if (song == null || song.getSha256() == null) {
+					continue;
+				}
+				SongInformation info = bySha256.get(song.getSha256());
+				if (info != null) {
+					song.setInformation(info);
 				}
 			}
 		} catch (SQLException | RuntimeException e) {

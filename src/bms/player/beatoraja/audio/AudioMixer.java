@@ -145,7 +145,7 @@ final class AudioMixer {
 		synchronized (inputs) {
 			for (Input input : inputs) {
 				if (input.pcm == pcm) {
-					input.pos = -1;
+					clearSlot(input);
 				}
 			}
 		}
@@ -155,7 +155,7 @@ final class AudioMixer {
 		synchronized (inputs) {
 			for (Input input : inputs) {
 				if (input.pcm == pcm && input.channel == channel) {
-					input.pos = -1;
+					clearSlot(input);
 				}
 			}
 		}
@@ -168,10 +168,18 @@ final class AudioMixer {
 		synchronized (inputs) {
 			closed = true;
 			for (Input input : inputs) {
-				input.pcm = null;
-				input.pos = -1;
+				clearSlot(input);
 			}
 		}
+	}
+
+	private static void clearSlot(Input input) {
+		input.pcm = null;
+		input.pos = -1;
+		input.posf = 0;
+		input.loop = false;
+		input.id = Long.MIN_VALUE;
+		input.channel = -1;
 	}
 
 	/**
@@ -297,8 +305,12 @@ final class AudioMixer {
 				pos = input.loop ? 0 : -1;
 			}
 		}
-		input.pos = pos;
-		input.posf = posf;
+		if (pos == -1) {
+			clearSlot(input);
+		} else {
+			input.pos = pos;
+			input.posf = posf;
+		}
 	}
 
 	private static final class Input {

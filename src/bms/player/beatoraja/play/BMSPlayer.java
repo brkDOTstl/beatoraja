@@ -661,11 +661,21 @@ public class BMSPlayer extends MainState {
 						}
 					}
 					bga.prepare(this);
-					final long mem = Runtime.getRuntime().freeMemory();
-					System.gc();
-					final long cmem = Runtime.getRuntime().freeMemory();
-					Logger.getGlobal().info("current free memory : " + (cmem / (1024 * 1024)) + "MB , disposed : "
-							+ ((cmem - mem) / (1024 * 1024)) + "MB");
+					// Keep preload System.gc() enabled by default: PortAudio/ShortDirectPCM decoding allocates
+					// temporary DirectByteBuffers whose native memory relies on GC Cleaner reclamation. Real-machine
+					// A/B showed skipping preload GC saves ~15 ms on the loading screen while leaving 469-1010 MiB
+					// (vs 135 MiB) of dead off-heap DirectByteBuffers active during STATE_PLAY. Opt out via
+					// -Dbeatoraja.playPreloadGc=false once ShortDirectPCM intermediate buffers are deterministically freed.
+					if (Boolean.parseBoolean(System.getProperty("beatoraja.playPreloadGc", "true"))) {
+						final long mem = Runtime.getRuntime().freeMemory();
+						System.gc();
+						final long cmem = Runtime.getRuntime().freeMemory();
+						Logger.getGlobal().info("current free memory : " + (cmem / (1024 * 1024)) + "MB , disposed : "
+								+ ((cmem - mem) / (1024 * 1024)) + "MB");
+					} else {
+						final long freeMb = Runtime.getRuntime().freeMemory() / (1024 * 1024);
+						Logger.getGlobal().info("current free memory : " + freeMb + "MB (preload System.gc skipped)");
+					}
 					state = STATE_READY;
 					timer.setTimerOn(TIMER_READY);
 					play(PLAY_READY);

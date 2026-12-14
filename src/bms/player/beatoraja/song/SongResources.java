@@ -8,6 +8,7 @@ import java.net.URI;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -57,12 +58,13 @@ public final class SongResources {
 		if (localPath.isPresent()) {
 			return localPath.get();
 		}
-		Path cached = MATERIALIZED.get(resource.cacheKey());
+		final String key = resource.cacheKey();
+		Path cached = MATERIALIZED.get(key);
 		if (cached != null && Files.isRegularFile(cached)) {
 			return cached;
 		}
 		synchronized (MATERIALIZED) {
-			cached = MATERIALIZED.get(resource.cacheKey());
+			cached = MATERIALIZED.get(key);
 			if (cached != null && Files.isRegularFile(cached)) {
 				return cached;
 			}
@@ -74,7 +76,7 @@ public final class SongResources {
 				Files.deleteIfExists(target);
 				throw e;
 			}
-			MATERIALIZED.put(resource.cacheKey(), target);
+			MATERIALIZED.put(key, target);
 			return target;
 		}
 	}
@@ -121,10 +123,12 @@ public final class SongResources {
 
 		@Override
 		public String cacheKey() {
+			final Path absolute = path.toAbsolutePath();
 			try {
-				return path.toAbsolutePath() + ":" + Files.size(path) + ":" + Files.getLastModifiedTime(path);
+				final BasicFileAttributes attrs = Files.readAttributes(path, BasicFileAttributes.class);
+				return absolute + ":" + attrs.size() + ":" + attrs.lastModifiedTime();
 			} catch (IOException e) {
-				return path.toAbsolutePath().toString();
+				return absolute.toString();
 			}
 		}
 

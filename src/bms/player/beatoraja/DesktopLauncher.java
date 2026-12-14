@@ -50,7 +50,36 @@ public final class DesktopLauncher {
             StartupDiagnostics.gameEntry();
             bms.player.beatoraja.skin.SkinLoadRecording.startIfRequested();
         }
-        MainLoader.main(args);
+        if (!GameLauncher.launchFromEntry(args)) {
+            launchJavaFxConfigUi(args);
+        }
+    }
+
+    private static void launchJavaFxConfigUi(String[] args) {
+        try {
+            Class<?> loaderClass = Class.forName("bms.player.beatoraja.MainLoader");
+            loaderClass.getDeclaredMethod("launchConfigUi", String[].class).invoke(null, (Object) args);
+        } catch (LinkageError | ClassNotFoundException e) {
+            reportMissingJavaFx(e);
+        } catch (ReflectiveOperationException e) {
+            Throwable cause = e instanceof java.lang.reflect.InvocationTargetException ite && ite.getCause() != null
+                    ? ite.getCause() : e;
+            if (cause instanceof LinkageError || cause instanceof ClassNotFoundException) {
+                reportMissingJavaFx(cause);
+                return;
+            }
+            if (cause instanceof RuntimeException re) throw re;
+            if (cause instanceof Error err) throw err;
+            throw new IllegalStateException("Failed to launch JavaFX configuration UI", cause);
+        }
+    }
+
+    private static void reportMissingJavaFx(Throwable cause) {
+        String message = "JavaFX runtime is unavailable (" + cause.getClass().getSimpleName() + ": " + cause.getMessage()
+                + "); the built-in configuration UI requires JavaFX. Launch the game directly with --game / -s or use an external launcher.";
+        java.util.logging.Logger.getGlobal().severe(message);
+        System.err.println(message);
+        System.exit(1);
     }
 
     static ScreenInfo queryScreenInfo() throws IOException, InterruptedException {

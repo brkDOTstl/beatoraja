@@ -310,13 +310,34 @@ public class PortAudioDriver extends AbstractAudioDriver<PCM> implements Runnabl
 	}
 
 	static int adjustAsioBufferSize(int deviceId, int requestedFrames, PortAudioAsioDiagnostics.BufferSizes sizes) {
-		if (sizes != null && sizes.minimum() > requestedFrames) {
-			Logger.getGlobal().info("PortAudio ASIO buffer size adjusted : device=" + deviceId
-					+ ", requestedFrames=" + requestedFrames + ", effectiveFrames=" + sizes.minimum()
-					+ ", reason=below ASIO minimum");
-			return sizes.minimum();
+		if (sizes == null || sizes.minimum() <= 0) return requestedFrames;
+		int min = sizes.minimum();
+		int max = sizes.maximum() >= min ? sizes.maximum() : Integer.MAX_VALUE;
+		int step = sizes.granularity();
+		int frames = Math.max(min, Math.min(requestedFrames, max));
+		String reason = requestedFrames < min ? "below ASIO minimum" : "above ASIO maximum";
+		if (step == 0 && sizes.preferred() >= min && sizes.preferred() <= max) {
+			frames = sizes.preferred();
+			reason = "fixed ASIO buffer";
+		} else if (step > 0) {
+			int remainder = (frames - min) % step;
+			if (remainder != 0) {
+				long next = (long) frames + step - remainder;
+				frames = next <= max ? (int) next : frames - remainder;
+				reason = "ASIO step alignment";
+			}
+		} else if (step == -1) {
+			int aligned = min;
+			while (aligned < frames && aligned <= max / 2) aligned *= 2;
+			if (aligned != frames) reason = "ASIO power-of-two alignment";
+			frames = aligned;
 		}
-		return requestedFrames;
+		if (frames != requestedFrames) {
+			Logger.getGlobal().info("PortAudio ASIO buffer size adjusted : device=" + deviceId
+					+ ", requestedFrames=" + requestedFrames + ", effectiveFrames=" + frames
+					+ ", reason=" + reason);
+		}
+		return frames;
 	}
 
 	/**

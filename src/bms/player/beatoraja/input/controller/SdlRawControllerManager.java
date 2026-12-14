@@ -114,6 +114,7 @@ public class SdlRawControllerManager implements ControllerManager, ControllerBac
         try {
             for (int i = 0; i < controllers.size; i++) {
                 var raw = (RawController) controllers.get(i);
+                raw.beginPoll();
                 if (raw.diagnostics != null) raw.diagnostics.beginPoll(System.nanoTime());
             }
             source.update();
@@ -237,6 +238,7 @@ public class SdlRawControllerManager implements ControllerManager, ControllerBac
         private volatile boolean connected, hasLocalListeners;
         private boolean capture, overflowReported, discardPendingEvents, previouslyConnected;
         private long generation;
+        private long pollGeneration;
         private long connectionGeneration;
 
         RawController(SdlRawSource.Device device, int slot) {
@@ -261,7 +263,11 @@ public class SdlRawControllerManager implements ControllerManager, ControllerBac
             publish(false);
             resetEvents(capture);
         }
+        // Capture before source.update(), not after its native events have been drained.
+        synchronized void beginPoll() { pollGeneration = generation; }
+
         synchronized void event(SdlRawSource.Event event) {
+            if (pollGeneration != generation) return;
             if (diagnostics != null) {
                 switch (event.type) {
                     case SdlRawSource.Event.BUTTON -> diagnostics.trace("button", event.index, event.value, "received");
@@ -301,7 +307,6 @@ public class SdlRawControllerManager implements ControllerManager, ControllerBac
                     || (dpad >= 0 && dpad < physical.length && physical[dpad]);
         }
         void snapshot() {
-            long sampleGeneration = inputGeneration();
             // Native SDL reads can reenter the window focus callback; only lock for publication.
             boolean present = source.connected(slot);
             int sampledPov = 0;
@@ -313,11 +318,11 @@ public class SdlRawControllerManager implements ControllerManager, ControllerBac
                 }
                 sampledPov = source.hat(slot);
             }
-            publishSnapshot(present, sampledPov, sampleGeneration);
+            publishSnapshot(present, sampledPov);
         }
 
-        private synchronized void publishSnapshot(boolean present, int sampledPov, long sampleGeneration) {
-            if (generation != sampleGeneration) {
+        private synchronized void publishSnapshot(boolean present, int sampledPov) {
+            if (generation != pollGeneration) {
                 if (diagnostics != null) diagnostics.endPoll(System.nanoTime(), false);
                 return;
             }
@@ -334,7 +339,10 @@ public class SdlRawControllerManager implements ControllerManager, ControllerBac
             publish(continuous || previouslyConnected);
             discardPendingEvents = false;
             if (!continuous && previouslyConnected) connectionGeneration++;
-            if (!continuous && !previouslyConnected) resetEvents(capture);
+            if (!continuous && !previouslyConnected) {
+                resetEvents(capture);
+                pollGeneration = generation;
+            }
             connected = true;
             previouslyConnected = true;
             if (diagnostics != null) diagnostics.endPoll(System.nanoTime(), true);
@@ -368,12 +376,15 @@ public class SdlRawControllerManager implements ControllerManager, ControllerBac
                 connectionGeneration++;
                 // Keep preceding native edges in order, followed by unconditional releases.
                 for (int i = 0; i < buttons.length; i++) events.offer(i, false);
+                // A removal is part of the current native batch. Do not invalidate a
+                // subsequent replacement, or revive an already invalidated batch.
+                if (pollGeneration == generation) pollGeneration++;
                 generation++;
             }
             if (current == this) current = null;
         }
         public synchronized void resetEvents(boolean active) { capture = active; events.reset(active, buttons); generation++; }
-        public synchronized void windowActivityChanged() { discardPendingEvents = true; }
+        public synchronized void windowActivityChanged() { discardPendingEvents = true; generation++; }
         public synchronized boolean windowBaselineReady() { return !discardPendingEvents; }
         public synchronized long inputGeneration() { return generation; }
         public synchronized long connectionGeneration() { return connectionGeneration; }

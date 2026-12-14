@@ -1055,6 +1055,7 @@ public final class MainController {
 		private boolean disposing;
 		private boolean closeStarted;
 		private boolean closeCompleted;
+		private boolean exitRegistered;
 		private int activeWorkers;
 
 		DatabaseShutdownCoordinator(Runnable closeAction) {
@@ -1139,6 +1140,43 @@ public final class MainController {
 			}
 		}
 
+		Thread runWhenClosed(Runnable action) {
+			if (action == null) {
+				return null;
+			}
+			boolean runNow;
+			synchronized (lock) {
+				if (exitRegistered) {
+					return null;
+				}
+				exitRegistered = true;
+				runNow = closeCompleted;
+			}
+			if (runNow) {
+				action.run();
+				return null;
+			}
+			Thread waiter = new Thread(() -> {
+				boolean interrupted = false;
+				synchronized (lock) {
+					while (!closeCompleted) {
+						try {
+							lock.wait();
+						} catch (InterruptedException e) {
+							interrupted = true;
+						}
+					}
+				}
+				if (interrupted) {
+					Thread.currentThread().interrupt();
+				}
+				action.run();
+			}, "beatoraja-db-shutdown-exit");
+			waiter.setDaemon(false);
+			waiter.start();
+			return waiter;
+		}
+
 		private void runCloseAndNotify() {
 			try {
 				closeAction.run();
@@ -1163,7 +1201,7 @@ public final class MainController {
 		}
 	}
 
-	void shutdownDatabases(long joinTimeoutMs) {
+	boolean shutdownDatabases(long joinTimeoutMs) {
 		dbShutdown.beginShutdown();
 		final ResourceBackfill backfill;
 		synchronized (dbShutdown.lock) {
@@ -1173,7 +1211,18 @@ public final class MainController {
 			backfill.shutdown();
 		}
 		dbShutdown.closeIfIdle();
-		dbShutdown.awaitCloseCompleted(joinTimeoutMs);
+		boolean completed = dbShutdown.awaitCloseCompleted(joinTimeoutMs);
+		if (!completed) {
+			Logger.getGlobal().warning(
+					"Database shutdown pending after " + joinTimeoutMs
+							+ " ms (timeout or interrupt); deferring final exit until active DB worker completes close "
+							+ "(a non-daemon waiter thread keeps the JVM alive while DB close is in flight).");
+		}
+		return completed;
+	}
+
+	DatabaseShutdownCoordinator getDatabaseShutdownCoordinator() {
+		return dbShutdown;
 	}
 
 	private void closeDatabases() {

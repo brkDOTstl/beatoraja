@@ -15,6 +15,7 @@ import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.IntConsumer;
 import java.util.logging.ConsoleHandler;
 import java.util.logging.ErrorManager;
 import java.util.logging.FileHandler;
@@ -270,7 +271,7 @@ public final class GameLauncher {
 				main.closeIRConnections();
 				main.shutdownDatabases(2000L);
 			}
-			if (forceExit) System.exit(0);
+			if (forceExit) exitAfterDatabaseShutdown(main, 0, System::exit);
 		} catch (Throwable e) {
 			if (!listenerDisposed[0]) {
 				main.closeIRConnections();
@@ -278,8 +279,17 @@ public final class GameLauncher {
 			}
 			e.printStackTrace();
 			Logger.getGlobal().severe(e.getClass().getName() + " : " + e.getMessage());
-			if (forceExit) System.exit(1);
+			if (forceExit) exitAfterDatabaseShutdown(main, 1, System::exit);
 		}
+	}
+
+	static Thread exitAfterDatabaseShutdown(MainController main, int exitCode, IntConsumer exitAction) {
+		return exitAfterDatabaseShutdown(main.getDatabaseShutdownCoordinator(), exitCode, exitAction);
+	}
+
+	static Thread exitAfterDatabaseShutdown(MainController.DatabaseShutdownCoordinator coordinator, int exitCode,
+			IntConsumer exitAction) {
+		return coordinator.runWhenClosed(() -> exitAction.accept(exitCode));
 	}
 
 	static int effectiveForegroundFps(boolean vsync, int maxFramePerSecond, int refreshHz) {

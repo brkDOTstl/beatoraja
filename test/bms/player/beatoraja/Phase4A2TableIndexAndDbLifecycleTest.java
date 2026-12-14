@@ -33,6 +33,7 @@ public final class Phase4A2TableIndexAndDbLifecycleTest {
 		verifyDuplicateUrlMatchesReadAllTraversalOrder();
 		verifyDatabaseShutdownCoordinatorRaces();
 		verifyTableUpdateAndCloseCompletedWait();
+		verifyForceExitDeferredOnTimeoutAndInterrupt();
 		verifySongDatabaseProviderClosesOnSwitchAndClose();
 		System.out.println("Phase4A2TableIndexAndDbLifecycleTest passed");
 	}
@@ -335,6 +336,169 @@ public final class Phase4A2TableIndexAndDbLifecycleTest {
 		check(shutdownDone.get() && coord2.isCloseCompleted(), "shutdown must complete once closeAction returns");
 		check(closes2.get() == 1 && dbTouches2.get() == 1,
 				"closeAction must run once and in-flight apply must finish cleanly");
+	}
+
+	/**
+	 * Verifies D2 T62 (#review #29-#32):
+	 * 1) Normal synchronous path: when closeCompleted==true, exitAfterDatabaseShutdown fires once synchronously
+	 *    and ignores duplicate registrations.
+	 * 2) Timeout path (exitCode=0): awaitCloseCompleted(80) times out with closeCompleted==false;
+	 *    exitAfterDatabaseShutdown defers exit onto a non-daemon waiter thread (keeping JVM alive even for
+	 *    daemon ResourceBackfill), never invokes fakeExit before closeAction returns, and fires exactly once
+	 *    with exitCode=0 strictly after closeAction finishes.
+	 * 3) Interrupt path (exitCode=1): interrupted caller returns false immediately from awaitCloseCompleted(5000);
+	 *    exitAfterDatabaseShutdown defers exit cleanly, survives a spurious interrupt on the waiter thread without
+	 *    premature exit or busy-spin, and fires exactly once with exitCode=1 strictly after closeAction finishes.
+	 */
+	private static void verifyForceExitDeferredOnTimeoutAndInterrupt() throws Exception {
+		// 1. Already closed -> synchronous single invocation
+		AtomicInteger syncExits = new AtomicInteger();
+		AtomicInteger syncCode = new AtomicInteger(-1);
+		Thread[] syncCaller = new Thread[1];
+		MainController.DatabaseShutdownCoordinator syncCoord = new MainController.DatabaseShutdownCoordinator(() -> {});
+		syncCoord.beginShutdown();
+		syncCoord.closeIfIdle();
+		Thread syncWaiter = GameLauncher.exitAfterDatabaseShutdown(syncCoord, 0, code -> {
+			syncExits.incrementAndGet();
+			syncCode.set(code);
+			syncCaller[0] = Thread.currentThread();
+		});
+		// Duplicate registration must be ignored
+		GameLauncher.exitAfterDatabaseShutdown(syncCoord, 42, code -> syncExits.incrementAndGet());
+		check(syncWaiter == null && syncExits.get() == 1 && syncCode.get() == 0 && syncCaller[0] == Thread.currentThread(),
+				"already-closed forceExit must execute once synchronously on caller thread");
+
+		// 2. Timeout path: slow closeAction exceeds 80ms budget -> non-daemon waiter defers exit until close returns
+		CountDownLatch releaseWorkerT = new CountDownLatch(1);
+		CountDownLatch closeEnteredT = new CountDownLatch(1);
+		CountDownLatch releaseCloseT = new CountDownLatch(1);
+		CountDownLatch exitFiredT = new CountDownLatch(1);
+		AtomicBoolean closeReturnedT = new AtomicBoolean(false);
+		AtomicInteger exitCountT = new AtomicInteger();
+		AtomicInteger exitCodeT = new AtomicInteger(-1);
+		AtomicBoolean exitSawCloseReturnedT = new AtomicBoolean(false);
+
+		MainController.DatabaseShutdownCoordinator timeoutCoord = new MainController.DatabaseShutdownCoordinator(() -> {
+			closeEnteredT.countDown();
+			try {
+				releaseCloseT.await(5, TimeUnit.SECONDS);
+			} catch (InterruptedException ignored) {
+			}
+			closeReturnedT.set(true);
+		});
+		check(timeoutCoord.tryAcquireWorker(), "acquire worker for timeout test");
+		Thread workerT = new Thread(() -> {
+			try {
+				releaseWorkerT.await(5, TimeUnit.SECONDS);
+			} catch (InterruptedException ignored) {
+			} finally {
+				timeoutCoord.releaseWorker();
+			}
+		});
+		workerT.setDaemon(true); // mirrors daemon ResourceBackfill
+		workerT.start();
+
+		timeoutCoord.beginShutdown();
+		timeoutCoord.closeIfIdle();
+		check(!timeoutCoord.awaitCloseCompleted(80L), "awaitCloseCompleted must time out while worker holds permit");
+		check(!timeoutCoord.isCloseCompleted(), "closeCompleted must still be false after timeout");
+
+		Thread waiterT = GameLauncher.exitAfterDatabaseShutdown(timeoutCoord, 0, code -> {
+			exitSawCloseReturnedT.set(closeReturnedT.get() && timeoutCoord.isCloseCompleted());
+			exitCodeT.set(code);
+			exitCountT.incrementAndGet();
+			exitFiredT.countDown();
+		});
+		// Duplicate call must not schedule a second exit
+		check(GameLauncher.exitAfterDatabaseShutdown(timeoutCoord, 77, code -> exitCountT.incrementAndGet()) == null,
+				"duplicate exitAfterDatabaseShutdown must be ignored");
+		check(waiterT != null && !waiterT.isDaemon(),
+				"deferred exit waiter must be non-daemon to protect daemon ResourceBackfill close");
+
+		releaseWorkerT.countDown();
+		check(closeEnteredT.await(2, TimeUnit.SECONDS), "closeAction started by daemon worker");
+		Thread.sleep(80);
+		check(exitCountT.get() == 0, "fakeExit must NOT fire before closeAction returns");
+
+		releaseCloseT.countDown();
+		check(exitFiredT.await(2, TimeUnit.SECONDS), "fakeExit must fire once closeAction completes");
+		waiterT.join(1000);
+		workerT.join(1000);
+		check(exitCountT.get() == 1 && exitCodeT.get() == 0 && exitSawCloseReturnedT.get(),
+				"timeout path must invoke fakeExit exactly once with code 0 strictly after closeAction returned");
+
+		// 3. Interrupt path: caller interrupted during awaitCloseCompleted -> preserves exitCode=1, survives waiter interrupt
+		CountDownLatch releaseWorkerI = new CountDownLatch(1);
+		CountDownLatch closeEnteredI = new CountDownLatch(1);
+		CountDownLatch releaseCloseI = new CountDownLatch(1);
+		CountDownLatch exitFiredI = new CountDownLatch(1);
+		AtomicBoolean closeReturnedI = new AtomicBoolean(false);
+		AtomicInteger exitCountI = new AtomicInteger();
+		AtomicInteger exitCodeI = new AtomicInteger(-1);
+		AtomicBoolean exitSawCloseReturnedI = new AtomicBoolean(false);
+		AtomicBoolean callerReturnedFalse = new AtomicBoolean(false);
+		AtomicBoolean callerPreservedInterrupt = new AtomicBoolean(false);
+		Thread[] waiterRefI = new Thread[1];
+
+		MainController.DatabaseShutdownCoordinator intCoord = new MainController.DatabaseShutdownCoordinator(() -> {
+			closeEnteredI.countDown();
+			try {
+				releaseCloseI.await(5, TimeUnit.SECONDS);
+			} catch (InterruptedException ignored) {
+			}
+			closeReturnedI.set(true);
+		});
+		check(intCoord.tryAcquireWorker(), "acquire worker for interrupt test");
+		Thread workerI = new Thread(() -> {
+			try {
+				releaseWorkerI.await(5, TimeUnit.SECONDS);
+			} catch (InterruptedException ignored) {
+			} finally {
+				intCoord.releaseWorker();
+			}
+		});
+		workerI.start();
+
+		Thread interruptedCaller = new Thread(() -> {
+			intCoord.beginShutdown();
+			intCoord.closeIfIdle();
+			Thread.currentThread().interrupt();
+			boolean ok = intCoord.awaitCloseCompleted(5000L);
+			callerReturnedFalse.set(!ok);
+			callerPreservedInterrupt.set(Thread.currentThread().isInterrupted());
+			Thread.interrupted(); // clear before test finishes
+			waiterRefI[0] = GameLauncher.exitAfterDatabaseShutdown(intCoord, 1, code -> {
+				exitSawCloseReturnedI.set(closeReturnedI.get() && intCoord.isCloseCompleted());
+				exitCodeI.set(code);
+				exitCountI.incrementAndGet();
+				exitFiredI.countDown();
+			});
+		});
+		long ti0 = System.nanoTime();
+		interruptedCaller.start();
+		interruptedCaller.join(2000);
+		long elapsedIntMs = (System.nanoTime() - ti0) / 1_000_000L;
+		check(elapsedIntMs < 500 && callerReturnedFalse.get() && callerPreservedInterrupt.get(),
+				"interrupted awaitCloseCompleted must return false quickly while preserving interrupt flag");
+		check(waiterRefI[0] != null && !waiterRefI[0].isDaemon(), "interrupt path must hand off to non-daemon waiter");
+
+		// Spurious interrupt on the waiter thread must NOT fire exit early or busy-spin
+		waiterRefI[0].interrupt();
+		Thread.sleep(60);
+		check(exitCountI.get() == 0 && waiterRefI[0].isAlive(),
+				"waiter thread must handle interrupt without premature exit");
+
+		releaseWorkerI.countDown();
+		check(closeEnteredI.await(2, TimeUnit.SECONDS), "closeAction started on interrupt path");
+		Thread.sleep(60);
+		check(exitCountI.get() == 0, "fakeExit must NOT fire while closeAction is still running");
+
+		releaseCloseI.countDown();
+		check(exitFiredI.await(2, TimeUnit.SECONDS), "fakeExit must fire after closeAction returns on interrupt path");
+		waiterRefI[0].join(1000);
+		workerI.join(1000);
+		check(exitCountI.get() == 1 && exitCodeI.get() == 1 && exitSawCloseReturnedI.get(),
+				"interrupt path must invoke fakeExit exactly once with code 1 strictly after closeAction returned");
 	}
 
 	private static void verifySongDatabaseProviderClosesOnSwitchAndClose() throws Exception {

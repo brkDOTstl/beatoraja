@@ -322,8 +322,8 @@ public final class BarManager {
 		boolean showInvisibleCharts = false;
 		boolean isSortable = true;
 
-		if (MainLoader.getIllegalSongCount() > 0) {
-			l.addAll(SongBar.toSongBarArray(select.getSongDatabase().getSongDatas(MainLoader.getIllegalSongs())));
+		if (GameLauncher.getIllegalSongCount() > 0) {
+			l.addAll(SongBar.toSongBarArray(select.getSongDatabase().getSongDatas(GameLauncher.getIllegalSongs())));
 		} else if (bar == null) {
 			// root bar
 			if (dir.size > 0) {

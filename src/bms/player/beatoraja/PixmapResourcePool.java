@@ -4,6 +4,8 @@ import java.awt.image.BufferedImage;
 import java.io.ByteArrayInputStream;
 import java.io.File;
 import java.io.InputStream;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.nio.file.Path;
 import java.nio.IntBuffer;
 import java.util.ArrayList;
@@ -411,13 +413,41 @@ public class PixmapResourcePool extends ResourcePool<String, PixmapResourcePool.
 		return 4096;
 	}
 
-	private static Pixmap toPixmap(BufferedImage image) {
-		Pixmap pixmap = new Pixmap(image.getWidth(), image.getHeight(), Pixmap.Format.RGBA8888);
-		for(int x = 0;x < image.getWidth();x++) {
-			for(int y = 0;y < image.getHeight();y++) {
-				int argb = image.getRGB(x, y);
-				pixmap.drawPixel(x, y, argb << 8 | (argb >>> 24 & 0x000000ff));
+	static Pixmap toPixmap(BufferedImage image) {
+		final int width = image.getWidth();
+		final int height = image.getHeight();
+		final Pixmap pixmap = new Pixmap(width, height, Pixmap.Format.RGBA8888);
+		if (width <= 0 || height <= 0) {
+			return pixmap;
+		}
+		// Chunked rows bound temporary heap to <= ~256 KiB even for 4K images while delegating
+		// color-model conversion (ARGB_PRE un-premultiplication, indexed palettes, BGR/ABGR order,
+		// subimage offsets) to BufferedImage.getRGB. Preserves legacy drawPixel Blending.SourceOver
+		// semantics where alpha == 0 yields 0x00000000 over the zero-initialized Pixmap.
+		final int chunkRows = Math.max(1, Math.min(height, Math.max(1, 65536 / width)));
+		final int[] argb = new int[width * chunkRows];
+		final ByteBuffer pixels = pixmap.getPixels();
+		final ByteOrder nativeOrder = ByteOrder.nativeOrder();
+		final boolean littleEndian = nativeOrder == ByteOrder.LITTLE_ENDIAN;
+		final IntBuffer dst = pixels.duplicate().order(nativeOrder).asIntBuffer();
+		dst.position(0);
+		for (int y = 0; y < height; y += chunkRows) {
+			final int rows = Math.min(chunkRows, height - y);
+			final int count = rows * width;
+			image.getRGB(0, y, width, rows, argb, 0, width);
+			if (littleEndian) {
+				for (int i = 0; i < count; i++) {
+					final int p = argb[i];
+					argb[i] = (p & 0xFF000000) == 0 ? 0
+							: ((p & 0xFF00FF00) | ((p & 0x00FF0000) >>> 16) | ((p & 0x000000FF) << 16));
+				}
+			} else {
+				for (int i = 0; i < count; i++) {
+					final int p = argb[i];
+					argb[i] = (p & 0xFF000000) == 0 ? 0 : ((p << 8) | (p >>> 24));
+				}
 			}
+			dst.put(argb, 0, count);
 		}
 		return pixmap;
 	}

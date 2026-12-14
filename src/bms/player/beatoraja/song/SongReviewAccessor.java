@@ -211,4 +211,14 @@ public class SongReviewAccessor extends SQLiteDatabaseAccessor {
 		}
 	}
 
+	public void close() {
+		if (ds instanceof AutoCloseable closeable) {
+			try {
+				closeable.close();
+			} catch (Exception e) {
+				Logger.getGlobal().fine("SQLite songreview database close failed : " + e.getMessage());
+			}
+		}
+	}
+
 }

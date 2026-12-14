@@ -151,9 +151,9 @@ public class SQLiteSongDatabaseAccessor extends SQLiteDatabaseAccessor implement
 		
 		Class.forName("org.sqlite.JDBC");
 		SQLiteConfig conf = new SQLiteConfig();
-		conf.setSharedCache(true);
-		conf.setSynchronous(SynchronousMode.OFF);
-		// conf.setJournalMode(JournalMode.MEMORY);
+		conf.setBusyTimeout(5000);
+		conf.setTempStore(SQLiteConfig.TempStore.MEMORY);
+		conf.setSynchronous(SynchronousMode.NORMAL);
 		SQLiteDataSource source = new SQLiteDataSource(conf);
 		source.setUrl("jdbc:sqlite:" + filepath);
 		ds = new PooledSQLiteDataSource(source);
@@ -368,16 +368,43 @@ public class SQLiteSongDatabaseAccessor extends SQLiteDatabaseAccessor implement
 						+ "FROM old_song GROUP BY path HAVING MAX(adddate)");
 				qr.update("DROP TABLE old_song");
 			}
+			enableWalMode();
 			createIndexes();
 		} catch (SQLException e) {
 			Logger.getGlobal().severe("楽曲データベース初期化中の例外:" + e.getMessage());
 		}
 	}
 
+	private void enableWalMode() {
+		// Enable persistent WAL once at initialization; PooledSQLiteDataSource closes the
+		// stateful PRAGMA connection so all subsequent pooled connections remain reusable.
+		// Gracefully ignored on read-only databases.
+		try {
+			qr.query("PRAGMA journal_mode=WAL", new ScalarHandler<>());
+		} catch (SQLException e) {
+			Logger.getGlobal().fine("SQLite WAL mode skipped : " + e.getMessage());
+		}
+	}
+
 	private void createIndexes() throws SQLException {
 		qr.update("CREATE INDEX IF NOT EXISTS idx_song_folder ON song(folder)");
 		qr.update("CREATE INDEX IF NOT EXISTS idx_song_sha256 ON song(sha256)");
+		qr.update("CREATE INDEX IF NOT EXISTS idx_song_md5 ON song(md5)");
+		qr.update("CREATE INDEX IF NOT EXISTS idx_song_parent ON song(parent)");
 		qr.update("CREATE INDEX IF NOT EXISTS idx_folder_parent ON folder(parent)");
+	}
+
+	public void close() {
+		if (reviewdb != null) {
+			reviewdb.close();
+		}
+		if (ds instanceof AutoCloseable closeable) {
+			try {
+				closeable.close();
+			} catch (Exception e) {
+				Logger.getGlobal().fine("SQLite song database close failed : " + e.getMessage());
+			}
+		}
 	}
 
 	private void migrateLegacySongReviews() {
@@ -489,6 +516,9 @@ public class SQLiteSongDatabaseAccessor extends SQLiteDatabaseAccessor implement
 	 * @return 取得した楽曲
 	 */
 	public SongData[] getSongDatas(String[] hashes) {
+		if (hashes == null || hashes.length == 0) {
+			return SongData.EMPTY;
+		}
 		try {
 			StringBuilder md5str = new StringBuilder();
 			StringBuilder sha256str = new StringBuilder();
@@ -510,8 +540,18 @@ public class SQLiteSongDatabaseAccessor extends SQLiteDatabaseAccessor implement
 					md5str.append('\'').append(hash).append('\'');
 				}
 			}
-			List<SongData> m = qr.query("SELECT * FROM song WHERE md5 IN (" + md5str.toString() + ") OR sha256 IN ("
-					+ sha256str.toString() + ")", songhandler);
+			if (md5str.length() == 0 && sha256str.length() == 0) {
+				return SongData.EMPTY;
+			}
+			final String whereClause;
+			if (md5str.length() > 0 && sha256str.length() > 0) {
+				whereClause = "md5 IN (" + md5str + ") OR sha256 IN (" + sha256str + ")";
+			} else if (md5str.length() > 0) {
+				whereClause = "md5 IN (" + md5str + ")";
+			} else {
+				whereClause = "sha256 IN (" + sha256str + ")";
+			}
+			List<SongData> m = qr.query("SELECT * FROM song WHERE " + whereClause, songhandler);
 			
 			// 検索並び順保持。以前は比較のたびに hashes 全体を走査していた(曲数の二乗 × log)。位置の表を一度だけ作る。
 			// 規則は従来どおり: 重複したハッシュは最後の位置、SHA-256 と MD5 の位置の小さい方、安定な降順。

@@ -96,7 +96,7 @@ public final class StartupMonitor {
             Logger.getGlobal().warning("Startup monitor placement is unavailable on Wayland; compositor chooses the window output");
         }
         if (config.getDisplaymode() == Config.DisplayMode.FULLSCREEN) {
-            var mode = MainLoader.selectDisplayMode(modes, width, height);
+            var mode = GameLauncher.selectDisplayMode(modes, width, height);
             if (mode != null) {
                 target.setFullscreenMode(mode);
                 return mode.refreshRate;

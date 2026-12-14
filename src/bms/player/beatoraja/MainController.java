@@ -291,7 +291,7 @@ public final class MainController {
 	public void toggleScreenMode() {
 		if (windowMode != null && windowMode.toggle()) {
 			config.setDisplaymode(Gdx.graphics.isFullscreen() ? Config.DisplayMode.FULLSCREEN : Config.DisplayMode.WINDOW);
-			MainLoader.applyRuntimeVsyncForegroundFps(config);
+			GameLauncher.applyRuntimeVsyncForegroundFps(config);
 		}
 	}
 
@@ -300,7 +300,7 @@ public final class MainController {
 		boolean enabled = !config.isVsync();
 		Gdx.graphics.setVSync(enabled);
 		config.setVsync(enabled);
-		MainLoader.applyRuntimeVsyncForegroundFps(config);
+		GameLauncher.applyRuntimeVsyncForegroundFps(config);
 	}
 
 	public PlayerConfig getPlayerConfig() {

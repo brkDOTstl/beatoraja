@@ -171,10 +171,12 @@ public final class SongArchives {
 	}
 
 	static String archiveCacheKey(Path archive) {
+		final Path absolute = archive.toAbsolutePath();
 		try {
-			return archive.toAbsolutePath() + ":" + Files.size(archive) + ":" + Files.getLastModifiedTime(archive);
+			final var attrs = Files.readAttributes(archive, java.nio.file.attribute.BasicFileAttributes.class);
+			return absolute + ":" + attrs.size() + ":" + attrs.lastModifiedTime();
 		} catch (IOException e) {
-			return archive.toAbsolutePath().toString();
+			return absolute.toString();
 		}
 	}
 

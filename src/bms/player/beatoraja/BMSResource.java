@@ -102,7 +102,7 @@ public class BMSResource {
 			bgaloaders.removeFirst();
 		}
 		
-		if(MainLoader.getIllegalSongCount() == 0) {
+		if(GameLauncher.getIllegalSongCount() == 0) {
 			// Audio, BGAともキャッシュがあるため、何があっても全リロードする
 			final BMSModel bgamodel = config.getBga() == Config.BGA_ON || (config.getBga() == Config.BGA_AUTO && (mode.mode == BMSPlayerMode.Mode.AUTOPLAY || mode.mode == BMSPlayerMode.Mode.REPLAY)) ? model : null;
 			Thread bgaloader = new Thread(() -> {

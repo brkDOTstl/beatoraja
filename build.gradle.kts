@@ -326,6 +326,7 @@ val regressionClasses = listOf(
     "bms.player.beatoraja.audio.AudioBackendLifecycleTest",
     "bms.player.beatoraja.audio.AudioDiagnosticsTest",
     "bms.player.beatoraja.audio.AudioMixerTest",
+    "bms.player.beatoraja.audio.Phase3BAudioMixerAndAsioTest",
     "bms.player.beatoraja.audio.EqualizerTest",
     "bms.player.beatoraja.audio.EqualizerControlTest",
     "bms.player.beatoraja.audio.EffectTest",

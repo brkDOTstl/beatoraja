@@ -38,6 +38,8 @@ final class EffectSlot {
 	 * ブロックの先頭で呼び、設定を取り込む。種類・対象の切り替えはフェードが0のときだけ行う。
 	 */
 	void update(EffectSettings settings, int slot, int sampleRate) {
+		if (settings == EffectSettings.NONE && fade == 0 && effect == null
+				&& type == EffectType.NONE && target == EffectTarget.MASTER && sampleRate == this.sampleRate) return;
 		final boolean active = settings.isActive(slot);
 		final EffectType wantType = settings.getType(slot);
 		final EffectTarget wantTarget = settings.getTarget(slot);

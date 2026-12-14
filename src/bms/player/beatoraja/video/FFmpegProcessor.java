@@ -45,7 +45,7 @@ public class FFmpegProcessor implements VideoProcessor {
 	/**
 	 * 現在表示中のフレームのTexture
 	 */
-	private Texture showingtex;
+	private volatile Texture showingtex;
 	/**
 	 * 動画のフレーム表示率(1/n)
 	 */
@@ -53,7 +53,7 @@ public class FFmpegProcessor implements VideoProcessor {
 	/**
 	 * 動画再生用スレッド
 	 */
-	private MovieSeekThread movieseek;
+	private volatile MovieSeekThread movieseek;
 	private final Object pixmapLock = new Object();
 
 	private volatile long time;
@@ -91,31 +91,32 @@ public class FFmpegProcessor implements VideoProcessor {
 	}
 	
 	public void play(long time, boolean loop) {
-		if (processorStatus == ProcessorStatus.DISPOSED) return;
+		MovieSeekThread worker = movieseek;
+		if (worker == null || processorStatus == ProcessorStatus.DISPOSED) return;
 		this.time = time;
-		movieseek.exec(loop ? Command.LOOP : Command.PLAY);
+		worker.exec(loop ? Command.LOOP : Command.PLAY);
 	}
 
 	public void stop() {
-		if (processorStatus == ProcessorStatus.DISPOSED) return;
-		movieseek.exec(Command.STOP);
+		MovieSeekThread worker = movieseek;
+		if (worker != null && processorStatus != ProcessorStatus.DISPOSED) worker.exec(Command.STOP);
 	}
 
 	@Override
 	public void dispose() {
+		MovieSeekThread worker;
+		Texture retired;
 		synchronized (pixmapLock) {
 			if (processorStatus == ProcessorStatus.DISPOSED) return;
 			processorStatus = ProcessorStatus.DISPOSED;
-			if (movieseek != null) {
-				movieseek.exec(Command.HALT);
-				movieseek = null;
-			}
-
-			if (showingtex != null) {
-				showingtex.dispose();
-				showingtex = null;
-			}
+			worker = movieseek;
+			movieseek = null;
+			// An in-flight GL upload owns the texture until its finally block.
+			retired = worker != null && worker.uploadInProgress ? null : showingtex;
+			showingtex = null;
 		}
+		if (worker != null) worker.exec(Command.HALT);
+		if (retired != null) retired.dispose();
 	}
 
 	/** Returns the compressed movie bytes currently retained for stream-backed decoding. */
@@ -147,7 +148,7 @@ public class FFmpegProcessor implements VideoProcessor {
 		 * ffmpegアクセサ
 		 */
 		private FFmpegFrameGrabber grabber;
-		private BgrFrameConverter converter = new BgrFrameConverter();
+		private BgrFrameConverter converter = new BgrFrameConverter(4);
 		/**
 		 * コマンドキュー
 		 */
@@ -164,8 +165,15 @@ public class FFmpegProcessor implements VideoProcessor {
 		private volatile long waitMillis;
 		private volatile long wakeAtMicros = Long.MAX_VALUE;
 
+		// The decoder writes privately. Only references cross the lock. A busy renderer
+		// can hold a third buffer while the decoder overwrites the latest ready frame.
+		private Pixmap writePixmap;
 		private Pixmap pixmap;
+		private Pixmap uploadPixmap;
 		private boolean uploadPending;
+		private boolean uploadInProgress;
+		private boolean invalidateUpload;
+		private boolean buffersClosed;
 		private volatile byte[] movieBytes;
 		private File movieFile;
 
@@ -207,6 +215,8 @@ public class FFmpegProcessor implements VideoProcessor {
 					final long microtime = time * 1000 + offset;
 					if (eof) {
 						synchronized (pixmapLock) {
+							// STOP/EOF may arrive during a slow draw. Do not reactivate that frame.
+							if (uploadInProgress) invalidateUpload = true;
 							if (processorStatus != ProcessorStatus.DISPOSED) {
 								processorStatus = ProcessorStatus.TEXTURE_INACTIVE;
 							}
@@ -234,21 +244,7 @@ public class FFmpegProcessor implements VideoProcessor {
 							Frame converted = converter.convert(frame);
 							try {
 								phase = "pixmap-copy";
-								final boolean queueUpload;
-								synchronized (pixmapLock) {
-									if (pixmap == null || pixmap.getWidth() != converted.imageWidth || pixmap.getHeight() != converted.imageHeight) {
-										if (pixmap != null) {
-											pixmap.dispose();
-										}
-										pixmap = new Pixmap(converted.imageWidth, converted.imageHeight, Pixmap.Format.RGB888);
-									}
-									copyFrameToPixmap(converted, pixmap);
-									queueUpload = !uploadPending;
-									uploadPending = true;
-								}
-								if (queueUpload) {
-									Gdx.app.postRunnable(this::uploadLatestFrame);
-								}
+								publishFrame(converted);
 							} catch (Throwable e) {
 								throw new GdxRuntimeException("Couldn't load pixmap from image data", e);
 							}
@@ -285,13 +281,7 @@ public class FFmpegProcessor implements VideoProcessor {
 				logFailure(phase, e);
 			} finally {
 				try {
-					synchronized (pixmapLock) {
-						if (pixmap != null) {
-							pixmap.dispose();
-							pixmap = null;
-						}
-						if (processorStatus != ProcessorStatus.DISPOSED) processorStatus = ProcessorStatus.TEXTURE_INACTIVE;
-					}
+					closePixmaps();
 				} catch (Throwable e) {
 					cleanupFailed = true;
 					logFailure("pixmap-cleanup", e);
@@ -339,32 +329,99 @@ public class FFmpegProcessor implements VideoProcessor {
 			notifyAll();
 		}
 
-		private void uploadLatestFrame() {
-			try {
+		void publishFrame(Frame frame) {
+			if (writePixmap == null) {
 				synchronized (pixmapLock) {
-					uploadPending = false;
-					final Pixmap p = pixmap;
-					if (p == null || processorStatus == ProcessorStatus.DISPOSED || uploadFailure != null) {
-						return;
-					}
-					preparePixmapForDraw(p);
-					if (showingtex != null && showingtex.getWidth() == p.getWidth() && showingtex.getHeight() == p.getHeight()) {
-						showingtex.draw(p, 0, 0);
-					} else {
-						if (showingtex != null) {
-							showingtex.dispose();
-						}
-						showingtex = new Texture(p);
-					}
-					processorStatus = ProcessorStatus.TEXTURE_ACTIVE;
-					uploadCount++;
+					writePixmap = uploadPixmap;
+					uploadPixmap = null;
+				}
+			}
+			if (writePixmap != null && (writePixmap.getWidth() != frame.imageWidth || writePixmap.getHeight() != frame.imageHeight)) {
+				writePixmap.dispose();
+				writePixmap = null;
+			}
+			if (writePixmap == null) {
+				writePixmap = new Pixmap(frame.imageWidth, frame.imageHeight, Pixmap.Format.RGBA8888);
+			}
+			copyFrameToPixmap(frame, writePixmap);
+			boolean post;
+			synchronized (pixmapLock) {
+				if (processorStatus == ProcessorStatus.DISPOSED || uploadFailure != null) return;
+				Pixmap previous = pixmap;
+				pixmap = writePixmap;
+				writePixmap = previous;
+				post = !uploadPending && !uploadInProgress;
+				uploadPending = true;
+			}
+			if (post) Gdx.app.postRunnable(this::uploadLatestFrame);
+		}
+
+		// Called only by the decoder, after it stops publishing. A pixmap being
+		// uploaded is held in a render-thread local, never in one of these slots.
+		void closePixmaps() {
+			Pixmap ready, spare;
+			synchronized (pixmapLock) {
+				buffersClosed = true;
+				uploadPending = false;
+				ready = pixmap;
+				spare = uploadPixmap;
+				pixmap = uploadPixmap = null;
+				if (processorStatus != ProcessorStatus.DISPOSED) processorStatus = ProcessorStatus.TEXTURE_INACTIVE;
+			}
+			if (ready != null) ready.dispose();
+			if (spare != null) spare.dispose();
+			if (writePixmap != null) {
+				writePixmap.dispose();
+				writePixmap = null;
+			}
+		}
+
+		private void uploadLatestFrame() {
+			final Pixmap frame;
+			Texture texture;
+			synchronized (pixmapLock) {
+				if (!uploadPending || processorStatus == ProcessorStatus.DISPOSED || uploadFailure != null) return;
+				uploadPending = false;
+				uploadInProgress = true;
+				invalidateUpload = false;
+				frame = pixmap;
+				pixmap = uploadPixmap;
+				uploadPixmap = null;
+				texture = showingtex;
+			}
+			boolean post;
+			try {
+				preparePixmapForDraw(frame);
+				if (texture != null && texture.getWidth() == frame.getWidth() && texture.getHeight() == frame.getHeight()) {
+					texture.draw(frame, 0, 0);
+				} else {
+					Texture old = texture;
+					texture = new Texture(frame);
+					if (old != null) old.dispose();
 				}
 			} catch (Throwable e) {
 				uploadFailure = e;
 				logFailure("texture-upload", e);
 				exec(Command.HALT);
 				throw new GdxRuntimeException("Movie texture upload failed: " + resource.displayPath(), e);
+			} finally {
+				boolean disposed, releaseFrame;
+				synchronized (pixmapLock) {
+					uploadInProgress = false;
+					disposed = processorStatus == ProcessorStatus.DISPOSED;
+					releaseFrame = disposed || buffersClosed || uploadFailure != null;
+					if (!disposed) showingtex = texture;
+					if (!releaseFrame) {
+						uploadPixmap = frame;
+						if (!invalidateUpload) processorStatus = ProcessorStatus.TEXTURE_ACTIVE;
+						uploadCount++;
+					}
+					post = !releaseFrame && uploadPending;
+				}
+				if (releaseFrame) frame.dispose();
+				if (disposed && texture != null) texture.dispose();
 			}
+			if (post) Gdx.app.postRunnable(this::uploadLatestFrame);
 		}
 
 		private void logFailure(String failurePhase, Throwable error) {
@@ -381,7 +438,8 @@ public class FFmpegProcessor implements VideoProcessor {
 					: new FFmpegFrameGrabber(new ByteArrayInputStream(movieBytes));
 			grabber.setImageMode(ImageMode.RAW);
 			grabber.start();
-			while (!haltRequested && grabber.getVideoBitrate() < 10) {
+			while (!haltRequested && grabber.getVideoBitrate() < 10
+					&& (grabber.getImageWidth() <= 0 || grabber.getImageHeight() <= 0)) {
 				final int videoStream = grabber.getVideoStream();
 				try {
 					if (videoStream < 5) {
@@ -442,8 +500,11 @@ public class FFmpegProcessor implements VideoProcessor {
 		private void copyFrameToPixmap(Frame frame, Pixmap pixmap) {
 			final ByteBuffer source = (ByteBuffer) frame.image[0];
 			final ByteBuffer pixels = pixmap.getPixels();
-			// BgrFrameConverter produces BGR24 with an aligned stride.
-			final int rowBytes = frame.imageWidth * 3;
+			final int channels = pixmap.getFormat() == Pixmap.Format.RGBA8888 ? 4 : 3;
+			if (frame.imageChannels != channels || frame.imageWidth != pixmap.getWidth() || frame.imageHeight != pixmap.getHeight()) {
+				throw new IllegalArgumentException("Frame and pixmap format or dimensions differ");
+			}
+			final int rowBytes = frame.imageWidth * channels;
 			final int sourceStride = frame.imageStride;
 			final int byteCount = rowBytes * frame.imageHeight;
 
@@ -466,7 +527,7 @@ public class FFmpegProcessor implements VideoProcessor {
 		private void preparePixmapForDraw(Pixmap pixmap) {
 			ByteBuffer pixels = pixmap.getPixels();
 			pixels.position(0);
-			pixels.limit(pixmap.getWidth() * pixmap.getHeight() * 3);
+			pixels.limit(pixmap.getWidth() * pixmap.getHeight() * (pixmap.getFormat() == Pixmap.Format.RGBA8888 ? 4 : 3));
 		}
 
 		public synchronized void exec(Command com) {

@@ -185,8 +185,14 @@ public final class SkinTextFont extends SkinText {
     public void draw(SkinObjectRenderer sprite, float offsetX, float offsetY) {
         recoverSession();
         if (font == null || session == null || !session.isLive()) return;
-        try (FontScaleSnapshot ignored = new FontScaleSnapshot(font.getData())) {
+        BitmapFontData d = font.getData();
+        float sx = d.scaleX, sy = d.scaleY, line = d.lineHeight, space = d.spaceXadvance;
+        float x = d.xHeight, cap = d.capHeight, asc = d.ascent, desc = d.descent, down = d.down;
+        float top = d.padTop, left = d.padLeft, bottom = d.padBottom, right = d.padRight;
+        try {
             drawScaled(sprite, offsetX, offsetY);
+        } finally {
+            restoreScale(d, sx, sy, line, space, x, cap, asc, desc, down, top, left, bottom, right);
         }
     }
 
@@ -214,8 +220,14 @@ public final class SkinTextFont extends SkinText {
     public CachedTextLayout createCachedTextLayout(String text) {
         recoverSession();
         if (font == null || session == null || !session.isLive()) return null;
-        try (FontScaleSnapshot ignored = new FontScaleSnapshot(font.getData())) {
+        BitmapFontData d = font.getData();
+        float sx = d.scaleX, sy = d.scaleY, line = d.lineHeight, space = d.spaceXadvance;
+        float x = d.xHeight, cap = d.capHeight, asc = d.ascent, desc = d.descent, down = d.down;
+        float top = d.padTop, left = d.padLeft, bottom = d.padBottom, right = d.padRight;
+        try {
             return createScaledTextLayout(text);
+        } finally {
+            restoreScale(d, sx, sy, line, space, x, cap, asc, desc, down, top, left, bottom, right);
         }
     }
 
@@ -263,8 +275,14 @@ public final class SkinTextFont extends SkinText {
     public boolean drawCachedTextLayout(SkinObjectRenderer sprite, CachedTextLayout layout, float offsetX, float offsetY) {
         recoverSession();
         if (font == null || session == null || !session.isLive()) return false;
-        try (FontScaleSnapshot ignored = new FontScaleSnapshot(font.getData())) {
+        BitmapFontData d = font.getData();
+        float sx = d.scaleX, sy = d.scaleY, line = d.lineHeight, space = d.spaceXadvance;
+        float x = d.xHeight, cap = d.capHeight, asc = d.ascent, desc = d.descent, down = d.down;
+        float top = d.padTop, left = d.padLeft, bottom = d.padBottom, right = d.padRight;
+        try {
             return drawScaledCachedTextLayout(sprite, layout, offsetX, offsetY);
+        } finally {
+            restoreScale(d, sx, sy, line, space, x, cap, asc, desc, down, top, left, bottom, right);
         }
     }
 
@@ -484,8 +502,14 @@ public final class SkinTextFont extends SkinText {
     float getTextWidth(String text) {
         recoverSession();
         if (font == null || session == null || !session.isLive()) return 0;
-        try (FontScaleSnapshot ignored = new FontScaleSnapshot(font.getData())) {
+        BitmapFontData d = font.getData();
+        float sx = d.scaleX, sy = d.scaleY, line = d.lineHeight, space = d.spaceXadvance;
+        float x = d.xHeight, cap = d.capHeight, asc = d.ascent, desc = d.descent, down = d.down;
+        float top = d.padTop, left = d.padLeft, bottom = d.padBottom, right = d.padRight;
+        try {
             return getScaledTextWidth(text);
+        } finally {
+            restoreScale(d, sx, sy, line, space, x, cap, asc, desc, down, top, left, bottom, right);
         }
     }
 
@@ -563,6 +587,14 @@ public final class SkinTextFont extends SkinText {
      * 同梱の BitmapFontData.setScale が変える公開フィールドだけを正確に戻す(逆算による丸めをしない)。
      * Restores exactly the public fields mutated by the bundled BitmapFontData.setScale (no inverse rounding).
      */
+    static void restoreScale(BitmapFontData data, float scaleX, float scaleY, float lineHeight, float spaceXadvance,
+            float xHeight, float capHeight, float ascent, float descent, float down,
+            float padTop, float padLeft, float padBottom, float padRight) {
+        data.scaleX = scaleX; data.scaleY = scaleY; data.lineHeight = lineHeight; data.spaceXadvance = spaceXadvance;
+        data.xHeight = xHeight; data.capHeight = capHeight; data.ascent = ascent; data.descent = descent; data.down = down;
+        data.padTop = padTop; data.padLeft = padLeft; data.padBottom = padBottom; data.padRight = padRight;
+    }
+
     static final class FontScaleSnapshot implements AutoCloseable {
         private final BitmapFontData data;
         private final float scaleX, scaleY, lineHeight, spaceXadvance, xHeight, capHeight, ascent, descent, down;
@@ -576,9 +608,8 @@ public final class SkinTextFont extends SkinText {
         }
 
         @Override public void close() {
-            data.scaleX = scaleX; data.scaleY = scaleY; data.lineHeight = lineHeight; data.spaceXadvance = spaceXadvance;
-            data.xHeight = xHeight; data.capHeight = capHeight; data.ascent = ascent; data.descent = descent; data.down = down;
-            data.padTop = padTop; data.padLeft = padLeft; data.padBottom = padBottom; data.padRight = padRight;
+            restoreScale(data, scaleX, scaleY, lineHeight, spaceXadvance, xHeight, capHeight, ascent, descent,
+                    down, padTop, padLeft, padBottom, padRight);
         }
     }
 }

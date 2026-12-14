@@ -40,6 +40,8 @@ public enum KeyModeConvert {
 
 	private final RandomStage randomStage;
 
+	private static final KeyModeConvert[] VALUES = values();
+
 	private KeyModeConvert(RandomStage randomStage) {
 		this.randomStage = randomStage;
 	}
@@ -56,8 +58,7 @@ public enum KeyModeConvert {
 	 * 指定 ID の変換を返す。範囲外は OFF
 	 */
 	public static KeyModeConvert get(int id) {
-		final KeyModeConvert[] values = values();
-		return id >= 0 && id < values.length ? values[id] : OFF;
+		return id >= 0 && id < VALUES.length ? VALUES[id] : OFF;
 	}
 
 	/**

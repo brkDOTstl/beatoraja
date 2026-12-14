@@ -51,6 +51,7 @@ public class LaneRenderer implements Disposable {
 
 	private BMSModel model;
 	private TimeLine[] timelines;
+	private LongNoteGeometry longNotes;
 	private TimeLine[] speedTimelines;
 	private boolean speedTimelinesMonotonic = true;
 
@@ -153,6 +154,7 @@ public class LaneRenderer implements Disposable {
 			cspd = tl.getSpeed();
 		}
 		this.timelines = tls.toArray(new TimeLine[tls.size()]);
+		this.longNotes = new LongNoteGeometry(timelines);
 		this.speedTimelines = speedTls.toArray(new TimeLine[speedTls.size()]);
 		this.speedTimelinesMonotonic = monotonicSpeed;
 		// Logger.getGlobal().info("省略したTimeLine数:" +
@@ -677,6 +679,11 @@ public class LaneRenderer implements Disposable {
 		sprite.setBlend(0);
 		sprite.setType(SkinObjectRenderer.TYPE_NORMAL);
 		y = orgy;
+		// Keep endpoint indices tied to the current array even when init() was bypassed.
+		if (longNotes == null || longNotes.timelines != timelines) {
+			longNotes = new LongNoteGeometry(timelines);
+		}
+		longNotes.beginPass(showTimeline);
 		final long now = main.timer.getNowTime();
 		
 		for (int i = pos; i < timelines.length && y <= hu; i++) {
@@ -767,43 +774,8 @@ public class LaneRenderer implements Disposable {
 						}
 					} else if (note instanceof LongNote ln) {
 						if (!ln.isEnd() && ln.getPair().getMicroTime() >= microtime) {
-							// if (((LongNote) note).getEnd() == null) {
-							// Logger.getGlobal().warning(
-							// "LN終端がなく、モデルが正常に表示されません。LN開始時間:"
-							// + ((LongNote) note)
-							// .getStart()
-							// .getTime());
-							// } else {
-							double dy = 0;
-							boolean clipped = false;
-							TimeLine prevtl = tl;
-							for (int j = i + 1; j < timelines.length
-									&& prevtl.getSection() != ln.getPair().getSection(); j++) {
-								final TimeLine nowtl = timelines[j];
-								if (nowtl.getMicroTime() >= microtime) {
-									// 区間の全長と、譜面が実際に進む時間。STOP中は進まないので除く
-									final double full = (nowtl.getSection() - prevtl.getSection())
-											* prevtl.getScroll() * rxhs;
-									final long scrollStart = prevtl.getMicroTime() + prevtl.getMicroStop();
-									final long span = nowtl.getMicroTime() - scrollStart;
-									if (nowtl.getMicroTime() > lnLimit) {
-										clipped = true;
-										// 表示境界をまたぐ区間は境界までの分だけ伸ばして打ち切る。
-										// 以降は描かないので走査もここで止める
-										if (span > 0) {
-											final long from = Math.max(microtime, scrollStart);
-											dy += full * Math.max(0, lnLimit - from) / span;
-										}
-										break;
-									}
-									if (scrollStart > microtime) {
-										dy += full;
-									} else {
-										dy += full * (nowtl.getMicroTime() - microtime) / span;
-									}
-								}
-								prevtl = nowtl;
-							}
+							double dy = longNotes.height(i, ln.getPair(), nextTimeline, microtime, lnLimit, rxhs);
+							boolean clipped = longNotes.clipped;
 							if (dy > 0 && noteYOffset != 0) {
 								// Move the visible end, keeping held starts and CONSTANT's clipping edge fixed.
 								dy += (clipped || ln.getPair().getMicroTime() == microtime ? 0 : noteYOffset) - (noteY - y);
@@ -939,6 +911,127 @@ public class LaneRenderer implements Disposable {
 
 	public double getMainBPM() {
 		return mainbpm;
+	}
+
+	/** Geometry is rebuilt on init (including practice edits). Only touched spans
+	 * are checked for mutations, once per overlapping group in a draw pass. */
+	static final class LongNoteGeometry {
+		private final TimeLine[] timelines;
+		private final IdentityHashMap<LongNote, Integer> ends = new IdentityHashMap<>();
+		private final double[] distance, step;
+		private int checkedFrom, checkedTo;
+		private boolean usable;
+		boolean clipped;
+
+		LongNoteGeometry(TimeLine[] timelines) {
+			this.timelines = timelines;
+			for (int i = 0; i < timelines.length; i++) {
+				TimeLine tl = timelines[i];
+				if (i > 0 && !ordered(timelines[i - 1], tl)) {
+					ends.clear();
+					break;
+				}
+				if (!tl.existNote()) continue;
+				for (int lane = 0; lane < tl.getLaneCount(); lane++) {
+					if (tl.getNote(lane) instanceof LongNote ln && ln.isEnd()) ends.put(ln, i);
+				}
+			}
+			int size = ends.isEmpty() ? 0 : timelines.length;
+			distance = new double[size];
+			step = new double[size];
+			for (int i = 1; i < size; i++) {
+				step[i] = delta(timelines[i - 1], timelines[i]);
+				distance[i] = distance[i - 1] + step[i];
+			}
+		}
+
+		private static double delta(TimeLine a, TimeLine b) {
+			return (b.getSection() - a.getSection()) * a.getScroll();
+		}
+
+		private static boolean ordered(TimeLine a, TimeLine b) {
+			return a.getSection() < b.getSection() && a.getMicroStop() >= 0
+					&& a.getMicroTime() < b.getMicroTime() && a.getMicroTime() + a.getMicroStop() < b.getMicroTime()
+					&& a.getScroll() >= 0 && Double.isFinite(a.getScroll());
+		}
+
+		void beginPass(boolean practice) {
+			usable = !practice && distance.length != 0;
+			checkedFrom = checkedTo = -1;
+		}
+
+		private boolean unchanged(int from, int to) {
+			if (from < checkedFrom || from > checkedTo) checkedFrom = checkedTo = from;
+			for (int j = checkedTo + 1; j <= to; j++) {
+				TimeLine a = timelines[j - 1], b = timelines[j];
+				if (!ordered(a, b) || step[j] != delta(a, b)) {
+					usable = false;
+					return false;
+				}
+			}
+			checkedTo = Math.max(checkedTo, to);
+			return true;
+		}
+
+		double height(int i, LongNote end, int next, long microtime, long lnLimit, double rxhs) {
+			clipped = false;
+			// Preserve the original partial-tail calculation for CONSTANT clipping.
+			if (usable && end.getMicroTime() <= lnLimit) {
+				Integer last = ends.get(end);
+				int first = Math.max(i + 1, next);
+				if (last != null && first + 2 < last && last < timelines.length
+						&& timelines[last].getSection() == end.getSection()
+						&& timelines[last].getMicroTime() == end.getMicroTime()
+						&& timelines[first].getMicroTime() > microtime
+						&& (first == i + 1 || timelines[first - 1].getMicroTime() <= microtime)
+						&& unchanged(i, last)) {
+					TimeLine a = timelines[first - 1], b = timelines[first];
+					long start = a.getMicroTime() + a.getMicroStop();
+					double head = step[first] * rxhs;
+					if (start <= microtime) head = head * (b.getMicroTime() - microtime) / (b.getMicroTime() - start);
+					double total = head + (distance[last] - distance[first]) * rxhs;
+					// Near cancellation or a float rounding boundary, keep the original summation order.
+					double error = Math.ulp(distance[last]) * (last + 1) * Math.abs(rxhs) * 4;
+					if (Double.isFinite(total) && total > error && (float)(total - error) == (float)(total + error)) {
+						return total;
+					}
+				}
+			}
+			return scan(i, end, microtime, lnLimit, rxhs);
+		}
+
+		private double scan(int i, LongNote end, long microtime, long lnLimit, double rxhs) {
+			double dy = 0;
+			TimeLine prevtl = timelines[i];
+			for (int j = i + 1; j < timelines.length
+					&& prevtl.getSection() != end.getSection(); j++) {
+				final TimeLine nowtl = timelines[j];
+				if (nowtl.getMicroTime() >= microtime) {
+					// 区間の全長と、譜面が実際に進む時間。STOP中は進まないので除く
+					final double full = (nowtl.getSection() - prevtl.getSection())
+							* prevtl.getScroll() * rxhs;
+					final long scrollStart = prevtl.getMicroTime() + prevtl.getMicroStop();
+					final long span = nowtl.getMicroTime() - scrollStart;
+					if (nowtl.getMicroTime() > lnLimit) {
+						clipped = true;
+						// 表示境界をまたぐ区間は境界までの分だけ伸ばして打ち切る。
+						// 以降は描かないので走査もここで止める
+						if (span > 0) {
+							final long from = Math.max(microtime, scrollStart);
+							dy += full * Math.max(0, lnLimit - from) / span;
+						}
+						break;
+					}
+					if (scrollStart > microtime) {
+						dy += full;
+					} else {
+						dy += full * (nowtl.getMicroTime() - microtime) / span;
+					}
+				}
+				prevtl = nowtl;
+			}
+			return dy;
+		}
 	}
 
 	final private void drawLongNote(SkinObjectRenderer sprite, TextureRegion[] longImage, float x, float y, float width, float height, float scale,

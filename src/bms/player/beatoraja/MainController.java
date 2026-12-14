@@ -246,6 +246,7 @@ public final class MainController {
 				if (createdFavoriteSync != null) createdFavoriteSync.close();
 				rivals.close();
 				closeIRConnections();
+				if (infodb != null) infodb.close();
 			}
 		}
 		reviewSync = createdReviewSync;
@@ -776,6 +777,7 @@ public final class MainController {
 		SkinLoader.getResource().dispose();
 		ShaderManager.dispose();
 		Optional.ofNullable(download).ifPresent(SongDownloadService::close);
+		shutdownDatabases(2000L);
 		Optional.ofNullable(systemfont).ifPresent(BitmapFont::dispose);
 		systemfont = null;
 		Optional.ofNullable(messageRenderer).ifPresent(MessageRenderer::dispose);
@@ -1031,32 +1033,181 @@ public final class MainController {
 
 	private ResourceBackfill resourceBackfill;
 
-	/** Checks charts registered before the resource check existed; idles during play and song updates. */
-	private void startResourceBackfill() {
-		if (getSongDatabase() == null || (resourceBackfill != null && resourceBackfill.isAlive())) {
+	private final DatabaseShutdownCoordinator dbShutdown = new DatabaseShutdownCoordinator(this::closeDatabases);
+
+	/**
+	 * Coordinates shutdown of {@link #infodb} and {@link #songdb} against asynchronous DB workers
+	 * ({@link SongUpdateThread} and {@link ResourceBackfill}) so shutdown never races with an
+	 * in-flight update or allows a finishing update to spawn a new {@link ResourceBackfill}.
+	 */
+	static final class DatabaseShutdownCoordinator {
+		private final Object lock = new Object();
+		private final Runnable closeAction;
+		private boolean disposing;
+		private boolean closed;
+		private int activeWorkers;
+
+		DatabaseShutdownCoordinator(Runnable closeAction) {
+			this.closeAction = closeAction;
+		}
+
+		boolean tryAcquireWorker() {
+			synchronized (lock) {
+				if (disposing) {
+					return false;
+				}
+				activeWorkers++;
+				return true;
+			}
+		}
+
+		void releaseWorker() {
+			boolean shouldClose = false;
+			synchronized (lock) {
+				if (activeWorkers > 0) {
+					activeWorkers--;
+				}
+				if (disposing && activeWorkers == 0 && !closed) {
+					closed = true;
+					shouldClose = true;
+				}
+			}
+			if (shouldClose) {
+				closeAction.run();
+			}
+		}
+
+		boolean isDisposing() {
+			synchronized (lock) {
+				return disposing;
+			}
+		}
+
+		void beginShutdown() {
+			synchronized (lock) {
+				disposing = true;
+			}
+		}
+
+		void closeIfIdle() {
+			boolean shouldClose = false;
+			synchronized (lock) {
+				if (disposing && activeWorkers == 0 && !closed) {
+					closed = true;
+					shouldClose = true;
+				}
+			}
+			if (shouldClose) {
+				closeAction.run();
+			}
+		}
+	}
+
+	void shutdownDatabases(long joinTimeoutMs) {
+		dbShutdown.beginShutdown();
+		final ResourceBackfill backfill;
+		final UpdateThread update;
+		synchronized (dbShutdown.lock) {
+			backfill = resourceBackfill;
+			update = updateSong;
+		}
+		if (backfill != null) {
+			backfill.shutdown();
+		}
+		long deadline = System.nanoTime() + Math.max(0L, joinTimeoutMs) * 1_000_000L;
+		joinUntil(backfill, deadline);
+		if (update instanceof SongUpdateThread) {
+			joinUntil(update, deadline);
+		}
+		dbShutdown.closeIfIdle();
+	}
+
+	private static void joinUntil(Thread thread, long deadlineNanos) {
+		if (thread == null || !thread.isAlive()) {
 			return;
 		}
-		resourceBackfill = new ResourceBackfill(getSongDatabase(),
-				() -> getCurrentState() instanceof BMSPlayer || (updateSong != null && updateSong.isAlive()),
-				text -> messageRenderer.addMessage(text, 5000, Color.CYAN, 1));
-		resourceBackfill.start();
+		long remainingMs = (deadlineNanos - System.nanoTime()) / 1_000_000L;
+		if (remainingMs <= 0) {
+			return;
+		}
+		try {
+			thread.join(remainingMs);
+		} catch (InterruptedException e) {
+			Thread.currentThread().interrupt();
+		}
+	}
+
+	private void closeDatabases() {
+		if (infodb != null) {
+			try {
+				infodb.close();
+			} catch (Exception e) {
+				Logger.getGlobal().warning("Failed to close SongInformationAccessor: " + e.getMessage());
+			}
+		}
+		GameLauncher.closeSongDatabaseQuietly(songdb);
+	}
+
+	/** Checks charts registered before the resource check existed; idles during play and song updates. */
+	private void startResourceBackfill() {
+		ResourceBackfill started;
+		synchronized (dbShutdown.lock) {
+			if (dbShutdown.isDisposing() || getSongDatabase() == null
+					|| (resourceBackfill != null && resourceBackfill.isAlive())) {
+				return;
+			}
+			if (!dbShutdown.tryAcquireWorker()) {
+				return;
+			}
+			started = new ResourceBackfill(getSongDatabase(),
+					() -> getCurrentState() instanceof BMSPlayer || (updateSong != null && updateSong.isAlive()),
+					text -> messageRenderer.addMessage(text, 5000, Color.CYAN, 1),
+					dbShutdown::releaseWorker);
+			resourceBackfill = started;
+		}
+		try {
+			started.start();
+		} catch (RuntimeException | Error e) {
+			dbShutdown.releaseWorker();
+			throw e;
+		}
 	}
 
 	public void updateSong(String path) {
-		if (updateSong == null || !updateSong.isAlive()) {
-			updateSong = new SongUpdateThread(path);
-			updateSong.start();
-		} else {
-			Logger.getGlobal().warning("楽曲更新中のため、更新要求は取り消されました");
+		SongUpdateThread started;
+		synchronized (dbShutdown.lock) {
+			if (dbShutdown.isDisposing()) {
+				return;
+			}
+			if (updateSong != null && updateSong.isAlive()) {
+				Logger.getGlobal().warning("楽曲更新中のため、更新要求は取り消されました");
+				return;
+			}
+			if (!dbShutdown.tryAcquireWorker()) {
+				return;
+			}
+			started = new SongUpdateThread(path);
+			updateSong = started;
+		}
+		try {
+			started.start();
+		} catch (RuntimeException | Error e) {
+			dbShutdown.releaseWorker();
+			throw e;
 		}
 	}
 
 	public void updateTable(TableBar reader) {
-		if (updateSong == null || !updateSong.isAlive()) {
-			updateSong = new TableUpdateThread(reader);
-			updateSong.start();
-		} else {
-			Logger.getGlobal().warning("楽曲更新中のため、更新要求は取り消されました");
+		synchronized (dbShutdown.lock) {
+			if (dbShutdown.isDisposing()) {
+				return;
+			}
+			if (updateSong == null || !updateSong.isAlive()) {
+				updateSong = new TableUpdateThread(reader);
+				updateSong.start();
+			} else {
+				Logger.getGlobal().warning("楽曲更新中のため、更新要求は取り消されました");
+			}
 		}
 	}
 
@@ -1088,10 +1239,19 @@ public final class MainController {
 		}
 
 		public void run() {
-			Message message = messageRenderer.addMessage(this.message, Color.CYAN, 1);
-			getSongDatabase().updateSongDatas(path, config.getBmsroot(), false, getInfoDatabase());
-			message.stop();
-			startResourceBackfill();
+			try {
+				Message message = messageRenderer.addMessage(this.message, Color.CYAN, 1);
+				try {
+					getSongDatabase().updateSongDatas(path, config.getBmsroot(), false, getInfoDatabase());
+				} finally {
+					message.stop();
+				}
+				if (!dbShutdown.isDisposing()) {
+					startResourceBackfill();
+				}
+			} finally {
+				dbShutdown.releaseWorker();
+			}
 		}
 	}
 

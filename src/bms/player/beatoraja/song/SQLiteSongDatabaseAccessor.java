@@ -41,7 +41,7 @@ import bms.model.*;
  * 
  * @author exch
  */
-public class SQLiteSongDatabaseAccessor extends SQLiteDatabaseAccessor implements SongDatabaseAccessor {
+public class SQLiteSongDatabaseAccessor extends SQLiteDatabaseAccessor implements SongDatabaseAccessor, AutoCloseable {
 
 	public enum SongUpdaterType {
 		BATCHED,

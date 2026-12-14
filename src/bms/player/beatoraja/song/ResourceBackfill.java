@@ -18,16 +18,22 @@ public final class ResourceBackfill extends Thread {
 	private final SongDatabaseAccessor database;
 	private final BooleanSupplier paused;
 	private final Consumer<String> notifier;
+	private final Runnable onExit;
 	private volatile boolean stopped;
 
 	/**
 	 * @param notifier receives a short user-facing summary when work was done; may be null
 	 */
 	public ResourceBackfill(SongDatabaseAccessor database, BooleanSupplier paused, Consumer<String> notifier) {
+		this(database, paused, notifier, null);
+	}
+
+	public ResourceBackfill(SongDatabaseAccessor database, BooleanSupplier paused, Consumer<String> notifier, Runnable onExit) {
 		super("resource-backfill");
 		this.database = database;
 		this.paused = paused;
 		this.notifier = notifier;
+		this.onExit = onExit;
 		setDaemon(true);
 		setPriority(Thread.MIN_PRIORITY);
 	}
@@ -60,18 +66,22 @@ public final class ResourceBackfill extends Thread {
 				// Leave the CPU to rendering between batches.
 				sleep(10);
 			}
+			if (total > 0 && !stopped) {
+				final int missing = database.countMissingResourceSongs();
+				Logger.getGlobal().info("リソースチェック(既存譜面)完了 : " + total + " 件 / "
+						+ (System.currentTimeMillis() - start) + " ms / リソース不足の譜面 " + missing + " 件");
+				if (notifier != null) {
+					notifier.accept("リソースチェック完了 : " + total + " 譜面 (不足 " + missing + ")");
+				}
+			}
 		} catch (InterruptedException e) {
 			return;
 		} catch (RuntimeException e) {
 			Logger.getGlobal().warning("リソースチェック(既存譜面)中の例外 : " + e.getMessage());
 			return;
-		}
-		if (total > 0 && !stopped) {
-			final int missing = database.countMissingResourceSongs();
-			Logger.getGlobal().info("リソースチェック(既存譜面)完了 : " + total + " 件 / "
-					+ (System.currentTimeMillis() - start) + " ms / リソース不足の譜面 " + missing + " 件");
-			if (notifier != null) {
-				notifier.accept("リソースチェック完了 : " + total + " 譜面 (不足 " + missing + ")");
+		} finally {
+			if (onExit != null) {
+				onExit.run();
 			}
 		}
 	}

@@ -207,6 +207,7 @@ public final class GameLauncher {
 			}
 			if (illegalSongs.size() > 0) {
 				irStartup.close();
+				closeSongDatabaseQuietly(songdb);
 				String message = "This Application detects " + illegalSongs.size()
 						+ " illegal BMS songs. Remove them, update song database and restart.";
 				Logger.getGlobal().severe(message);
@@ -217,7 +218,12 @@ public final class GameLauncher {
 
 			config.getControllerBackend().configure();
 			player.selectControllerBackend(config.getControllerBackend());
-			main = new MainController(f, config, player, auto, songUpdated, songdb, irStartup);
+			try {
+				main = new MainController(f, config, player, auto, songUpdated, songdb, irStartup);
+			} catch (RuntimeException | Error e) {
+				closeSongDatabaseQuietly(songdb);
+				throw e;
+			}
 		}
 
 		final boolean[] listenerDisposed = { false };
@@ -260,10 +266,16 @@ public final class GameLauncher {
 			} finally {
 				main.disposeInput();
 			}
-			if (!listenerDisposed[0]) main.closeIRConnections();
+			if (!listenerDisposed[0]) {
+				main.closeIRConnections();
+				main.shutdownDatabases(2000L);
+			}
 			if (forceExit) System.exit(0);
 		} catch (Throwable e) {
-			if (!listenerDisposed[0]) main.closeIRConnections();
+			if (!listenerDisposed[0]) {
+				main.closeIRConnections();
+				main.shutdownDatabases(2000L);
+			}
 			e.printStackTrace();
 			Logger.getGlobal().severe(e.getClass().getName() + " : " + e.getMessage());
 			if (forceExit) System.exit(1);
@@ -432,18 +444,39 @@ public final class GameLauncher {
 					|| config.isScanSongArchives() != scanSongArchives
 					|| config.getSongArchiveExtractMode() != songArchiveExtractMode) {
 				Class.forName("org.sqlite.JDBC");
-				songdb = new SQLiteSongDatabaseAccessor(nextSongpath, config.getBmsroot(), nextReviewpath,
+				SongDatabaseAccessor previous = songdb;
+				SongDatabaseAccessor created = new SQLiteSongDatabaseAccessor(nextSongpath, config.getBmsroot(), nextReviewpath,
 						SONG_UPDATER_TYPE, config.isScanSongArchives(), config.getSongArchiveExtractMode());
+				songdb = created;
 				songpath = nextSongpath;
 				reviewpath = nextReviewpath;
 				scanSongArchives = config.isScanSongArchives();
 				songArchiveExtractMode = config.getSongArchiveExtractMode();
+				closeSongDatabaseQuietly(previous);
 			}
 			return songdb;
 		}
 
+		public synchronized void close() {
+			SongDatabaseAccessor previous = songdb;
+			songdb = null;
+			songpath = null;
+			reviewpath = null;
+			closeSongDatabaseQuietly(previous);
+		}
+
 		private String getSongReviewPath(Config config, String playername) {
 			return config.getPlayerpath() + File.separatorChar + playername + File.separatorChar + "songreview.db";
+		}
+	}
+
+	static void closeSongDatabaseQuietly(SongDatabaseAccessor db) {
+		if (db instanceof AutoCloseable closeable) {
+			try {
+				closeable.close();
+			} catch (Exception e) {
+				Logger.getGlobal().warning("Failed to close SongDatabaseAccessor: " + e.getMessage());
+			}
 		}
 	}
 

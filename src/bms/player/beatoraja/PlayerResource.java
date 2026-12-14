@@ -721,28 +721,12 @@ public final class PlayerResource {
 	}
 
 	private void setTableinfo(){
-		final String[] urls = this.getConfig().getTableURL();
-		final TableDataAccessor tdaccessor = new TableDataAccessor(config.getTablepath());
-		final TableData[] tds = tdaccessor.readAll();
-		for(String url: urls){
-			for(TableData td: tds){
-				if(td.getUrl().equals(url)){
-					final TableFolder[] tfs = td.getFolder();
-					for(TableFolder tf: tfs){
-						final SongData[] tss = tf.getSong();
-						for(SongData ts: tss){
-							if((ts.getMd5().length() != 0 && this.getSongdata().getMd5().length() != 0 &&
-									ts.getMd5().equals(this.getSongdata().getMd5()))||
-									(ts.getMd5().length() != 0 && this.getSongdata().getMd5().length() != 0 &&
-									ts.getSha256().equals(this.getSongdata().getSha256()))){
-								setTablename(td.getName());
-								setTablelevel(tf.getName());
-								return;
-							}
-						}
-					}
-				}
-			}
+		final TableHashIndex.TableMatch match = TableHashIndex.lookup(
+				config.getTablepath(), this.getConfig().getTableURL(), this.getSongdata());
+		if (match != null) {
+			setTablename(match.tableName());
+			setTablelevel(match.folderName());
+			return;
 		}
 		setTablename("");
 		setTablelevel("");

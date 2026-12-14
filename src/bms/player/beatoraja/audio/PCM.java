@@ -10,7 +10,6 @@ import java.util.logging.Logger;
 import org.jflac.FLACDecoder;
 import org.jflac.metadata.StreamInfo;
 
-import com.badlogic.gdx.backends.lwjgl3.audio.OggInputStream;
 import com.badlogic.gdx.utils.BufferUtils;
 import com.badlogic.gdx.utils.StreamUtils;
 import com.badlogic.gdx.utils.StreamUtils.OptimizedByteArrayOutputStream;
@@ -188,23 +187,20 @@ public abstract class PCM<T> {
 							channels = input.channels;
 							sampleRate = input.sampleRate;
 							bitsPerSample = input.bitsPerSample;
-							
-							if(bitsPerSample == 16) {
-								pcm = getDirectByteBuffer(input.dataRemaining);
-								StreamUtils.copyStream(input, pcm);
-							} else {
-								OptimizedByteArrayOutputStream output = new OptimizedByteArrayOutputStream(input.dataRemaining);
-								StreamUtils.copyStream(input, output);
-								pcm = ByteBuffer.wrap(output.getBuffer()).order(ByteOrder.LITTLE_ENDIAN);
-								pcm.limit(output.size());
-							}
+
+							int wavInitialCap = input.dataRemaining > 0
+									? Math.min(input.dataRemaining, 4 * 1024 * 1024)
+									: 4096;
+							OptimizedByteArrayOutputStream output = new OptimizedByteArrayOutputStream(wavInitialCap);
+							StreamUtils.copyStream(input, output);
+							pcm = ByteBuffer.wrap(output.getBuffer(), 0, output.size()).order(ByteOrder.LITTLE_ENDIAN);
 						}
 						// mp3
 						case 85 -> {
 							try {
 								Bitstream bitstream = new Bitstream(new ByteArrayInputStream(
-										StreamUtils.copyStreamToByteArray(input, input.dataRemaining)));
-								ByteArrayOutputStream output = new ByteArrayOutputStream(4096);
+										StreamUtils.copyStreamToByteArray(input, Math.max(0, input.dataRemaining))));
+								OptimizedByteArrayOutputStream output = new OptimizedByteArrayOutputStream(4096);
 								MP3Decoder decoder = new MP3Decoder();
 								OutputBuffer outputBuffer = null;
 								while (true) {
@@ -228,8 +224,7 @@ public abstract class PCM<T> {
 									output.write(outputBuffer.getBuffer(), 0, outputBuffer.reset());
 								}
 								bitstream.close();
-								byte[] bytes = output.toByteArray();
-								pcm = getDirectByteBuffer(bytes.length).put(bytes);
+								pcm = ByteBuffer.wrap(output.getBuffer(), 0, output.size()).order(ByteOrder.LITTLE_ENDIAN);
 								bitsPerSample = 16;
 							} catch (BitstreamException e) {
 								e.printStackTrace();
@@ -241,33 +236,20 @@ public abstract class PCM<T> {
 					Logger.getGlobal().warning("WAV処理中の例外 - file : " + name + " error : "+ e.getMessage());
 				}
 			} else if (lowerName.endsWith(".ogg")) {
-				// ogg
-				try (OggInputStream input = new OggInputStream(new BufferedInputStream(source))) {
-					// final long time = System.nanoTime();
-					// OptimizedByteArrayOutputStream output = new
-					// OptimizedByteArrayOutputStream(4096);
-					OptimizedByteArrayOutputStream output = new OptimizedByteArrayOutputStream(input.getLength() * 16);
-					byte[] buff = new byte[4096];
-					while (!input.atEnd()) {
-						int length = input.read(buff);
-						if (length == -1)
-							break;
-						output.write(buff, 0, length);
-					}
-					
-					channels = input.getChannels();
-					sampleRate = input.getSampleRate();
+				// Pure-heap Vorbis decode (eliminates LibGDX OggInputStream's 2,048,000 B DirectByteBuffer per file)
+				try (BufferedInputStream buffered = new BufferedInputStream(source)) {
+					OggVorbisDecoder.DecodedOgg decoded = OggVorbisDecoder.decode(buffered);
+					channels = decoded.channels;
+					sampleRate = decoded.sampleRate;
 					bitsPerSample = 16;
-					
-					pcm = getDirectByteBuffer(output.size()).put(output.getBuffer(), 0, output.size());
-//					System.out.println(name + " - length : " + input.getLength() + " ( " + input.getLength() * 16 + " ) " + " , bytes : " + bytes);
+					pcm = ByteBuffer.wrap(decoded.data, 0, decoded.size).order(ByteOrder.LITTLE_ENDIAN);
 				} catch (Throwable ex) {
 				}
 			} else if (lowerName.endsWith(".mp3")) {
 				// mp3
 				try {
 					Bitstream bitstream = new Bitstream(new BufferedInputStream(source));
-					ByteArrayOutputStream output = new ByteArrayOutputStream(4096);
+					OptimizedByteArrayOutputStream output = new OptimizedByteArrayOutputStream(4096);
 					MP3Decoder decoder = new MP3Decoder();
 					OutputBuffer outputBuffer = null;
 					while (true) {
@@ -291,8 +273,7 @@ public abstract class PCM<T> {
 						output.write(outputBuffer.getBuffer(), 0, outputBuffer.reset());
 					}
 					bitstream.close();
-					byte[] bytes = output.toByteArray();
-					pcm = getDirectByteBuffer(bytes.length).put(bytes);
+					pcm = ByteBuffer.wrap(output.getBuffer(), 0, output.size()).order(ByteOrder.LITTLE_ENDIAN);
 					bitsPerSample = 16;
 				} catch (Throwable ex) {
 				}
@@ -306,18 +287,16 @@ public abstract class PCM<T> {
 					channels = info.getChannels();
 					sampleRate = info.getSampleRate();
 					bitsPerSample = info.getBitsPerSample();
-					
-					OptimizedByteArrayOutputStream output = new OptimizedByteArrayOutputStream((int)info.getTotalSamples() * 16);
+
+					long estimatedBytes = info.getTotalSamples() * Math.max(1L, channels) * Math.max(1L, bitsPerSample / 8L);
+					int flacInitialCap = estimatedBytes > 0
+							? (int) Math.min(estimatedBytes, 4L * 1024 * 1024)
+							: 4096;
+					OptimizedByteArrayOutputStream output = new OptimizedByteArrayOutputStream(Math.max(4096, flacInitialCap));
 					input.addPCMProcessor(new FlacProcessor(output));
 					
 					input.decodeFrames();
-					
-					if(bitsPerSample == 16) {
-						pcm = getDirectByteBuffer(output.size()).put(output.getBuffer(), 0, output.size());						
-					} else {
-						pcm = ByteBuffer.wrap(output.getBuffer()).order(ByteOrder.LITTLE_ENDIAN);
-						pcm.limit(output.size());						
-					}
+					pcm = ByteBuffer.wrap(output.getBuffer(), 0, output.size()).order(ByteOrder.LITTLE_ENDIAN);
 				} catch (Throwable ex) {
 					ex.printStackTrace();
 				}
@@ -326,17 +305,20 @@ public abstract class PCM<T> {
 			if(pcm == null) {
 				throw new IOException(name + " : can't convert to PCM");
 			}
-			
+			if (channels <= 0 || bitsPerSample <= 0 || (bitsPerSample % 8) != 0) {
+				throw new IOException(name + " : unsupported PCM format (channels=" + channels + ", bitsPerSample=" + bitsPerSample + ")");
+			}
+			final int frameBytes = channels * (bitsPerSample / 8);
 			int bytes = pcm.limit();
-			bytes -= bytes % (channels > 1 ? bitsPerSample / 4 : bitsPerSample / 8);
+			bytes -= bytes % frameBytes;
 //			final int orgbytes = bytes;
-			while(bytes > channels * bitsPerSample / 8) {
+			while(bytes > frameBytes) {
 				boolean zero = true;
-				for(int i = 0;i < channels * bitsPerSample / 8;i++){
+				for(int i = 0; i < frameBytes; i++){
 					zero &= (pcm.get(bytes - i - 1) == 0x00);
 				}
 				if(zero) {
-					bytes -= channels * bitsPerSample / 8;
+					bytes -= frameBytes;
 				} else {
 					break;
 				}
@@ -344,16 +326,34 @@ public abstract class PCM<T> {
 //			if(bytes != orgbytes) {
 //				Logger.getGlobal().info("終端の無音データ除外 - " + p.getFileName().toString() + " : " + (orgbytes - bytes) + " bytes");
 //			}
-			if(bytes < channels * bitsPerSample / 8) {
+			if(bytes < frameBytes) {
 				throw new IOException(name + " : 0 samples");
 			}
-			if(sampleRate == 0) {
+			if(sampleRate <= 0) {
 				throw new IOException(name + " : 0 sample rate");
 			}
 			pcm.limit(bytes);
 			convertToDriverFormat();
+			if (bitsPerSample == 16) {
+				pcm = copyToExactDirectBuffer(pcm);
+			}
 			
 //			System.out.println(p.getFileName().toString() + " - " + sampleRate + " Hz, " + bitsPerSample + " bits, " + channels + " channels");
+		}
+
+		private static ByteBuffer copyToExactDirectBuffer(ByteBuffer source) {
+			final int length = source.limit();
+			final ByteBuffer direct = getDirectByteBuffer(length);
+			if (source.hasArray()) {
+				direct.put(source.array(), source.arrayOffset(), length);
+			} else {
+				ByteBuffer slice = source.duplicate();
+				slice.position(0).limit(length);
+				direct.put(slice);
+			}
+			direct.position(0);
+			direct.limit(length);
+			return direct;
 		}
 
 		private void convertToDriverFormat() {
@@ -377,7 +377,11 @@ public abstract class PCM<T> {
 		private static ByteBuffer changeChannels(ByteBuffer source, int sourceChannels, int targetChannels, int bitsPerSample) {
 			int bytesPerSample = bitsPerSample / 8;
 			int sourceFrames = source.limit() / (sourceChannels * bytesPerSample);
-			ByteBuffer output = allocatePCMBuffer(sourceFrames * targetChannels * bytesPerSample, bitsPerSample);
+			long capacityLong = (long) sourceFrames * targetChannels * bytesPerSample;
+			if (capacityLong < 0 || capacityLong > Integer.MAX_VALUE) {
+				throw new IllegalArgumentException("PCM buffer size overflow: " + capacityLong);
+			}
+			ByteBuffer output = allocateHeapBuffer((int) capacityLong);
 
 			for (int frame = 0; frame < sourceFrames; frame++) {
 				double sample = readSample(source, frame * sourceChannels, bitsPerSample);
@@ -391,8 +395,13 @@ public abstract class PCM<T> {
 		private static ByteBuffer changeSampleRate(ByteBuffer source, int channels, int sourceSampleRate, int targetSampleRate, int bitsPerSample) {
 			int bytesPerSample = bitsPerSample / 8;
 			int sourceFrames = source.limit() / (channels * bytesPerSample);
-			int targetFrames = (int) (((long) sourceFrames) * targetSampleRate / sourceSampleRate);
-			ByteBuffer output = allocatePCMBuffer(targetFrames * channels * bytesPerSample, bitsPerSample);
+			long targetFramesLong = (((long) sourceFrames) * targetSampleRate) / sourceSampleRate;
+			long capacityLong = targetFramesLong * channels * bytesPerSample;
+			if (targetFramesLong < 0 || capacityLong < 0 || capacityLong > Integer.MAX_VALUE) {
+				throw new IllegalArgumentException("PCM resampled buffer size overflow: " + capacityLong);
+			}
+			int targetFrames = (int) targetFramesLong;
+			ByteBuffer output = allocateHeapBuffer((int) capacityLong);
 
 			for (long frame = 0; frame < targetFrames; frame++) {
 				long position = frame * sourceSampleRate / targetSampleRate;
@@ -409,10 +418,8 @@ public abstract class PCM<T> {
 			return output;
 		}
 
-		private static ByteBuffer allocatePCMBuffer(int capacity, int bitsPerSample) {
-			return bitsPerSample == 16
-					? getDirectByteBuffer(capacity)
-					: ByteBuffer.allocate(capacity).order(ByteOrder.LITTLE_ENDIAN);
+		private static ByteBuffer allocateHeapBuffer(int capacity) {
+			return ByteBuffer.allocate(capacity).order(ByteOrder.LITTLE_ENDIAN);
 		}
 
 		private static double readSample(ByteBuffer source, int sampleIndex, int bitsPerSample) {

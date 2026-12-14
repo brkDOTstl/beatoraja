@@ -76,7 +76,7 @@ public final class DesktopLauncher {
 
     private static void reportMissingJavaFx(Throwable cause) {
         String message = "JavaFX runtime is unavailable (" + cause.getClass().getSimpleName() + ": " + cause.getMessage()
-                + "); the built-in configuration UI requires JavaFX. Launch the game directly with --game / -s or use an external launcher.";
+                + "); the built-in configuration UI requires JavaFX. Launch the game directly with --game (or -s when config_sys.json exists) or use an external launcher.";
         java.util.logging.Logger.getGlobal().severe(message);
         System.err.println(message);
         System.exit(1);

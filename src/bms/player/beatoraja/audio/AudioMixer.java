@@ -331,11 +331,7 @@ final class AudioMixer {
 			return;
 		}
 
-		if (pcm instanceof ShortDirectPCM p) mixPitched(input, dst, frames, step, p.sample, DIRECT);
-		else if (pcm instanceof ShortPCM p) mixPitched(input, dst, frames, step, p.sample, SHORT);
-		else if (pcm instanceof FloatPCM p) mixPitched(input, dst, frames, step, p.sample, FLOAT);
-		else if (pcm instanceof BytePCM p) mixPitched(input, dst, frames, step, p.sample, BYTE);
-		else mixPitched(input, dst, frames, step, null, SILENCE);
+		mixPitched(input, dst, frames, step);
 	}
 
 	// Matching layouts copy interleaved samples in one pass. A mono destination
@@ -368,56 +364,71 @@ final class AudioMixer {
 		}
 	}
 
-	@FunctionalInterface
-	private interface Reader<T> {
-		float read(T data, int index, float volume);
-	}
-
-	private static final Reader<ByteBuffer> DIRECT = (data, i, v) -> (float) data.getShort(2 * i) * v / Short.MAX_VALUE;
-	private static final Reader<short[]> SHORT = (data, i, v) -> (float) data[i] * v / Short.MAX_VALUE;
-	private static final Reader<float[]> FLOAT = (data, i, v) -> data[i] * v;
-	private static final Reader<byte[]> BYTE = (data, i, v) -> (float) data[i] * v / 128f;
-	private static final Reader<Object> SILENCE = (data, i, v) -> 0f;
-
-	private <T> void mixPitched(Input input, float[] dst, int frames, float step, T data, Reader<T> reader) {
+	// Dispatch once per voice. A shared per-sample reader lost JIT inlining on mixed PCM.
+	private void mixPitched(Input input, float[] dst, int frames, float step) {
 		final PCM<?> pcm = input.pcm;
-		final int stride = pcm.channels;
+		final int start = pcm.start;
 		final int length = frames * channels;
 		final boolean stereo = channels == 2;
-		final int right = stride > 1 ? 1 : 0;
+		final int right = pcm.channels > 1 ? 1 : 0;
 		final float volume = input.volume;
-		int pos = input.pos;
-		float phase = input.posf;
 		// Two non-negative floats below one cannot reach two, even after rounding.
-		// Avoid a float -> int -> float dependency on every slowed-down frame.
-		final boolean subunit = step >= 0f && step < 1f && phase >= 0f && phase < 1f;
-		for (int i = 0; i < length; i += channels) {
-			int index = pcm.start + pos;
-			dst[i] += reader.read(data, index, volume);
-			if (stereo) dst[i + 1] += reader.read(data, index + right, volume);
-			phase += step;
-			if (subunit) {
-				if (phase >= 1f) {
-					pos += stride;
-					phase -= 1f;
-				}
-			} else {
-				int inc = (int) phase;
-				if (inc > 0) {
-					pos += stride * inc;
-					phase -= (float) inc;
-				}
+		final boolean subunit = step >= 0f && step < 1f && input.posf >= 0f && input.posf < 1f;
+		if (pcm instanceof ShortDirectPCM p) {
+			ByteBuffer data = p.sample;
+			for (int i = 0; i < length; i += channels) {
+				int index = start + input.pos;
+				dst[i] += (float) data.getShort(index * 2) * volume / Short.MAX_VALUE;
+				if (stereo) dst[i + 1] += (float) data.getShort((index + right) * 2) * volume / Short.MAX_VALUE;
+				if (!advance(input, step, subunit)) return;
 			}
-			if (pos + stride - 1 >= pcm.len) {
-				if (!input.loop) {
-					clearSlot(input);
-					return;
-				}
-				pos = 0;
+		} else if (pcm instanceof ShortPCM p) {
+			short[] data = p.sample;
+			for (int i = 0; i < length; i += channels) {
+				int index = start + input.pos;
+				dst[i] += (float) data[index] * volume / Short.MAX_VALUE;
+				if (stereo) dst[i + 1] += (float) data[index + right] * volume / Short.MAX_VALUE;
+				if (!advance(input, step, subunit)) return;
+			}
+		} else if (pcm instanceof FloatPCM p) {
+			float[] data = p.sample;
+			for (int i = 0; i < length; i += channels) {
+				int index = start + input.pos;
+				dst[i] += data[index] * volume;
+				if (stereo) dst[i + 1] += data[index + right] * volume;
+				if (!advance(input, step, subunit)) return;
+			}
+		} else if (pcm instanceof BytePCM p) {
+			byte[] data = p.sample;
+			for (int i = 0; i < length; i += channels) {
+				int index = start + input.pos;
+				dst[i] += (float) data[index] * volume / 128f;
+				if (stereo) dst[i + 1] += (float) data[index + right] * volume / 128f;
+				if (!advance(input, step, subunit)) return;
+			}
+		} else {
+			for (int f = 0; f < frames; f++) {
+				if (!advance(input, step, subunit)) return;
 			}
 		}
-		input.pos = pos;
+	}
+
+	private static boolean advance(Input input, float step, boolean subunit) {
+		int stride = input.pcm.channels;
+		float phase = input.posf + step;
+		int inc = subunit ? (phase >= 1f ? 1 : 0) : (int) phase;
+		if (inc > 0) {
+			input.pos += stride * inc;
+			phase -= (float) inc;
+		}
 		input.posf = phase;
+		if (input.pos + stride - 1 < input.pcm.len) return true;
+		if (input.loop) {
+			input.pos = 0;
+			return true;
+		}
+		clearSlot(input);
+		return false;
 	}
 
 	private static final class Input {

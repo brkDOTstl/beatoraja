@@ -92,7 +92,7 @@ public final class IRWorkerSecurityTest {
         List<Process> children = new ArrayList<>();
         System.clearProperty(MARKER);
         try (var connection = new IsolatedIRConnection("untrusted-json", 5_000, () -> {
-            Process process = new ProcessBuilder(java(), "-cp", System.getProperty("java.class.path"),
+            Process process = new ProcessBuilder(java(), "-Dfile.encoding=UTF-8", "-cp", System.getProperty("java.class.path"),
                     IRWorkerSecurityTest.class.getName(), "--json-worker").redirectError(ProcessBuilder.Redirect.INHERIT).start();
             children.add(process);
             return process;
@@ -250,7 +250,7 @@ public final class IRWorkerSecurityTest {
     private static void runHost(Path root, Path host, Path plugin, boolean legacyClasspath, String base) throws Exception {
         Path events = root.resolve(legacyClasspath ? "legacy-events.txt" : "events.txt");
         String cp = host + File.pathSeparator + base + (legacyClasspath ? File.pathSeparator + plugin : "");
-        List<String> command = new ArrayList<>(List.of(java(), "-Dfixture.events=" + events));
+        List<String> command = new ArrayList<>(List.of(java(), "-Dfile.encoding=UTF-8", "-Dfixture.events=" + events));
         if (plugin != null) command.add("-D" + IRProcessSupport.PLUGIN_CLASSPATH + "=" + plugin);
         command.addAll(List.of("-cp", cp, "fixture.CleanHost"));
         Path log = root.resolve(legacyClasspath ? "legacy.log" : "host.log");
@@ -393,7 +393,7 @@ public final class IRWorkerSecurityTest {
         // startWorker propagates VM arguments, not arbitrary runtime properties. A special child JVM supplies this fixture flag.
         Path events = root.resolve("timeout-events.txt");
         Path log = root.resolve("timeout.log");
-        Process process = new ProcessBuilder(java(), "-Dfixture.events=" + events, "-Dfixture.metadata.hang=true",
+        Process process = new ProcessBuilder(java(), "-Dfile.encoding=UTF-8", "-Dfixture.events=" + events, "-Dfixture.metadata.hang=true",
                 "-D" + IRProcessSupport.PLUGIN_CLASSPATH + "=" + plugin, "-cp", System.getProperty("java.class.path"),
                 TimeoutProbe.class.getName()).directory(root.toFile()).redirectErrorStream(true).redirectOutput(log.toFile()).start();
         try {
@@ -422,7 +422,7 @@ public final class IRWorkerSecurityTest {
         Path file = root.resolve("sources").resolve(name);
         Files.createDirectories(file.getParent()); Files.createDirectories(classes);
         Files.writeString(file, source);
-        int result = ToolProvider.getSystemJavaCompiler().run(null, null, null, "--release", "17", "-classpath",
+        int result = ToolProvider.getSystemJavaCompiler().run(null, null, null, "--release", "17", "-encoding", "UTF-8", "-classpath",
                 System.getProperty("java.class.path"), "-d", classes.toString(), file.toString());
         check(result == 0, "Fixture compilation: " + name);
     }

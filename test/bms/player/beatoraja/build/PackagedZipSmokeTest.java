@@ -32,6 +32,7 @@ public final class PackagedZipSmokeTest {
         Path log = output.resolve("native-probe.log");
         var command = new java.util.ArrayList<String>();
         command.add(args[1]);
+        command.add("-Dfile.encoding=UTF-8");
         command.add("-Dbeatoraja.distributionDiagnostics=true"); command.add("-Djava.library.path=./natives");
         if (x11) {
             Path library = root.resolve("natives/libglfw-beatoraja-x11-ime.so").toAbsolutePath();
@@ -41,8 +42,13 @@ public final class PackagedZipSmokeTest {
         }
         command.addAll(java.util.List.of("-cp", "lib/*", "bms.player.beatoraja.DesktopLauncher", "--runtime-smoke"));
         if (x11) command.add("--x11-ime");
-        Process child = new ProcessBuilder(command)
-                .directory(root.toFile()).redirectErrorStream(true).redirectOutput(log.toFile()).start();
+        ProcessBuilder builder = new ProcessBuilder(command)
+                .directory(root.toFile()).redirectErrorStream(true).redirectOutput(log.toFile());
+        if (System.getProperty("os.name").startsWith("Windows")) {
+            var env = builder.environment();
+            env.put("PATH", root.resolve("natives").toAbsolutePath() + ";" + env.getOrDefault("PATH", ""));
+        }
+        Process child = builder.start();
         try {
             if (!child.waitFor(90, TimeUnit.SECONDS)) throw new AssertionError("Packaged native probe timeout; see " + log);
             String text = Files.readString(log);

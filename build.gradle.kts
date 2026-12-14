@@ -626,18 +626,23 @@ tasks.named<JavaExec>("run") {
         systemProperty("beatoraja.macosIme.library", macOsImeLibrary.get().asFile.absolutePath)
     }
 }
+// Keep the opt-in audio test generator out of the portable task graph, even when
+// the ordinary distribution is explicitly being built with its test fixtures.
+val runtimeAssets = copySpec {
+    from(projectDir) { include(distributionFiles) }
+    from(prepareRuntimeDirectories)
+    if (includeTrustedIr) from(trustedIrJars) { into("ir") }
+    if (System.getProperty("os.name").startsWith("Mac")) from(buildMacOsIme) { into("natives") }
+    if (providers.gradleProperty("x11Ime").getOrElse("false").toBoolean()) {
+        check(System.getProperty("os.name").startsWith("Linux")) { "X11 IME distribution must be built on Linux" }
+        from(buildX11Ime) { into("natives") }
+    }
+}
 distributions {
     main {
         contents {
-            from(projectDir) { include(distributionFiles) }
-            from(prepareRuntimeDirectories)
-            if (includeTrustedIr) from(trustedIrJars) { into("ir") }
+            with(runtimeAssets)
             if (includeAudioTestAssets) from(generateAudioBackendTestAssets) { into("audio-test") }
-            if (System.getProperty("os.name").startsWith("Mac")) from(buildMacOsIme) { into("natives") }
-            if (providers.gradleProperty("x11Ime").getOrElse("false").toBoolean()) {
-                check(System.getProperty("os.name").startsWith("Linux")) { "X11 IME distribution must be built on Linux" }
-                from(buildX11Ime) { into("natives") }
-            }
         }
     }
 }
@@ -645,24 +650,147 @@ tasks.named<Zip>("distZip") {
     dependsOn(verifyBuildEnvironment)
 }
 
+// These are roots. jlink resolves their dependencies (20 modules on Liberica 17).
+val minimalModules = listOf(
+    "java.base", "java.desktop", "java.instrument", "java.logging", "java.management", "java.naming",
+    "java.net.http", "java.prefs", "java.scripting", "java.sql", "java.xml", "jdk.charsets", "jdk.crypto.ec",
+    "jdk.jfr", "jdk.localedata", "jdk.management", "jdk.unsupported"
+)
+val minimalJre = layout.buildDirectory.dir("minimal-jre")
+val buildMinimalJre by tasks.registering(Exec::class) {
+    group = "distribution"
+    description = "Link a Java 17 game runtime for the build host, without JavaFX."
+    val jdk = java17.map { it.metadata.installationPath }
+    val jlink = jdk.map { it.file(if (File.separatorChar == '\\') "bin/jlink.exe" else "bin/jlink") }
+    inputs.file(jlink)
+    inputs.file(jdk.map { it.file("release") })
+    inputs.dir(jdk.map { it.dir("jmods") })
+    inputs.property("rootModules", minimalModules)
+    outputs.dir(minimalJre)
+    val expected = projectDir.canonicalFile.resolve("build-gradle/minimal-jre")
+    doFirst {
+        // jlink requires a nonexistent output directory. Never follow a redirected output.
+        val image = minimalJre.get().asFile
+        check(image.canonicalFile == expected && !Files.isSymbolicLink(image.toPath())) {
+            "Unexpected jlink output path: $image"
+        }
+        if (image.exists()) {
+            check(image.isDirectory)
+            Files.walk(image.toPath()).use { paths ->
+                paths.sorted(Comparator.reverseOrder()).forEach { Files.delete(it) }
+            }
+        }
+        commandLine(jlink.get().asFile.absolutePath, "--module-path", jdk.get().dir("jmods").asFile.absolutePath,
+            "--add-modules", minimalModules.joinToString(","), "--compress=2", "--no-header-files", "--no-man-pages",
+            "--output", image.absolutePath)
+    }
+    doLast {
+        val modules = minimalJre.get().file("release").asFile.readLines().first { it.startsWith("MODULES=") }
+            .substringAfter('=').trim('"').split(' ')
+        check(modules.containsAll(minimalModules) && modules.none { it.startsWith("javafx.") }) {
+            "Invalid portable Java module set: $modules"
+        }
+        logger.lifecycle("Linked ${minimalModules.size} roots to ${modules.size} runtime modules, JavaFX=0")
+    }
+}
+
+val portableStart = """
+    @echo off
+    setlocal DisableDelayedExpansion
+    pushd "%~dp0" || exit /b 1
+    set "PATH=%~dp0natives;%PATH%"
+    "%~dp0runtime\bin\java.exe" -Dfile.encoding=UTF-8 -Xms1g -Xmx4g "-Djava.library.path=.;natives" -Dbeatoraja.gameProcess=true -cp "lib\*" bms.player.beatoraja.DesktopLauncher --game %*
+    set "status=%ERRORLEVEL%"
+    popd
+    exit /b %status%
+""".trimIndent().replace("\n", "\r\n") + "\r\n"
+val preparePortableFiles by tasks.registering {
+    val files = layout.buildDirectory.dir("portable-files")
+    val flag = files.map { it.file("portable.flag") }
+    val start = files.map { it.file("beatoraja-portable.bat") }
+    inputs.property("script", portableStart)
+    outputs.files(flag, start)
+    doLast {
+        flag.get().asFile.writeText("")
+        start.get().asFile.writeText(portableStart, Charsets.US_ASCII)
+    }
+}
+
+val rajaLauncherExe = providers.gradleProperty("rajaLauncherExe")
+    .orElse(providers.environmentVariable("RAJA_LAUNCHER_EXE"))
+    .map { file(it) }
+val portableRoot = "beatoraja-perf-${project.version}-portable"
+val portableDist by tasks.registering(Sync::class) {
+    group = "distribution"
+    description = "Stage the game, optional RajaLauncher and host-specific Java runtime."
+    check(portableRoot.none { it == '/' || it == '\\' || it == ':' }) { "Invalid portable archive name: $portableRoot" }
+    into(layout.buildDirectory.dir("portable/$portableRoot"))
+    duplicatesStrategy = DuplicatesStrategy.FAIL
+    // Use the same allowlisted assets even if the local install has been played in.
+    with(runtimeAssets)
+    if (!includeAudioTestAssets) {
+        from(tasks.installDist) { include("bin/beatoraja", "bin/beatoraja.bat", "lib/*.jar") }
+    } else {
+        // An installDist with fixtures would also pull in testClasses.
+        into("lib") { from(tasks.jar, configurations.runtimeClasspath) }
+        from(tasks.startScripts) {
+            into("bin")
+            filePermissions { unix("rwxr-xr-x") }
+        }
+    }
+    from(buildMinimalJre) { into("runtime") }
+    from(preparePortableFiles)
+    exclude("config_sys.json", "config.json", "launcher_data.json", "songdata.db*", "songinfo.db*",
+        "player", "player/**", "audio-test", "audio-test/**", "test/**")
+    val launcher = rajaLauncherExe.orNull
+    inputs.property("includeRajaLauncher", launcher != null)
+    if (launcher != null) {
+        check(launcher.extension.equals("exe", ignoreCase = true) &&
+                Files.isRegularFile(launcher.toPath(), LinkOption.NOFOLLOW_LINKS)) {
+            "rajaLauncherExe must refer to a regular .exe file: $launcher"
+        }
+        from(launcher) { rename { "RajaLauncher.exe" } }
+    }
+}
+val portableDistZip by tasks.registering(Zip::class) {
+    group = "distribution"
+    description = "Create the self-contained archive for this host."
+    archiveFileName.set("$portableRoot.zip")
+    destinationDirectory.set(layout.buildDirectory.dir("distributions"))
+    from(portableDist) { into(portableRoot) }
+}
+val portableDistSmokeTest by tasks.registering(JavaExec::class) {
+    group = "verification"
+    description = "Extract, verify and probe the bundled Java runtime without launching the game."
+    dependsOn(portableDistZip, tasks.testClasses)
+    classpath = sourceSets.test.get().runtimeClasspath
+    mainClass.set("bms.player.beatoraja.build.Phase5BPortableDistTest")
+    args(portableDistZip.get().archiveFile.get().asFile.absolutePath)
+    rajaLauncherExe.orNull?.let { args(it.absolutePath) }
+    timeout.set(Duration.ofMinutes(4))
+}
+
 val verifyDistributionTaskGraph by tasks.registering {
     group = "verification"
     description = "Verify that ordinary distributions do not depend on test compilation or audio fixture generation."
     doLast {
-        for (name in listOf("distZip", "distTar", "installDist")) {
+        for (name in listOf("distZip", "distTar", "installDist", "portableDist", "portableDistZip")) {
             val dependencies = linkedSetOf<Task>()
             fun visit(task: Task) {
                 if (dependencies.add(task)) task.taskDependencies.getDependencies(task).forEach(::visit)
             }
             visit(tasks.getByName(name))
             val names = dependencies.map { it.name }.toSet()
-            check(("generateAudioBackendTestAssets" in names) == includeAudioTestAssets) {
+            val portable = name == "portableDist" || name == "portableDistZip"
+            val withFixtures = !portable && includeAudioTestAssets
+            check(("buildMinimalJre" in names) == portable) { "Unexpected jlink dependency for $name" }
+            check(("generateAudioBackendTestAssets" in names) == withFixtures) {
                 "$name audio fixture dependency does not match includeAudioTestAssets=$includeAudioTestAssets"
             }
-            check(("testClasses" in names) == includeAudioTestAssets) {
+            check(("testClasses" in names) == withFixtures) {
                 "$name test compilation dependency does not match includeAudioTestAssets=$includeAudioTestAssets"
             }
-            if (!includeAudioTestAssets) {
+            if (!withFixtures) {
                 check(names.intersect(setOf("compileTestJava", "processTestResources", "test", "regressionTest")).isEmpty()) {
                     "$name unexpectedly depends on test tasks: $names"
                 }

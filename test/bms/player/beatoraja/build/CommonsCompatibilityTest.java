@@ -100,28 +100,30 @@ public final class CommonsCompatibilityTest {
             try (var connection = DriverManager.getConnection("jdbc:sqlite:" + file)) {
                 new QueryRunner().update(connection, "CREATE TABLE review (sha256 TEXT PRIMARY KEY NOT NULL, tag TEXT, favorite INTEGER)");
             }
-            var accessor = new SongReviewAccessor(file.toString());
             var review = new SongReview();
             review.setSha256("a".repeat(64));
             review.setTag("\u697d\u66f2 ' tag");
             review.setFavorite(SongReview.FAVORITE_SONG | SongReview.FAVORITE_CHART);
             review.setLevelreview(12.75);
             review.setComment(null);
-            accessor.setSongReview(review);
-            var loaded = accessor.getSongReview(review.getSha256());
-            check(loaded != null && loaded.getTag().equals(review.getTag())
-                    && loaded.getFavorite() == review.getFavorite() && loaded.getLevelreview() == 12.75
-                    && loaded.getComment() == null, "Application review write/read after schema migration");
-            var song = new SongData();
-            song.setSha256(review.getSha256());
-            song.getSongReview().setTag("updated");
-            song.getSongReview().setFavorite(SongReview.INVISIBLE_CHART);
-            accessor.setSongReviews(new SongData[] {song});
-            var reopened = new SongReviewAccessor(file.toString());
-            loaded = reopened.getSongReviews().get(review.getSha256());
-            check(loaded != null && loaded.getTag().equals("updated") && loaded.getFavorite() == SongReview.INVISIBLE_CHART
-                    && loaded.getLevelreview() == 12.75, "Transactional review update/reopen retains other values");
-            check(reopened.getSongReview("missing") == null, "Missing review");
+            try (var accessor = new SongReviewAccessor(file.toString())) {
+                accessor.setSongReview(review);
+                var loaded = accessor.getSongReview(review.getSha256());
+                check(loaded != null && loaded.getTag().equals(review.getTag())
+                        && loaded.getFavorite() == review.getFavorite() && loaded.getLevelreview() == 12.75
+                        && loaded.getComment() == null, "Application review write/read after schema migration");
+                var song = new SongData();
+                song.setSha256(review.getSha256());
+                song.getSongReview().setTag("updated");
+                song.getSongReview().setFavorite(SongReview.INVISIBLE_CHART);
+                accessor.setSongReviews(new SongData[] {song});
+            }
+            try (var reopened = new SongReviewAccessor(file.toString())) {
+                var loaded = reopened.getSongReviews().get(review.getSha256());
+                check(loaded != null && loaded.getTag().equals("updated") && loaded.getFavorite() == SongReview.INVISIBLE_CHART
+                        && loaded.getLevelreview() == 12.75, "Transactional review update/reopen retains other values");
+                check(reopened.getSongReview("missing") == null, "Missing review");
+            }
             verifyScores(root.resolve("score.db"));
         } finally {
             try (var paths = Files.walk(root)) {
@@ -131,30 +133,32 @@ public final class CommonsCompatibilityTest {
     }
 
     private static void verifyScores(Path file) throws Exception {
-        var accessor = new ScoreDatabaseAccessor(file.toString());
-        accessor.createTable();
-        check(accessor.getPlayerDatas(1).length == 1, "Player database initialization");
         var score = new ScoreData();
-        score.setSha256("b".repeat(64));
-        score.setNotes(1000);
-        score.setEpg(500);
-        score.setDate(4_000_000_000L);
-        score.setSeed(8_000_000_000L);
-        score.setAvgjudge(4_294_967_419L);
-        score.setTrophy("gH");
-        accessor.setScoreData(score);
-        var loaded = accessor.getScoreData(score.getSha256(), score.getMode());
-        check(loaded != null && loaded.getNotes() == 1000 && loaded.getEpg() == 500
-                && loaded.getDate() == score.getDate() && loaded.getSeed() == score.getSeed()
-                && loaded.getAvgjudge() == score.getAvgjudge() && loaded.getTrophy().equals("gH"),
-                "Score persistence preserves long/integer/string properties");
-        score.setEpg(600);
-        accessor.setScoreData(score);
-        var reopened = new ScoreDatabaseAccessor(file.toString());
-        loaded = reopened.getScoreData(score.getSha256(), score.getMode());
-        check(loaded != null && loaded.getEpg() == 600 && loaded.getAvgjudge() == score.getAvgjudge(),
-                "Score replace/reopen");
-        check(reopened.getScoreData("a".repeat(64), 0) == null, "Missing score");
+        try (var accessor = new ScoreDatabaseAccessor(file.toString())) {
+            accessor.createTable();
+            check(accessor.getPlayerDatas(1).length == 1, "Player database initialization");
+            score.setSha256("b".repeat(64));
+            score.setNotes(1000);
+            score.setEpg(500);
+            score.setDate(4_000_000_000L);
+            score.setSeed(8_000_000_000L);
+            score.setAvgjudge(4_294_967_419L);
+            score.setTrophy("gH");
+            accessor.setScoreData(score);
+            var loaded = accessor.getScoreData(score.getSha256(), score.getMode());
+            check(loaded != null && loaded.getNotes() == 1000 && loaded.getEpg() == 500
+                    && loaded.getDate() == score.getDate() && loaded.getSeed() == score.getSeed()
+                    && loaded.getAvgjudge() == score.getAvgjudge() && loaded.getTrophy().equals("gH"),
+                    "Score persistence preserves long/integer/string properties");
+            score.setEpg(600);
+            accessor.setScoreData(score);
+        }
+        try (var reopened = new ScoreDatabaseAccessor(file.toString())) {
+            var loaded = reopened.getScoreData(score.getSha256(), score.getMode());
+            check(loaded != null && loaded.getEpg() == 600 && loaded.getAvgjudge() == score.getAvgjudge(),
+                    "Score replace/reopen");
+            check(reopened.getScoreData("a".repeat(64), 0) == null, "Missing score");
+        }
     }
 
     private static void check(boolean condition, String message) {

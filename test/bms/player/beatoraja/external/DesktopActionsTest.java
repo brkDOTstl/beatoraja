@@ -105,7 +105,13 @@ public final class DesktopActionsTest {
     }
 
     private static void testMacArguments() {
-        Path path = Path.of("-file \u697d\u66f2 \"quoted\" 'single' ; $(touch unexpected)\n.png");
+        String name = "-file \u697d\u66f2 \"quoted\" 'single' ; $(touch unexpected)\n.png";
+        // No file is opened. WindowsPath rejects quotes and newlines, while the JDK
+        // image filesystem provides slash-separated paths on every host.
+        Path path = java.io.File.separatorChar == '\\'
+                ? java.nio.file.FileSystems.getFileSystem(URI.create("jrt:/")).getPath(name)
+                : Path.of(name);
+        check(name.equals(path.getFileName().toString()), "Preserve the complete filename verbatim");
         String absolute = path.toAbsolutePath().normalize().toString();
         var open = DesktopActions.macOpenCommand(path);
         check(open.equals(List.of("/usr/bin/open", absolute)), "Absolute path is one argument, not an option/shell command");

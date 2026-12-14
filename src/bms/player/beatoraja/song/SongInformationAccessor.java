@@ -27,7 +27,7 @@ import org.sqlite.SQLiteConfig.SynchronousMode;
  * 
  * @author exch
  */
-public class SongInformationAccessor extends SQLiteDatabaseAccessor {
+public class SongInformationAccessor extends SQLiteDatabaseAccessor implements AutoCloseable {
 
 	private final javax.sql.DataSource ds;
 

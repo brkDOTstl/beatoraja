@@ -89,10 +89,12 @@ public class TableDataAccessor {
 	 */
 	public void write(TableData td) {
 		TableData.write(Paths.get(tabledir + "/" + getFileName(td.getUrl()) + ".bmt"), td);
+		TableHashIndex.invalidate(tabledir);
 	}
 
 	public void write(TableData td, String filename) {
 		TableData.write(Paths.get(tabledir + "/" + filename), td);
+		TableHashIndex.invalidate(tabledir);
 	}
 
 	/**

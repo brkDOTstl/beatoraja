@@ -27,7 +27,7 @@ import bms.player.beatoraja.SQLiteDatabaseAccessor;
  *
  * @author exch
  */
-public class SongReviewAccessor extends SQLiteDatabaseAccessor {
+public class SongReviewAccessor extends SQLiteDatabaseAccessor implements AutoCloseable {
 
 	private final javax.sql.DataSource ds;
 

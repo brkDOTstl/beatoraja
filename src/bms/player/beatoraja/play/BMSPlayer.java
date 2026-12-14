@@ -1519,6 +1519,9 @@ public class BMSPlayer extends MainState {
 	public void dispose() {
         if (battleLaneRenderer != null) battleLaneRenderer.dispose();
 		stopJudging();
+		if (keysound != null) {
+			keysound.stopBGPlay();
+		}
 		super.dispose();
 		for(PlayerProperty p : players) {
 			if (p != null) {

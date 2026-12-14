@@ -2,18 +2,17 @@ package bms.player.beatoraja.play;
 
 import static bms.player.beatoraja.skin.SkinProperty.TIMER_PLAY;
 
-import com.badlogic.gdx.utils.Array;
+import java.util.concurrent.locks.LockSupport;
+import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.DoubleSupplier;
+import java.util.function.LongSupplier;
+import java.util.stream.Stream;
 
 import bms.model.BMSModel;
 import bms.model.Note;
 import bms.model.TimeLine;
-import bms.player.beatoraja.Config;
 import bms.player.beatoraja.audio.AudioBus;
 import bms.player.beatoraja.audio.AudioDriver;
-
-import java.util.List;
-import java.util.stream.Collectors;
-import java.util.stream.Stream;
 
 /**
  * キー音処理用クラス
@@ -22,30 +21,52 @@ import java.util.stream.Stream;
  */
 public class KeySoundProcessor {
 
-	private final BMSPlayer player;
-	
 	private final AudioDriver audio;
+	private final LongSupplier playMicroTimeSupplier;
+	private final DoubleSupplier bgVolumeSupplier;
+	private final ReentrantLock playGate;
 	/**
 	 * BGレーン再生用スレッド
 	 */
 	private AutoplayThread autoThread;
-	
+
 	public KeySoundProcessor(BMSPlayer player) {
-		this.player = player;
-		audio = player.main.getAudioProcessor();
+		this(player.main.getAudioProcessor(),
+				() -> player.timer.getNowMicroTime(TIMER_PLAY),
+				() -> player.resource.getConfig().getAudioConfig().getBgvolume(),
+				player.main.getBgmPlayGate());
 	}
 
-	public void startBGPlay(BMSModel model, long starttime) {
-		autoThread = new AutoplayThread(model, starttime);
-		autoThread.start();
+	KeySoundProcessor(AudioDriver audio, LongSupplier playMicroTimeSupplier, DoubleSupplier bgVolumeSupplier) {
+		this(audio, playMicroTimeSupplier, bgVolumeSupplier, new ReentrantLock());
 	}
-	
-	public void stopBGPlay() {
+
+	KeySoundProcessor(AudioDriver audio, LongSupplier playMicroTimeSupplier, DoubleSupplier bgVolumeSupplier,
+			ReentrantLock playGate) {
+		this.audio = audio;
+		this.playMicroTimeSupplier = playMicroTimeSupplier;
+		this.bgVolumeSupplier = bgVolumeSupplier;
+		this.playGate = playGate != null ? playGate : new ReentrantLock();
+	}
+
+	public synchronized void startBGPlay(BMSModel model, long starttime) {
+		stopBGPlay();
+		AutoplayThread next = new AutoplayThread(model, starttime);
+		autoThread = next;
+		next.start();
+	}
+
+	public synchronized void stopBGPlay() {
 		if (autoThread != null) {
-			autoThread.stop = true;
+			autoThread.requestStop();
+			autoThread = null;
 		}
 	}
-	
+
+	synchronized AutoplayThread currentThreadForTest() {
+		return autoThread;
+	}
+
 	/**
 	 * BGレーン再生用スレッド
 	 *
@@ -53,45 +74,76 @@ public class KeySoundProcessor {
 	 */
 	class AutoplayThread extends Thread {
 
-		private boolean stop = false;
+		private volatile boolean stop = false;
 
 		private final long starttime;
 		final TimeLine[] timelines;
 
 		public AutoplayThread(BMSModel model, long starttime) {
+			super("beatoraja-bgm-autoplay");
+			setDaemon(true);
 			this.starttime = starttime;
-			timelines = Stream.of(model.getAllTimeLines()).filter(tl -> tl.getBackGroundNotes().length > 0).toArray(TimeLine[]::new);
+			timelines = Stream.of(model.getAllTimeLines())
+					.filter(tl -> tl.getBackGroundNotes().length > 0)
+					.toArray(TimeLine[]::new);
+		}
+
+		void requestStop() {
+			stop = true;
+			interrupt();
 		}
 
 		@Override
 		public void run() {
-			final long lasttime = timelines.length > 0 ?
-					timelines[timelines.length - 1].getMicroTime() + BMSPlayer.TIME_MARGIN * 1000 : 0;
-			final Config config = player.resource.getConfig();
 			int p = 0;
-			for (long time = starttime; p < timelines.length && timelines[p].getMicroTime() < time; p++)
-				;
+			while (p < timelines.length && timelines[p].getMicroTime() < starttime) {
+				p++;
+			}
 
-			while (!stop) {
-				final long time = player.timer.getNowMicroTime(TIMER_PLAY);
+			while (!stop && p < timelines.length) {
+				final long time = playMicroTimeSupplier.getAsLong();
 				// BGレーン再生
-				while (p < timelines.length && timelines[p].getMicroTime() <= time) {
+				while (!stop && p < timelines.length && timelines[p].getMicroTime() <= time) {
+					final float bgVolume = (float) bgVolumeSupplier.getAsDouble();
 					for (Note n : timelines[p].getBackGroundNotes()) {
-						audio.play(n, config.getAudioConfig().getBgvolume(), 0, AudioBus.BG);
+						if (stop) {
+							return;
+						}
+						while (true) {
+							try {
+								playGate.lockInterruptibly();
+								break;
+							} catch (InterruptedException e) {
+								if (stop) {
+									return;
+								}
+							}
+						}
+						try {
+							if (stop) {
+								return;
+							}
+							audio.play(n, bgVolume, 0, AudioBus.BG);
+						} finally {
+							playGate.unlock();
+						}
 					}
 					p++;
 				}
-				if (p < timelines.length) {
-					try {
-						final long sleeptime = timelines[p].getMicroTime() - time;
-						if (sleeptime > 0) {
-							sleep(sleeptime / 1000);
-						}
-					} catch (InterruptedException e) {
-					}
-				}
-				if (time >= lasttime) {
+				if (stop || p >= timelines.length) {
 					break;
+				}
+				final long sleepMicros = timelines[p].getMicroTime() - time;
+				if (sleepMicros >= 1000) {
+					try {
+						sleep(sleepMicros / 1000);
+					} catch (InterruptedException e) {
+						if (stop) {
+							return;
+						}
+					}
+				} else if (sleepMicros > 0) {
+					LockSupport.parkNanos(sleepMicros * 1000L);
 				}
 			}
 		}

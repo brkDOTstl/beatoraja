@@ -3,6 +3,7 @@ package bms.player.beatoraja;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.*;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.logging.Logger;
 
 import com.badlogic.gdx.backends.lwjgl3.Lwjgl3Graphics;
@@ -246,6 +247,7 @@ public final class MainController {
 				if (createdFavoriteSync != null) createdFavoriteSync.close();
 				rivals.close();
 				closeIRConnections();
+				if (infodb != null) infodb.close();
 			}
 		}
 		reviewSync = createdReviewSync;
@@ -776,6 +778,7 @@ public final class MainController {
 		SkinLoader.getResource().dispose();
 		ShaderManager.dispose();
 		Optional.ofNullable(download).ifPresent(SongDownloadService::close);
+		shutdownDatabases(2000L);
 		Optional.ofNullable(systemfont).ifPresent(BitmapFont::dispose);
 		systemfont = null;
 		Optional.ofNullable(messageRenderer).ifPresent(MessageRenderer::dispose);
@@ -834,6 +837,10 @@ public final class MainController {
 
 	public AudioDriver getAudioProcessor() {
 		return audio;
+	}
+
+	public ReentrantLock getBgmPlayGate() {
+		return bgmPlayGate;
 	}
 
 	public IRStatus[] getIRStatus() {
@@ -1031,32 +1038,270 @@ public final class MainController {
 
 	private ResourceBackfill resourceBackfill;
 
+	private final ReentrantLock bgmPlayGate = new ReentrantLock();
+
+	private final DatabaseShutdownCoordinator dbShutdown = new DatabaseShutdownCoordinator(this::closeDatabases);
+
+	/**
+	 * Coordinates shutdown of {@link #infodb} and {@link #songdb} against asynchronous DB workers
+	 * ({@link SongUpdateThread}, {@link ResourceBackfill}, and {@link TableUpdateThread} DB-apply phase)
+	 * so shutdown never races with an in-flight update, allows late remote table fetches to be discarded
+	 * without stalling shutdown, and waits until {@link #closeDatabases()} has actually completed before
+	 * returning to {@code System.exit}.
+	 */
+	static final class DatabaseShutdownCoordinator {
+		private final Object lock = new Object();
+		private final Runnable closeAction;
+		private boolean disposing;
+		private boolean closeStarted;
+		private boolean closeCompleted;
+		private boolean exitRegistered;
+		private int activeWorkers;
+
+		DatabaseShutdownCoordinator(Runnable closeAction) {
+			this.closeAction = closeAction;
+		}
+
+		boolean tryAcquireWorker() {
+			synchronized (lock) {
+				if (disposing) {
+					return false;
+				}
+				activeWorkers++;
+				return true;
+			}
+		}
+
+		void releaseWorker() {
+			boolean shouldClose = false;
+			synchronized (lock) {
+				if (activeWorkers > 0) {
+					activeWorkers--;
+				}
+				if (disposing && activeWorkers == 0 && !closeStarted) {
+					closeStarted = true;
+					shouldClose = true;
+				}
+			}
+			if (shouldClose) {
+				runCloseAndNotify();
+			}
+		}
+
+		boolean isDisposing() {
+			synchronized (lock) {
+				return disposing;
+			}
+		}
+
+		boolean isCloseCompleted() {
+			synchronized (lock) {
+				return closeCompleted;
+			}
+		}
+
+		void beginShutdown() {
+			synchronized (lock) {
+				disposing = true;
+			}
+		}
+
+		void closeIfIdle() {
+			boolean shouldClose = false;
+			synchronized (lock) {
+				if (disposing && activeWorkers == 0 && !closeStarted) {
+					closeStarted = true;
+					shouldClose = true;
+				}
+			}
+			if (shouldClose) {
+				runCloseAndNotify();
+			}
+		}
+
+		boolean awaitCloseCompleted(long timeoutMs) {
+			long deadline = System.nanoTime() + Math.max(0L, timeoutMs) * 1_000_000L;
+			synchronized (lock) {
+				while (!closeCompleted) {
+					long remainingNanos = deadline - System.nanoTime();
+					if (remainingNanos <= 0L) {
+						return false;
+					}
+					long waitMs = remainingNanos / 1_000_000L;
+					int waitNanos = (int) (remainingNanos % 1_000_000L);
+					try {
+						lock.wait(waitMs, waitNanos);
+					} catch (InterruptedException e) {
+						Thread.currentThread().interrupt();
+						return closeCompleted;
+					}
+				}
+				return true;
+			}
+		}
+
+		Thread runWhenClosed(Runnable action) {
+			if (action == null) {
+				return null;
+			}
+			boolean runNow;
+			synchronized (lock) {
+				if (exitRegistered) {
+					return null;
+				}
+				exitRegistered = true;
+				runNow = closeCompleted;
+			}
+			if (runNow) {
+				action.run();
+				return null;
+			}
+			Thread waiter = new Thread(() -> {
+				boolean interrupted = false;
+				synchronized (lock) {
+					while (!closeCompleted) {
+						try {
+							lock.wait();
+						} catch (InterruptedException e) {
+							interrupted = true;
+						}
+					}
+				}
+				if (interrupted) {
+					Thread.currentThread().interrupt();
+				}
+				action.run();
+			}, "beatoraja-db-shutdown-exit");
+			waiter.setDaemon(false);
+			waiter.start();
+			return waiter;
+		}
+
+		private void runCloseAndNotify() {
+			try {
+				closeAction.run();
+			} finally {
+				synchronized (lock) {
+					closeCompleted = true;
+					lock.notifyAll();
+				}
+			}
+		}
+	}
+
+	static boolean applyTableUpdate(DatabaseShutdownCoordinator coordinator, TableData td, Runnable applyAction) {
+		if (td == null || !coordinator.tryAcquireWorker()) {
+			return false;
+		}
+		try {
+			applyAction.run();
+			return true;
+		} finally {
+			coordinator.releaseWorker();
+		}
+	}
+
+	boolean shutdownDatabases(long joinTimeoutMs) {
+		dbShutdown.beginShutdown();
+		final ResourceBackfill backfill;
+		synchronized (dbShutdown.lock) {
+			backfill = resourceBackfill;
+		}
+		if (backfill != null) {
+			backfill.shutdown();
+		}
+		dbShutdown.closeIfIdle();
+		boolean completed = dbShutdown.awaitCloseCompleted(joinTimeoutMs);
+		if (!completed) {
+			Logger.getGlobal().warning(
+					"Database shutdown pending after " + joinTimeoutMs
+							+ " ms (timeout or interrupt); deferring final exit until active DB worker completes close "
+							+ "(a non-daemon waiter thread keeps the JVM alive while DB close is in flight).");
+		}
+		return completed;
+	}
+
+	DatabaseShutdownCoordinator getDatabaseShutdownCoordinator() {
+		return dbShutdown;
+	}
+
+	private void closeDatabases() {
+		if (infodb != null) {
+			try {
+				infodb.close();
+			} catch (Exception e) {
+				Logger.getGlobal().warning("Failed to close SongInformationAccessor: " + e.getMessage());
+			}
+		}
+		GameLauncher.closeSongDatabaseQuietly(songdb);
+	}
+
 	/** Checks charts registered before the resource check existed; idles during play and song updates. */
 	private void startResourceBackfill() {
-		if (getSongDatabase() == null || (resourceBackfill != null && resourceBackfill.isAlive())) {
-			return;
+		synchronized (dbShutdown.lock) {
+			if (dbShutdown.isDisposing() || getSongDatabase() == null
+					|| (resourceBackfill != null && resourceBackfill.isAlive())) {
+				return;
+			}
+			if (!dbShutdown.tryAcquireWorker()) {
+				return;
+			}
+			ResourceBackfill started = new ResourceBackfill(getSongDatabase(),
+					() -> getCurrentState() instanceof BMSPlayer || (updateSong != null && updateSong.isAlive()),
+					text -> messageRenderer.addMessage(text, 5000, Color.CYAN, 1),
+					dbShutdown::releaseWorker);
+			resourceBackfill = started;
+			try {
+				started.start();
+			} catch (RuntimeException | Error e) {
+				resourceBackfill = null;
+				dbShutdown.releaseWorker();
+				throw e;
+			}
 		}
-		resourceBackfill = new ResourceBackfill(getSongDatabase(),
-				() -> getCurrentState() instanceof BMSPlayer || (updateSong != null && updateSong.isAlive()),
-				text -> messageRenderer.addMessage(text, 5000, Color.CYAN, 1));
-		resourceBackfill.start();
 	}
 
 	public void updateSong(String path) {
-		if (updateSong == null || !updateSong.isAlive()) {
-			updateSong = new SongUpdateThread(path);
-			updateSong.start();
-		} else {
-			Logger.getGlobal().warning("楽曲更新中のため、更新要求は取り消されました");
+		synchronized (dbShutdown.lock) {
+			if (dbShutdown.isDisposing()) {
+				return;
+			}
+			if (updateSong != null && updateSong.isAlive()) {
+				Logger.getGlobal().warning("楽曲更新中のため、更新要求は取り消されました");
+				return;
+			}
+			if (!dbShutdown.tryAcquireWorker()) {
+				return;
+			}
+			SongUpdateThread started = new SongUpdateThread(path);
+			updateSong = started;
+			try {
+				started.start();
+			} catch (RuntimeException | Error e) {
+				updateSong = null;
+				dbShutdown.releaseWorker();
+				throw e;
+			}
 		}
 	}
 
 	public void updateTable(TableBar reader) {
-		if (updateSong == null || !updateSong.isAlive()) {
-			updateSong = new TableUpdateThread(reader);
-			updateSong.start();
-		} else {
-			Logger.getGlobal().warning("楽曲更新中のため、更新要求は取り消されました");
+		synchronized (dbShutdown.lock) {
+			if (dbShutdown.isDisposing()) {
+				return;
+			}
+			if (updateSong == null || !updateSong.isAlive()) {
+				TableUpdateThread started = new TableUpdateThread(reader);
+				updateSong = started;
+				try {
+					started.start();
+				} catch (RuntimeException | Error e) {
+					updateSong = null;
+					throw e;
+				}
+			} else {
+				Logger.getGlobal().warning("楽曲更新中のため、更新要求は取り消されました");
+			}
 		}
 	}
 
@@ -1088,10 +1333,19 @@ public final class MainController {
 		}
 
 		public void run() {
-			Message message = messageRenderer.addMessage(this.message, Color.CYAN, 1);
-			getSongDatabase().updateSongDatas(path, config.getBmsroot(), false, getInfoDatabase());
-			message.stop();
-			startResourceBackfill();
+			try {
+				Message message = messageRenderer.addMessage(this.message, Color.CYAN, 1);
+				try {
+					getSongDatabase().updateSongDatas(path, config.getBmsroot(), false, getInfoDatabase());
+				} finally {
+					message.stop();
+				}
+				if (!dbShutdown.isDisposing()) {
+					startResourceBackfill();
+				}
+			} finally {
+				dbShutdown.releaseWorker();
+			}
 		}
 	}
 
@@ -1111,12 +1365,15 @@ public final class MainController {
 
 		public void run() {
 			Message message = messageRenderer.addMessage(this.message, Color.CYAN, 1);
-			TableData td = accessor.getAccessor().read();
-			if (td != null) {
-				accessor.getAccessor().write(td);
-				accessor.setTableData(td);
+			try {
+				TableData td = accessor.getAccessor().read();
+				applyTableUpdate(dbShutdown, td, () -> {
+					accessor.getAccessor().write(td);
+					accessor.setTableData(td);
+				});
+			} finally {
+				message.stop();
 			}
-			message.stop();
 		}
 	}
 

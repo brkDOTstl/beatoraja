@@ -139,6 +139,15 @@ public class MainLoader extends Application {
 		}
 	}
 
+	@Override
+	public void stop() throws Exception {
+		try {
+			songDatabaseAccessorProvider.close();
+		} finally {
+			super.stop();
+		}
+	}
+
 	public interface VersionChecker {
 		public String getMessage();
 		public String getDownloadURL();

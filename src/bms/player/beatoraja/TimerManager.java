@@ -49,8 +49,15 @@ public class TimerManager {
 	/** ナノ秒の時計。通常は System.nanoTime、スキンプレビューでは専用の時計を使う */
 	private final LongSupplier clock;
 
+	/**
+	 * Atomic snapshot of play clock time, speed, anchor epoch, wall-clock timestamp, and whether
+	 * the snapshot came from the active realtime play-clock anchor or the frame-quantized TIMER_PLAY fallback.
+	 */
+	public record PlayClockSnapshot(long playMicro, int playSpeedPercent, long epoch, long wallNanos, boolean realtime) {
+	}
+
 	private volatile PlayClockAnchor playClockAnchor;
-	private long playClockEpoch;
+	private volatile long playClockEpoch;
 
 	public TimerManager() {
 		this(System::nanoTime);
@@ -100,7 +107,9 @@ public class TimerManager {
 	 */
 	public void startPlayClock(long anchorMicroSinceStart, long basePlayMicro, int playSpeedPercent) {
 		long anchorNanos = starttime + anchorMicroSinceStart * 1000L;
-		playClockAnchor = new PlayClockAnchor(anchorNanos, basePlayMicro, Math.max(0, playSpeedPercent), ++playClockEpoch);
+		long nextEpoch = playClockEpoch + 1L;
+		playClockEpoch = nextEpoch;
+		playClockAnchor = new PlayClockAnchor(anchorNanos, basePlayMicro, Math.max(0, playSpeedPercent), nextEpoch);
 	}
 
 	/**
@@ -118,7 +127,9 @@ public class TimerManager {
 		}
 		long nowNanos = clock.getAsLong();
 		long currentPlayMicro = prev.playMicroAt(nowNanos);
-		playClockAnchor = new PlayClockAnchor(nowNanos, currentPlayMicro, clamped, ++playClockEpoch);
+		long nextEpoch = playClockEpoch + 1L;
+		playClockEpoch = nextEpoch;
+		playClockAnchor = new PlayClockAnchor(nowNanos, currentPlayMicro, clamped, nextEpoch);
 	}
 
 	public void clearPlayClock() {
@@ -143,6 +154,31 @@ public class TimerManager {
 			return getNowMicroTime(SkinProperty.TIMER_PLAY);
 		}
 		return anchor.playMicroAt(clock.getAsLong());
+	}
+
+	/**
+	 * Captures a consistent snapshot of the play clock using a single {@code clock.getAsLong()} sample
+	 * when the realtime play-clock anchor is active, or falls back cleanly to {@code TIMER_PLAY}.
+	 */
+	public PlayClockSnapshot getPlayClockSnapshot() {
+		if (isRealtimeJudgeClockEnabled()) {
+			PlayClockAnchor anchor = playClockAnchor;
+			if (anchor != null) {
+				long nowNanos = clock.getAsLong();
+				return new PlayClockSnapshot(
+						anchor.playMicroAt(nowNanos),
+						anchor.playSpeedPercent(),
+						anchor.epoch(),
+						nowNanos,
+						true);
+			}
+		}
+		return new PlayClockSnapshot(
+				getNowMicroTime(SkinProperty.TIMER_PLAY),
+				100,
+				playClockEpoch,
+				clock.getAsLong(),
+				false);
 	}
 
 	public long getTimer(int id) {

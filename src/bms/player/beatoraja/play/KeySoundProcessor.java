@@ -2,17 +2,26 @@ package bms.player.beatoraja.play;
 
 import static bms.player.beatoraja.skin.SkinProperty.TIMER_PLAY;
 
+import java.lang.invoke.MethodHandles;
+import java.lang.invoke.VarHandle;
+import java.util.Locale;
 import java.util.concurrent.locks.LockSupport;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.BooleanSupplier;
 import java.util.function.DoubleSupplier;
+import java.util.function.IntSupplier;
 import java.util.function.LongSupplier;
+import java.util.function.Supplier;
+import java.util.logging.Logger;
 import java.util.stream.Stream;
 
 import bms.model.BMSModel;
 import bms.model.Note;
 import bms.model.TimeLine;
+import bms.player.beatoraja.TimerManager;
 import bms.player.beatoraja.audio.AudioBus;
 import bms.player.beatoraja.audio.AudioDriver;
+import bms.player.beatoraja.input.HighResPacer;
 
 /**
  * キー音処理用クラス
@@ -21,20 +30,54 @@ import bms.player.beatoraja.audio.AudioDriver;
  */
 public class KeySoundProcessor {
 
+	public static final String REALTIME_BGM_CLOCK_PROPERTY = "beatoraja.realtimeBgmClock";
+	private static final String AUDIO_DIAGNOSTICS_PROPERTY = "beatoraja.audioDiagnostics";
+
+	private static final long HIGH_RES_HANDOFF_NANOS = 22_000_000L;
+	private static final long HIGH_RES_GUARD_NANOS = 20_000_000L;
+	private static final long MAX_COARSE_PARK_NANOS = 250_000_000L;
+	private static final long PAUSED_PARK_NANOS = 20_000_000L;
+	private static final long LEGACY_MAX_PARK_NANOS = 20_000_000L;
+	private static final long MAX_QUOTIENT_FOR_NANOS = Long.MAX_VALUE / 100_000L;
+
+	private static final VarHandle CLOCK_CHANGE_SEQ;
+	static {
+		try {
+			CLOCK_CHANGE_SEQ = MethodHandles.lookup().findVarHandle(
+					KeySoundProcessor.class, "clockChangeSeq", long.class);
+		} catch (ReflectiveOperationException e) {
+			throw new ExceptionInInitializerError(e);
+		}
+	}
+
 	private final AudioDriver audio;
-	private final LongSupplier playMicroTimeSupplier;
+	private final Supplier<TimerManager.PlayClockSnapshot> playClockSupplier;
 	private final DoubleSupplier bgVolumeSupplier;
 	private final ReentrantLock playGate;
+	private final Supplier<HighResPacer> pacerFactory;
+	private volatile long clockChangeSeq;
 	/**
 	 * BGレーン再生用スレッド
 	 */
-	private AutoplayThread autoThread;
+	private volatile AutoplayThread autoThread;
+	private volatile AutoplayThread lastStartedThread;
+	private volatile BgmDispatchSummary lastDispatchSummary;
+
+	public static boolean isRealtimeBgmClockEnabled() {
+		return !"false".equalsIgnoreCase(System.getProperty(REALTIME_BGM_CLOCK_PROPERTY));
+	}
+
+	private static boolean isAudioDiagnosticsEnabled() {
+		return Boolean.getBoolean(AUDIO_DIAGNOSTICS_PROPERTY);
+	}
 
 	public KeySoundProcessor(BMSPlayer player) {
 		this(player.main.getAudioProcessor(),
-				() -> player.timer.getNowMicroTime(TIMER_PLAY),
+				player.timer,
+				player::getPlaySpeed,
 				() -> player.resource.getConfig().getAudioConfig().getBgvolume(),
-				player.main.getBgmPlayGate());
+				player.main.getBgmPlayGate(),
+				HighResPacer::openForCurrentThread);
 	}
 
 	KeySoundProcessor(AudioDriver audio, LongSupplier playMicroTimeSupplier, DoubleSupplier bgVolumeSupplier) {
@@ -43,28 +86,212 @@ public class KeySoundProcessor {
 
 	KeySoundProcessor(AudioDriver audio, LongSupplier playMicroTimeSupplier, DoubleSupplier bgVolumeSupplier,
 			ReentrantLock playGate) {
+		this(audio,
+				() -> new TimerManager.PlayClockSnapshot(
+						playMicroTimeSupplier.getAsLong(), 100, 0L, System.nanoTime(), false),
+				bgVolumeSupplier,
+				playGate,
+				null,
+				false);
+	}
+
+	KeySoundProcessor(AudioDriver audio,
+			Supplier<TimerManager.PlayClockSnapshot> playClockSupplier,
+			DoubleSupplier bgVolumeSupplier,
+			ReentrantLock playGate,
+			Supplier<HighResPacer> pacerFactory) {
+		this(audio, playClockSupplier, bgVolumeSupplier, playGate, pacerFactory, true);
+	}
+
+	KeySoundProcessor(AudioDriver audio,
+			TimerManager timer,
+			IntSupplier playSpeedSupplier,
+			DoubleSupplier bgVolumeSupplier,
+			ReentrantLock playGate,
+			Supplier<HighResPacer> pacerFactory) {
+		this(audio,
+				productionPlayClockSupplier(timer, playSpeedSupplier),
+				bgVolumeSupplier,
+				playGate,
+				pacerFactory,
+				true);
+	}
+
+	private KeySoundProcessor(AudioDriver audio,
+			Supplier<TimerManager.PlayClockSnapshot> playClockSupplier,
+			DoubleSupplier bgVolumeSupplier,
+			ReentrantLock playGate,
+			Supplier<HighResPacer> pacerFactory,
+			boolean defaultPacerIfNull) {
 		this.audio = audio;
-		this.playMicroTimeSupplier = playMicroTimeSupplier;
+		this.playClockSupplier = playClockSupplier;
 		this.bgVolumeSupplier = bgVolumeSupplier;
 		this.playGate = playGate != null ? playGate : new ReentrantLock();
+		this.pacerFactory = pacerFactory != null
+				? pacerFactory
+				: (defaultPacerIfNull ? HighResPacer::openForCurrentThread : null);
+	}
+
+	private static Supplier<TimerManager.PlayClockSnapshot> productionPlayClockSupplier(
+			TimerManager timer, IntSupplier playSpeedSupplier) {
+		return () -> {
+			if (isRealtimeBgmClockEnabled() && timer.hasRealtimePlayClock()) {
+				TimerManager.PlayClockSnapshot snapshot = timer.getPlayClockSnapshot();
+				if (snapshot.realtime()) {
+					return snapshot;
+				}
+			}
+			int speed = playSpeedSupplier != null ? playSpeedSupplier.getAsInt() : 100;
+			return new TimerManager.PlayClockSnapshot(
+					timer.getNowMicroTime(TIMER_PLAY),
+					speed,
+					0L,
+					System.nanoTime(),
+					false);
+		};
 	}
 
 	public synchronized void startBGPlay(BMSModel model, long starttime) {
 		stopBGPlay();
+		lastDispatchSummary = null;
 		AutoplayThread next = new AutoplayThread(model, starttime);
 		autoThread = next;
+		lastStartedThread = next;
 		next.start();
 	}
 
 	public synchronized void stopBGPlay() {
-		if (autoThread != null) {
-			autoThread.requestStop();
+		AutoplayThread current = autoThread;
+		if (current != null) {
+			current.requestStop();
 			autoThread = null;
+		}
+	}
+
+	void notifyPlayClockChanged() {
+		CLOCK_CHANGE_SEQ.getAndAdd(this, 1L);
+		AutoplayThread active = autoThread;
+		if (active != null) {
+			LockSupport.unpark(active);
 		}
 	}
 
 	synchronized AutoplayThread currentThreadForTest() {
 		return autoThread;
+	}
+
+	BgmDispatchSummary lastDispatchSummaryForTest() {
+		return lastDispatchSummary;
+	}
+
+	static long computeWallRemainingNanos(long chartRemainingMicro, int playSpeedPercent) {
+		if (chartRemainingMicro <= 0L || playSpeedPercent <= 0) {
+			return 0L;
+		}
+		if (playSpeedPercent == 100) {
+			return chartRemainingMicro > Long.MAX_VALUE / 1000L
+					? Long.MAX_VALUE
+					: chartRemainingMicro * 1000L;
+		}
+		long speed = playSpeedPercent;
+		long q = chartRemainingMicro / speed;
+		if (q > MAX_QUOTIENT_FOR_NANOS) {
+			return Long.MAX_VALUE;
+		}
+		long r = chartRemainingMicro % speed;
+		long qNanos = q * 100_000L;
+		long rNanos = (r * 100_000L + speed - 1L) / speed;
+		return qNanos > Long.MAX_VALUE - rNanos ? Long.MAX_VALUE : qNanos + rNanos;
+	}
+
+	private static long safeSubtractPositive(long targetMicro, long currentMicro) {
+		if (targetMicro <= currentMicro) {
+			return 0L;
+		}
+		if (currentMicro < 0L && targetMicro > Long.MAX_VALUE + currentMicro) {
+			return Long.MAX_VALUE;
+		}
+		return targetMicro - currentMicro;
+	}
+
+	record BgmDispatchSummary(
+			long timelines,
+			long notes,
+			long count,
+			double meanUs,
+			long maxUs,
+			long p95UpperUs,
+			long over1ms,
+			long over5ms,
+			long earlyCount) {
+	}
+
+	private static final class BgmDispatchStats {
+		private final long[] buckets = new long[32];
+		private long timelines;
+		private long notes;
+		private long count;
+		private long totalUs;
+		private long maxUs;
+		private long over1ms;
+		private long over5ms;
+		private long earlyCount;
+
+		void recordTimeline(long targetNoteMicro, long actualPlayMicro, boolean realtime) {
+			timelines++;
+			if (!realtime) {
+				return;
+			}
+			long latenessUs = actualPlayMicro - targetNoteMicro;
+			count++;
+			totalUs += latenessUs;
+			if (latenessUs < 0L) {
+				earlyCount++;
+			} else {
+				if (latenessUs > maxUs) {
+					maxUs = latenessUs;
+				}
+				if (latenessUs > 1_000L) {
+					over1ms++;
+				}
+				if (latenessUs > 5_000L) {
+					over5ms++;
+				}
+			}
+			long bucketUs = Math.max(0L, latenessUs);
+			int bucket = bucketUs <= 1L ? 0 : Math.min(31, 64 - Long.numberOfLeadingZeros(bucketUs - 1L));
+			buckets[bucket]++;
+		}
+
+		void recordNote() {
+			notes++;
+		}
+
+		BgmDispatchSummary finishAndLog() {
+			long p95UpperUs = 0L;
+			if (count > 0L) {
+				long rank = (long) Math.ceil(count * 0.95);
+				long seen = 0L;
+				for (int i = 0; i < buckets.length; i++) {
+					seen += buckets[i];
+					if (seen >= rank) {
+						p95UpperUs = i == 31 ? Long.MAX_VALUE : (1L << i);
+						break;
+					}
+				}
+			}
+			double meanUs = count > 0L ? totalUs / (double) count : 0.0;
+			BgmDispatchSummary summary = new BgmDispatchSummary(
+					timelines, notes, count, meanUs, maxUs, p95UpperUs, over1ms, over5ms, earlyCount);
+			Logger.getGlobal().info(String.format(Locale.ROOT,
+					"BGM dispatch diagnostics [softwareDispatchOnly=true, hardwareLatencyMeasured=false, latenessUnit=chartMicros] "
+							+ "timelines=%d, notes=%d, count=%d, meanUs=%.1f, maxUs=%d, p95UpperUs=%d, "
+							+ "over1ms=%d, over5ms=%d, earlyCount=%d",
+					summary.timelines(), summary.notes(), summary.count(), summary.meanUs(),
+					summary.maxUs(), summary.p95UpperUs(), summary.over1ms(), summary.over5ms(),
+					summary.earlyCount()));
+			return summary;
+		}
 	}
 
 	/**
@@ -75,9 +302,12 @@ public class KeySoundProcessor {
 	class AutoplayThread extends Thread {
 
 		private volatile boolean stop = false;
+		private volatile BgmDispatchSummary dispatchSummary;
 
 		private final long starttime;
 		final TimeLine[] timelines;
+		private long seenClockChangeSeq;
+		private final BooleanSupplier waitAbortCheck = () -> stop || clockChangeSeq != seenClockChangeSeq;
 
 		public AutoplayThread(BMSModel model, long starttime) {
 			super("beatoraja-bgm-autoplay");
@@ -90,7 +320,22 @@ public class KeySoundProcessor {
 
 		void requestStop() {
 			stop = true;
+			LockSupport.unpark(this);
 			interrupt();
+		}
+
+		BgmDispatchSummary dispatchSummaryForTest() {
+			return dispatchSummary;
+		}
+
+		private void finishStats(BgmDispatchStats stats) {
+			if (stats != null) {
+				BgmDispatchSummary summary = stats.finishAndLog();
+				this.dispatchSummary = summary;
+				if (lastStartedThread == this) {
+					lastDispatchSummary = summary;
+				}
+			}
 		}
 
 		@Override
@@ -99,52 +344,134 @@ public class KeySoundProcessor {
 			while (p < timelines.length && timelines[p].getMicroTime() < starttime) {
 				p++;
 			}
+			int noteIndex = 0;
+			boolean timelineRecorded = false;
+			final BgmDispatchStats stats = isAudioDiagnosticsEnabled() ? new BgmDispatchStats() : null;
+			if (stop || p >= timelines.length) {
+				finishStats(stats);
+				return;
+			}
 
-			while (!stop && p < timelines.length) {
-				final long time = playMicroTimeSupplier.getAsLong();
-				// BGレーン再生
-				while (!stop && p < timelines.length && timelines[p].getMicroTime() <= time) {
-					final float bgVolume = (float) bgVolumeSupplier.getAsDouble();
-					for (Note n : timelines[p].getBackGroundNotes()) {
-						if (stop) {
-							return;
-						}
-						while (true) {
-							try {
-								playGate.lockInterruptibly();
-								break;
-							} catch (InterruptedException e) {
-								if (stop) {
-									return;
-								}
-							}
-						}
-						try {
+			try (HighResPacer pacer = pacerFactory != null ? pacerFactory.get() : null) {
+				while (!stop && p < timelines.length) {
+					seenClockChangeSeq = clockChangeSeq;
+					final TimerManager.PlayClockSnapshot snapshot = playClockSupplier.get();
+					long time = snapshot.playMicro();
+
+					// BGレーン再生 (never dispatch any BG note early, even after playGate contention/rewind)
+					boolean dispatchedAny = false;
+					boolean rewound = false;
+					while (!stop && p < timelines.length && timelines[p].getMicroTime() <= time) {
+						final long targetMicro = timelines[p].getMicroTime();
+						final Note[] bgNotes = timelines[p].getBackGroundNotes();
+						final float bgVolume = (float) bgVolumeSupplier.getAsDouble();
+						while (noteIndex < bgNotes.length) {
 							if (stop) {
 								return;
 							}
-							audio.play(n, bgVolume, 0, AudioBus.BG);
-						} finally {
-							playGate.unlock();
+							while (true) {
+								try {
+									playGate.lockInterruptibly();
+									break;
+								} catch (InterruptedException e) {
+									if (stop) {
+										return;
+									}
+								}
+							}
+							try {
+								if (stop) {
+									return;
+								}
+								final TimerManager.PlayClockSnapshot latest = playClockSupplier.get();
+								if (stop) {
+									return;
+								}
+								final long latestTime = latest.playMicro();
+								time = latestTime;
+								if (latestTime < targetMicro) {
+									rewound = true;
+									break;
+								}
+								if (stats != null && !timelineRecorded) {
+									stats.recordTimeline(targetMicro, latestTime, latest.realtime());
+									timelineRecorded = true;
+								}
+								audio.play(bgNotes[noteIndex], bgVolume, 0, AudioBus.BG);
+								if (stats != null) {
+									stats.recordNote();
+								}
+								noteIndex++;
+							} finally {
+								playGate.unlock();
+							}
+						}
+						if (rewound) {
+							break;
+						}
+						dispatchedAny = true;
+						p++;
+						noteIndex = 0;
+						timelineRecorded = false;
+					}
+					if (stop || p >= timelines.length) {
+						break;
+					}
+					// Re-read current clock after dispatching a batch or rewinding before waiting.
+					if (dispatchedAny || rewound) {
+						continue;
+					}
+					if (stop) {
+						break;
+					}
+					if (clockChangeSeq != seenClockChangeSeq) {
+						continue;
+					}
+
+					final int speed = snapshot.playSpeedPercent();
+					if (speed <= 0) {
+						LockSupport.parkNanos(PAUSED_PARK_NANOS);
+						if (Thread.interrupted() && stop) {
+							break;
+						}
+						continue;
+					}
+
+					final long chartRemainingMicro = safeSubtractPositive(timelines[p].getMicroTime(), time);
+					final long wallRemainingNanos = computeWallRemainingNanos(chartRemainingMicro, speed);
+
+					if (snapshot.realtime()) {
+						if (wallRemainingNanos > HIGH_RES_HANDOFF_NANOS) {
+							long coarseParkNanos = Math.min(
+									wallRemainingNanos - HIGH_RES_GUARD_NANOS,
+									MAX_COARSE_PARK_NANOS);
+							LockSupport.parkNanos(coarseParkNanos);
+							if (Thread.interrupted() && stop) {
+								break;
+							}
+						} else if (pacer != null) {
+							pacer.waitUntil(snapshot.wallNanos() + wallRemainingNanos, waitAbortCheck);
+							if (Thread.interrupted() && stop) {
+								break;
+							}
+							if (wallRemainingNanos <= HighResPacer.EARLY_TOLERANCE_NANOS && !stop) {
+								Thread.onSpinWait();
+							}
+						} else {
+							LockSupport.parkNanos(Math.min(wallRemainingNanos, LEGACY_MAX_PARK_NANOS));
+							if (Thread.interrupted() && stop) {
+								break;
+							}
+						}
+					} else {
+						LockSupport.parkNanos(Math.min(wallRemainingNanos, LEGACY_MAX_PARK_NANOS));
+						if (Thread.interrupted() && stop) {
+							break;
 						}
 					}
-					p++;
 				}
-				if (stop || p >= timelines.length) {
-					break;
-				}
-				final long sleepMicros = timelines[p].getMicroTime() - time;
-				if (sleepMicros >= 1000) {
-					try {
-						sleep(sleepMicros / 1000);
-					} catch (InterruptedException e) {
-						if (stop) {
-							return;
-						}
-					}
-				} else if (sleepMicros > 0) {
-					LockSupport.parkNanos(sleepMicros * 1000L);
-				}
+			} finally {
+				finishStats(stats);
 			}
 		}
 	}

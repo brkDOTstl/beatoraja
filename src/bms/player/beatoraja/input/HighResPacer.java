@@ -16,7 +16,7 @@ import org.lwjgl.system.SharedLibrary;
  * kernel32 bindings (~1.000ms mean, ~0% CPU, no global timeBeginPeriod power penalty).
  * Falls back cleanly to LockSupport.parkNanos on POSIX or when kernel32 is unavailable.
  */
-interface HighResPacer extends AutoCloseable {
+public interface HighResPacer extends AutoCloseable {
     long EARLY_TOLERANCE_NANOS = 50_000L;
     long MAX_SINGLE_WAIT_NANOS = 10_000_000L;
 

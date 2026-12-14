@@ -1,11 +1,17 @@
 package bms.player.beatoraja.audio;
 
+import java.util.Locale;
 import java.util.logging.Logger;
 import bms.player.beatoraja.AudioConfig;
 
 /** Opt-in application-side observations. No audio data, native error consumption or playback control. */
 final class AudioDiagnostics implements AutoCloseable {
     static final int RETURNED = 0, FAILED = 1, CANCELLED = 2, UNDERFLOW = 3, TIMEOUT = 4;
+    private static final long WARMUP_MIN_WRITES = 4L;
+    private static final double NANOS_PER_SECOND = 1_000_000_000.0;
+    private static final double MILLIS_PER_SECOND = 1_000.0;
+    private static final double PPM_PER_MS_PER_SECOND = 1_000.0;
+
     private final String description;
     private final int sampleRate, framesPerWrite;
     private final long intervalMillis;
@@ -14,6 +20,13 @@ final class AudioDiagnostics implements AutoCloseable {
     private boolean haveWrite;
     private long mixOverBudget, producerGapOverBudget, playAttempts, playRejected, playExceptions;
     private float lastPitch = 1, lastStretch = 1;
+    // Post-warmup submission-clock drift state (primitives only; zero allocations in stream()).
+    private boolean steadyAnchored;
+    private double startupOffsetMs = Double.NaN;
+    private long steadyStartFrames, steadyStartWallNanos, steadyLastFrames, steadyLastWallNanos;
+    private double maxAbsSteadyOffsetDeltaMs;
+    private long postWarmupDiscontinuities;
+    private long windowStartFrames, windowStartWallNanos, windowDiscontinuities;
     private volatile boolean closed;
     private Thread reporter;
 
@@ -65,8 +78,9 @@ final class AudioDiagnostics implements AutoCloseable {
         if (reporter != null || closed) return;
         reporter = new Thread(() -> {
             try {
-                Logger.getGlobal().info("Audio diagnostics enabled [hardwareLatencyMeasured=false, hardwareUnderrunsMeasured=false,"
-                        + " PCMNotLogged=true] " + description);
+                Logger.getGlobal().info("Audio diagnostics enabled [submissionClockOnly=true, writeReturnNotAudible=true,"
+                        + " hardwareLatencyMeasured=false, hardwareUnderrunsMeasured=false, PCMNotLogged=true] "
+                        + description);
                 while (!closed) {
                     Thread.sleep(intervalMillis);
                     if (!closed) report();
@@ -106,6 +120,51 @@ final class AudioDiagnostics implements AutoCloseable {
             if (outcome == TIMEOUT) timeout++;
         }
         lastPitch = pitch; lastStretch = stretch;
+        recordClockDrift(ended, outcome);
+    }
+
+    /**
+     * Tracks submission-clock drift strictly from submitted sample frames / sampleRate vs monotonic write-return
+     * wall nanos (never scaled by pitch or stretch, and with zero allocations).
+     *
+     * <p>Warmup anchors once {@code sampleRate > 0} on the first {@link #RETURNED} write after at least 1.0s of
+     * returned audio ({@code frames >= sampleRate}) and at least {@value #WARMUP_MIN_WRITES} completed writes,
+     * isolating one-time startup ring-buffer prefill/delay in {@code startupOffsetMs}. After warmup, any
+     * {@link #FAILED}, {@link #TIMEOUT}, or {@link #UNDERFLOW} increments both cumulative
+     * {@code postWarmupDiscontinuities} (so cumulative steady offsets are never mistaken for pure crystal drift)
+     * and per-window {@code windowDiscontinuities} (while subsequent clean report windows isolate the clean
+     * post-discontinuity slope).
+     */
+    private void recordClockDrift(long ended, int outcome) {
+        if (sampleRate <= 0 || outcome == CANCELLED) return;
+        if (!steadyAnchored) {
+            if (outcome == RETURNED && frames >= sampleRate && completed >= WARMUP_MIN_WRITES) {
+                steadyAnchored = true;
+                steadyStartFrames = frames;
+                steadyStartWallNanos = ended;
+                steadyLastFrames = frames;
+                steadyLastWallNanos = ended;
+                windowStartFrames = frames;
+                windowStartWallNanos = ended;
+                double submittedSec = frames / (double) sampleRate;
+                double elapsedSec = Math.max(0L, ended - firstStart) / NANOS_PER_SECOND;
+                startupOffsetMs = (submittedSec - elapsedSec) * MILLIS_PER_SECOND;
+            }
+            return;
+        }
+        if (outcome != RETURNED) {
+            postWarmupDiscontinuities++;
+            windowDiscontinuities++;
+        }
+        steadyLastFrames = frames;
+        steadyLastWallNanos = ended;
+        double steadySubmittedSec = Math.max(0L, steadyLastFrames - steadyStartFrames) / (double) sampleRate;
+        double steadyElapsedSec = Math.max(0L, steadyLastWallNanos - steadyStartWallNanos) / NANOS_PER_SECOND;
+        double offsetDeltaMs = (steadySubmittedSec - steadyElapsedSec) * MILLIS_PER_SECOND;
+        double absOffsetDeltaMs = Math.abs(offsetDeltaMs);
+        if (absOffsetDeltaMs > maxAbsSteadyOffsetDeltaMs) {
+            maxAbsSteadyOffsetDeltaMs = absOffsetDeltaMs;
+        }
     }
 
     synchronized void sound(long started, long ended, long id, boolean threw, float pitch) {
@@ -118,8 +177,12 @@ final class AudioDiagnostics implements AutoCloseable {
     }
 
     synchronized Snapshot snapshot() {
+        return snapshotLocked();
+    }
+
+    private Snapshot snapshotLocked() {
         double seconds = sampleRate > 0 ? frames / (double) sampleRate : 0;
-        double elapsed = haveWrite ? Math.max(0, lastEnd - firstStart) / 1_000_000_000.0 : 0;
+        double elapsed = haveWrite ? Math.max(0, lastEnd - firstStart) / NANOS_PER_SECOND : 0;
         return new Snapshot(attempts, completed, failed, cancelled, frames, seconds, elapsed,
                 elapsed > 0 ? seconds / elapsed : 0, mixOverBudget, producerGapOverBudget,
                 playAttempts, playRejected, playExceptions, lastPitch, lastStretch,
@@ -127,10 +190,88 @@ final class AudioDiagnostics implements AutoCloseable {
                 underflow, timeout, failed - timeout);
     }
 
-    private void report() {
-        Snapshot snapshot = snapshot(); // Formatting and logging never hold the producer's monitor.
-        Logger.getGlobal().info("Audio diagnostics [cumulative, writeReturnNotAudible=true, final=" + closed + "] "
-                + description + " " + snapshot);
+    synchronized ClockDriftSnapshot driftSnapshot() {
+        return driftSnapshotLocked(false);
+    }
+
+    synchronized ClockDriftSnapshot driftSnapshot(boolean advanceWindow) {
+        return driftSnapshotLocked(advanceWindow);
+    }
+
+    synchronized ClockDriftSnapshot consumeIntervalDrift() {
+        return driftSnapshotLocked(true);
+    }
+
+    private ClockDriftSnapshot driftSnapshotLocked(boolean advanceWindow) {
+        if (!steadyAnchored) {
+            return new ClockDriftSnapshot(
+                    false, Double.NaN,
+                    0.0, 0.0, 0.0, Double.NaN, 0.0, 0L,
+                    0.0, 0.0, 0.0, Double.NaN, 0L);
+        }
+        double steadySubmittedSec = Math.max(0L, steadyLastFrames - steadyStartFrames) / (double) sampleRate;
+        double steadyElapsedSec = Math.max(0L, steadyLastWallNanos - steadyStartWallNanos) / NANOS_PER_SECOND;
+        double steadyOffsetDeltaMs = (steadySubmittedSec - steadyElapsedSec) * MILLIS_PER_SECOND;
+        double steadyDriftPpm = steadyElapsedSec > 0.0
+                ? (steadyOffsetDeltaMs * PPM_PER_MS_PER_SECOND) / steadyElapsedSec
+                : Double.NaN;
+
+        double windowSubmittedSec = Math.max(0L, steadyLastFrames - windowStartFrames) / (double) sampleRate;
+        double windowElapsedSec = Math.max(0L, steadyLastWallNanos - windowStartWallNanos) / NANOS_PER_SECOND;
+        double windowOffsetDeltaMs = (windowSubmittedSec - windowElapsedSec) * MILLIS_PER_SECOND;
+        double windowDriftPpm = windowElapsedSec > 0.0
+                ? (windowOffsetDeltaMs * PPM_PER_MS_PER_SECOND) / windowElapsedSec
+                : Double.NaN;
+        long winDiscontinuities = windowDiscontinuities;
+
+        if (advanceWindow) {
+            windowStartFrames = steadyLastFrames;
+            windowStartWallNanos = steadyLastWallNanos;
+            windowDiscontinuities = 0L;
+        }
+
+        return new ClockDriftSnapshot(
+                true, startupOffsetMs,
+                steadySubmittedSec, steadyElapsedSec, steadyOffsetDeltaMs, steadyDriftPpm,
+                maxAbsSteadyOffsetDeltaMs, postWarmupDiscontinuities,
+                windowSubmittedSec, windowElapsedSec, windowOffsetDeltaMs, windowDriftPpm,
+                winDiscontinuities);
+    }
+
+    void report() {
+        Snapshot snapshot;
+        ClockDriftSnapshot drift;
+        boolean isFinal;
+        synchronized (this) {
+            snapshot = snapshotLocked();
+            drift = driftSnapshotLocked(true);
+            isFinal = closed;
+        }
+        // Formatting and logging never hold the producer's monitor.
+        Logger.getGlobal().info("Audio diagnostics [cumulative, submissionClockOnly=true, writeReturnNotAudible=true,"
+                + " hardwareLatencyMeasured=false, hardwareUnderrunsMeasured=false, final=" + isFinal + "] "
+                + description + " " + snapshot + " " + formatDrift(drift));
+    }
+
+    static String formatDrift(ClockDriftSnapshot drift) {
+        return "ClockDriftSnapshot[steadyReady=" + drift.steadyReady()
+                + ", startupOffsetMs=" + formatDouble(drift.startupOffsetMs(), "%.3f")
+                + ", steadySubmittedSeconds=" + formatDouble(drift.steadySubmittedSeconds(), "%.3f")
+                + ", steadyElapsedSeconds=" + formatDouble(drift.steadyElapsedSeconds(), "%.3f")
+                + ", steadyOffsetDeltaMs=" + formatDouble(drift.steadyOffsetDeltaMs(), "%.3f")
+                + ", steadyDriftPpm=" + formatDouble(drift.steadyDriftPpm(), "%.2f")
+                + ", maxAbsSteadyOffsetDeltaMs=" + formatDouble(drift.maxAbsSteadyOffsetDeltaMs(), "%.3f")
+                + ", postWarmupDiscontinuities=" + drift.postWarmupDiscontinuities()
+                + ", windowSubmittedSeconds=" + formatDouble(drift.windowSubmittedSeconds(), "%.3f")
+                + ", windowElapsedSeconds=" + formatDouble(drift.windowElapsedSeconds(), "%.3f")
+                + ", windowOffsetDeltaMs=" + formatDouble(drift.windowOffsetDeltaMs(), "%.3f")
+                + ", windowDriftPpm=" + formatDouble(drift.windowDriftPpm(), "%.2f")
+                + ", windowDiscontinuities=" + drift.windowDiscontinuities() + "]";
+    }
+
+    private static String formatDouble(double value, String pattern) {
+        if (!Double.isFinite(value)) return Double.toString(value);
+        return String.format(Locale.ROOT, pattern, value == 0.0 ? 0.0 : value);
     }
 
     @Override public synchronized void close() {
@@ -145,6 +286,13 @@ final class AudioDiagnostics implements AutoCloseable {
             Times mix, Times write, Times producerGap, Times play,
             long underflow, long timeout, long fatal) { }
     record Times(long count, double meanUs, long maxUs, long p95UpperUs) { }
+    record ClockDriftSnapshot(boolean steadyReady, double startupOffsetMs,
+            double steadySubmittedSeconds, double steadyElapsedSeconds,
+            double steadyOffsetDeltaMs, double steadyDriftPpm,
+            double maxAbsSteadyOffsetDeltaMs, long postWarmupDiscontinuities,
+            double windowSubmittedSeconds, double windowElapsedSeconds,
+            double windowOffsetDeltaMs, double windowDriftPpm,
+            long windowDiscontinuities) { }
 
     private static final class Timing {
         private final long[] buckets = new long[32];

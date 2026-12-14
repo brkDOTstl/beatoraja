@@ -679,6 +679,10 @@ public class LaneRenderer implements Disposable {
 		sprite.setBlend(0);
 		sprite.setType(SkinObjectRenderer.TYPE_NORMAL);
 		y = orgy;
+		// Keep endpoint indices tied to the current array even when init() was bypassed.
+		if (longNotes == null || longNotes.timelines != timelines) {
+			longNotes = new LongNoteGeometry(timelines);
+		}
 		longNotes.beginPass(showTimeline);
 		final long now = main.timer.getNowTime();
 		

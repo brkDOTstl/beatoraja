@@ -284,7 +284,7 @@ public class KeySoundProcessor {
 			BgmDispatchSummary summary = new BgmDispatchSummary(
 					timelines, notes, count, meanUs, maxUs, p95UpperUs, over1ms, over5ms, earlyCount);
 			Logger.getGlobal().info(String.format(Locale.ROOT,
-					"BGM dispatch diagnostics [softwareDispatchOnly=true, hardwareLatencyMeasured=false] "
+					"BGM dispatch diagnostics [softwareDispatchOnly=true, hardwareLatencyMeasured=false, latenessUnit=chartMicros] "
 							+ "timelines=%d, notes=%d, count=%d, meanUs=%.1f, maxUs=%d, p95UpperUs=%d, "
 							+ "over1ms=%d, over5ms=%d, earlyCount=%d",
 					summary.timelines(), summary.notes(), summary.count(), summary.meanUs(),
@@ -344,6 +344,8 @@ public class KeySoundProcessor {
 			while (p < timelines.length && timelines[p].getMicroTime() < starttime) {
 				p++;
 			}
+			int noteIndex = 0;
+			boolean timelineRecorded = false;
 			final BgmDispatchStats stats = isAudioDiagnosticsEnabled() ? new BgmDispatchStats() : null;
 			if (stop || p >= timelines.length) {
 				finishStats(stats);
@@ -354,15 +356,16 @@ public class KeySoundProcessor {
 				while (!stop && p < timelines.length) {
 					seenClockChangeSeq = clockChangeSeq;
 					final TimerManager.PlayClockSnapshot snapshot = playClockSupplier.get();
-					final long time = snapshot.playMicro();
+					long time = snapshot.playMicro();
 
-					// BGレーン再生 (never dispatch any BG note early)
+					// BGレーン再生 (never dispatch any BG note early, even after playGate contention/rewind)
 					boolean dispatchedAny = false;
+					boolean rewound = false;
 					while (!stop && p < timelines.length && timelines[p].getMicroTime() <= time) {
 						final long targetMicro = timelines[p].getMicroTime();
+						final Note[] bgNotes = timelines[p].getBackGroundNotes();
 						final float bgVolume = (float) bgVolumeSupplier.getAsDouble();
-						boolean timelineRecorded = false;
-						for (Note n : timelines[p].getBackGroundNotes()) {
+						while (noteIndex < bgNotes.length) {
 							if (stop) {
 								return;
 							}
@@ -380,26 +383,39 @@ public class KeySoundProcessor {
 								if (stop) {
 									return;
 								}
+								final TimerManager.PlayClockSnapshot latest = playClockSupplier.get();
+								final long latestTime = latest.playMicro();
+								time = latestTime;
+								if (latestTime < targetMicro) {
+									rewound = true;
+									break;
+								}
 								if (stats != null && !timelineRecorded) {
-									stats.recordTimeline(targetMicro, time, snapshot.realtime());
+									stats.recordTimeline(targetMicro, latestTime, latest.realtime());
 									timelineRecorded = true;
 								}
-								audio.play(n, bgVolume, 0, AudioBus.BG);
+								audio.play(bgNotes[noteIndex], bgVolume, 0, AudioBus.BG);
 								if (stats != null) {
 									stats.recordNote();
 								}
+								noteIndex++;
 							} finally {
 								playGate.unlock();
 							}
 						}
+						if (rewound) {
+							break;
+						}
 						dispatchedAny = true;
 						p++;
+						noteIndex = 0;
+						timelineRecorded = false;
 					}
 					if (stop || p >= timelines.length) {
 						break;
 					}
-					// Re-read current clock after dispatching a batch before waiting.
-					if (dispatchedAny) {
+					// Re-read current clock after dispatching a batch or rewinding before waiting.
+					if (dispatchedAny || rewound) {
 						continue;
 					}
 					if (stop) {

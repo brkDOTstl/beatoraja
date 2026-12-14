@@ -70,6 +70,7 @@ public final class Phase3CBgmClockAndDriftTest {
 			testPauseAtZeroPercentLowCpuAndResume();
 			testFallbacksClearAnchorAndOptOutProperties();
 			testTailExitRapidRestartAndCrossInstancePlayGateRealtime();
+			testPlayGateContentionAndRewindSemantics();
 			testOptInBgmDispatchDiagnostics();
 		} finally {
 			restoreProperty(TimerManager.REALTIME_JUDGE_CLOCK_PROPERTY, prevRealtimeJudge);
@@ -790,6 +791,239 @@ public final class Phase3CBgmClockAndDriftTest {
 		}
 	}
 
+	private static void testPlayGateContentionAndRewindSemantics() throws Exception {
+		String prevAudioDiag = System.getProperty(AUDIO_DIAGNOSTICS_PROPERTY);
+		System.setProperty(AUDIO_DIAGNOSTICS_PROPERTY, "true");
+		try {
+			verifyPlayGateContentionDelayRecorded();
+			verifyPlayGateRewindPreventsEarlyDispatch();
+			verifyMidTimelineRewindNeverReplaysNote0();
+		} finally {
+			restoreProperty(AUDIO_DIAGNOSTICS_PROPERTY, prevAudioDiag);
+		}
+	}
+
+	private static void verifyPlayGateContentionDelayRecorded() throws Exception {
+		ReentrantLock playGate = new ReentrantLock();
+		AtomicLong playMicro = new AtomicLong(1_000_000L);
+		AtomicLong playedAtMicro = new AtomicLong(-1L);
+		CountDownLatch played = new CountDownLatch(1);
+		AudioDriver driver = stubAudio((n, v, p, b) -> {
+			playedAtMicro.set(playMicro.get());
+			played.countDown();
+		});
+		KeySoundProcessor proc = new KeySoundProcessor(
+				driver,
+				() -> {
+					long pm = playMicro.get();
+					return new PlayClockSnapshot(pm, 100, 1L, 1_000_000_000L + pm * 1000L, true);
+				},
+				() -> 1.0,
+				playGate,
+				null);
+
+		playGate.lock();
+		KeySoundProcessor.AutoplayThread t = null;
+		boolean unlocked = false;
+		try {
+			proc.startBGPlay(buildModelWithBgNotes(new long[] { 1_000_000L }, new int[] { 42 }), 0L);
+			t = proc.currentThreadForTest();
+			awaitLockWaiter(playGate, "playGate contention: AutoplayThread must queue on playGate");
+			// Clock advances +100ms while playGate is held by another thread
+			playMicro.set(1_100_000L);
+			playGate.unlock();
+			unlocked = true;
+
+			check(played.await(2, TimeUnit.SECONDS), "playGate contention: note must play after release");
+			t.join(1000);
+			check(!t.isAlive(), "playGate contention: AutoplayThread must exit cleanly");
+			check(playedAtMicro.get() == 1_100_000L,
+					"playGate contention: audio.play must run at 1_100_000us, got " + playedAtMicro.get());
+
+			BgmDispatchSummary summary = proc.lastDispatchSummaryForTest();
+			check(summary != null, "playGate contention: diagnostics summary must be present");
+			check(summary.timelines() == 1L && summary.notes() == 1L && summary.count() == 1L,
+					"playGate contention counts mismatch: " + summary);
+			check(summary.maxUs() >= 100_000L && summary.meanUs() >= 100_000.0,
+					"playGate contention delay must be captured in meanUs/maxUs (>=100000us): " + summary);
+			check(summary.over1ms() == 1L && summary.over5ms() == 1L && summary.earlyCount() == 0L,
+					"playGate contention threshold counters mismatch: " + summary);
+		} finally {
+			if (!unlocked) {
+				playGate.unlock();
+			}
+			proc.stopBGPlay();
+			if (t != null) {
+				t.join(1000);
+			}
+		}
+	}
+
+	private static void verifyPlayGateRewindPreventsEarlyDispatch() throws Exception {
+		ReentrantLock playGate = new ReentrantLock();
+		AtomicLong playMicro = new AtomicLong(1_000_000L);
+		AtomicLong epoch = new AtomicLong(1L);
+		AtomicLong wallNanos = new AtomicLong(10_000_000_000L);
+		List<Long> playedTimes = Collections.synchronizedList(new ArrayList<>());
+		CountDownLatch played = new CountDownLatch(1);
+		AudioDriver driver = stubAudio((n, v, p, b) -> {
+			playedTimes.add(playMicro.get());
+			played.countDown();
+		});
+		KeySoundProcessor proc = new KeySoundProcessor(
+				driver,
+				() -> new PlayClockSnapshot(playMicro.get(), 100, epoch.get(), wallNanos.get(), true),
+				() -> 1.0,
+				playGate,
+				() -> new HighResPacer() {
+					@Override
+					public void waitUntil(long deadlineNanos, BooleanSupplier stopping) {
+						if (!stopping.getAsBoolean()) {
+							LockSupport.parkNanos(5_000_000L);
+						}
+					}
+
+					@Override
+					public void close() {
+					}
+				});
+
+		playGate.lock();
+		KeySoundProcessor.AutoplayThread t = null;
+		boolean unlocked = false;
+		try {
+			proc.startBGPlay(buildModelWithBgNotes(new long[] { 1_000_000L }, new int[] { 55 }), 0L);
+			t = proc.currentThreadForTest();
+			awaitLockWaiter(playGate, "playGate rewind: AutoplayThread must queue on playGate");
+
+			// Rewind play clock to 0 with new epoch before releasing playGate
+			playMicro.set(0L);
+			epoch.incrementAndGet();
+			proc.notifyPlayClockChanged();
+			playGate.unlock();
+			unlocked = true;
+
+			Thread.sleep(60);
+			check(playedTimes.isEmpty(),
+					"playGate rewind: 0 notes may dispatch while clock is rewound to 0, got " + playedTimes);
+			check(t.isAlive(), "playGate rewind: thread must stay alive waiting for target time");
+
+			// Advance clock back to target 1_000_000us -> note dispatches cleanly
+			playMicro.set(1_000_000L);
+			wallNanos.addAndGet(1_000_000_000L);
+			proc.notifyPlayClockChanged();
+			check(played.await(2, TimeUnit.SECONDS),
+					"playGate rewind: note must dispatch once clock reaches 1_000_000us again");
+			t.join(1000);
+			check(!t.isAlive(), "playGate rewind: thread must exit cleanly after dispatch");
+			check(playedTimes.equals(List.of(1_000_000L)),
+					"playGate rewind: expected single dispatch at 1_000_000us, got " + playedTimes);
+
+			BgmDispatchSummary summary = proc.lastDispatchSummaryForTest();
+			check(summary != null && summary.timelines() == 1L && summary.notes() == 1L
+					&& summary.count() == 1L && summary.earlyCount() == 0L && summary.maxUs() == 0L,
+					"playGate rewind summary mismatch: " + summary);
+		} finally {
+			if (!unlocked) {
+				playGate.unlock();
+			}
+			proc.stopBGPlay();
+			if (t != null) {
+				t.join(1000);
+			}
+		}
+	}
+
+	private static void verifyMidTimelineRewindNeverReplaysNote0() throws Exception {
+		BMSModel model = new BMSModel();
+		model.setMode(Mode.BEAT_7K);
+		TimeLine tl = new TimeLine(0, 1_000_000L, 8);
+		tl.addBackGroundNote(new NormalNote(10));
+		tl.addBackGroundNote(new NormalNote(20));
+		model.setAllTimeLine(new TimeLine[] { tl });
+
+		AtomicLong playMicro = new AtomicLong(1_000_000L);
+		AtomicLong epoch = new AtomicLong(1L);
+		AtomicLong wallNanos = new AtomicLong(20_000_000_000L);
+		List<Integer> playedWavs = Collections.synchronizedList(new ArrayList<>());
+		List<Long> playedTimes = Collections.synchronizedList(new ArrayList<>());
+		CountDownLatch note0Played = new CountDownLatch(1);
+		CountDownLatch note1Played = new CountDownLatch(1);
+		final KeySoundProcessor[] procRef = new KeySoundProcessor[1];
+
+		AudioDriver driver = stubAudio((n, v, p, b) -> {
+			playedWavs.add(n.getWav());
+			playedTimes.add(playMicro.get());
+			if (n.getWav() == 10) {
+				// Rewind clock between note 0 and note 1 of the SAME TimeLine
+				playMicro.set(0L);
+				epoch.incrementAndGet();
+				procRef[0].notifyPlayClockChanged();
+				note0Played.countDown();
+			} else if (n.getWav() == 20) {
+				note1Played.countDown();
+			}
+		});
+
+		KeySoundProcessor proc = new KeySoundProcessor(
+				driver,
+				() -> new PlayClockSnapshot(playMicro.get(), 100, epoch.get(), wallNanos.get(), true),
+				() -> 1.0,
+				new ReentrantLock(),
+				() -> new HighResPacer() {
+					@Override
+					public void waitUntil(long deadlineNanos, BooleanSupplier stopping) {
+						if (!stopping.getAsBoolean()) {
+							LockSupport.parkNanos(5_000_000L);
+						}
+					}
+
+					@Override
+					public void close() {
+					}
+				});
+		procRef[0] = proc;
+
+		proc.startBGPlay(model, 0L);
+		KeySoundProcessor.AutoplayThread t = proc.currentThreadForTest();
+		try {
+			check(note0Played.await(2, TimeUnit.SECONDS), "mid-timeline rewind: note 0 must dispatch");
+			Thread.sleep(60);
+			check(playedWavs.equals(List.of(10)),
+					"mid-timeline rewind: note 1 must not fire while rewound and note 0 must not replay: " + playedWavs);
+			check(t.isAlive(), "mid-timeline rewind: thread must keep waiting for note 1");
+
+			// Advance clock past target again -> ONLY note 1 dispatches (note 0 never replayed)
+			playMicro.set(1_000_500L);
+			wallNanos.addAndGet(1_000_500_000L);
+			proc.notifyPlayClockChanged();
+			check(note1Played.await(2, TimeUnit.SECONDS),
+					"mid-timeline rewind: note 1 must dispatch once clock reaches target again");
+			t.join(1000);
+			check(!t.isAlive(), "mid-timeline rewind: thread must exit cleanly after note 1");
+			check(playedWavs.equals(List.of(10, 20)),
+					"mid-timeline rewind: note 0 must never be replayed, expected [10, 20], got " + playedWavs);
+			check(playedTimes.equals(List.of(1_000_000L, 1_000_500L)),
+					"mid-timeline rewind dispatch times mismatch: " + playedTimes);
+
+			BgmDispatchSummary summary = proc.lastDispatchSummaryForTest();
+			check(summary != null && summary.timelines() == 1L && summary.notes() == 2L
+					&& summary.count() == 1L && summary.earlyCount() == 0L,
+					"mid-timeline rewind summary mismatch: " + summary);
+		} finally {
+			proc.stopBGPlay();
+			t.join(1000);
+		}
+	}
+
+	private static void awaitLockWaiter(ReentrantLock lock, String failureMsg) throws InterruptedException {
+		long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
+		while (!lock.hasQueuedThreads() && System.nanoTime() < deadline) {
+			Thread.sleep(1);
+		}
+		check(lock.hasQueuedThreads(), failureMsg);
+	}
+
 	private static void testOptInBgmDispatchDiagnostics() throws Exception {
 		List<String> logMessages = Collections.synchronizedList(new ArrayList<>());
 		Handler handler = new Handler() {
@@ -836,14 +1070,18 @@ public final class Phase3CBgmClockAndDriftTest {
 				tl2.addBackGroundNote(new NormalNote(4));
 				model.setAllTimeLine(new TimeLine[] { tl0, tl1, tl2 });
 
-				long[] sequencePlayMicros = { 10_200L, 21_500L, 36_000L };
-				AtomicInteger step = new AtomicInteger();
-				AudioDriver driver = stubAudio((n, v, p, b) -> {});
+				AtomicLong currentPlayMicro = new AtomicLong(10_200L);
+				AudioDriver driver = stubAudio((n, v, p, b) -> {
+					if (n.getWav() == 1) {
+						currentPlayMicro.set(21_500L);
+					} else if (n.getWav() == 3) {
+						currentPlayMicro.set(36_000L);
+					}
+				});
 				KeySoundProcessor proc = new KeySoundProcessor(
 						driver,
 						() -> {
-							int idx = Math.min(step.getAndIncrement(), sequencePlayMicros.length - 1);
-							long pm = sequencePlayMicros[idx];
+							long pm = currentPlayMicro.get();
 							return new PlayClockSnapshot(pm, 100, 1L, 1_000_000_000L + pm * 1000L, true);
 						},
 						() -> 1.0,
@@ -871,7 +1109,7 @@ public final class Phase3CBgmClockAndDriftTest {
 				List<String> bgmLines = matchingLines(logMessages, "BGM dispatch diagnostics");
 				check(bgmLines.size() == 1, "expected exactly 1 BGM diagnostics log line, got " + bgmLines.size());
 				String line = bgmLines.get(0);
-				check(line.contains("[softwareDispatchOnly=true, hardwareLatencyMeasured=false]"),
+				check(line.contains("[softwareDispatchOnly=true, hardwareLatencyMeasured=false, latenessUnit=chartMicros]"),
 						"missing honest telemetry tags: " + line);
 				check(line.contains("timelines=3, notes=4, count=3") && line.contains("maxUs=6000")
 						&& line.contains("p95UpperUs=8192") && line.contains("over1ms=2")

@@ -2,6 +2,7 @@ package bms.player.beatoraja.input;
 
 import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.BooleanSupplier;
 import java.util.function.LongSupplier;
 import java.util.function.Supplier;
 import java.util.logging.Level;
@@ -108,12 +109,13 @@ final class InputPollingThread implements AutoCloseable {
     }
 
     private void runHighRes() {
+        final BooleanSupplier stopRequested = () -> stopping;
         try (HighResPacer pacer = pacerFactory.get()) {
             long nextDeadline = clockNanos.getAsLong();
             while (!stopping) {
                 long now = clockNanos.getAsLong();
                 while (!stopping && now < nextDeadline - HighResPacer.EARLY_TOLERANCE_NANOS) {
-                    pacer.waitUntil(nextDeadline, () -> stopping);
+                    pacer.waitUntil(nextDeadline, stopRequested);
                     now = clockNanos.getAsLong();
                 }
                 if (stopping) {

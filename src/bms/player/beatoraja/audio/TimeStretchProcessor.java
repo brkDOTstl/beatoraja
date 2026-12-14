@@ -7,8 +7,7 @@ import be.tarsos.dsp.io.jvm.AudioDispatcherFactory;
 import be.tarsos.dsp.WaveformSimilarityBasedOverlapAdd;
 import be.tarsos.dsp.WaveformSimilarityBasedOverlapAdd.Parameters;
 
-import java.util.ArrayList;
-import java.util.List;
+import java.util.Arrays;
 
 /**
  * TarsosDSP WSOLA を使ったオフラインの PCM タイムストレッチ処理。
@@ -20,13 +19,15 @@ public final class TimeStretchProcessor {
 	private TimeStretchProcessor() {}
 
 	public static PCM<?> stretch(PCM<?> pcm, float rate) {
-		if (pcm == null || rate <= 0f || rate == 1f) {
+		if (pcm == null || !Float.isFinite(rate) || rate <= 0f || rate == 1f) {
 			return pcm;
 		}
 		final float[] samples = toFloatArray(pcm);
 		if (samples.length == 0) {
 			return pcm;
 		}
+		double estimate = Math.ceil(samples.length / (double) rate);
+		if (estimate > Integer.MAX_VALUE - 1024) return pcm;
 
 		WaveformSimilarityBasedOverlapAdd wsola = new WaveformSimilarityBasedOverlapAdd(
 				Parameters.musicDefaults(rate, pcm.sampleRate));
@@ -39,30 +40,41 @@ public final class TimeStretchProcessor {
 		}
 		dispatcher.addAudioProcessor(wsola);
 
-		List<Float> out = new ArrayList<>((int) (samples.length / rate) + 1024);
-		AudioProcessor collector = new AudioProcessor() {
-			@Override
-			public boolean process(AudioEvent audioEvent) {
-				float[] buffer = audioEvent.getFloatBuffer();
-				for (float v : buffer) {
-					out.add(v);
-				}
-				return true;
-			}
-
-			@Override
-			public void processingFinished() {
-			}
-		};
+		SampleCollector collector = new SampleCollector((int) estimate + 1024);
 		dispatcher.addAudioProcessor(collector);
 		dispatcher.run();
+		return collector.toPCM(pcm);
+	}
 
-		float[] stretched = new float[out.size()];
-		for (int i = 0; i < out.size(); i++) {
-			stretched[i] = out.get(i);
+	/** WSOLA reuses each output block. Copy it before the next dispatch. */
+	private static final class SampleCollector implements AudioProcessor {
+		private float[] data;
+		private int size;
+
+		SampleCollector(int capacity) {
+			data = new float[capacity];
 		}
 
-		return toPCM(pcm, stretched);
+		@Override
+		public boolean process(AudioEvent event) {
+			float[] block = event.getFloatBuffer();
+			int end = Math.addExact(size, block.length);
+			if (end > data.length) {
+				long growth = data.length + data.length / 2L;
+				data = Arrays.copyOf(data, Math.max(end, (int) Math.min(Integer.MAX_VALUE - 8L, growth)));
+			}
+			System.arraycopy(block, 0, data, size, block.length);
+			size = end;
+			return true;
+		}
+
+		@Override public void processingFinished() {}
+
+		FloatPCM toPCM(PCM<?> source) {
+			int length = size - size % source.channels;
+			return new FloatPCM(source.channels, source.sampleRate, 0, length,
+					length == data.length ? data : Arrays.copyOf(data, length));
+		}
 	}
 
 	private static float[] toFloatArray(PCM<?> pcm) {
@@ -94,14 +106,5 @@ public final class TimeStretchProcessor {
 			return out;
 		}
 		return new float[0];
-	}
-
-	private static PCM<?> toPCM(PCM<?> src, float[] stretched) {
-		// チャンネル数とサンプルレートを維持し、クリッピング回避のため FloatPCM で保持する。
-		int channels = src.channels;
-		int len = (stretched.length / channels) * channels;
-		float[] data = new float[len];
-		System.arraycopy(stretched, 0, data, 0, len);
-		return new FloatPCM(channels, src.sampleRate, 0, len, data);
 	}
 }

@@ -33,6 +33,7 @@ public final class SkinNoteDistributionGraph extends SkinObject {
 	private Pixmap back = null;
 	private Pixmap shape = null;
 	private Pixmap cursor = null;
+	private Pixmap dirtyStrip;
 
 	private BMSModel model;
 	private SongData current;
@@ -192,44 +193,11 @@ public final class SkinNoteDistributionGraph extends SkinObject {
 				}
 				notesLastUpdateTime = now;
 			}
-			if(now > cursorLastUpdateTime + 50) {
-				final int oldw = cursor != null ? cursor.getWidth() : 0;
-				final int oldh = cursor != null ? cursor.getHeight() : 0;
-				final int w = data.length * 5;
-				final int h = max * 5;
-				cursor.setColor(TRANSPARENT_COLOR);
-				cursor.fill();
-				// スタートカーソル描画		
-				if (starttime >= 0) {
-					int dx = (int) (starttime * w / (data.length * 1000));
-					cursor.setColor(Color.toIntBits(255, 128, 255, 128));
-					cursor.fillRectangle(dx, 0, 3, h);
-				}
-				// エンドカーソル描画
-				if (endtime >= 0) {
-					int dx = (int) (endtime * w / (data.length * 1000));
-					cursor.setColor(Color.toIntBits(255, 128, 128, 255));
-					cursor.fillRectangle(dx, 0, 3, h);
-				}
-				// 現在カーソル描画
-				if (state instanceof BMSPlayer && state.timer.isTimerOn(SkinProperty.TIMER_PLAY)) {
-					float currenttime = state.timer.getNowTime(SkinProperty.TIMER_PLAY);
-					if (freq > 0) {
-						currenttime *= freq;
-					}
-					int dx = (int) (currenttime * w / (data.length * 1000));
-					cursor.setColor(Color.toIntBits(255, 255, 255, 255));
-					cursor.fillRectangle(dx, 0, 3, h);
-				}
-				
-				if(cursortex == null) {
-					cursortex = new TextureRegion(new Texture(cursor));
-				} else if(oldw != w || oldh != h) {
-					cursortex.getTexture().dispose();
-					cursortex = new TextureRegion(new Texture(cursor));
-				} else {
-					cursortex.getTexture().draw(cursor, 0, 0);
-				}
+			if(now > cursorLastUpdateTime + 50 || cursor == null) {
+				boolean playing = state.timer.isTimerOn(SkinProperty.TIMER_PLAY);
+				float current = playing ? state.timer.getNowTime(SkinProperty.TIMER_PLAY) : 0;
+				if (freq > 0) current *= freq;
+				updateCursor(data.length, max * 5, starttime, endtime, playing, current);
 				cursorLastUpdateTime = now;
 			}
 			draw(sprite, backtex, region.x, region.y + region.height, region.width, -region.height);
@@ -427,6 +395,35 @@ public final class SkinNoteDistributionGraph extends SkinObject {
 		return -1;
 	}
 	
+	// Every row is identical. Only STRETCH ignores the source aspect ratio.
+	void updateCursor(int seconds, int height, int start, int end, boolean playing, float current) {
+		int w = seconds * 5;
+		int h = getStretch() == StretchType.STRETCH ? 1 : height;
+		if (cursor == null || cursor.getWidth() != w || cursor.getHeight() != h) {
+			if (cursor != null) cursor.dispose();
+			if (cursortex != null) cursortex.getTexture().dispose();
+			cursortex = null;
+			cursor = new Pixmap(w, h, Pixmap.Format.RGBA8888);
+			cursor.setBlending(Pixmap.Blending.None);
+		}
+		cursor.setColor(TRANSPARENT_COLOR);
+		cursor.fill();
+		if (start >= 0) {
+			cursor.setColor(Color.toIntBits(255, 128, 255, 128));
+			cursor.fillRectangle((int) ((long) start * w / (seconds * 1000L)), 0, 3, h);
+		}
+		if (end >= 0) {
+			cursor.setColor(Color.toIntBits(255, 128, 128, 255));
+			cursor.fillRectangle((int) ((long) end * w / (seconds * 1000L)), 0, 3, h);
+		}
+		if (playing) {
+			cursor.setColor(Color.WHITE);
+			cursor.fillRectangle((int) (current * w / (seconds * 1000)), 0, 3, h);
+		}
+		if (cursortex == null) cursortex = new TextureRegion(new Texture(cursor));
+		else cursortex.getTexture().draw(cursor, 0, 0);
+	}
+
 	private void updateTexture(boolean updateall) {
 		updateTexture(updateall, 0, data.length);
 	}
@@ -436,29 +433,30 @@ public final class SkinNoteDistributionGraph extends SkinObject {
 		final int oldh = shape != null ? shape.getHeight() : 0;
 		final int w = data.length * 5;
 		final int h = max * 5;
+		if (oldw != w || oldh != h || start < 0 || end > data.length || end <= start) {
+			updateall = true;
+			start = 0;
+			end = data.length;
+		}
 		boolean refresh = false;
 		if(shape == null) {
 			back = new Pixmap(w, h, Pixmap.Format.RGBA8888);									
 			shape = new Pixmap(w, h, Pixmap.Format.RGBA8888);
-			cursor = new Pixmap(w, h, Pixmap.Format.RGBA8888);
 			refresh = true;
 		} else if(oldw != w || oldh != h) {
 			back.dispose();				
 			shape.dispose();
-			cursor.dispose();
 			back = new Pixmap(w, h, Pixmap.Format.RGBA8888);									
 			shape = new Pixmap(w, h, Pixmap.Format.RGBA8888);						
-			cursor = new Pixmap(w, h, Pixmap.Format.RGBA8888);						
 			refresh = true;
 		} else if(updateall){
 			back.setColor(TRANSPARENT_COLOR);
 			back.fill();
 			shape.setColor(TRANSPARENT_COLOR);
 			shape.fill();
-			cursor.setColor(TRANSPARENT_COLOR);
-			cursor.fill();
 			refresh = true;
 		}
+		if (updateall) cursorLastUpdateTime = 0;
 
 		start = Math.max(0, start);
 		end = Math.min(data.length, end);
@@ -503,8 +501,10 @@ public final class SkinNoteDistributionGraph extends SkinObject {
 			
 		}
 		if(!updateall) {
+			shape.setBlending(Pixmap.Blending.None);
 			shape.setColor(TRANSPARENT_COLOR);
 			shape.fillRectangle(start * 5, 0, (end - start) * 5, h);
+			shape.setBlending(Pixmap.Blending.SourceOver);
 		}
 
 		for (int i = start; i < end; i++) {
@@ -545,6 +545,15 @@ public final class SkinNoteDistributionGraph extends SkinObject {
 		} else if(oldw != w || oldh != h) {
 			shapetex.getTexture().dispose();
 			shapetex = new TextureRegion(new Texture(shape));
+		} else if (!updateall && end - start < data.length) {
+			int x = start * 5, width = (end - start) * 5;
+			if (dirtyStrip == null || dirtyStrip.getWidth() != width || dirtyStrip.getHeight() != h) {
+				if (dirtyStrip != null) dirtyStrip.dispose();
+				dirtyStrip = new Pixmap(width, h, Pixmap.Format.RGBA8888);
+				dirtyStrip.setBlending(Pixmap.Blending.None);
+			}
+			dirtyStrip.drawPixmap(shape, 0, 0, x, 0, width, h);
+			shapetex.getTexture().draw(dirtyStrip, x, 0);
 		} else {
 			shapetex.getTexture().draw(shape, 0, 0);
 		}
@@ -564,6 +573,8 @@ public final class SkinNoteDistributionGraph extends SkinObject {
 		shape = null;
 		Optional.ofNullable(cursor).ifPresent(Pixmap::dispose);
 		cursor = null;
+		if (dirtyStrip != null) dirtyStrip.dispose();
+		dirtyStrip = null;
 		Optional.ofNullable(chips).ifPresent(t -> Stream.of(t).forEach(Pixmap::dispose));
 		chips = null;
 		trackedNotes = new TrackedNote[0];

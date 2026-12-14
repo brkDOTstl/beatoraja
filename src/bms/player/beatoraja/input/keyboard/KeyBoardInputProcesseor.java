@@ -89,7 +89,7 @@ public class KeyBoardInputProcesseor extends BMSPlayerInputDevice implements Inp
 		this.resolution = resolution;
 		
 		reserved = new IntArray();
-		Arrays.stream(ControlKeys.values()).forEach(keys -> reserved.add(keys.keycode));
+		Arrays.stream(ControlKeys.VALUES).forEach(keys -> reserved.add(keys.keycode));
 		
 		Arrays.fill(keytime, Long.MIN_VALUE);
 		Arrays.fill(keyboardEventTimes, Long.MIN_VALUE);
@@ -294,7 +294,7 @@ public class KeyBoardInputProcesseor extends BMSPlayerInputDevice implements Inp
 			}
 		}
 		
-		for (ControlKeys key : ControlKeys.values()) {
+		for (ControlKeys key : ControlKeys.VALUES) {
 			if (livePlay && KeyboardShortcut.isDigit(key.keycode)) continue;
 			final boolean pressed = controlState(key.keycode);
 			if (suppressedTextControlKeys[key.keycode]) {
@@ -406,7 +406,7 @@ public class KeyBoardInputProcesseor extends BMSPlayerInputDevice implements Inp
 
 	public synchronized void suppressHeldControlKeys() {
 		shortcuts.reset(KeyBoardInputProcesseor::physicalPressed);
-		for (ControlKeys key : ControlKeys.values()) {
+		for (ControlKeys key : ControlKeys.VALUES) {
 			if (livePlay && KeyboardShortcut.isDigit(key.keycode)) continue;
 			suppressedTextControlKeys[key.keycode] = Gdx.input.isKeyPressed(key.keycode);
 			if (KeyboardShortcut.isDigit(key.keycode))
@@ -517,14 +517,14 @@ public class KeyBoardInputProcesseor extends BMSPlayerInputDevice implements Inp
 		if (this.textmode != textmode) shortcuts.reset(KeyBoardInputProcesseor::physicalPressed);
 		if (textmode) imeTextMode = ime;
 		if (!this.textmode && textmode) {
-			for (ControlKeys key : ControlKeys.values()) if (isEditingControl(key)) {
+			for (ControlKeys key : ControlKeys.VALUES) if (isEditingControl(key)) {
 				keystate[key.keycode] = false;
 				keytime[key.keycode] = Long.MIN_VALUE;
 			}
 		}
 		if (this.textmode && !textmode) {
 			if (Gdx.input instanceof PollingLwjgl3Input input) input.suppressHeldConversionKeys();
-			for (ControlKeys key : ControlKeys.values()) {
+			for (ControlKeys key : ControlKeys.VALUES) {
 				if (isEditingControl(key) && Gdx.input.isKeyPressed(key.keycode)) {
 					suppressedTextControlKeys[key.keycode] = true;
 					keystate[key.keycode] = false;
@@ -587,6 +587,8 @@ public class KeyBoardInputProcesseor extends BMSPlayerInputDevice implements Inp
 		DEL(27, Keys.FORWARD_DEL, false),
 		ESCAPE(28, Keys.ESCAPE, false),
 		;
+
+		private static final ControlKeys[] VALUES = values();
 		
 		public final int id;
 		

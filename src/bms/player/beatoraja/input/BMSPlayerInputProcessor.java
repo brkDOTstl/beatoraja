@@ -38,6 +38,10 @@ public class BMSPlayerInputProcessor {
 	
 	private volatile boolean enable = true;
 	private volatile boolean closing;
+	// Guarded by kbinput. A value comparison alone misses focus or clock ABA transitions.
+	private long inputBoundaryGeneration;
+	private boolean controllerReadInProgress;
+	private boolean controllerBaseline;
 	private boolean windowInputActive = true;
 	private boolean windowFocused = true;
 	private volatile boolean overlayInput;
@@ -169,11 +173,13 @@ public class BMSPlayerInputProcessor {
 
     /** Side-specific controller controls; keyboard/MIDI controls remain shared. */
     public synchronized void startChanged(int side, boolean pressed) {
+        if (controllerBaseline && pressed) return;
         int bit = 1 << (side == 1 ? 1 : 0);
         controllerStartMask = pressed && !overlayInput ? controllerStartMask | bit : controllerStartMask & ~bit;
     }
 
     public synchronized void setSelectPressed(int side, boolean pressed) {
+        if (controllerBaseline && pressed) return;
         int bit = 1 << (side == 1 ? 1 : 0);
         controllerSelectMask = pressed && !overlayInput ? controllerSelectMask | bit : controllerSelectMask & ~bit;
     }
@@ -215,6 +221,7 @@ public class BMSPlayerInputProcessor {
 
 	public void setControllerConfig(ControllerConfig[] configs) {
 		synchronized (kbinput) {
+			inputBoundaryGeneration++;
 			currentControllerConfigs = configs;
 			boolean[] b = new boolean[configs.length];
 			for (BMControllerInputProcessor controller : bminput) {
@@ -245,6 +252,7 @@ public class BMSPlayerInputProcessor {
 	/** Change menu bindings at a polling boundary; a held button is not a new menu press. */
 	public void rebindMusicSelectInputs(PlayModeConfig config) {
 		synchronized (kbinput) {
+			inputBoundaryGeneration++;
 			setKeyboardConfig(config.getKeyboardConfig());
 			setControllerConfig(config.getController());
 			setMidiConfig(config.getMidiConfig());
@@ -263,14 +271,15 @@ public class BMSPlayerInputProcessor {
 
 	public void setStartTime(long starttime) {
 		synchronized (kbinput) {
+			inputBoundaryGeneration++;
 			this.starttime = starttime;
 			keyboardJudgeQueue.synchronizeHeld(keystate);
 			if (starttime != 0) {
 				resetAllKeyChangedTime();
 				keylog.clear();
 				kbinput.clear();
-				for (BMControllerInputProcessor bm : bminput) bm.clear();
 			}
+			if (starttime != 0 || controllerReadInProgress) clearControllerEvents();
 		}
 		midiinput.setStartTime(starttime);
 	}
@@ -427,12 +436,15 @@ public class BMSPlayerInputProcessor {
 	
 	public void setEnable(boolean enable) {
 		synchronized (kbinput) {
+			inputBoundaryGeneration++;
 			this.enable = enable;
 			if(!enable) {
 				resetAllKeyState();
 				for (BMSPlayerInputDevice device : devices) {
 					device.clear();
 				}
+			} else if (controllerReadInProgress) {
+				clearControllerEvents();
 			}
 		}
 	}
@@ -446,6 +458,14 @@ public class BMSPlayerInputProcessor {
     }
 
     public void beginInputJudge(int[] keyboardKeys, int[] controllerKeys, int[] mouseScratchKeys, boolean replay) {
+        synchronized (kbinput) {
+            inputBoundaryGeneration++;
+            if (controllerReadInProgress) clearControllerEvents();
+            beginJudgeLocked(keyboardKeys, controllerKeys, mouseScratchKeys, replay);
+        }
+    }
+
+    private void beginJudgeLocked(int[] keyboardKeys, int[] controllerKeys, int[] mouseScratchKeys, boolean replay) {
         replayInput = replay;
         int[] assignedKeyboard = replay ? keyboardKeys : enable ? kbinput.getQueuedGameKeys() : new int[0];
         int[] assignedController = replay ? controllerKeys : enable
@@ -473,7 +493,14 @@ public class BMSPlayerInputProcessor {
     }
 
 	public void endKeyboardJudge() { endInputJudge(); }
-    public void endInputJudge() { keyboardJudgeQueue.end(); replayInput = false; }
+    public void endInputJudge() {
+        synchronized (kbinput) {
+            inputBoundaryGeneration++;
+            if (controllerReadInProgress) clearControllerEvents();
+            keyboardJudgeQueue.end();
+            replayInput = false;
+        }
+    }
 	public KeyboardJudgeQueue getKeyboardJudgeQueue() { return keyboardJudgeQueue; }
     public JudgeEventQueue getJudgeEventQueue() { return keyboardJudgeQueue; }
 	public int[] getKeyboardReplayKeys() { return keyboardReplayKeys.clone(); }
@@ -495,6 +522,7 @@ public class BMSPlayerInputProcessor {
 
     /** Accepts a translated controller edge on the input polling thread. */
     public void controllerKeyChanged(BMControllerInputProcessor device, long presstime, int key, boolean pressed) {
+        if (controllerBaseline && (pressed || replayInput)) return;
         queuedKeyChanged(device, presstime, key, pressed);
     }
 
@@ -723,28 +751,51 @@ public class BMSPlayerInputProcessor {
 
 	static public volatile Runnable controllerPollRunner = null;
 
+	private void clearControllerEvents() {
+		for (BMControllerInputProcessor controller : bminput) controller.clear();
+	}
+
 	public void poll() {
+		final Runnable controllerPoll;
+		final long boundary, now;
 		synchronized (kbinput) {
-			if (closing) return;
+			if (closing || controllerReadInProgress) return;
 			if (Gdx.input instanceof PollingLwjgl3Input input) {
 				if (input.getDiagnostics() != null) input.getDiagnostics().poll(System.nanoTime());
 				if (input.getFrameDiagnostics() != null) input.getFrameDiagnostics().workerPoll(System.nanoTime());
 			}
 			final long origin = starttime;
-			final long now = System.nanoTime() / 1000 - origin;
+			now = System.nanoTime() / 1000 - origin;
 			if (windowInputActive) kbinput.poll(now, origin);
+			controllerPoll = controllerPollRunner;
+			boundary = inputBoundaryGeneration;
+			controllerReadInProgress = true;
+		}
 
-			Runnable controllerPoll = controllerPollRunner;
-			if (controllerPoll != null) {
-				controllerPoll.run();
+		// Native polling can block or re-enter window callbacks. Keep it outside
+		// the keyboard monitor, but retain the original poll timestamp for replay.
+		try {
+			if (controllerPoll != null) controllerPoll.run();
+		} catch (RuntimeException | Error failure) {
+			synchronized (kbinput) { controllerReadInProgress = false; }
+			throw failure;
+		}
+
+		synchronized (kbinput) {
+			controllerReadInProgress = false;
+			if (closing) return;
+			if (controllerPoll != controllerPollRunner || boundary != inputBoundaryGeneration) {
+				// A backend can finish publishing just before this lock is reacquired.
+				// Drop its FIFO and consume the next snapshot as a held-key baseline.
+				// Still forward releases of previously accepted holds across clock changes.
+				clearControllerEvents();
+				controllerBaseline = true;
+				return;
 			}
-
-            if (controllerManager instanceof SdlRawControllerManager sdl) registerSdlControllers(sdl);
-
+			if (controllerManager instanceof SdlRawControllerManager sdl) registerSdlControllers(sdl);
 			if (!windowInputActive) return;
-			for (BMControllerInputProcessor controller : bminput) {
-				controller.poll(now);
-			}
+			for (BMControllerInputProcessor controller : bminput) controller.poll(now);
+			controllerBaseline = false;
 		}
 	}
 
@@ -792,6 +843,8 @@ public class BMSPlayerInputProcessor {
 	/** Serialize boundaries with polling; accepted judgment/replay events retain their order and clocks. */
 	void windowActivityChanged(boolean active) {
 		synchronized (kbinput) {
+            if (windowFocused == active) return;
+            inputBoundaryGeneration++;
 			windowFocused = active;
 			updateInputActivity();
 		}
@@ -800,6 +853,7 @@ public class BMSPlayerInputProcessor {
 	public void setOverlayInput(boolean overlay) {
 		synchronized (kbinput) {
 			if (overlay == overlayInput) return;
+            inputBoundaryGeneration++;
 			overlayInput = overlay;
 			if (Gdx.input instanceof PollingLwjgl3Input polling) polling.setOverlayActive(overlay);
 			updateInputActivity();
@@ -851,6 +905,7 @@ public class BMSPlayerInputProcessor {
 		} finally {
 			try {
 				synchronized (kbinput) {
+					inputBoundaryGeneration++;
 					enable = false;
 					if (bminput != null) for (BMControllerInputProcessor controller : bminput) controller.setEnable(false);
 					Arrays.fill(keystate, false);

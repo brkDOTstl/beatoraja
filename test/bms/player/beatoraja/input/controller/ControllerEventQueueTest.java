@@ -330,6 +330,7 @@ public final class ControllerEventQueueTest {
                     ControllerEventQueueTest.class.getClassLoader(), new Class<?>[]{com.badlogic.gdx.Input.class},
                     (proxy, method, args) -> method.getReturnType() == boolean.class ? false
                             : method.getReturnType() == int.class ? 0 : null);
+            KeyboardQueueTestSupport.set(f.input, BMSPlayerInputProcessor.class, "windowInputActive", true);
             BMSPlayerInputProcessor.controllerPollRunner = () -> {
                 entered.countDown();
                 try { check(release.await(3, java.util.concurrent.TimeUnit.SECONDS), "Release blocked poll"); }
@@ -350,7 +351,8 @@ public final class ControllerEventQueueTest {
                 check(entered.await(3, java.util.concurrent.TimeUnit.SECONDS), "Controller poll entered");
                 reset.start();
                 check(resetStarted.await(3, java.util.concurrent.TimeUnit.SECONDS), "Clock reset started");
-                check(!resetDone.await(25, java.util.concurrent.TimeUnit.MILLISECONDS), "Clock reset waits for in-flight controller poll");
+                check(resetDone.await(1, java.util.concurrent.TimeUnit.SECONDS), "Clock reset must complete before native polling resumes");
+                check(f.input.getStartTime() == 100 && poll.isAlive(), "Clock changed while the runner was still blocked");
             } finally {
                 release.countDown();
                 poll.join(3000);
@@ -359,6 +361,19 @@ public final class ControllerEventQueueTest {
             check(!poll.isAlive() && !reset.isAlive() && error.get() == null, "No deadlock or polling failure: " + error.get());
             check(f.input.getStartTime() == 100 && f.input.getKeyInputLog().length == 0
                     && f.drain().size == 0, "No old-clock events remain after reset");
+            BMSPlayerInputProcessor.controllerPollRunner = f.manager::poll;
+            f.input.poll();
+            f.input.poll();
+            check(!f.input.getKeyState(0) && f.drain().size == 0 && f.input.getKeyInputLog().length == 0,
+                    "A stale held button must not become a new-clock press");
+            f.fake.buttons[0] = false;
+            f.input.poll();
+            check(f.drain().size == 0, "No unmatched release of a suppressed press");
+            f.fake.buttons[0] = true;
+            f.input.poll();
+            var fresh = f.drain();
+            check(fresh.size == 1 && fresh.keys[0] == 0 && fresh.pressed[0] && f.input.getKeyState(0),
+                    "A real release and press must work on the new clock");
         } finally {
             release.countDown();
             com.badlogic.gdx.Gdx.input = previousInput;

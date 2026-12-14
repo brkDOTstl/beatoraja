@@ -315,6 +315,7 @@ val regressionClasses = listOf(
     "bms.player.beatoraja.skin.StageViewportTest",
     "bms.player.beatoraja.skin.SkinCustomObjectsTest",
     "bms.player.beatoraja.input.WindowInputLifecycleTest",
+    "bms.player.beatoraja.input.Phase4CInputLockAndPipelineTest",
     "bms.player.beatoraja.input.KeyLoggerLifecycleTest",
     "bms.player.beatoraja.input.InputShutdownTest",
     "bms.player.beatoraja.input.HighResInputPollingTest",

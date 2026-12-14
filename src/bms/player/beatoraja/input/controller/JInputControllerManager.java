@@ -136,8 +136,10 @@ public final class JInputControllerManager implements ControllerManager, Control
     public synchronized void poll() {
         if (disposed) return;
         try {
+            // The shared backend update can also block. Snapshot all device epochs first.
+            for (int i = 0; i < controllers.size; i++) ((RawController) controllers.get(i)).beginPoll();
             pollDevices.run();
-            for (Controller controller : controllers) ((RawController) controller).poll();
+            for (int i = 0; i < controllers.size; i++) ((RawController) controllers.get(i)).poll();
         } catch (RuntimeException | LinkageError error) {
             Logger.getGlobal().log(Level.WARNING, "JInput controller polling failed; controller input disabled", error);
             // The failed native call has returned, and this monitor excludes other controller polls.
@@ -237,6 +239,7 @@ public final class JInputControllerManager implements ControllerManager, Control
         private boolean overflowReported;
         private boolean reconciliationReported;
         private long inputGeneration;
+        private long pollGeneration;
         private net.java.games.input.Controller device;
         private final String name;
         private final String id;
@@ -251,6 +254,14 @@ public final class JInputControllerManager implements ControllerManager, Control
         private final float[] axisValues;
         private final float[] axisMaximum;
         private final boolean[] buttonEvents, axisEvents;
+        // Single-producer scratch, protected by the manager's poll/dispose lock.
+        // UI resets need only the short RawController publication lock.
+        private final boolean[] sampledButtons, sampledAxesPresent;
+        private final float[] sampledAxes, sampledMaximum;
+        private float sampledPov;
+        private int[] eventButtons = new int[DEVICE_EVENT_QUEUE_CAPACITY];
+        private float[] eventValues = new float[DEVICE_EVENT_QUEUE_CAPACITY];
+        private int digitalEvents;
         private final int deviceQueueCapacity;
         private final Event event = new Event();
         private Component pov;
@@ -288,6 +299,10 @@ public final class JInputControllerManager implements ControllerManager, Control
             axisMaximum = new float[axes.length];
             buttonEvents = new boolean[rawButtonCount];
             axisEvents = new boolean[axes.length];
+            sampledButtons = new boolean[rawButtonCount];
+            sampledAxesPresent = new boolean[axes.length];
+            sampledAxes = new float[axes.length];
+            sampledMaximum = new float[axes.length];
             Arrays.fill(axisMaximum, 1);
             for (int i = 0; i < rawButtonCount; i++) {
                 buttonIndices.put(buttonComponents[i], i);
@@ -343,26 +358,33 @@ public final class JInputControllerManager implements ControllerManager, Control
             };
         }
 
-        synchronized void poll() {
-            if (device == null) return;
+        private synchronized void beginPoll() { pollGeneration = inputGeneration; }
+
+        void poll() {
+            var source = device;
+            if (source == null) return;
             if (diagnostics != null) diagnostics.beginPoll(System.nanoTime());
-            if (!device.poll()) {
-                if (diagnostics != null) diagnostics.endPoll(System.nanoTime(), false);
-                boolean wasConnected = connected;
-                connected = false;
-                Arrays.fill(buttons, false);
-                Arrays.fill(axes, 0);
-                if (wasConnected) resetEvents(captureEvents);
-                if (current == this) current = null;
-                if (wasConnected) Logger.getGlobal().warning("JInput controller polling failed; retrying: " + name);
-                return;
+            boolean present = source.poll();
+            boolean povEvent = present && sample(source);
+            publish(source, present, povEvent);
+        }
+
+        private void stageDigital(int button, float value) {
+            if (digitalEvents == eventButtons.length) {
+                // Some devices decline setEventQueueSize and retain a larger queue.
+                eventButtons = Arrays.copyOf(eventButtons, digitalEvents * 2);
+                eventValues = Arrays.copyOf(eventValues, digitalEvents * 2);
             }
-            // Preserve LWJGL2's event-driven normalization, without allocating its
-            // per-poll Event and per-change ControllerEvent objects.
-            var queue = device.getEventQueue();
-            boolean continuous = connected;
+            eventButtons[digitalEvents] = button;
+            eventValues[digitalEvents++] = value;
+        }
+
+        private boolean sample(net.java.games.input.Controller source) {
+            var queue = source.getEventQueue();
+            digitalEvents = 0;
             Arrays.fill(buttonEvents, false);
             Arrays.fill(axisEvents, false);
+            System.arraycopy(axisMaximum, 0, sampledMaximum, 0, axes.length);
             boolean povEvent = false;
             int eventCount = 0;
             while (queue.getNextEvent(event)) {
@@ -373,14 +395,12 @@ public final class JInputControllerManager implements ControllerManager, Control
                     buttonEvents[button] = true;
                     if (diagnostics != null) diagnostics.trace("button", button, event.getValue(), "received");
                     if (diagnostics != null) diagnostics.event(button, event.getValue() != 0 ? 1 : 0);
-                    rawButtons[button] = event.getValue() != 0;
-                    if (continuous && button < 32) events.offer(button, buttonPressed(button));
+                    stageDigital(button, event.getValue());
                 } else if (component == pov) {
                     povEvent = true;
                     if (diagnostics != null) diagnostics.trace("pov", 0, event.getValue(), "received");
                     if (diagnostics != null) diagnostics.event(rawButtonCount + axes.length, event.getValue());
-                    povValue = event.getValue();
-                    if (continuous) for (int i = 28; i < 32; i++) events.offer(i, buttonPressed(i));
+                    stageDigital(-1, event.getValue());
                 }
                 else {
                     Integer axis = axisIndices.get(component);
@@ -388,22 +408,58 @@ public final class JInputControllerManager implements ControllerManager, Control
                         axisEvents[axis] = true;
                         if (diagnostics != null) diagnostics.trace("axis", axis, event.getValue(), "received");
                         if (diagnostics != null) diagnostics.event(rawButtonCount + axis, event.getValue());
-                        axisValues[axis] = normalizedAxis(axis);
+                        sampledAxes[axis] = normalizedAxis(axis);
                     }
                 }
             }
             if (diagnostics != null) diagnostics.jinputQueue(eventCount, deviceQueueCapacity);
+            for (int i = 0; i < rawButtonCount; i++) sampledButtons[i] = buttonComponents[i].getPollData() != 0;
+            if (pov != null) sampledPov = pov.getPollData();
+            for (int i = 0; i < axes.length; i++) {
+                sampledAxesPresent[i] = axisEvents[i] || !axisComponents[i].isRelative();
+                if (sampledAxesPresent[i] && !axisEvents[i]) sampledAxes[i] = normalizedAxis(i);
+            }
+            return povEvent;
+        }
+
+        private synchronized void publish(net.java.games.input.Controller source, boolean present, boolean povEvent) {
+            if (disposed || device != source || inputGeneration != pollGeneration) {
+                if (diagnostics != null) diagnostics.endPoll(System.nanoTime(), false);
+                return;
+            }
+            if (!present) {
+                if (diagnostics != null) diagnostics.endPoll(System.nanoTime(), false);
+                boolean wasConnected = connected;
+                connected = false;
+                Arrays.fill(buttons, false);
+                Arrays.fill(axes, 0);
+                if (wasConnected) resetEvents(captureEvents);
+                if (current == this) current = null;
+                if (wasConnected) Logger.getGlobal().warning("JInput controller polling failed; retrying: " + name);
+                return;
+            }
+            boolean continuous = connected;
+            for (int j = 0; j < digitalEvents; j++) {
+                int button = eventButtons[j];
+                if (button >= 0) {
+                    rawButtons[button] = eventValues[j] != 0;
+                    if (continuous && button < 32) events.offer(button, buttonPressed(button));
+                } else {
+                    povValue = eventValues[j];
+                    if (continuous) for (int i = 28; i < 32; i++) events.offer(i, buttonPressed(i));
+                }
+            }
             // DirectInput captures its snapshot before collecting events. Do not undo a newer
             // event with that older snapshot; reconcile that channel on an event-free poll.
             for (int i = 0; i < rawButtonCount; i++) {
-                boolean pressed = buttonComponents[i].getPollData() != 0;
+                boolean pressed = sampledButtons[i];
                 if (rawButtons[i] != pressed) {
                     if (continuous) mismatch(i, pressed ? 1 : 0, buttonEvents[i]);
                     if (!continuous || !buttonEvents[i]) rawButtons[i] = pressed;
                 }
             }
             if (pov != null) {
-                float value = pov.getPollData();
+                float value = sampledPov;
                 if (Float.compare(povValue, value) != 0) {
                     if (continuous) mismatch(rawButtonCount + axes.length, value, povEvent);
                     if (!continuous || !povEvent) povValue = value;
@@ -411,12 +467,12 @@ public final class JInputControllerManager implements ControllerManager, Control
             }
             for (int i = 0; i < axes.length; i++) {
                 // Relative-axis deltas reset each JInput poll; retain legacy event-driven handling.
-                if (!axisEvents[i] && !axisComponents[i].isRelative()) {
-                    float value = normalizedAxis(i);
-                    if (Float.compare(axisValues[i], value) != 0) {
-                        if (continuous) mismatch(rawButtonCount + i, value, false);
-                        axisValues[i] = value;
-                    }
+                if (sampledAxesPresent[i]) {
+                    float value = sampledAxes[i];
+                    if (continuous && !axisEvents[i] && Float.compare(axisValues[i], value) != 0)
+                        mismatch(rawButtonCount + i, value, false);
+                    axisValues[i] = value;
+                    axisMaximum[i] = sampledMaximum[i];
                 }
             }
             for (int i = 0; i < axes.length; i++) {
@@ -452,8 +508,8 @@ public final class JInputControllerManager implements ControllerManager, Control
             float value = component.getPollData();
             if (!Float.isFinite(value)) value = 0;
             if (Math.abs(value) < component.getDeadZone()) value = 0;
-            axisMaximum[axis] = Math.max(axisMaximum[axis], Math.abs(value));
-            return value / axisMaximum[axis];
+            sampledMaximum[axis] = Math.max(sampledMaximum[axis], Math.abs(value));
+            return value / sampledMaximum[axis];
         }
 
         private void mismatch(int channel, float value, boolean deferred) {

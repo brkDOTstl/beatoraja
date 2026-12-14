@@ -798,6 +798,7 @@ public final class Phase3CBgmClockAndDriftTest {
 			verifyPlayGateContentionDelayRecorded();
 			verifyPlayGateRewindPreventsEarlyDispatch();
 			verifyMidTimelineRewindNeverReplaysNote0();
+			verifyStopDuringPostPlayGateClockReadSuppressesPlayAndStats();
 		} finally {
 			restoreProperty(AUDIO_DIAGNOSTICS_PROPERTY, prevAudioDiag);
 		}
@@ -1011,6 +1012,58 @@ public final class Phase3CBgmClockAndDriftTest {
 					&& summary.count() == 1L && summary.earlyCount() == 0L,
 					"mid-timeline rewind summary mismatch: " + summary);
 		} finally {
+			proc.stopBGPlay();
+			t.join(1000);
+		}
+	}
+
+	private static void verifyStopDuringPostPlayGateClockReadSuppressesPlayAndStats() throws Exception {
+		ReentrantLock playGate = new ReentrantLock();
+		AtomicInteger reads = new AtomicInteger();
+		AtomicInteger plays = new AtomicInteger();
+		AtomicBoolean heldGateOnSecondRead = new AtomicBoolean();
+		CountDownLatch secondReadEntered = new CountDownLatch(1);
+		CountDownLatch releaseSecondRead = new CountDownLatch(1);
+		AudioDriver driver = stubAudio((n, v, p, b) -> plays.incrementAndGet());
+
+		KeySoundProcessor proc = new KeySoundProcessor(
+				driver,
+				() -> {
+					if (reads.incrementAndGet() == 2) {
+						heldGateOnSecondRead.set(playGate.isHeldByCurrentThread());
+						secondReadEntered.countDown();
+						while (releaseSecondRead.getCount() > 0) {
+							try {
+								releaseSecondRead.await(5, TimeUnit.SECONDS);
+							} catch (InterruptedException ignored) {
+							}
+						}
+					}
+					return new PlayClockSnapshot(1_000_000L, 100, 1L, 2_000_000_000L, true);
+				},
+				() -> 1.0,
+				playGate,
+				null);
+
+		proc.startBGPlay(buildModelWithBgNotes(new long[] { 1_000_000L }, new int[] { 99 }), 0L);
+		KeySoundProcessor.AutoplayThread t = proc.currentThreadForTest();
+		try {
+			check(secondReadEntered.await(2, TimeUnit.SECONDS),
+					"stop during post-playGate clock read: AutoplayThread must reach 2nd clock read");
+			check(heldGateOnSecondRead.get(),
+					"stop during post-playGate clock read: 2nd clock read must occur while holding playGate");
+			proc.stopBGPlay();
+			releaseSecondRead.countDown();
+			t.join(1000);
+			check(!t.isAlive(), "stop during post-playGate clock read: worker must exit cleanly");
+			check(!playGate.isLocked(), "stop during post-playGate clock read: playGate must be unlocked via finally");
+			check(plays.get() == 0,
+					"stop during post-playGate clock read: expected 0 plays, got " + plays.get());
+			BgmDispatchSummary summary = proc.lastDispatchSummaryForTest();
+			check(summary != null && summary.timelines() == 0L && summary.notes() == 0L && summary.count() == 0L,
+					"stop during post-playGate clock read: expected 0 timelines/notes/count, got " + summary);
+		} finally {
+			releaseSecondRead.countDown();
 			proc.stopBGPlay();
 			t.join(1000);
 		}

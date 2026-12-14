@@ -384,6 +384,9 @@ public class KeySoundProcessor {
 									return;
 								}
 								final TimerManager.PlayClockSnapshot latest = playClockSupplier.get();
+								if (stop) {
+									return;
+								}
 								final long latestTime = latest.playMicro();
 								time = latestTime;
 								if (latestTime < targetMicro) {

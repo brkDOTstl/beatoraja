@@ -83,7 +83,7 @@ public class BMSPlayer extends MainState {
 	private ReplayData replay = null;
 	private ReplayData chartReplay;
 
-	private int playspeed = 100;
+	private volatile int playspeed = 100;
 
 	/**
 	 * リプレイHS保存用 STATE READY時に保存
@@ -1085,6 +1085,9 @@ public class BMSPlayer extends MainState {
 	public void setPlaySpeed(int playspeed) {
 		this.playspeed = playspeed;
 		timer.updatePlayClockRate(playspeed);
+		if (keysound != null) {
+			keysound.notifyPlayClockChanged();
+		}
 		if (main.getConfig().getAudioConfig().getFastForward() == FrequencyType.FREQUENCY) {
 			main.getAudioProcessor().setGlobalPitch(playspeed / 100f);
 		}

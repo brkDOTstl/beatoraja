@@ -211,16 +211,23 @@ public final class DistributionSmokeTest {
         check(Files.readString(install.resolve("bin/beatoraja.bat")).contains("cd /d \"%APP_HOME%\""), "Windows working directory");
         check(!Files.readString(install.resolve("bin/beatoraja")).contains("-XstartOnFirstThread"),
                 "JavaFX parent must not inherit GLFW's Mac first-thread option");
-        Process child = new ProcessBuilder(args[2], "-cp", args[1] + File.pathSeparator + install.resolve("lib/*"),
-                DistributionSmokeTest.class.getName(), "--probe")
-                .directory(install.toFile()).redirectErrorStream(true).start();
+        // The wildcard belongs to the Java launcher, not to a Windows Path.
+        String libraries = install.resolve("lib") + File.separator + "*";
+        // The nested regression suite can fill a Windows pipe before waitFor returns.
+        Path log = Files.createTempFile("beatoraja-packaged-probe-", ".log");
         try {
-            if (!child.waitFor(30, TimeUnit.SECONDS)) throw new AssertionError("Packaged runtime probe timed out");
-            String output = new String(child.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
-            System.out.print(output);
-            check(child.exitValue() == 0, "Packaged runtime probe failed");
+            Process child = new ProcessBuilder(args[2], "-Dfile.encoding=UTF-8", "-cp", args[1] + File.pathSeparator + libraries,
+                    DistributionSmokeTest.class.getName(), "--probe")
+                    .directory(install.toFile()).redirectErrorStream(true).redirectOutput(log.toFile()).start();
+            try {
+                if (!child.waitFor(30, TimeUnit.SECONDS)) throw new AssertionError("Packaged runtime probe timed out");
+                System.out.print(Files.readString(log, StandardCharsets.UTF_8));
+                check(child.exitValue() == 0, "Packaged runtime probe failed");
+            } finally {
+                if (child.isAlive()) child.destroyForcibly().waitFor();
+            }
         } finally {
-            if (child.isAlive()) child.destroyForcibly().waitFor();
+            Files.deleteIfExists(log);
         }
         System.out.println("DistributionSmokeTest passed");
     }

@@ -21,7 +21,7 @@ import org.sqlite.SQLiteConfig.SynchronousMode;
  * 
  * @author exch
  */
-public class ScoreDatabaseAccessor extends SQLiteDatabaseAccessor {
+public class ScoreDatabaseAccessor extends SQLiteDatabaseAccessor implements AutoCloseable {
 
 	private final QueryRunner qr;
 	
@@ -102,6 +102,11 @@ public class ScoreDatabaseAccessor extends SQLiteDatabaseAccessor {
 		SQLiteDataSource ds = new SQLiteDataSource(conf);
 		ds.setUrl("jdbc:sqlite:" + path);
 		qr = new QueryRunner(new PooledSQLiteDataSource(ds));
+	}
+
+	@Override
+	public void close() {
+		if (qr.getDataSource() instanceof PooledSQLiteDataSource pool) pool.close();
 	}
 
 	public void createTable() {

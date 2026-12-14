@@ -7,7 +7,6 @@ import java.nio.file.Paths;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.util.ArrayList;
 import java.util.Collections;
-import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -189,8 +188,8 @@ final class TableHashIndex {
 		} catch (IOException e) {
 			return null;
 		}
-		// Keep deterministic directory order while tracking every entry in tabledir.
-		entries.sort(Comparator.comparing(p -> p.getFileName().toString()));
+		// Preserve Files.list(dir) traversal order so duplicate-URL/hash first-hit precedence
+		// matches TableDataAccessor.readAllExcept(null), and capture that order in the fingerprint.
 		List<FileStamp> stamps = new ArrayList<>(entries.size());
 		for (Path p : entries) {
 			listedOut.add(p);

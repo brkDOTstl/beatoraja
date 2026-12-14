@@ -117,19 +117,20 @@ public final class Phase4A2OggAndPcmTest {
 		byte[] single44 = decodeWithLegacyOggInputStream(ogg44);
 		byte[] single48 = decodeWithLegacyOggInputStream(ogg48);
 
-		// Same-format chained logical bitstreams (concatenated Vorbis streams)
+		// Chained logical bitstreams: legacy OggInputStream throws on concatenated chained streams,
+		// whereas OggVorbisDecoder decodes each logical stream in sequence matching individually-decoded-then-concatenated PCM.
 		byte[] chainedSame = concat(ogg44, ogg44);
 		byte[] expectedSame = concat(single44, single44);
 		OggVorbisDecoder.DecodedOgg actualSame = OggVorbisDecoder.decode(new ByteArrayInputStream(chainedSame));
 		check(Arrays.equals(expectedSame, Arrays.copyOf(actualSame.data, actualSame.size)),
-				"chained same-rate OGG must decode both logical bitstreams bit-for-bit");
+				"chained same-rate OGG must match individually decoded & concatenated segments bit-for-bit");
 
-		// Rate-switched chained logical bitstreams
+		// Rate-switched chained logical bitstreams (metadata reflects last logical stream without intermediate resampling)
 		byte[] chainedMixed = concat(ogg44, ogg48);
 		byte[] expectedMixed = concat(single44, single48);
 		OggVorbisDecoder.DecodedOgg actualMixed = OggVorbisDecoder.decode(new ByteArrayInputStream(chainedMixed));
 		check(Arrays.equals(expectedMixed, Arrays.copyOf(actualMixed.data, actualMixed.size)),
-				"chained rate-switched OGG must decode both logical bitstreams bit-for-bit");
+				"chained rate-switched OGG must match individually decoded & concatenated segments bit-for-bit");
 		check(actualMixed.sampleRate == 48000 && actualMixed.channels == 2,
 				"chained rate-switched OGG metadata should reflect last logical stream");
 	}

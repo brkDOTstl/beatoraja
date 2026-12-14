@@ -8,6 +8,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.locks.ReentrantLock;
 
 import bms.model.BMSModel;
 import bms.model.BMSModelUtils;
@@ -42,6 +43,8 @@ public final class Phase4A2KeySoundProcessorTest {
 		verifyStopMidBurstHaltsInnerLoop();
 		verifyQuickRestartIsolation();
 		verifyRateChangeSchedule();
+		verifyUninterruptibleSingleInstanceABCSerialization();
+		verifyTwoInstancesSharedPlayGateSerialization();
 		System.out.println("Phase4A2KeySoundProcessorTest passed");
 	}
 
@@ -197,6 +200,143 @@ public final class Phase4A2KeySoundProcessorTest {
 		check(both.await(1, TimeUnit.SECONDS), "second rate-scaled note must play once clock passes 300ms");
 		t.join(500);
 		check(!t.isAlive() && played.equals(List.of(7, 8)), "rate-changed thread exits cleanly after last note");
+	}
+
+	/**
+	 * Reproduces D2 T54 (#review #20): uninterruptible AudioDriver held inside A's play(1) while
+	 * startBGPlay(B) and startBGPlay(C) fire rapidly. Verifies startBGPlay stays non-blocking,
+	 * maxConcurrent == 1, cancelled B never plays, and C plays only after A exits play(1).
+	 */
+	private static void verifyUninterruptibleSingleInstanceABCSerialization() throws Exception {
+		CountDownLatch aEntered = new CountDownLatch(1);
+		CountDownLatch releaseA = new CountDownLatch(1);
+		CountDownLatch cDone = new CountDownLatch(1);
+		AtomicInteger inFlight = new AtomicInteger();
+		AtomicInteger maxConcurrent = new AtomicInteger();
+		List<String> events = Collections.synchronizedList(new ArrayList<>());
+
+		AudioDriver uninterruptibleDriver = stubAudio((n, v, p, b) -> {
+			int cur = inFlight.incrementAndGet();
+			maxConcurrent.accumulateAndGet(cur, Math::max);
+			int id = n.getWav();
+			events.add("start" + id);
+			try {
+				if (id == 1) {
+					aEntered.countDown();
+					// Ignore interrupts until releaseA opens (simulates uninterruptible native audio.play)
+					while (releaseA.getCount() > 0) {
+						try {
+							releaseA.await(5, TimeUnit.SECONDS);
+						} catch (InterruptedException ignored) {
+						}
+					}
+				}
+			} finally {
+				events.add("end" + id);
+				inFlight.decrementAndGet();
+				if (id == 201) {
+					cDone.countDown();
+				}
+			}
+		});
+
+		AtomicLong clock = new AtomicLong(100_000L);
+		KeySoundProcessor proc = new KeySoundProcessor(uninterruptibleDriver, clock::get, () -> 1.0f);
+
+		BMSModel songA = buildModelWithBgNotes(new long[] { 0L, 1_000L }, new int[] { 1, 2 });
+		BMSModel songB = buildModelWithBgNotes(new long[] { 0L }, new int[] { 101 });
+		BMSModel songC = buildModelWithBgNotes(new long[] { 0L }, new int[] { 201 });
+
+		proc.startBGPlay(songA, 0L);
+		Thread threadA = proc.currentThreadForTest();
+		check(aEntered.await(1, TimeUnit.SECONDS), "song A must enter audio.play(1)");
+
+		long tJump0 = System.nanoTime();
+		proc.startBGPlay(songB, 0L);
+		Thread threadB = proc.currentThreadForTest();
+		Thread.sleep(30);
+		proc.startBGPlay(songC, 0L);
+		Thread threadC = proc.currentThreadForTest();
+		long jumpMs = (System.nanoTime() - tJump0) / 1_000_000L;
+		check(jumpMs < 250, "startBGPlay/stopBGPlay must remain non-blocking: jumpMs=" + jumpMs);
+
+		// Wait while A is still held: B must exit immediately on cancel, C must stay blocked outside play()
+		threadB.join(500);
+		check(!threadB.isAlive(), "cancelled song B thread must wake out of lockInterruptibly and exit before A finishes");
+		Thread.sleep(80);
+		check(events.equals(List.of("start1")), "neither B nor C may enter play() before A releases: " + events);
+
+		releaseA.countDown();
+		check(cDone.await(2, TimeUnit.SECONDS), "song C must play once A releases");
+		threadA.join(500);
+		threadC.join(500);
+		check(!threadA.isAlive() && !threadC.isAlive(), "threads A and C must exit cleanly");
+		check(maxConcurrent.get() == 1, "maxConcurrent must be 1, got " + maxConcurrent.get());
+		check(!events.contains("start101"), "cancelled song B must never play: " + events);
+		check(events.equals(List.of("start1", "end1", "start201", "end201")),
+				"exact serialized order required (A ends before C starts, A note 2 & B suppressed): " + events);
+	}
+
+	/**
+	 * Reproduces D2 T54 (#review #22): two distinct KeySoundProcessor instances (mirroring consecutive
+	 * BMSPlayer instances on MainController) sharing the same AudioDriver + MainController bgmPlayGate.
+	 */
+	private static void verifyTwoInstancesSharedPlayGateSerialization() throws Exception {
+		CountDownLatch aEntered = new CountDownLatch(1);
+		CountDownLatch releaseA = new CountDownLatch(1);
+		CountDownLatch bDone = new CountDownLatch(1);
+		AtomicInteger inFlight = new AtomicInteger();
+		AtomicInteger maxConcurrent = new AtomicInteger();
+		List<String> events = Collections.synchronizedList(new ArrayList<>());
+
+		AudioDriver sharedDriver = stubAudio((n, v, p, b) -> {
+			int cur = inFlight.incrementAndGet();
+			maxConcurrent.accumulateAndGet(cur, Math::max);
+			int id = n.getWav();
+			events.add("start" + id);
+			try {
+				if (id == 1) {
+					aEntered.countDown();
+					while (releaseA.getCount() > 0) {
+						try {
+							releaseA.await(5, TimeUnit.SECONDS);
+						} catch (InterruptedException ignored) {
+						}
+					}
+				}
+			} finally {
+				events.add("end" + id);
+				inFlight.decrementAndGet();
+				if (id == 101) {
+					bDone.countDown();
+				}
+			}
+		});
+
+		ReentrantLock sharedGate = new ReentrantLock();
+		AtomicLong clock = new AtomicLong(100_000L);
+		KeySoundProcessor procA = new KeySoundProcessor(sharedDriver, clock::get, () -> 1.0f, sharedGate);
+		KeySoundProcessor procB = new KeySoundProcessor(sharedDriver, clock::get, () -> 1.0f, sharedGate);
+
+		procA.startBGPlay(buildModelWithBgNotes(new long[] { 0L, 1_000L }, new int[] { 1, 2 }), 0L);
+		Thread threadA = procA.currentThreadForTest();
+		check(aEntered.await(1, TimeUnit.SECONDS), "procA must enter audio.play(1)");
+
+		procA.stopBGPlay();
+		procB.startBGPlay(buildModelWithBgNotes(new long[] { 0L }, new int[] { 101 }), 0L);
+		Thread threadB = procB.currentThreadForTest();
+
+		Thread.sleep(100);
+		check(events.equals(List.of("start1")), "procB must NOT enter shared driver while procA is inside play(1): " + events);
+
+		releaseA.countDown();
+		check(bDone.await(2, TimeUnit.SECONDS), "procB must play after procA releases shared gate");
+		threadA.join(500);
+		threadB.join(500);
+		check(!threadA.isAlive() && !threadB.isAlive(), "both cross-instance threads must finish cleanly");
+		check(maxConcurrent.get() == 1, "cross-instance maxConcurrent must be 1, got " + maxConcurrent.get());
+		check(events.equals(List.of("start1", "end1", "start101", "end101")),
+				"exact cross-instance serialized order required: " + events);
 	}
 
 	private static BMSModel buildModelWithBgNotes(long[] microTimes, int[] wavIds) {

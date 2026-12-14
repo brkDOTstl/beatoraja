@@ -30,7 +30,9 @@ public final class Phase4A2TableIndexAndDbLifecycleTest {
 
 	public static void main(String[] args) throws Exception {
 		verifyTableHashIndexSemanticsAndInvalidation();
+		verifyDuplicateUrlMatchesReadAllTraversalOrder();
 		verifyDatabaseShutdownCoordinatorRaces();
+		verifyTableUpdateAndCloseCompletedWait();
 		verifySongDatabaseProviderClosesOnSwitchAndClose();
 		System.out.println("Phase4A2TableIndexAndDbLifecycleTest passed");
 	}
@@ -132,6 +134,52 @@ public final class Phase4A2TableIndexAndDbLifecycleTest {
 		}
 	}
 
+	/**
+	 * Verifies D2 T54 (#review #24): TableHashIndex preserves Files.list() traversal order
+	 * (matching TableDataAccessor.readAll()) when duplicate-URL/duplicate-hash table files exist.
+	 */
+	private static void verifyDuplicateUrlMatchesReadAllTraversalOrder() throws Exception {
+		Path dir = Files.createTempDirectory("p4a2-dup-url-");
+		try {
+			TableHashIndex.clearCacheForTest();
+			String sharedUrl = "http://dup.example.test/table";
+			String sharedMd5 = "7".repeat(32);
+
+			// Create multiple files with non-lexicographical creation order (z before a before m)
+			// sharing the exact same URL and chart hash but distinct table names.
+			TableData.write(dir.resolve("z_first.bmt"), makeTable(sharedUrl, "TableZ",
+					makeFolder("LvZ", song(sharedMd5, ""))));
+			TableData.write(dir.resolve("a_second.bmt"), makeTable(sharedUrl, "TableA",
+					makeFolder("LvA", song(sharedMd5, ""))));
+			TableData.write(dir.resolve("m_third.json"), makeTable(sharedUrl, "TableM",
+					makeFolder("LvM", song(sharedMd5, ""))));
+
+			TableDataAccessor legacyAccessor = new TableDataAccessor(dir.toString());
+			TableData[] legacyAll = legacyAccessor.readAll();
+			String expectedFirstTable = null;
+			String expectedFirstFolder = null;
+			for (TableData td : legacyAll) {
+				if (sharedUrl.equals(td.getUrl())) {
+					expectedFirstTable = td.getName();
+					expectedFirstFolder = td.getFolder()[0].getName();
+					break;
+				}
+			}
+			check(expectedFirstTable != null, "legacy readAll() must find duplicate-URL table");
+
+			TableHashIndex.TableMatch actual = TableHashIndex.lookup(
+					dir.toString(), new String[] { sharedUrl }, song(sharedMd5, ""));
+			check(actual != null
+					&& expectedFirstTable.equals(actual.tableName())
+					&& expectedFirstFolder.equals(actual.folderName()),
+					"TableHashIndex must match legacy readAll() exact first-hit order: expected="
+							+ expectedFirstTable + "/" + expectedFirstFolder + " actual=" + actual);
+		} finally {
+			TableHashIndex.clearCacheForTest();
+			deleteRecursively(dir);
+		}
+	}
+
 	private static void verifyDatabaseShutdownCoordinatorRaces() throws Exception {
 		// 1. Idle shutdown closes immediately & idempotently
 		AtomicInteger idleCloses = new AtomicInteger();
@@ -182,6 +230,111 @@ public final class Phase4A2TableIndexAndDbLifecycleTest {
 		check(raceCloses.get() == 1, "last exiting worker must perform deferred DB close exactly once");
 		raceCoord.closeIfIdle();
 		check(raceCloses.get() == 1, "subsequent closeIfIdle must remain idempotent");
+	}
+
+	/**
+	 * Verifies D2 T54 (#review #22/#24):
+	 * 1) TableUpdateThread shutdown-first: slow network fetch does NOT block shutdown, and late result
+	 *    is discarded with 0 DB touches once beginShutdown() ran.
+	 * 2) TableUpdateThread result-first + slow closeAction: shutdown waits not only for activeWorkers==0
+	 *    but until closeAction actually finishes (closeCompleted==true), preventing System.exit mid-close.
+	 */
+	private static void verifyTableUpdateAndCloseCompletedWait() throws Exception {
+		// Timing 1: Shutdown happens while remote table fetch is still in flight -> instant close, late apply discarded
+		AtomicInteger closes1 = new AtomicInteger();
+		AtomicInteger dbTouches1 = new AtomicInteger();
+		MainController.DatabaseShutdownCoordinator coord1 =
+				new MainController.DatabaseShutdownCoordinator(closes1::incrementAndGet);
+		CountDownLatch networkEntered = new CountDownLatch(1);
+		CountDownLatch allowNetworkReturn = new CountDownLatch(1);
+		AtomicBoolean applied1 = new AtomicBoolean(true);
+
+		Thread slowNetWorker = new Thread(() -> {
+			networkEntered.countDown();
+			try {
+				allowNetworkReturn.await(5, TimeUnit.SECONDS);
+			} catch (InterruptedException ignored) {
+			}
+			TableData lateTd = makeTable("http://net.test/t", "LateTable",
+					makeFolder("Lv1", song("4".repeat(32), "")));
+			boolean ok = MainController.applyTableUpdate(coord1, lateTd, dbTouches1::incrementAndGet);
+			applied1.set(ok);
+		});
+		slowNetWorker.start();
+		check(networkEntered.await(2, TimeUnit.SECONDS), "slow network thread started");
+
+		long t0 = System.nanoTime();
+		coord1.beginShutdown();
+		coord1.closeIfIdle();
+		boolean completed1 = coord1.awaitCloseCompleted(1000L);
+		long elapsedMs1 = (System.nanoTime() - t0) / 1_000_000L;
+		check(completed1 && elapsedMs1 < 250, "shutdown must NOT block on remote table fetch: elapsedMs=" + elapsedMs1);
+		check(closes1.get() == 1 && coord1.isCloseCompleted(), "DB must close immediately while network fetch is idle");
+
+		allowNetworkReturn.countDown();
+		slowNetWorker.join(2000);
+		check(!applied1.get() && dbTouches1.get() == 0,
+				"late table fetch returning after shutdown must be discarded with 0 DB touches");
+
+		// Timing 2: Table apply acquired permit BEFORE shutdown, AND closeAction itself takes time ->
+		//           awaitCloseCompleted must wait until closeAction finishes (not merely activeWorkers==0).
+		CountDownLatch applyEntered = new CountDownLatch(1);
+		CountDownLatch allowApplyFinish = new CountDownLatch(1);
+		CountDownLatch closeEntered = new CountDownLatch(1);
+		CountDownLatch allowCloseFinish = new CountDownLatch(1);
+		AtomicInteger closes2 = new AtomicInteger();
+		AtomicInteger dbTouches2 = new AtomicInteger();
+		AtomicBoolean shutdownDone = new AtomicBoolean(false);
+
+		MainController.DatabaseShutdownCoordinator coord2 = new MainController.DatabaseShutdownCoordinator(() -> {
+			closes2.incrementAndGet();
+			closeEntered.countDown();
+			try {
+				allowCloseFinish.await(5, TimeUnit.SECONDS);
+			} catch (InterruptedException ignored) {
+			}
+		});
+
+		TableData td2 = makeTable("http://net.test/t2", "InFlightTable",
+				makeFolder("Lv1", song("6".repeat(32), "")));
+		Thread applyWorker = new Thread(() -> MainController.applyTableUpdate(coord2, td2, () -> {
+			dbTouches2.incrementAndGet();
+			applyEntered.countDown();
+			try {
+				allowApplyFinish.await(5, TimeUnit.SECONDS);
+			} catch (InterruptedException ignored) {
+			}
+		}));
+		applyWorker.start();
+		check(applyEntered.await(2, TimeUnit.SECONDS), "table apply entered DB phase");
+
+		Thread shutdownThread = new Thread(() -> {
+			coord2.beginShutdown();
+			coord2.closeIfIdle();
+			boolean ok = coord2.awaitCloseCompleted(3000L);
+			if (ok) {
+				shutdownDone.set(true);
+			}
+		});
+		shutdownThread.start();
+		Thread.sleep(60);
+		check(closes2.get() == 0 && !shutdownDone.get(),
+				"close must not start and shutdown must wait while table apply is active");
+
+		// Release table apply -> worker enters closeAction (activeWorkers is now 0, but closeAction still running!)
+		allowApplyFinish.countDown();
+		check(closeEntered.await(2, TimeUnit.SECONDS), "last exiting worker must start closeAction");
+		Thread.sleep(80);
+		check(!shutdownDone.get() && !coord2.isCloseCompleted(),
+				"awaitCloseCompleted must NOT return before closeAction finishes (prevents System.exit mid-close)");
+
+		// Release closeAction -> shutdownThread now completes cleanly
+		allowCloseFinish.countDown();
+		applyWorker.join(2000);
+		shutdownThread.join(2000);
+		check(shutdownDone.get() && coord2.isCloseCompleted(), "shutdown must complete once closeAction returns");
+		check(closes2.get() == 1 && dbTouches2.get() == 1,
+				"closeAction must run once and in-flight apply must finish cleanly");
 	}
 
 	private static void verifySongDatabaseProviderClosesOnSwitchAndClose() throws Exception {

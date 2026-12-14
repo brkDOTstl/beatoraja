@@ -3,6 +3,7 @@ package bms.player.beatoraja.play;
 import static bms.player.beatoraja.skin.SkinProperty.TIMER_PLAY;
 
 import java.util.concurrent.locks.LockSupport;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.DoubleSupplier;
 import java.util.function.LongSupplier;
 import java.util.stream.Stream;
@@ -23,6 +24,7 @@ public class KeySoundProcessor {
 	private final AudioDriver audio;
 	private final LongSupplier playMicroTimeSupplier;
 	private final DoubleSupplier bgVolumeSupplier;
+	private final ReentrantLock playGate;
 	/**
 	 * BGレーン再生用スレッド
 	 */
@@ -31,13 +33,20 @@ public class KeySoundProcessor {
 	public KeySoundProcessor(BMSPlayer player) {
 		this(player.main.getAudioProcessor(),
 				() -> player.timer.getNowMicroTime(TIMER_PLAY),
-				() -> player.resource.getConfig().getAudioConfig().getBgvolume());
+				() -> player.resource.getConfig().getAudioConfig().getBgvolume(),
+				player.main.getBgmPlayGate());
 	}
 
 	KeySoundProcessor(AudioDriver audio, LongSupplier playMicroTimeSupplier, DoubleSupplier bgVolumeSupplier) {
+		this(audio, playMicroTimeSupplier, bgVolumeSupplier, new ReentrantLock());
+	}
+
+	KeySoundProcessor(AudioDriver audio, LongSupplier playMicroTimeSupplier, DoubleSupplier bgVolumeSupplier,
+			ReentrantLock playGate) {
 		this.audio = audio;
 		this.playMicroTimeSupplier = playMicroTimeSupplier;
 		this.bgVolumeSupplier = bgVolumeSupplier;
+		this.playGate = playGate != null ? playGate : new ReentrantLock();
 	}
 
 	public synchronized void startBGPlay(BMSModel model, long starttime) {
@@ -100,7 +109,24 @@ public class KeySoundProcessor {
 						if (stop) {
 							return;
 						}
-						audio.play(n, bgVolume, 0, AudioBus.BG);
+						while (true) {
+							try {
+								playGate.lockInterruptibly();
+								break;
+							} catch (InterruptedException e) {
+								if (stop) {
+									return;
+								}
+							}
+						}
+						try {
+							if (stop) {
+								return;
+							}
+							audio.play(n, bgVolume, 0, AudioBus.BG);
+						} finally {
+							playGate.unlock();
+						}
 					}
 					p++;
 				}

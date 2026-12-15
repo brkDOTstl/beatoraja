@@ -49,6 +49,7 @@ public class GdxAudioDeviceDriver extends AbstractAudioDriver<PCM> implements Ru
 			buffer = new short[framesPerBuffer * channels];
 			mixBuffer = new float[buffer.length];
 			inputs = new AudioMixer(audioConfig.getDeviceSimultaneousSources(), channels);
+			inputs.setAlwaysLimitOutput(true);
 			inputs.setMasterEqualizer(audioConfig.getEqualizerSettings());
 			inputs.setEffects(audioConfig.getEffectSettings());
 
@@ -71,7 +72,10 @@ public class GdxAudioDeviceDriver extends AbstractAudioDriver<PCM> implements Ru
 
 			mixer = threads.newThread(this);
 			mixer.setPriority(Thread.MAX_PRIORITY);
-			if (diagnostics != null) diagnostics.start();
+			if (diagnostics != null) {
+				diagnostics.attachMixer(inputs);
+				diagnostics.start();
+			}
 			mixer.start();
 		} catch (RuntimeException | Error e) {
 			stop = true;

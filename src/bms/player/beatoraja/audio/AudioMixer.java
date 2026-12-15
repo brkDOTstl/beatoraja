@@ -7,8 +7,10 @@ import java.util.Arrays;
  * PortAudioDriver / GdxAudioDeviceDriver 共通のソフトウェアミキサー。
  * <p>
  * 各入力は {@link AudioBus} ごとのバッファに足し込まれ、最後に全バスを合算して出力する。
- * 処理順: KEY/BG 対象のFX → 全バス合算 → MASTER 対象のFX → MASTERイコライザー → リミッター。
- * FX・EQがすべて無効なら出力はバス合算そのまま(リミッターも通らない)。
+ * 処理順: KEY/BG 対象のFX → 全バス合算 → MASTER 対象のFX → MASTERイコライザー → 単一リミッター。
+ * FX・EQがすべて無効かつ {@link #setAlwaysLimitOutput(boolean)} が false なら出力はバス合算そのまま(リミッターも通らない)。
+ * {@link #setAlwaysLimitOutput(boolean)} が true の場合も最終出力段の単一 {@link OutputLimiter} のみが動作し、
+ * {@link OutputLimiter#CEILING} 以下の信号はアイドル時にビット単位でそのまま通過する。
  * <p>
  * 入力の管理メソッドは任意のスレッドから呼べる。{@link #mix} はミキサースレッドからのみ呼ぶこと。
  */
@@ -31,6 +33,7 @@ final class AudioMixer {
 	private final Equalizer masterEqualizer;
 	private final EffectSlot[] effectSlots = new EffectSlot[EffectSettings.SLOTS];
 	private final OutputLimiter limiter;
+	private volatile boolean alwaysLimitOutput = false;
 	private volatile EffectSettings effects = EffectSettings.NONE;
 	private long idcount;
 	private boolean closed;
@@ -345,9 +348,29 @@ final class AudioMixer {
 			}
 		}
 		processed |= masterEqualizer.process(out, frames, sampleRate);
-		if (processed || !limiter.isIdle()) {
+		if (processed || alwaysLimitOutput || !limiter.isIdle()) {
 			limiter.process(out, frames, sampleRate);
 		}
+	}
+
+	/**
+	 * FX・EQが無効な場合でも最終出力段で単一の {@link OutputLimiter} を常時有効にするか設定する。
+	 * デフォルトは false (素の {@link AudioMixer} 利用時との完全互換)。
+	 */
+	public void setAlwaysLimitOutput(boolean enabled) {
+		this.alwaysLimitOutput = enabled;
+	}
+
+	boolean isAlwaysLimitOutput() {
+		return alwaysLimitOutput;
+	}
+
+	OutputLimiter getOutputLimiter() {
+		return limiter;
+	}
+
+	void resetOutputLimiter() {
+		limiter.reset();
 	}
 
 	private static AudioBus busOf(EffectTarget target) {

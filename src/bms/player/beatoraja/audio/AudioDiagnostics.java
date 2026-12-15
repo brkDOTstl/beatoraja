@@ -92,8 +92,10 @@ final class AudioDiagnostics implements AutoCloseable {
     private long driftWindowStartFrames, driftWindowStartWallNanos, driftWindowStartPostDisc;
     private long wasapiWindowStartPaddingZero, wasapiWindowStartOversizedRefill, wasapiWindowStartDelayedWake;
     private long wasapiWindowStartClippedSamples, wasapiWindowStartClipRuns;
+    private long limiterWindowStartOverCeiling, limiterWindowStartOverUnity, limiterWindowStartLimited;
     private final Object anomalyDrainLock = new Object();
 
+    private volatile AudioMixer attachedMixer;
     private volatile boolean closed;
     private volatile long reporterOomCount;
     private volatile long reporterRuntimeFailures;
@@ -226,6 +228,10 @@ final class AudioDiagnostics implements AutoCloseable {
             }
             return false;
         }
+    }
+
+    void attachMixer(AudioMixer mixer) {
+        this.attachedMixer = mixer;
     }
 
     long reporterOomCount() {
@@ -494,6 +500,17 @@ final class AudioDiagnostics implements AutoCloseable {
         }
     }
 
+    OutputLimiterSnapshot outputLimiterSnapshot() {
+        return outputLimiterSnapshot(false);
+    }
+
+    OutputLimiterSnapshot outputLimiterSnapshot(boolean advanceWindow) {
+        synchronized (readerLock) {
+            AudioMixer mixer = attachedMixer;
+            return mixer != null ? buildLimiterSnapshotLocked(mixer, advanceWindow) : null;
+        }
+    }
+
     private ReadFrame readStreamConsistentLocked() {
         ReadFrame dst = scratchFrame;
         for (int attempt = 0; attempt < SEQLOCK_MAX_RETRIES; attempt++) {
@@ -635,6 +652,7 @@ final class AudioDiagnostics implements AutoCloseable {
         Snapshot snapshot;
         ClockDriftSnapshot drift;
         WasapiTelemetrySnapshot wasapi;
+        OutputLimiterSnapshot limiterSnapshot = null;
         boolean isFinal;
         synchronized (readerLock) {
             ReadFrame frame = readStreamConsistentLocked();
@@ -642,6 +660,10 @@ final class AudioDiagnostics implements AutoCloseable {
             snapshot = buildSnapshot(frame);
             drift = buildDriftSnapshotLocked(frame, canAdvance);
             wasapi = buildWasapiSnapshotLocked(frame, canAdvance);
+            AudioMixer mixer = attachedMixer;
+            if (mixer != null) {
+                limiterSnapshot = buildLimiterSnapshotLocked(mixer, canAdvance);
+            }
             isFinal = closed;
         }
         // Formatting and logging never hold any lock.
@@ -655,12 +677,53 @@ final class AudioDiagnostics implements AutoCloseable {
         if (wasapi.observations() > 0L) {
             sb.append(' ').append(formatWasapi(wasapi));
         }
+        if (limiterSnapshot != null) {
+            sb.append(' ').append(formatOutputLimiter(limiterSnapshot));
+        }
         long oomCount = reporterOomCount;
         if (oomCount > 0L) {
             sb.append(" reporterOomCount=").append(oomCount);
         }
         Logger.getGlobal().info(sb.toString());
     }
+
+    private OutputLimiterSnapshot buildLimiterSnapshotLocked(AudioMixer mixer, boolean advanceWindow) {
+        OutputLimiter limiter = mixer.getOutputLimiter();
+        long overCeiling = limiter.getOverCeilingFrames();
+        long overUnity = limiter.getOverUnityFrames();
+        long limited = limiter.getLimitedFrames();
+        long nonFinite = limiter.getNonFiniteSamples();
+        float maxPreLimiterPeak = limiter.getMaxPreLimiterPeak();
+        double minGain = limiter.getMinGain();
+        long winOverCeiling = Math.max(0L, overCeiling - limiterWindowStartOverCeiling);
+        long winOverUnity = Math.max(0L, overUnity - limiterWindowStartOverUnity);
+        long winLimited = Math.max(0L, limited - limiterWindowStartLimited);
+        if (advanceWindow) {
+            limiterWindowStartOverCeiling = overCeiling;
+            limiterWindowStartOverUnity = overUnity;
+            limiterWindowStartLimited = limited;
+        }
+        return new OutputLimiterSnapshot(mixer.isAlwaysLimitOutput(),
+                overCeiling, winOverCeiling, overUnity, winOverUnity,
+                limited, winLimited, nonFinite, maxPreLimiterPeak, minGain);
+    }
+
+    static String formatOutputLimiter(OutputLimiterSnapshot limiter) {
+        return "OutputLimiter[alwaysOn=" + limiter.alwaysOn()
+                + ", overCeiling=" + limiter.overCeilingFrames()
+                + ", winOverCeiling=" + limiter.windowOverCeilingFrames()
+                + ", overUnity=" + limiter.overUnityFrames()
+                + ", winOverUnity=" + limiter.windowOverUnityFrames()
+                + ", limited=" + limiter.limitedFrames()
+                + ", winLimited=" + limiter.windowLimitedFrames()
+                + ", nonFinite=" + limiter.nonFiniteSamples()
+                + ", maxPreLimiterPeak=" + formatDouble(limiter.maxPreLimiterPeak(), "%.4f")
+                + ", minGain=" + formatDouble(limiter.minGain(), "%.4f") + "]";
+    }
+
+    record OutputLimiterSnapshot(boolean alwaysOn, long overCeilingFrames, long windowOverCeilingFrames,
+            long overUnityFrames, long windowOverUnityFrames, long limitedFrames, long windowLimitedFrames,
+            long nonFiniteSamples, float maxPreLimiterPeak, double minGain) { }
 
     int drainWasapiAnomalies() {
         int emitted = 0;

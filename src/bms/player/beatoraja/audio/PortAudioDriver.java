@@ -114,6 +114,7 @@ public class PortAudioDriver extends AbstractAudioDriver<PCM> implements Runnabl
 		int flags = PortAudio.FLAG_DITHER_OFF;
 
 		inputs = new AudioMixer(audioConfig.getDeviceSimultaneousSources(), channels);
+		inputs.setAlwaysLimitOutput(true);
 		inputs.setMasterEqualizer(audioConfig.getEqualizerSettings());
 		inputs.setEffects(audioConfig.getEffectSettings());
 
@@ -149,10 +150,14 @@ public class PortAudioDriver extends AbstractAudioDriver<PCM> implements Runnabl
 				stream = new StreamLifecycle(openResult.stream(), () -> { });
 				buffer = new float[openResult.framesPerBuffer() * channels];
 				inputs.ensureBusCapacity(openResult.framesPerBuffer());
+				inputs.resetOutputLimiter();
 				stream.start();
 				diagnostics = AudioDiagnostics.createIfEnabled("PortAudio", audioConfig, getSampleRate(), channels,
 						openResult.framesPerBuffer());
-				if (diagnostics != null) diagnostics.start();
+				if (diagnostics != null) {
+					diagnostics.attachMixer(inputs);
+					diagnostics.start();
+				}
 				mixer.start();
 				return;
 			} catch (RuntimeException | Error e) {
@@ -170,11 +175,15 @@ public class PortAudioDriver extends AbstractAudioDriver<PCM> implements Runnabl
 			stream = new StreamLifecycle(openResult.stream(), PortAudioDriver::releasePortAudio);
 			buffer = new float[openResult.framesPerBuffer() * channels];
 			inputs.ensureBusCapacity(openResult.framesPerBuffer());
+			inputs.resetOutputLimiter();
 			stream.start();
 			stream.logInfo(openResult.deviceId());
 			diagnostics = AudioDiagnostics.createIfEnabled("PortAudio", audioConfig, getSampleRate(), channels,
 					openResult.framesPerBuffer());
-			if (diagnostics != null) diagnostics.start();
+			if (diagnostics != null) {
+				diagnostics.attachMixer(inputs);
+				diagnostics.start();
+			}
 			mixer.start();
 		} catch (RuntimeException | Error e) {
 			stop = true;
@@ -245,8 +254,10 @@ public class PortAudioDriver extends AbstractAudioDriver<PCM> implements Runnabl
 			WindowsWasapiEngine.OpenInfo info = engine.getOpenInfo();
 			setSampleRate(info.sampleRate());
 			inputs.ensureBusCapacity(info.actualBufferFrames());
+			inputs.resetOutputLimiter();
 			diagnostics = AudioDiagnostics.createIfEnabled("WASAPI-" + info.activeMode(), audioConfig,
 					getSampleRate(), channels, info.periodFrames());
+			if (diagnostics != null) diagnostics.attachMixer(inputs);
 			engine.setDiagnostics(diagnostics);
 			if (diagnostics != null) diagnostics.start();
 			if (engine.start()) {
@@ -1123,7 +1134,7 @@ public class PortAudioDriver extends AbstractAudioDriver<PCM> implements Runnabl
 			long started = diagnostics != null ? System.nanoTime() : 0;
 			final float gpitch = getGlobalPitch();
 			inputs.mix(buffer, frames, gpitch, getSampleRate());
-			// The limiter only runs while effects are active, so clamp before integer host formats wrap (#903).
+			// Keep final safety clamp before integer host formats wrap (#903) behind the mixer output limiter.
 			for (int i = 0; i < buffer.length; i++) {
 				buffer[i] = clampSample(buffer[i]);
 			}

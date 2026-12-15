@@ -1032,6 +1032,12 @@ public class PortAudioDriver extends AbstractAudioDriver<PCM> implements Runnabl
 	}
 
 	@Override
+	protected void playMonophonic(AudioElement<PCM> id, float volume, boolean loop) {
+		if (stop || id == null || id.audio == null) return;
+		id.id = inputs.replace(id.audio, -1, volume, 1.0f, loop, AudioBus.SYSTEM);
+	}
+
+	@Override
 	protected void setVolume(AudioElement<PCM> id, float volume) {
 		inputs.setVolume(id.id, volume);
 	}

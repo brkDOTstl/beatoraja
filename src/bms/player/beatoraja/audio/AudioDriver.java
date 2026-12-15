@@ -32,6 +32,15 @@ public interface AudioDriver extends Disposable {
 
 	/** Plays an audio resource without requiring a local file path. */
 	public void play(SongResource resource, float volume, boolean loop);
+
+	/**
+	 * 指定したパスの音源を単音で再生する（同一音源が再生中なら停止して先頭から再生する）。
+	 * ソフトウェアミキサーを持つドライバは単一ロック内で原子的に差し替えるためにオーバーライドできる。
+	 */
+	default void playMonophonic(String path, float volume, boolean loop) {
+		stop(path);
+		play(path, volume, loop);
+	}
 	
 	/**
 	 * 指定したパスの音源のボリュームを設定する

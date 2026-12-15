@@ -144,6 +144,18 @@ public abstract class AbstractAudioDriver<T> implements AudioDriver {
 	 *            ループ再生するかどうか
 	 */
 	protected abstract void play(AudioElement<T> id, float volume, boolean loop);
+
+	/**
+	 * 効果音を単音で再生する（同一音源が再生中なら停止して先頭から再生する）。
+	 * ソフトウェアミキサーを持つドライバは単一ロック内で原子的に差し替えるためにオーバーライドできる。
+	 */
+	protected void playMonophonic(AudioElement<T> id, float volume, boolean loop) {
+		if (id == null || id.audio == null) {
+			return;
+		}
+		stop(id.audio);
+		play(id, volume, loop);
+	}
 	
 	/**
 	 * 効果音のボリュームを設定する。再生中も可能
@@ -205,6 +217,14 @@ public abstract class AbstractAudioDriver<T> implements AudioDriver {
 		final AudioElement<T> sound = getSound(resource);
 		if (sound != null) {
 			play(sound, volume, loop);
+		}
+	}
+
+	@Override
+	public void playMonophonic(String p, float volume, boolean loop) {
+		final AudioElement<T> sound = getSound(p);
+		if (sound != null) {
+			playMonophonic(sound, volume, loop);
 		}
 	}
 	

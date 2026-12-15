@@ -468,15 +468,17 @@ public final class BarRenderer {
 		if (l > duration && keyinput == false) {
 			duration = 0;
 		}
+		final boolean moved = mov != 0;
 		while(mov > 0) {
 			manager.move(true);
-			select.play(SCRATCH);
 			mov--;
 		}
 		while(mov < 0) {
 			manager.move(false);
-			select.play(SCRATCH);
 			mov++;
+		}
+		if (moved) {
+			select.play(SCRATCH);
 		}
 	}
 

@@ -88,12 +88,12 @@ public class GdxAudioDeviceDriver extends AbstractAudioDriver<PCM> implements Ru
 
 	@Override
 	protected PCM getKeySound(Path p) {
-		return PCM.load(p.toString(), this);
+		return convertToDeviceFormat(PCM.load(p.toString(), this));
 	}
 
 	@Override
 	protected PCM getKeySound(SongResource resource) {
-		return PCM.load(resource, this);
+		return convertToDeviceFormat(PCM.load(resource, this));
 	}
 
 	@Override
@@ -121,6 +121,14 @@ public class GdxAudioDeviceDriver extends AbstractAudioDriver<PCM> implements Ru
 	@Override
 	protected void play(AudioElement<PCM> id, float volume, boolean loop) {
 		id.id = put(id.audio, -1, volume, 1.0f, loop, AudioBus.SYSTEM);
+	}
+
+	@Override
+	protected void playMonophonic(AudioElement<PCM> id, float volume, boolean loop) {
+		if (id == null || id.audio == null || stop) {
+			return;
+		}
+		id.id = inputs.replace(convertToDeviceFormat(id.audio), -1, volume, 1.0f, loop, AudioBus.SYSTEM);
 	}
 
 	@Override

@@ -176,6 +176,33 @@ public class GdxSoundDriver extends AbstractAudioDriver<Sound> {
 			}
 		}
 	}
+
+	@Override
+	protected void playMonophonic(AudioElement<Sound> id, float volume, boolean loop) {
+		if (id == null || id.audio == null) return;
+		if (soundthread) {
+			mixer.stop(id.audio, 0);
+			mixer.put(id.audio, volume, loop);
+		} else {
+			long started = diagnostics != null ? System.nanoTime() : 0;
+			boolean threw = true;
+			try {
+				synchronized (lock) {
+					if (disposed) return;
+					id.audio.stop();
+					clearSoundInstances(id.audio);
+					if (loop) {
+						id.id = id.audio.loop(volume);
+					} else {
+						id.id = id.audio.play(volume);
+					}
+					threw = false;
+				}
+			} finally {
+				if (diagnostics != null) diagnostics.sound(started, System.nanoTime(), id.id, threw, 1);
+			}
+		}
+	}
 	
 	@Override
 	protected void setVolume(AudioElement<Sound> id, float volume) {

@@ -195,15 +195,17 @@ public final class MusicSelectInputProcessor {
                 }
             }
 
+            final boolean moved = mov != 0;
             while(mov > 0) {
-            	select.executeEvent(EventType.target, -1);
-                select.play(SCRATCH);
+                select.executeEvent(EventType.target, -1);
                 mov--;
             }
             while(mov < 0) {
-            	select.executeEvent(EventType.target, 1);
-                select.play(SCRATCH);
+                select.executeEvent(EventType.target, 1);
                 mov++;
+            }
+            if (moved) {
+                select.play(SCRATCH);
             }
         } else if (input.isSelectPressed() && !input.startPressed()) {
             bar.resetInput();

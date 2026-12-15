@@ -120,7 +120,12 @@ public class SystemSoundManager {
 		if (bms.player.beatoraja.preview.PreviewGuard.blocks("system sound")) return;
 		final String path = soundmap.get(sound);
 		if (path != null) {
-			main.getAudioProcessor().play(path, main.getConfig().getAudioConfig().getSystemvolume(), loop);
+			final float volume = main.getConfig().getAudioConfig().getSystemvolume();
+			if (sound == SoundType.SCRATCH && !loop) {
+				main.getAudioProcessor().playMonophonic(path, volume, false);
+			} else {
+				main.getAudioProcessor().play(path, volume, loop);
+			}
 		}
 	}
 

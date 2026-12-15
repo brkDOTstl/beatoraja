@@ -19,7 +19,8 @@ public final class Phase5BPortableDistTest {
     private static final String ENTRY = "bms.player.beatoraja.DesktopLauncher";
     private static final Set<String> ROOTS = Set.of("java.base", "java.desktop", "java.instrument", "java.logging",
             "java.management", "java.naming", "java.net.http", "java.prefs", "java.scripting", "java.sql",
-            "java.xml", "jdk.charsets", "jdk.crypto.ec", "jdk.jfr", "jdk.localedata", "jdk.management", "jdk.unsupported");
+            "java.xml", "jdk.charsets", "jdk.crypto.ec", "jdk.httpserver", "jdk.jfr", "jdk.localedata",
+            "jdk.management", "jdk.unsupported");
 
     public static void main(String[] args) throws Exception {
         if (args.length < 1 || args.length > 2) throw new IllegalArgumentException("ZIP and optional launcher path required");
@@ -52,8 +53,8 @@ public final class Phase5BPortableDistTest {
                 Files.createDirectories(target.getParent());
                 Files.copy(Objects.requireNonNull(bytes), target);
             }
-            check(run(root, java, 0, "-cp", probe.toString(), className).contains("CHARSETS-JFR-OK"),
-                    "Portable charset/JFR probe failed");
+            check(run(root, java, 0, "-cp", probe.toString(), className).contains("CHARSETS-JFR-HTTPSERVER-OK"),
+                    "Portable charset/JFR/HttpServer probe failed");
 
             String nativeLog = run(root, java, 0, "-cp", "lib/*", ENTRY, "--runtime-smoke");
             check(nativeLog.contains("Native probe failures=0"), "Packaged native probe failed: " + nativeLog);
@@ -63,7 +64,7 @@ public final class Phase5BPortableDistTest {
                     "Missing direct-game guidance: " + config);
             verifyClean(root);
             System.out.printf("Phase5BPortableDistTest passed: roots=%d modules=%d javafx=0 launcher=%s "
-                    + "nativeFailures=0 configExit=1 charsets=OK JFR=OK%n", ROOTS.size(), modules.size(), args.length == 2);
+                    + "nativeFailures=0 configExit=1 charsets=OK JFR=OK httpserver=OK%n", ROOTS.size(), modules.size(), args.length == 2);
         } finally {
             try (var paths = Files.walk(temp)) {
                 for (Path path : paths.sorted(Comparator.reverseOrder()).toList()) Files.delete(path);
@@ -162,6 +163,14 @@ final class PortableRuntimeCapabilities {
             recording.start();
             recording.stop();
         }
-        System.out.println("CHARSETS-JFR-OK");
+        var server = com.sun.net.httpserver.HttpServer.create(new java.net.InetSocketAddress("127.0.0.1", 0), 0);
+        try {
+            if (server.getAddress().getPort() <= 0) {
+                throw new AssertionError("Expected ephemeral loopback port");
+            }
+        } finally {
+            server.stop(0);
+        }
+        System.out.println("CHARSETS-JFR-HTTPSERVER-OK");
     }
 }

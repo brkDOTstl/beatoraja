@@ -652,11 +652,11 @@ tasks.named<Zip>("distZip") {
     dependsOn(verifyBuildEnvironment)
 }
 
-// These are roots. jlink resolves their dependencies (20 modules on Liberica 17).
+// These are roots. jlink resolves their dependencies (21 modules on Liberica 17, JavaFX=0).
 val minimalModules = listOf(
     "java.base", "java.desktop", "java.instrument", "java.logging", "java.management", "java.naming",
     "java.net.http", "java.prefs", "java.scripting", "java.sql", "java.xml", "jdk.charsets", "jdk.crypto.ec",
-    "jdk.jfr", "jdk.localedata", "jdk.management", "jdk.unsupported"
+    "jdk.httpserver", "jdk.jfr", "jdk.localedata", "jdk.management", "jdk.unsupported"
 )
 val minimalJre = layout.buildDirectory.dir("minimal-jre")
 val buildMinimalJre by tasks.registering(Exec::class) {

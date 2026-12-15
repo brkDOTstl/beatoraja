@@ -670,13 +670,27 @@ public class Skin {
 		}
 
 		public void draw(BitmapFont font, String s, float x, float y, Color c) {
-			for (TextureRegion region : font.getRegions()) {
-				setFilter(region);
+			Array<TextureRegion> regions = font.getRegions();
+			if (regions != null) {
+				for (int i = 0; i < regions.size; i++) {
+					TextureRegion region = regions.get(i);
+					if (region != null) {
+						setFilter(region);
+					}
+				}
 			}
+			boolean mixedBilinear = type == TYPE_BILINEAR && hasMixedPageSizes(font);
 			try {
-				preDraw();
+				preDraw(null, mixedBilinear);
 				font.setColor(c);
-				font.draw(sprite, s, x, y);
+				if (mixedBilinear) {
+					com.badlogic.gdx.graphics.g2d.BitmapFontCache cache = font.getCache();
+					cache.clear();
+					cache.addText(s, x, y);
+					drawFontPages(font, cache);
+				} else {
+					font.draw(sprite, s, x, y);
+				}
 			} catch (RuntimeException | Error failure) {
 				restoreAfterFailure(failure);
 				throw failure;
@@ -689,17 +703,80 @@ public class Skin {
 		}
 
 		public void draw(BitmapFont font, GlyphLayout layout, float x, float y, Consumer<ShaderProgram> shaderVariableSetter) {
-			for (TextureRegion region : font.getRegions()) {
-				setFilter(region);
+			Array<TextureRegion> regions = font.getRegions();
+			if (regions != null) {
+				for (int i = 0; i < regions.size; i++) {
+					TextureRegion region = regions.get(i);
+					if (region != null) {
+						setFilter(region);
+					}
+				}
 			}
+			boolean mixedBilinear = type == TYPE_BILINEAR && hasMixedPageSizes(font);
 			try {
-				preDraw(shaderVariableSetter);
-				font.draw(sprite, layout, x, y);
+				preDraw(shaderVariableSetter, mixedBilinear);
+				if (mixedBilinear) {
+					com.badlogic.gdx.graphics.g2d.BitmapFontCache cache = font.getCache();
+					cache.clear();
+					cache.addText(layout, x, y);
+					drawFontPages(font, cache);
+				} else {
+					font.draw(sprite, layout, x, y);
+				}
 			} catch (RuntimeException | Error failure) {
 				restoreAfterFailure(failure);
 				throw failure;
 			}
 			postDraw();
+		}
+
+		private static boolean hasMixedPageSizes(BitmapFont font) {
+			Array<TextureRegion> regions = font.getRegions();
+			if (regions == null || regions.size <= 1) {
+				return false;
+			}
+			int firstWidth = -1;
+			int firstHeight = -1;
+			for (int i = 0; i < regions.size; i++) {
+				TextureRegion region = regions.get(i);
+				if (region == null) {
+					continue;
+				}
+				Texture tex = region.getTexture();
+				if (tex == null) {
+					continue;
+				}
+				int w = tex.getWidth();
+				int h = tex.getHeight();
+				if (firstWidth < 0) {
+					firstWidth = w;
+					firstHeight = h;
+				} else if (w != firstWidth || h != firstHeight) {
+					return true;
+				}
+			}
+			return false;
+		}
+
+		private void drawFontPages(BitmapFont font, com.badlogic.gdx.graphics.g2d.BitmapFontCache cache) {
+			Array<TextureRegion> regions = font.getRegions();
+			if (regions == null) {
+				return;
+			}
+			int pageCount = Math.min(cache.getPageCount(), regions.size);
+			for (int i = 0; i < pageCount; i++) {
+				int count = cache.getVertexCount(i);
+				if (count <= 0) {
+					continue;
+				}
+				TextureRegion region = regions.get(i);
+				Texture tex = region != null ? region.getTexture() : null;
+				if (tex == null) {
+					continue;
+				}
+				applyBilinearTextureSize(tex.getWidth(), tex.getHeight());
+				sprite.draw(tex, cache.getVertices(i), 0, count);
+			}
 		}
 
 		public void draw(Texture image, float x, float y, float w, float h) {
@@ -741,7 +818,10 @@ public class Skin {
 		}
 
 		private void setFilter(TextureRegion image) {
-			setFilter(image.getTexture());
+			Texture tex = image != null ? image.getTexture() : null;
+			if (tex != null) {
+				setFilter(tex);
+			}
 		}
 
 		private void setFilter(Texture image) {
@@ -755,12 +835,32 @@ public class Skin {
 				}
 			}
 		}
+
+		private void applyBilinearTextureSize(int width, int height) {
+			textureWidth = width;
+			textureHeight = height;
+			if (type == TYPE_BILINEAR && shaders[type] != null && (shaders[type] != bilinearProgram
+					|| width != bilinearWidth || height != bilinearHeight)) {
+				// GLSL 1.20 has no textureSize(); flush before changing per-texture uniforms.
+				// 寸法が変わるときだけ切る。以前は毎回切っていて、WMII のリザルトで 1 フレーム約 160 回の描画命令になっていた。
+				// Only when the size changes; flushing on every draw cost ~160 draw calls per frame on the WMII result screen.
+				sprite.flush();
+				shaders[type].setUniformf("u_textureSize", width, height);
+				bilinearProgram = shaders[type];
+				bilinearWidth = width;
+				bilinearHeight = height;
+			}
+		}
 		
 		private void preDraw() {
-			preDraw(null);
+			preDraw(null, false);
 		}
 		
 		private void preDraw(Consumer<ShaderProgram> shaderVariableSetter) {
+			preDraw(shaderVariableSetter, false);
+		}
+
+		private void preDraw(Consumer<ShaderProgram> shaderVariableSetter, boolean skipBilinearSize) {
 			// SpriteBatch は可変の Color を返すので、コールバック前に値を写し取る。 / SpriteBatch exposes a mutable Color; snapshot its value before callbacks.
 			orgcolor.set(sprite.getColor());
 			if(shaders[current] != shaders[type]) {
@@ -768,16 +868,8 @@ public class Skin {
 				current = type;
 			}
 
-			if (type == TYPE_BILINEAR && shaders[type] != null && (shaders[type] != bilinearProgram
-					|| textureWidth != bilinearWidth || textureHeight != bilinearHeight)) {
-				// GLSL 1.20 has no textureSize(); flush before changing per-texture uniforms.
-				// 寸法が変わるときだけ切る。以前は毎回切っていて、WMII のリザルトで 1 フレーム約 160 回の描画命令になっていた。
-				// Only when the size changes; flushing on every draw cost ~160 draw calls per frame on the WMII result screen.
-				sprite.flush();
-				shaders[type].setUniformf("u_textureSize", textureWidth, textureHeight);
-				bilinearProgram = shaders[type];
-				bilinearWidth = textureWidth;
-				bilinearHeight = textureHeight;
+			if (!skipBilinearSize && type == TYPE_BILINEAR) {
+				applyBilinearTextureSize(textureWidth, textureHeight);
 			}
 
 			if (shaders[type] != null && shaderVariableSetter != null) {

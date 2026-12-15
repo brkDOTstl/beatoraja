@@ -10,10 +10,13 @@ import com.badlogic.gdx.Gdx;
 import com.badlogic.gdx.graphics.Color;
 import com.badlogic.gdx.graphics.GL20;
 import com.badlogic.gdx.graphics.Texture;
+import com.badlogic.gdx.graphics.g2d.BitmapFont;
+import com.badlogic.gdx.graphics.g2d.GlyphLayout;
 import com.badlogic.gdx.graphics.g2d.SpriteBatch;
 import com.badlogic.gdx.graphics.g2d.TextureRegion;
 import com.badlogic.gdx.graphics.glutils.GLOnlyTextureData;
 import com.badlogic.gdx.graphics.glutils.ShaderProgram;
+import com.badlogic.gdx.utils.Array;
 
 import bms.player.beatoraja.input.KeyboardQueueTestSupport;
 import bms.player.beatoraja.skin.Skin.SkinObjectRenderer;
@@ -23,11 +26,172 @@ public final class SkinRenderHotPathTest {
 
     public static void main(String[] args) throws Exception {
         testSetFilterAndShaderBatching();
+        testMixedPageBitmapFontBilinearTextureSize();
         testLegacyFallbackFlags();
         testGpuHitErrorVisualizerParityAndZeroUpload();
         testGpuHitErrorPixelEquivalenceEdgeClipAndTranslucentFallback();
         testHitErrorAlphaTransitions();
-        System.out.println("SkinRenderHotPathTest passed (setFilter cache, linear/SDF shader batching, GPU HitErrorVisualizer pixel parity, edge clip & translucent fallback)");
+        System.out.println("SkinRenderHotPathTest passed (setFilter cache, linear/SDF shader batching, mixed-page BitmapFont bilinear u_textureSize, GPU HitErrorVisualizer pixel parity, edge clip & translucent fallback)");
+    }
+
+    private static void testMixedPageBitmapFontBilinearTextureSize() throws Exception {
+        System.clearProperty(SkinObjectRenderer.RENDER_BATCH_OPT_PROPERTY);
+        try (var env = new CountingGlEnvironment(new AtomicInteger())) {
+            Texture page0Large = env.createTexture(2048, 2048);
+            Texture page1Small = env.createTexture(116, 120);
+            Texture page1Large = env.createTexture(2048, 2048);
+            BitmapFont mixedFont = createTwoPageFont(page0Large, page1Small);
+            BitmapFont uniformFont = createTwoPageFont(page0Large, page1Large);
+            try {
+                List<String> events = new ArrayList<>();
+                TrackingBatch batch = TrackingBatch.create(events);
+                TrackingShader bilinearShader = TrackingShader.create(events);
+                TrackingShader sdfShader = TrackingShader.create(events);
+                SkinObjectRenderer renderer = createRenderer(batch, sdfShader, bilinearShader);
+
+                // Verify both GlyphLayout and String overloads for mixed-size multi-page font under TYPE_BILINEAR
+                for (boolean useLayout : new boolean[] { true, false }) {
+                    String mode = useLayout ? "GlyphLayout" : "String";
+                    resetBilinearCache();
+                    events.clear();
+
+                    // 1) Page-0-only text: strictly u_textureSize=(2048, 2048), NEVER (116, 120)
+                    renderer.setType(SkinObjectRenderer.TYPE_BILINEAR);
+                    drawText(renderer, mixedFont, "AA", useLayout);
+                    check(events.equals(List.of(
+                            "FLUSH",
+                            "UNIFORM:u_textureSize=2048x2048",
+                            "DRAW:2048x2048:verts=40")),
+                            mode + " page-0-only first draw unexpected events: " + events);
+
+                    // 1b) Consecutive page-0-only draw: ZERO extra flushes and ZERO extra uniform updates!
+                    events.clear();
+                    renderer.setType(SkinObjectRenderer.TYPE_BILINEAR);
+                    drawText(renderer, mixedFont, "AA", useLayout);
+                    check(events.equals(List.of("DRAW:2048x2048:verts=40")),
+                            mode + " consecutive page-0-only draw must do 0 extra flushes: " + events);
+
+                    // 2) Page-1-only text: strictly u_textureSize=(116, 120)
+                    events.clear();
+                    renderer.setType(SkinObjectRenderer.TYPE_BILINEAR);
+                    drawText(renderer, mixedFont, "B", useLayout);
+                    check(events.equals(List.of(
+                            "FLUSH",
+                            "UNIFORM:u_textureSize=116x120",
+                            "DRAW:116x120:verts=20")),
+                            mode + " page-1-only draw unexpected events: " + events);
+
+                    // 3) Mixed page-0 + page-1 text in the SAME draw: page 0 flushed under 2048x2048, page 1 under 116x120
+                    events.clear();
+                    renderer.setType(SkinObjectRenderer.TYPE_BILINEAR);
+                    drawText(renderer, mixedFont, "AAB", useLayout);
+                    check(events.equals(List.of(
+                            "FLUSH",
+                            "UNIFORM:u_textureSize=2048x2048",
+                            "DRAW:2048x2048:verts=40",
+                            "FLUSH",
+                            "UNIFORM:u_textureSize=116x120",
+                            "DRAW:116x120:verts=20")),
+                            mode + " mixed page-0+page-1 draw unexpected events: " + events);
+
+                    // 4) Empty text on mixed font: zero draws, zero uniform updates, zero flushes
+                    events.clear();
+                    renderer.setType(SkinObjectRenderer.TYPE_BILINEAR);
+                    drawText(renderer, mixedFont, "", useLayout);
+                    check(events.isEmpty(), mode + " empty mixed-font text should emit 0 events: " + events);
+
+                    // 5) Uniform multi-page font (2048x2048 + 2048x2048): normal path with 1 uniform set & 0 inter-page flushes
+                    events.clear();
+                    renderer.setType(SkinObjectRenderer.TYPE_BILINEAR);
+                    drawText(renderer, uniformFont, "AAB", useLayout);
+                    check(events.equals(List.of(
+                            "FLUSH",
+                            "UNIFORM:u_textureSize=2048x2048",
+                            "DRAW:2048x2048:verts=40",
+                            "DRAW:2048x2048:verts=20")),
+                            mode + " uniform multi-page first draw unexpected events: " + events);
+
+                    events.clear();
+                    renderer.setType(SkinObjectRenderer.TYPE_BILINEAR);
+                    drawText(renderer, uniformFont, "AB", useLayout);
+                    check(events.equals(List.of(
+                            "DRAW:2048x2048:verts=20",
+                            "DRAW:2048x2048:verts=20")),
+                            mode + " uniform multi-page repeat draw must do 0 flushes/uniforms: " + events);
+
+                    // 6) Non-bilinear modes (TYPE_NORMAL, TYPE_LINEAR, TYPE_DISTANCE_FIELD) on mixed-size font: never touch u_textureSize
+                    for (int nonBilinear : new int[] {
+                            SkinObjectRenderer.TYPE_NORMAL,
+                            SkinObjectRenderer.TYPE_LINEAR,
+                            SkinObjectRenderer.TYPE_DISTANCE_FIELD }) {
+                        events.clear();
+                        renderer.setType(nonBilinear);
+                        drawText(renderer, mixedFont, "AB", useLayout);
+                        check(events.stream().noneMatch(e -> e.startsWith("UNIFORM:")),
+                                mode + " non-bilinear type=" + nonBilinear + " must not set u_textureSize: " + events);
+                        check(events.equals(List.of(
+                                "DRAW:2048x2048:verts=20",
+                                "DRAW:116x120:verts=20")),
+                                mode + " non-bilinear type=" + nonBilinear + " must still draw both pages: " + events);
+                    }
+                }
+            } finally {
+                resetBilinearCache();
+                page0Large.dispose();
+                page1Small.dispose();
+                page1Large.dispose();
+            }
+        }
+    }
+
+    private static void drawText(SkinObjectRenderer renderer, BitmapFont font, String text, boolean useLayout) {
+        if (useLayout) {
+            GlyphLayout layout = new GlyphLayout(font, text);
+            renderer.draw(font, layout, 10f, 50f, null);
+        } else {
+            renderer.draw(font, text, 10f, 50f, Color.WHITE);
+        }
+    }
+
+    private static BitmapFont createTwoPageFont(Texture page0Tex, Texture page1Tex) {
+        BitmapFont.BitmapFontData data = new BitmapFont.BitmapFontData();
+        data.lineHeight = 32f;
+        data.capHeight = 24f;
+        data.ascent = 24f;
+        data.descent = -8f;
+        data.down = -32f;
+        data.imagePaths = new String[] { "page0.png", "page1.png" };
+
+        BitmapFont.Glyph glyphA = new BitmapFont.Glyph();
+        glyphA.id = 'A';
+        glyphA.page = 0;
+        glyphA.srcX = 0;
+        glyphA.srcY = 0;
+        glyphA.width = 16;
+        glyphA.height = 24;
+        glyphA.xadvance = 18;
+        data.setGlyph('A', glyphA);
+
+        BitmapFont.Glyph glyphB = new BitmapFont.Glyph();
+        glyphB.id = 'B';
+        glyphB.page = 1;
+        glyphB.srcX = 0;
+        glyphB.srcY = 0;
+        glyphB.width = 16;
+        glyphB.height = 24;
+        glyphB.xadvance = 18;
+        data.setGlyph('B', glyphB);
+
+        Array<TextureRegion> regions = new Array<>(2);
+        regions.add(new TextureRegion(page0Tex));
+        regions.add(new TextureRegion(page1Tex));
+        return new BitmapFont(data, regions, true);
+    }
+
+    private static void resetBilinearCache() throws Exception {
+        KeyboardQueueTestSupport.set(null, SkinObjectRenderer.class, "bilinearProgram", null);
+        KeyboardQueueTestSupport.set(null, SkinObjectRenderer.class, "bilinearWidth", 0);
+        KeyboardQueueTestSupport.set(null, SkinObjectRenderer.class, "bilinearHeight", 0);
     }
 
     private static void testHitErrorAlphaTransitions() throws Exception {
@@ -413,9 +577,14 @@ public final class SkinRenderHotPathTest {
     }
 
     private static SkinObjectRenderer createRenderer(TrackingBatch batch, ShaderProgram sdfShader) throws Exception {
+        return createRenderer(batch, sdfShader, null);
+    }
+
+    private static SkinObjectRenderer createRenderer(TrackingBatch batch, ShaderProgram sdfShader, ShaderProgram bilinearShader) throws Exception {
         SkinObjectRenderer r = KeyboardQueueTestSupport.allocate(SkinObjectRenderer.class);
         KeyboardQueueTestSupport.set(r, SkinObjectRenderer.class, "sprite", batch);
         ShaderProgram[] shaders = new ShaderProgram[6];
+        shaders[SkinObjectRenderer.TYPE_BILINEAR] = bilinearShader;
         shaders[SkinObjectRenderer.TYPE_DISTANCE_FIELD] = sdfShader;
         KeyboardQueueTestSupport.set(r, SkinObjectRenderer.class, "shaders", shaders);
         KeyboardQueueTestSupport.set(r, SkinObjectRenderer.class, "color", new Color(Color.WHITE));
@@ -427,20 +596,47 @@ public final class SkinRenderHotPathTest {
         if (!cond) throw new AssertionError(msg);
     }
 
+    static final class TrackingShader extends ShaderProgram {
+        List<String> eventLog;
+
+        private TrackingShader() {
+            super("", "");
+        }
+
+        static TrackingShader create(List<String> eventLog) throws Exception {
+            TrackingShader s = KeyboardQueueTestSupport.allocate(TrackingShader.class);
+            s.eventLog = eventLog;
+            return s;
+        }
+
+        @Override
+        public void setUniformf(String name, float value1, float value2) {
+            if (eventLog != null) {
+                eventLog.add("UNIFORM:" + name + "=" + Math.round(value1) + "x" + Math.round(value2));
+            }
+        }
+    }
+
     static final class TrackingBatch extends SpriteBatch {
         List<float[]> draws;
         List<TextureRegion> drawRegions;
         List<Color> drawColors;
+        List<String> eventLog;
         Color color;
         ShaderProgram currentShader;
         int setShaderCalls;
         int flushCalls;
 
         static TrackingBatch create() throws Exception {
+            return create(null);
+        }
+
+        static TrackingBatch create(List<String> eventLog) throws Exception {
             TrackingBatch b = KeyboardQueueTestSupport.allocate(TrackingBatch.class);
             b.draws = new ArrayList<>();
             b.drawRegions = new ArrayList<>();
             b.drawColors = new ArrayList<>();
+            b.eventLog = eventLog;
             b.color = new Color(Color.WHITE);
             return b;
         }
@@ -448,7 +644,12 @@ public final class SkinRenderHotPathTest {
         @Override public Color getColor() { return color; }
         @Override public void setColor(Color tint) { color.set(tint); }
         @Override public void setBlendFunction(int srcFunc, int dstFunc) { }
-        @Override public void flush() { flushCalls++; }
+        @Override public void flush() {
+            flushCalls++;
+            if (eventLog != null) {
+                eventLog.add("FLUSH");
+            }
+        }
         @Override public void setShader(ShaderProgram shader) {
             setShaderCalls++;
             currentShader = shader;
@@ -462,6 +663,11 @@ public final class SkinRenderHotPathTest {
             draws.add(new float[] { x, y, width, height });
             drawRegions.add(null);
             drawColors.add(new Color(color));
+        }
+        @Override public void draw(Texture texture, float[] spriteVertices, int offset, int count) {
+            if (eventLog != null) {
+                eventLog.add("DRAW:" + texture.getWidth() + "x" + texture.getHeight() + ":verts=" + count);
+            }
         }
     }
 
@@ -493,7 +699,11 @@ public final class SkinRenderHotPathTest {
         }
 
         Texture createTexture() {
-            return new Texture(new GLOnlyTextureData(16, 16, 0,
+            return createTexture(16, 16);
+        }
+
+        Texture createTexture(int width, int height) {
+            return new Texture(new GLOnlyTextureData(width, height, 0,
                     GL20.GL_RGBA, GL20.GL_RGBA, GL20.GL_UNSIGNED_BYTE));
         }
 

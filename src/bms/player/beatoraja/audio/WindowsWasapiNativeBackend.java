@@ -36,6 +36,7 @@ final class WindowsWasapiNativeBackend implements WasapiBackend {
 
     private static final int WAIT_OBJECT_0 = 0x00000000;
     private static final int WAIT_TIMEOUT = 0x00000102;
+    private static final int AVRT_PRIORITY_CRITICAL = 2;
 
     // GUIDs in Windows little-endian binary layout (16 bytes)
     // CLSID_MMDeviceEnumerator = {BCDE0395-E52F-467C-8E3D-C4579291692E}
@@ -73,6 +74,7 @@ final class WindowsWasapiNativeBackend implements WasapiBackend {
     private final long fnWaitForMultipleObjects;
     private final long fnCloseHandle;
     private final long fnAvSetMmThreadCharacteristicsW;
+    private final long fnAvSetMmThreadPriority;
     private final long fnAvRevertMmThreadCharacteristics;
 
     static WindowsWasapiNativeBackend getOrCreate() {
@@ -118,18 +120,21 @@ final class WindowsWasapiNativeBackend implements WasapiBackend {
         this.fnCloseHandle = requireFunction(k32, "CloseHandle");
 
         SharedLibrary loadedAvrt = null;
-        long setMm = 0L, revMm = 0L;
+        long setMm = 0L, setMmPrio = 0L, revMm = 0L;
         try {
             loadedAvrt = Library.loadNative(WindowsWasapiNativeBackend.class, "org.lwjgl", "avrt");
             setMm = loadedAvrt.getFunctionAddress("AvSetMmThreadCharacteristicsW");
+            setMmPrio = loadedAvrt.getFunctionAddress("AvSetMmThreadPriority");
             revMm = loadedAvrt.getFunctionAddress("AvRevertMmThreadCharacteristics");
         } catch (Throwable ignored) {
             loadedAvrt = null;
             setMm = 0L;
+            setMmPrio = 0L;
             revMm = 0L;
         }
         this.avrt = loadedAvrt;
         this.fnAvSetMmThreadCharacteristicsW = setMm;
+        this.fnAvSetMmThreadPriority = setMmPrio;
         this.fnAvRevertMmThreadCharacteristics = revMm;
     }
 
@@ -165,6 +170,10 @@ final class WindowsWasapiNativeBackend implements WasapiBackend {
                     ByteBuffer taskIndex = stack.calloc(4).order(ByteOrder.nativeOrder());
                     mmcssHandle = JNI.callPPP(MemoryUtil.memAddress(taskName), MemoryUtil.memAddress(taskIndex),
                             fnAvSetMmThreadCharacteristicsW);
+                }
+                if (mmcssHandle != 0L && fnAvSetMmThreadPriority != 0L) {
+                    // Best-effort elevation to AVRT_PRIORITY_CRITICAL (2); keep Pro Audio registration on failure.
+                    JNI.callPI(mmcssHandle, AVRT_PRIORITY_CRITICAL, fnAvSetMmThreadPriority);
                 }
             }
 

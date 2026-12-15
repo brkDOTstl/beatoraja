@@ -9,7 +9,9 @@ import bms.player.beatoraja.song.SongResources;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.*;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.logging.Logger;
 
 import com.badlogic.gdx.utils.*;
@@ -62,6 +64,7 @@ public abstract class AbstractAudioDriver<T> implements AudioDriver {
 	 * オーディオキャッシュデータ
 	 */
 	private final AudioCache cache;
+	private final AtomicBoolean preloadGcNeeded = new AtomicBoolean();
 	private SongResource modelResource;
 	
 	private int sampleRate;
@@ -120,6 +123,15 @@ public abstract class AbstractAudioDriver<T> implements AudioDriver {
 	 *            送り先のバス
 	 */
 	protected abstract void play(T wav, int channel, float volume, float pitch, AudioBus bus);
+
+	/**
+	 * 同一チャンネルで再生中の同一音源を停止し、直ちに先頭から再生する。
+	 * ソフトウェアミキサーを持つドライバは単一ロック内で原子的に差し替えるためにオーバーライドできる。
+	 */
+	protected void playReplacing(T wav, int channel, float volume, float pitch, AudioBus bus) {
+		stop(wav, channel);
+		play(wav, channel, volume, pitch, bus);
+	}
 
 	/**
 	 * 効果音を再生する
@@ -395,63 +407,74 @@ public abstract class AbstractAudioDriver<T> implements AudioDriver {
 		noteMapSize = notemap.size;
 		Map<Integer, List<Note>> map = new HashMap<>();
 		notemap.iterator().forEachRemaining(m -> map.put(m.key, m.value));
-		map.entrySet().parallelStream().forEach(waventry -> {
-			final int wavid = waventry.getKey();
-			if (progress.get() >= noteMapSize) {
-				return;
-			}
-			if (wavid < 0) {
-				return;
-			}
-			try {
-				SongResource soundResource = wavid < wavcount ? directory.resolve(wavlist[wavid])
-						: SongResources.local(Paths.get("defaultsound/landmine.wav").toAbsolutePath());
-				for (Note note : waventry.getValue()) {
-					// 音切りあり・なし両方のデータが必要になるケースがある
-					if (note.getMicroStarttime() == 0 && note.getMicroDuration() == 0) {
-						// 音切りなしのケース
-						wavmap[wavid] = cache.get(new AudioKey(soundResource, note, timeStretchRate));
-						if (wavmap[wavid] == null) {
-							break;
-						}
-					} else {
-						// 音切りありのケース
-						boolean b = true;
-						if (slicesound[note.getWav()] == null) {
-							slicesound[note.getWav()] = new Array<SliceWav<T>>();
-						}
-						for (SliceWav<T> slice : slicesound[note.getWav()]) {
-							if (slice.starttime == note.getMicroStarttime() && slice.duration == note.getMicroDuration()) {
-								b = false;
+		final long loadsBefore = cache.getLoadAttempts();
+		try {
+			map.entrySet().parallelStream().forEach(waventry -> {
+				final int wavid = waventry.getKey();
+				if (progress.get() >= noteMapSize) {
+					return;
+				}
+				if (wavid < 0) {
+					return;
+				}
+				try {
+					SongResource soundResource = wavid < wavcount ? directory.resolve(wavlist[wavid])
+							: SongResources.local(Paths.get("defaultsound/landmine.wav").toAbsolutePath());
+					for (Note note : waventry.getValue()) {
+						// 音切りあり・なし両方のデータが必要になるケースがある
+						if (note.getMicroStarttime() == 0 && note.getMicroDuration() == 0) {
+							// 音切りなしのケース
+							wavmap[wavid] = cache.get(new AudioKey(soundResource, note, timeStretchRate));
+							if (wavmap[wavid] == null) {
 								break;
 							}
-						}
-						if (b) {
-							T sliceaudio = cache.get(new AudioKey(soundResource, note, timeStretchRate));
-							if (sliceaudio != null) {
-								slicesound[note.getWav()].add(new SliceWav<T>(note, sliceaudio));
-							} else {
-								return;
+						} else {
+							// 音切りありのケース
+							boolean b = true;
+							if (slicesound[note.getWav()] == null) {
+								slicesound[note.getWav()] = new Array<SliceWav<T>>();
+							}
+							for (SliceWav<T> slice : slicesound[note.getWav()]) {
+								if (slice.starttime == note.getMicroStarttime() && slice.duration == note.getMicroDuration()) {
+									b = false;
+									break;
+								}
+							}
+							if (b) {
+								T sliceaudio = cache.get(new AudioKey(soundResource, note, timeStretchRate));
+								if (sliceaudio != null) {
+									slicesound[note.getWav()].add(new SliceWav<T>(note, sliceaudio));
+								} else {
+									return;
+								}
 							}
 						}
 					}
+				} catch (IllegalArgumentException e) {
+					Logger.getGlobal().warning(e.getMessage());
 				}
-			} catch (IllegalArgumentException e) {
-				Logger.getGlobal().warning(e.getMessage());
+				progress.incrementAndGet();
+			});
+
+			Logger.getGlobal().info("音源ファイル読み込み完了。音源数:" + wavmap.length);
+			for (int i = 0; i < wavmap.length; i++) {
+				this.slicesound[i] = slicesound[i] != null ? slicesound[i].toArray(SliceWav.class) : new SliceWav[0];
 			}
-			progress.incrementAndGet();
-		});
 
-		Logger.getGlobal().info("音源ファイル読み込み完了。音源数:" + wavmap.length);
-		for (int i = 0; i < wavmap.length; i++) {
-			this.slicesound[i] = slicesound[i] != null ? slicesound[i].toArray(SliceWav.class) : new SliceWav[0];
+			final int prevsize = cache.size();
+			cache.disposeOld();
+			final int evicted = Math.max(0, prevsize - cache.size());
+			if (evicted > 0) {
+				preloadGcNeeded.set(true);
+			}
+			Logger.getGlobal().info("AudioCache容量 : " + cache.size() + " 開放 : " + (prevsize - cache.size()));
+
+			progress.set(noteMapSize);
+		} finally {
+			if (cache.getLoadAttempts() > loadsBefore) {
+				preloadGcNeeded.set(true);
+			}
 		}
-
-		final int prevsize = cache.size();
-		cache.disposeOld();
-		Logger.getGlobal().info("AudioCache容量 : " + cache.size() + " 開放 : " + (prevsize - cache.size()));
-
-		progress.set(noteMapSize);
 	}
 	
 	public void setAdditionalKeySound(int judge, boolean fast, String p) {
@@ -505,8 +528,7 @@ public abstract class AbstractAudioDriver<T> implements AudioDriver {
 		final T sound = additionalKeySounds[judge][fast ? 0 : 1];
 		if (sound != null) {
 			final int channel = (65536 + judge) * 256;
-			stop(sound, channel);
-			play(sound, channel, volume, 1.0f, AudioBus.KEY);
+			playReplacing(sound, channel, volume, 1.0f, AudioBus.KEY);
 		}
 
 	}
@@ -528,14 +550,12 @@ public abstract class AbstractAudioDriver<T> implements AudioDriver {
 			if (starttime == 0 && duration == 0) {
 				final T wav = (T) wavmap[id];
 				if (wav != null) {
-					stop(wav, channel);
-					play(wav, channel, volume, pitch, bus);
+					playReplacing(wav, channel, volume, pitch, bus);
 				}
 			} else {
 				for (SliceWav<T> slice : slicesound[id]) {
 					if (slice.starttime == starttime && slice.duration == duration) {
-						stop(slice.wav, channel);
-						play(slice.wav, channel, volume, pitch, bus);
+						playReplacing(slice.wav, channel, volume, pitch, bus);
 						// System.out.println("slice WAV play - ID:" + id +
 						// " start:" + starttime + " duration:" + duration);
 						break;
@@ -649,7 +669,24 @@ public abstract class AbstractAudioDriver<T> implements AudioDriver {
 	}
 
 	public void disposeOld() {
+		final int prevsize = cache.size();
 		cache.disposeOld();
+		if (prevsize > cache.size()) {
+			preloadGcNeeded.set(true);
+		}
+	}
+
+	/**
+	 * Returns whether any audio decode or cache eviction occurred since the previous call
+	 * (potentially leaving off-heap {@link ShortDirectPCM} buffers awaiting GC reclamation),
+	 * and clears the pending flag.
+	 */
+	public boolean consumePreloadGcNeeded() {
+		return preloadGcNeeded.getAndSet(false);
+	}
+
+	boolean isPreloadGcNeeded() {
+		return preloadGcNeeded.get();
 	}
 	/**
 	 * リソースを開放する
@@ -693,7 +730,12 @@ public abstract class AbstractAudioDriver<T> implements AudioDriver {
 			super(maxgen);
 		}
 
+		private final AtomicLong loadAttempts = new AtomicLong();
 		private ObjectMap<String, PCM> pcmMap = new ObjectMap<String, PCM>();
+
+		long getLoadAttempts() {
+			return loadAttempts.get();
+		}
 
 		private T loadSlice(AudioKey key) {
             PCM wav = null;
@@ -732,6 +774,7 @@ public abstract class AbstractAudioDriver<T> implements AudioDriver {
 
 		@Override
 		protected T load(AudioKey key) {
+		    loadAttempts.incrementAndGet();
 		    Logger.getGlobal().fine("音源ファイルを読み込む中：" + key.resource.displayPath());
 
 		    T sound = key.start == 0 && key.duration == 0 ? loadFull(key) : loadSlice(key);

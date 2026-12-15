@@ -14,6 +14,13 @@ import java.util.Arrays;
  */
 final class AudioMixer {
 
+	/**
+	 * Pre-allocated per-bus scratch capacity (matches {@link WasapiConfig#MAX_BUFFER_FRAMES}
+	 * and {@link bms.player.beatoraja.AudioConfig#DEVICE_BUFFER_SIZE_MAX}) so late WASAPI/PortAudio
+	 * buffer refills never allocate {@code float[]} buffers on the real-time audio thread.
+	 */
+	static final int DEFAULT_INITIAL_BUFFER_FRAMES = 4096;
+
 	private final Input[] inputs;
 	// Exclusive upper bound of occupied slots, guarded by inputs. Holes retain their order.
 	private int activeHighWater;
@@ -29,6 +36,10 @@ final class AudioMixer {
 	private boolean closed;
 
 	AudioMixer(int sources, int channels) {
+		this(sources, channels, DEFAULT_INITIAL_BUFFER_FRAMES);
+	}
+
+	AudioMixer(int sources, int channels, int initialBufferFrames) {
 		if (channels != 1 && channels != 2) {
 			throw new IllegalArgumentException("Unsupported channel count: " + channels);
 		}
@@ -41,6 +52,26 @@ final class AudioMixer {
 		inputs = new Input[Math.max(sources, 0)];
 		for (int i = 0; i < inputs.length; i++) {
 			inputs[i] = new Input();
+		}
+		ensureBusCapacity(initialBufferFrames);
+	}
+
+	/**
+	 * Ensures each bus scratch buffer can hold at least {@code frames} interleaved frames without
+	 * allocating inside {@link #mix}. Callers should invoke this off the real-time thread during
+	 * setup if they can render blocks larger than {@link #DEFAULT_INITIAL_BUFFER_FRAMES}.
+	 */
+	void ensureBusCapacity(int frames) {
+		if (frames <= 0) {
+			return;
+		}
+		final int length = Math.multiplyExact(frames, channels);
+		for (int b = 0; b < busBuffers.length; b++) {
+			float[] buf = busBuffers[b];
+			if (buf == null || buf.length < length) {
+				busBuffers[b] = new float[length];
+				dirtyBusLength[b] = 0;
+			}
 		}
 	}
 
@@ -111,6 +142,55 @@ final class AudioMixer {
 					return input.id;
 				}
 			}
+		}
+		return -1;
+	}
+
+	/**
+	 * 同一音源・同一チャンネルの再生中入力を停止し、単一ロック内で先頭から再割り当てする。
+	 * {@link #stop(PCM, int)} と {@link #put} を分離した場合に生じるブロック間の無音ギャップを防ぐ。
+	 *
+	 * @return 入力ID。空きがない場合、音源がnullの場合、クローズ済みの場合は-1
+	 */
+	long replace(PCM pcm, int channel, float volume, float pitch, boolean loop, AudioBus bus) {
+		if (pcm == null) {
+			return -1;
+		}
+		synchronized (inputs) {
+			if (closed) return -1;
+			int target = -1;
+			for (int i = 0; i < activeHighWater; i++) {
+				Input input = inputs[i];
+				if (input.pos == -1) {
+					if (target == -1) {
+						target = i;
+					}
+				} else if (input.pcm == pcm && input.channel == channel) {
+					clearSlot(input);
+					if (target == -1) {
+						target = i;
+					}
+				}
+			}
+			if (target == -1 && activeHighWater < inputs.length) {
+				target = activeHighWater;
+			}
+			if (target != -1) {
+				Input input = inputs[target];
+				activeHighWater = Math.max(activeHighWater, target + 1);
+				input.pcm = pcm;
+				input.volume = volume;
+				input.pitch = pitch;
+				input.loop = loop;
+				input.id = idcount++;
+				input.channel = channel;
+				input.bus = bus != null ? bus : AudioBus.KEY;
+				input.pos = 0;
+				input.posf = 0;
+				trimInactiveTail();
+				return input.id;
+			}
+			trimInactiveTail();
 		}
 		return -1;
 	}

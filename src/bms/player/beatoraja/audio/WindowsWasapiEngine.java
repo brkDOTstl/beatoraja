@@ -1,6 +1,7 @@
 package bms.player.beatoraja.audio;
 
 import java.util.List;
+import java.util.Locale;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -69,7 +70,11 @@ final class WindowsWasapiEngine {
             long cancelled,
             long delayedWakes,
             double stopToExitMs,
-            String terminationReason) { }
+            String terminationReason,
+            long paddingZeroCount,
+            long oversizedRefillCount,
+            long maxWakeGapUs,
+            int maxFramesWritten) { }
 
     @FunctionalInterface
     interface MixCallback {
@@ -382,6 +387,8 @@ final class WindowsWasapiEngine {
         WasapiBackend.RenderClientHandle renderClient = null;
         boolean started = false;
         long attempts = 0L, completed = 0L, underflow = 0L, timeout = 0L, fatal = 0L, cancelled = 0L, delayedWakes = 0L;
+        long paddingZeroCount = 0L, oversizedRefillCount = 0L, maxWakeGapNanos = 0L;
+        int maxFramesWritten = 0;
         String terminationReason = "init-failed";
 
         try {
@@ -458,12 +465,14 @@ final class WindowsWasapiEngine {
 
             // Pre-allocate stereo float mix scratch ONCE before entering the real-time render loop.
             final int maxFrames = negotiated.info.actualBufferFrames();
+            final int periodFrames = negotiated.info.periodFrames();
             final float[] mixScratch = new float[maxFrames * CHANNELS];
             final int sampleRate = negotiated.info.sampleRate();
             final WasapiSampleFormat format = negotiated.info.format();
             final boolean exclusive = negotiated.info.activeMode() == WasapiConfig.Mode.EXCLUSIVE;
             final long periodNanos = Math.max(1_000_000L,
-                    Math.round(negotiated.info.periodFrames() * 1_000_000_000.0 / sampleRate));
+                    Math.round(periodFrames * 1_000_000_000.0 / sampleRate));
+            final long delayedWakeThresholdNanos = periodNanos + (periodNanos >>> 1); // > 1.5 * periodNanos
             final long waitTimeoutMs = Math.max(100L, Math.min(500L, (periodNanos * 4L) / 1_000_000L));
 
             int consecutiveTimeouts = 0;
@@ -521,16 +530,22 @@ final class WindowsWasapiEngine {
                 }
 
                 long wakeNow = nanoClock.getAsLong();
-                if (lastWakeNanos != 0L && (wakeNow - lastWakeNanos) > periodNanos * 2L) {
+                long wakeGapNanos = lastWakeNanos != 0L ? Math.max(0L, wakeNow - lastWakeNanos) : 0L;
+                boolean delayedWake = lastWakeNanos != 0L && wakeGapNanos > delayedWakeThresholdNanos;
+                if (delayedWake) {
                     delayedWakes++;
+                }
+                if (wakeGapNanos > maxWakeGapNanos) {
+                    maxWakeGapNanos = wakeGapNanos;
                 }
                 lastWakeNanos = wakeNow;
 
+                int padding = -1;
                 int framesToWrite;
                 if (exclusive) {
                     framesToWrite = maxFrames;
                 } else {
-                    int padding = client.getCurrentPadding();
+                    padding = client.getCurrentPadding();
                     if (padding < 0) {
                         attempts++;
                         fatal++;
@@ -542,33 +557,50 @@ final class WindowsWasapiEngine {
                     }
                     framesToWrite = Math.min(maxFrames, maxFrames - padding);
                     if (framesToWrite <= 0) {
+                        if (delayedWake) {
+                            recordSkippedWakeDiag(wakeNow, wakeGapNanos, padding, periodFrames, maxFrames, true);
+                        }
                         continue;
                     }
                 }
 
-                long mixStarted = wakeNow;
-                float gpitch = (float) globalPitchSupplier.getAsDouble();
-                mixCallback.mix(mixScratch, framesToWrite, gpitch, sampleRate);
-                long writeStarted = nanoClock.getAsLong();
+                boolean paddingZero = !exclusive && padding == 0;
+                boolean oversizedRefill = !exclusive && framesToWrite > periodFrames;
+                if (paddingZero) {
+                    paddingZeroCount++;
+                }
+                if (oversizedRefill) {
+                    oversizedRefillCount++;
+                }
 
+                // Acquire WASAPI render buffer BEFORE mixing so transient GetBuffer errors never discard
+                // mixed PCM or advance voice playheads.
+                float gpitch = (float) globalPitchSupplier.getAsDouble();
                 attempts++;
                 int acqHr = renderClient.acquireBuffer(framesToWrite);
                 if (acqHr < 0) {
+                    long errNow = nanoClock.getAsLong();
                     if (isTransientBufferError(acqHr)) {
                         underflow++;
                         if (++consecutiveTransientErrors >= MAX_CONSECUTIVE_TRANSIENT_BUFFER_ERRORS) {
                             fatal++;
-                            recordDiag(mixStarted, writeStarted, nanoClock.getAsLong(), 0, AudioDiagnostics.FAILED, gpitch);
+                            recordWasapiDiag(wakeNow, wakeNow, errNow, 0, AudioDiagnostics.FAILED, gpitch,
+                                    wakeNow, wakeGapNanos, padding, framesToWrite, periodFrames, maxFrames,
+                                    paddingZero, oversizedRefill, delayedWake);
                             terminationReason = "transient-buffer-errors(" + WasapiBackend.formatHr(acqHr) + ")";
                             Logger.getGlobal().warning("WASAPI stopping after " + consecutiveTransientErrors
                                     + " consecutive transient buffer errors hr=" + WasapiBackend.formatHr(acqHr));
                             break;
                         }
-                        recordDiag(mixStarted, writeStarted, nanoClock.getAsLong(), 0, AudioDiagnostics.UNDERFLOW, gpitch);
+                        recordWasapiDiag(wakeNow, wakeNow, errNow, 0, AudioDiagnostics.UNDERFLOW, gpitch,
+                                wakeNow, wakeGapNanos, padding, framesToWrite, periodFrames, maxFrames,
+                                paddingZero, oversizedRefill, delayedWake);
                         continue;
                     }
                     fatal++;
-                    recordDiag(mixStarted, writeStarted, nanoClock.getAsLong(), 0, AudioDiagnostics.FAILED, gpitch);
+                    recordWasapiDiag(wakeNow, wakeNow, errNow, 0, AudioDiagnostics.FAILED, gpitch,
+                            wakeNow, wakeGapNanos, padding, framesToWrite, periodFrames, maxFrames,
+                            paddingZero, oversizedRefill, delayedWake);
                     terminationReason = "getBuffer-failed(" + WasapiBackend.formatHr(acqHr) + ")";
                     Logger.getGlobal().warning("WASAPI GetBuffer fatal error hr="
                             + WasapiBackend.formatHr(acqHr) + " on endpoint=" + endpoint.id()
@@ -577,12 +609,31 @@ final class WindowsWasapiEngine {
                 }
                 consecutiveTransientErrors = 0;
 
-                renderClient.writeAcquiredStereo(mixScratch, framesToWrite, format);
-                int relHr = renderClient.releaseBuffer(framesToWrite, 0);
+                long mixStarted = nanoClock.getAsLong();
+                long writeStarted = mixStarted;
+                int relHr;
+                boolean bufferReleased = false;
+                try {
+                    mixCallback.mix(mixScratch, framesToWrite, gpitch, sampleRate);
+                    writeStarted = nanoClock.getAsLong();
+                    renderClient.writeAcquiredStereo(mixScratch, framesToWrite, format);
+                    bufferReleased = true;
+                    relHr = renderClient.releaseBuffer(framesToWrite, 0);
+                } catch (Throwable mixOrWriteError) {
+                    if (!bufferReleased) {
+                        bufferReleased = true;
+                        try {
+                            renderClient.releaseBuffer(framesToWrite, WasapiBackend.AUDCLNT_BUFFERFLAGS_SILENT);
+                        } catch (Throwable ignored) { }
+                    }
+                    throw mixOrWriteError;
+                }
                 long writeEnded = nanoClock.getAsLong();
                 if (relHr < 0) {
                     fatal++;
-                    recordDiag(mixStarted, writeStarted, writeEnded, 0, AudioDiagnostics.FAILED, gpitch);
+                    recordWasapiDiag(mixStarted, writeStarted, writeEnded, 0, AudioDiagnostics.FAILED, gpitch,
+                            wakeNow, wakeGapNanos, padding, framesToWrite, periodFrames, maxFrames,
+                            paddingZero, oversizedRefill, delayedWake, 0, 0, 0f);
                     terminationReason = "releaseBuffer-failed(" + WasapiBackend.formatHr(relHr) + ")";
                     Logger.getGlobal().warning("WASAPI ReleaseBuffer fatal error hr="
                             + WasapiBackend.formatHr(relHr) + "; stopping audio engine");
@@ -590,7 +641,38 @@ final class WindowsWasapiEngine {
                 }
 
                 completed++;
-                recordDiag(mixStarted, writeStarted, writeEnded, framesToWrite, AudioDiagnostics.RETURNED, gpitch);
+                if (framesToWrite > maxFramesWritten) {
+                    maxFramesWritten = framesToWrite;
+                }
+                // Diagnostics-only pre-clamp clipping/peak scan (runs after ReleaseBuffer, zero cost when
+                // diagnostics == null, never mutates mixScratch so normal output stays 100% bit-exact).
+                AudioDiagnostics diag = diagnostics;
+                if (diag != null) {
+                    int clippedSamples = 0;
+                    int clipRuns = 0;
+                    float maxPreClampPeak = 0f;
+                    int samples = framesToWrite * CHANNELS;
+                    boolean inClipRun = false;
+                    for (int i = 0; i < samples; i++) {
+                        float abs = Math.abs(mixScratch[i]);
+                        if (Float.isFinite(abs) && abs > maxPreClampPeak) {
+                            maxPreClampPeak = abs;
+                        }
+                        if (abs > 1.0f) {
+                            clippedSamples++;
+                            if (!inClipRun) {
+                                clipRuns++;
+                                inClipRun = true;
+                            }
+                        } else {
+                            inClipRun = false;
+                        }
+                    }
+                    diag.streamWasapi(mixStarted, writeStarted, writeEnded, framesToWrite, AudioDiagnostics.RETURNED,
+                            gpitch, (float) timeStretchSupplier.getAsDouble(), wakeNow, wakeGapNanos, padding,
+                            framesToWrite, periodFrames, maxFrames, paddingZero, oversizedRefill, delayedWake,
+                            clippedSamples, clipRuns, maxPreClampPeak);
+                }
             }
         } catch (Throwable error) {
             if (state == State.INITIALIZING) {
@@ -621,18 +703,22 @@ final class WindowsWasapiEngine {
             }
             double stopToExitMs = stopRequested
                     ? Math.max(0L, nanoClock.getAsLong() - stopRequestedNanos) / 1_000_000.0 : 0.0;
+            long maxWakeGapUs = maxWakeGapNanos / 1000L;
             summary = new Summary(attempts, completed, underflow, timeout, fatal, cancelled, delayedWakes,
-                    stopToExitMs, terminationReason);
+                    stopToExitMs, terminationReason, paddingZeroCount, oversizedRefillCount,
+                    maxWakeGapUs, maxFramesWritten);
             if (state != State.FAILED) {
                 state = State.CLOSED;
             }
             if (openInfo != null) {
-                Logger.getGlobal().info(String.format(
+                Logger.getGlobal().info(String.format(Locale.ROOT,
                         "WASAPI write summary [hardwareLatencyMeasured=false, hardwareUnderrunsMeasured=false]: "
                                 + "mode=%s, endpointId=%s, attempts=%d, completed=%d, underflow=%d, timeout=%d, "
-                                + "fatal=%d, cancelled=%d, delayedWakes=%d, stopToExitMs=%.3f, reason=%s",
+                                + "fatal=%d, cancelled=%d, delayedWakes=%d, paddingZero=%d, oversizedRefill=%d, "
+                                + "maxWakeGapUs=%d, maxFramesWritten=%d, stopToExitMs=%.3f, reason=%s",
                         openInfo.activeMode(), openInfo.endpointId(), attempts, completed, underflow, timeout,
-                        fatal, cancelled, delayedWakes, stopToExitMs, terminationReason));
+                        fatal, cancelled, delayedWakes, paddingZeroCount, oversizedRefillCount,
+                        maxWakeGapUs, maxFramesWritten, stopToExitMs, terminationReason));
             }
             boolean runExitHook = false;
             synchronized (exitHookLock) {
@@ -910,6 +996,37 @@ final class WindowsWasapiEngine {
         }
     }
 
+    private void recordWasapiDiag(long started, long writeStarted, long ended, int submittedFrames, int outcome,
+            float gpitch, long wakeMonoNanos, long wakeGapNanos, int paddingFrames, int attemptedFrames,
+            int periodFrames, int actualBufferFrames, boolean paddingZero, boolean oversizedRefill,
+            boolean delayedWake) {
+        recordWasapiDiag(started, writeStarted, ended, submittedFrames, outcome, gpitch,
+                wakeMonoNanos, wakeGapNanos, paddingFrames, attemptedFrames, periodFrames, actualBufferFrames,
+                paddingZero, oversizedRefill, delayedWake, 0, 0, 0f);
+    }
+
+    private void recordWasapiDiag(long started, long writeStarted, long ended, int submittedFrames, int outcome,
+            float gpitch, long wakeMonoNanos, long wakeGapNanos, int paddingFrames, int attemptedFrames,
+            int periodFrames, int actualBufferFrames, boolean paddingZero, boolean oversizedRefill,
+            boolean delayedWake, int clippedSamples, int clipRuns, float maxPreClampPeak) {
+        AudioDiagnostics diag = diagnostics;
+        if (diag != null) {
+            diag.streamWasapi(started, writeStarted, ended, submittedFrames, outcome, gpitch,
+                    (float) timeStretchSupplier.getAsDouble(), wakeMonoNanos, wakeGapNanos, paddingFrames,
+                    attemptedFrames, periodFrames, actualBufferFrames, paddingZero, oversizedRefill, delayedWake,
+                    clippedSamples, clipRuns, maxPreClampPeak);
+        }
+    }
+
+    private void recordSkippedWakeDiag(long wakeMonoNanos, long wakeGapNanos, int paddingFrames,
+            int periodFrames, int actualBufferFrames, boolean delayedWake) {
+        AudioDiagnostics diag = diagnostics;
+        if (diag != null) {
+            diag.recordWasapiSkippedWake(wakeMonoNanos, wakeGapNanos, paddingFrames,
+                    periodFrames, actualBufferFrames, delayedWake);
+        }
+    }
+
     private static boolean isTransientBufferError(int hr) {
         return hr == WasapiBackend.AUDCLNT_E_BUFFER_ERROR
                 || hr == WasapiBackend.AUDCLNT_E_BUFFER_TOO_LARGE
@@ -917,7 +1034,7 @@ final class WindowsWasapiEngine {
     }
 
     private static void logOpenedStream(OpenInfo info) {
-        Logger.getGlobal().info(String.format(
+        Logger.getGlobal().info(String.format(Locale.ROOT,
                 "WASAPI stream opened [hardwareLatencyMeasured=false, reportedByOSOnly=true]: "
                         + "mode=%s, endpointId=%s, endpointName=%s, sampleRate=%d, channels=%d, format=%s, "
                         + "requestedBufferFrames=%d, actualBufferFrames=%d (%.2fms), periodFrames=%d (%.2fms), "

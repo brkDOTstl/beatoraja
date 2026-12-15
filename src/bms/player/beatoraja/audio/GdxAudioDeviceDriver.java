@@ -111,6 +111,14 @@ public class GdxAudioDeviceDriver extends AbstractAudioDriver<PCM> implements Ru
 	}
 
 	@Override
+	protected void playReplacing(PCM pcm, int channel, float volume, float pitch, AudioBus bus) {
+		if (pcm == null || stop) {
+			return;
+		}
+		inputs.replace(convertToDeviceFormat(pcm), channel, volume, pitch, false, bus);
+	}
+
+	@Override
 	protected void play(AudioElement<PCM> id, float volume, boolean loop) {
 		id.id = put(id.audio, -1, volume, 1.0f, loop, AudioBus.SYSTEM);
 	}

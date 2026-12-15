@@ -14,6 +14,7 @@ import com.badlogic.gdx.utils.FloatArray;
 
 import bms.model.*;
 import bms.player.beatoraja.*;
+import bms.player.beatoraja.audio.AbstractAudioDriver;
 import bms.player.beatoraja.audio.AudioDriver;
 import bms.player.beatoraja.AudioConfig.FrequencyType;
 import bms.player.beatoraja.input.*;
@@ -134,6 +135,13 @@ public class BMSPlayer extends MainState {
 
 	AudioDriver getKeysoundDriver() {
 		return keysoundDriver != null ? keysoundDriver : main.getAudioProcessor();
+	}
+
+	static boolean shouldRunPreloadGc(boolean enabled, AudioDriver audio) {
+		if (!enabled) {
+			return false;
+		}
+		return !(audio instanceof AbstractAudioDriver<?> driver) || driver.consumePreloadGcNeeded();
 	}
 
 	public BMSPlayer(MainController main, PlayerResource resource) {
@@ -661,12 +669,15 @@ public class BMSPlayer extends MainState {
 						}
 					}
 					bga.prepare(this);
-					// Keep preload System.gc() enabled by default: PortAudio/ShortDirectPCM decoding allocates
-					// temporary DirectByteBuffers whose native memory relies on GC Cleaner reclamation. Real-machine
-					// A/B showed skipping preload GC saves ~15 ms on the loading screen while leaving 469-1010 MiB
-					// (vs 135 MiB) of dead off-heap DirectByteBuffers active during STATE_PLAY. Opt out via
-					// -Dbeatoraja.playPreloadGc=false once ShortDirectPCM intermediate buffers are deterministically freed.
-					if (Boolean.parseBoolean(System.getProperty("beatoraja.playPreloadGc", "true"))) {
+					// Keep preload System.gc() enabled by default for new song loads/evictions:
+					// PortAudio/ShortDirectPCM decoding allocates temporary DirectByteBuffers whose
+					// native memory relies on GC Cleaner reclamation. Skip the blocking STW pause on
+					// same-song retries (reloadBMSFile or 100% AudioCache hit with 0 evictions) where
+					// no new PCM decoding or cache eviction occurred.
+					final boolean playPreloadGcEnabled = Boolean.parseBoolean(
+							System.getProperty("beatoraja.playPreloadGc", "true"));
+					final AudioDriver preloadAudio = main != null ? main.getAudioProcessor() : null;
+					if (shouldRunPreloadGc(playPreloadGcEnabled, preloadAudio)) {
 						final long mem = Runtime.getRuntime().freeMemory();
 						System.gc();
 						final long cmem = Runtime.getRuntime().freeMemory();
@@ -674,7 +685,10 @@ public class BMSPlayer extends MainState {
 								+ ((cmem - mem) / (1024 * 1024)) + "MB");
 					} else {
 						final long freeMb = Runtime.getRuntime().freeMemory() / (1024 * 1024);
-						Logger.getGlobal().info("current free memory : " + freeMb + "MB (preload System.gc skipped)");
+						final String reason = !playPreloadGcEnabled
+								? "preload System.gc skipped"
+								: "preload System.gc skipped: no new audio decode/eviction";
+						Logger.getGlobal().info("current free memory : " + freeMb + "MB (" + reason + ")");
 					}
 					state = STATE_READY;
 					timer.setTimerOn(TIMER_READY);

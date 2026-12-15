@@ -15,6 +15,9 @@ import java.nio.file.attribute.BasicFileAttributes;
 import java.sql.*;
 import java.util.*;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.logging.Filter;
+import java.util.logging.Level;
+import java.util.logging.LogRecord;
 import java.util.logging.Logger;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -248,6 +251,65 @@ public class SQLiteSongDatabaseAccessor extends SQLiteDatabaseAccessor implement
 		}
 	}
 
+	private static final Object DECODER_WARNING_FILTER_LOCK = new Object();
+	// Only populated on threads actively decoding charts for background resource checks;
+	// unrelated threads (AudioDiagnostics, MainController, audio/render) leave this unset.
+	private static final ThreadLocal<Boolean> SUPPRESS_DECODER_WARNINGS = new ThreadLocal<>();
+
+	private static final class DecoderWarningFilter implements Filter {
+		private final Filter delegate;
+
+		DecoderWarningFilter(Filter delegate) {
+			this.delegate = delegate;
+		}
+
+		@Override
+		public boolean isLoggable(LogRecord record) {
+			if (record != null
+					&& Boolean.TRUE.equals(SUPPRESS_DECODER_WARNINGS.get())
+					&& record.getLevel() != null
+					&& record.getLevel().intValue() <= Level.WARNING.intValue()) {
+				return false;
+			}
+			return delegate == null || delegate.isLoggable(record);
+		}
+	}
+
+	private static void ensureDecoderWarningFilterInstalled() {
+		final Logger global = Logger.getGlobal();
+		if (global.getFilter() instanceof DecoderWarningFilter) {
+			return;
+		}
+		synchronized (DECODER_WARNING_FILTER_LOCK) {
+			final Filter current = global.getFilter();
+			if (!(current instanceof DecoderWarningFilter)) {
+				global.setFilter(new DecoderWarningFilter(current));
+			}
+		}
+	}
+
+	private static final class QuietBMSDecoder extends BMSDecoder {
+		QuietBMSDecoder(int lntype) {
+			super(lntype);
+		}
+
+		@Override
+		protected void printLog(String path) {
+			// Background resource checks scan the full library; suppress per-chart DecodeLog dumps.
+		}
+	}
+
+	private static final class QuietBMSONDecoder extends BMSONDecoder {
+		QuietBMSONDecoder(int lntype) {
+			super(lntype);
+		}
+
+		@Override
+		protected void printLog(String path) {
+			// Background resource checks scan the full library; suppress per-chart DecodeLog dumps.
+		}
+	}
+
 	@Override
 	public int checkUncheckedResources(int limit) {
 		final List<String> paths = getResourceUncheckedPaths(limit);
@@ -256,9 +318,22 @@ public class SQLiteSongDatabaseAccessor extends SQLiteDatabaseAccessor implement
 		}
 		final long now = Calendar.getInstance().getTimeInMillis() / 1000;
 		Map<String, ResourceCheck> results = new LinkedHashMap<>();
+		BMSDecoder bmsDecoder = null;
+		BMSONDecoder bmsonDecoder = null;
 		for (String pathname : paths) {
 			final Path chartPath = Paths.get(pathname);
-			final BMSModel model = decodeChart(chartPath, pathname);
+			final BMSModel model;
+			if (pathname.toLowerCase(Locale.ROOT).endsWith(".bmson")) {
+				if (bmsonDecoder == null) {
+					bmsonDecoder = new QuietBMSONDecoder(BMSModel.LNTYPE_LONGNOTE);
+				}
+				model = decodeChart(chartPath, pathname, null, bmsonDecoder);
+			} else {
+				if (bmsDecoder == null) {
+					bmsDecoder = new QuietBMSDecoder(BMSModel.LNTYPE_LONGNOTE);
+				}
+				model = decodeChart(chartPath, pathname, bmsDecoder, null);
+			}
 			ResourceCheck check = model != null ? checkResources(model, chartPath, new FolderLookup[1], pathname) : null;
 			if (check == null) {
 				// Unreadable charts are marked checked so that they are not retried forever.
@@ -318,27 +393,48 @@ public class SQLiteSongDatabaseAccessor extends SQLiteDatabaseAccessor implement
 	}
 
 	static BMSModel decodeChart(Path path, String pathname) {
-		try {
-			if (pathname.toLowerCase(Locale.ROOT).endsWith(".bmson")) {
-				SongResource resource = SongResources.fromPath(path);
-				ChartSource source = new ChartSource() {
-					@Override
-					public String location() {
-						return resource.displayPath();
-					}
+		return decodeChart(path, pathname, null, null);
+	}
 
-					@Override
-					public java.io.InputStream openStream() throws IOException {
-						return resource.openStream();
-					}
-				};
-				return new BMSONDecoder(BMSModel.LNTYPE_LONGNOTE)
-						.decode(new ChartInformation(source, BMSModel.LNTYPE_LONGNOTE, null));
+	private static BMSModel decodeChart(Path path, String pathname, BMSDecoder reusableBmsDecoder,
+			BMSONDecoder reusableBmsonDecoder) {
+		try {
+			ensureDecoderWarningFilterInstalled();
+			final Boolean previousSuppression = SUPPRESS_DECODER_WARNINGS.get();
+			SUPPRESS_DECODER_WARNINGS.set(Boolean.TRUE);
+			try {
+				if (pathname.toLowerCase(Locale.ROOT).endsWith(".bmson")) {
+					SongResource resource = SongResources.fromPath(path);
+					ChartSource source = new ChartSource() {
+						@Override
+						public String location() {
+							return resource.displayPath();
+						}
+
+						@Override
+						public java.io.InputStream openStream() throws IOException {
+							return resource.openStream();
+						}
+					};
+					BMSONDecoder decoder = reusableBmsonDecoder != null
+							? reusableBmsonDecoder
+							: new QuietBMSONDecoder(BMSModel.LNTYPE_LONGNOTE);
+					return decoder.decode(new ChartInformation(source, BMSModel.LNTYPE_LONGNOTE, null));
+				}
+				BMSDecoder decoder = reusableBmsDecoder != null
+						? reusableBmsDecoder
+						: new QuietBMSDecoder(BMSModel.LNTYPE_LONGNOTE);
+				if (SongArchives.isVirtualPath(path)) {
+					return decoder.decode(SongArchives.readEntry(path), false, null);
+				}
+				return decoder.decode(path);
+			} finally {
+				if (previousSuppression == null) {
+					SUPPRESS_DECODER_WARNINGS.remove();
+				} else {
+					SUPPRESS_DECODER_WARNINGS.set(previousSuppression);
+				}
 			}
-			if (SongArchives.isVirtualPath(path)) {
-				return new BMSDecoder(BMSModel.LNTYPE_LONGNOTE).decode(SongArchives.readEntry(path), false, null);
-			}
-			return new BMSDecoder(BMSModel.LNTYPE_LONGNOTE).decode(path);
 		} catch (Exception | LinkageError e) {
 			Logger.getGlobal().severe("Error while decoding chart at path: " + pathname + e.getMessage());
 			return null;

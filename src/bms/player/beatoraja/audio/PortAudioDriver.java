@@ -148,6 +148,7 @@ public class PortAudioDriver extends AbstractAudioDriver<PCM> implements Runnabl
 				setSampleRate(openResult.sampleRate());
 				stream = new StreamLifecycle(openResult.stream(), () -> { });
 				buffer = new float[openResult.framesPerBuffer() * channels];
+				inputs.ensureBusCapacity(openResult.framesPerBuffer());
 				stream.start();
 				diagnostics = AudioDiagnostics.createIfEnabled("PortAudio", audioConfig, getSampleRate(), channels,
 						openResult.framesPerBuffer());
@@ -168,6 +169,7 @@ public class PortAudioDriver extends AbstractAudioDriver<PCM> implements Runnabl
 			StreamOpenResult openResult = openStreamWithFallback(audioConfig, devices, deviceId, framesPerBuffer, flags);
 			stream = new StreamLifecycle(openResult.stream(), PortAudioDriver::releasePortAudio);
 			buffer = new float[openResult.framesPerBuffer() * channels];
+			inputs.ensureBusCapacity(openResult.framesPerBuffer());
 			stream.start();
 			stream.logInfo(openResult.deviceId());
 			diagnostics = AudioDiagnostics.createIfEnabled("PortAudio", audioConfig, getSampleRate(), channels,
@@ -242,6 +244,7 @@ public class PortAudioDriver extends AbstractAudioDriver<PCM> implements Runnabl
 		try {
 			WindowsWasapiEngine.OpenInfo info = engine.getOpenInfo();
 			setSampleRate(info.sampleRate());
+			inputs.ensureBusCapacity(info.actualBufferFrames());
 			diagnostics = AudioDiagnostics.createIfEnabled("WASAPI-" + info.activeMode(), audioConfig,
 					getSampleRate(), channels, info.periodFrames());
 			engine.setDiagnostics(diagnostics);
@@ -1015,6 +1018,12 @@ public class PortAudioDriver extends AbstractAudioDriver<PCM> implements Runnabl
 	@Override
 	protected void play(PCM pcm, int channel, float volume, float pitch, AudioBus bus) {
 		put(pcm, channel, volume, pitch, false, bus);
+	}
+
+	@Override
+	protected void playReplacing(PCM pcm, int channel, float volume, float pitch, AudioBus bus) {
+		if (stop) return;
+		inputs.replace(pcm, channel, volume, pitch, false, bus);
 	}
 
 	@Override

@@ -10,8 +10,6 @@ import javax.crypto.IllegalBlockSizeException;
 import javax.crypto.NoSuchPaddingException;
 import javax.crypto.spec.SecretKeySpec;
 
-import bms.player.beatoraja.ir.IRConnectionManager;
-
 public class IRConfig implements Validatable{
 	private String irname = "";
 
@@ -118,7 +116,7 @@ public class IRConfig implements Validatable{
 	}
 
 	public boolean validate() {
-		if(irname == null || irname.length() == 0 || !IRConnectionManager.hasIRConnection(irname)) {
+		if(irname == null || irname.isBlank()) {
 			return false;
 		}
 		userid = userid != null ? userid : "";

@@ -360,18 +360,14 @@ public class StringPropertyFactory {
 		tablefull(1003, (state) -> (state.resource.getTableFullname())),
 		version(1010, (state) -> (state.main.getVersion())),
 		irname(1020, (state) -> {
-			final IRConfig[] irconfig = state.resource.getPlayerConfig().getIrconfig();
-			if (irconfig.length > 0) {
-				return irconfig[0].getIrname();
-			}
-			return "";
+			final IRStatus primary = state.main != null ? state.main.getPrimaryIRStatus() : null;
+			return primary != null && primary.config != null && primary.config.getIrname() != null
+					? primary.config.getIrname() : "";
 		}),
 		irUserName(1021, (state) -> {
-			final IRStatus[] ir = state.main.getIRStatus();
-			if (ir.length > 0) {
-				return ir[0].player.name;
-			}
-			return "";
+			final IRStatus primary = state.main != null ? state.main.getPrimaryIRStatus() : null;
+			return primary != null && primary.player != null && primary.player.name != null
+					? primary.player.name : "";
 		}),
 		songhashmd5(1030, (state) -> {
 			final SongData song = state.resource.getSongdata();

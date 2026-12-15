@@ -53,6 +53,7 @@ public final class PartAWasapiTelemetryAndHardeningTest {
 		testGcPauseMonitorPartialAttachRollback();
 		testSeqlockExhaustionLastGoodFrameFallbackWithoutAdvancingWindow();
 		testMultithreadedSeqlockStressNoTornSnapshots();
+		testReporterOomAndRuntimeExceptionGuard();
 		System.out.println("PartAWasapiTelemetryAndHardeningTest passed");
 	}
 
@@ -906,6 +907,123 @@ public final class PartAWasapiTelemetryAndHardeningTest {
 				&& Math.abs(finalWasapi.maxPreClampPeak() - 1.5f) < 1e-6f,
 				"final WASAPI telemetry exactness mismatch: " + finalWasapi);
 		d.close();
+	}
+
+	private static void testReporterOomAndRuntimeExceptionGuard() {
+		AudioDiagnostics d = new AudioDiagnostics("reporter-oom-guard", 48_000, 336, 60_000);
+		List<String> logged = Collections.synchronizedList(new ArrayList<>());
+		Handler handler = captureLogs(logged);
+		Logger global = Logger.getGlobal();
+		boolean prevParent = global.getUseParentHandlers();
+		global.setUseParentHandlers(false);
+		global.addHandler(handler);
+		try {
+			check(d.reporterOomCount() == 0L && d.reporterRuntimeFailures() == 0L,
+					"fresh AudioDiagnostics must start with 0 reporter failure counters");
+
+			// 1) report() must NOT emit reporterOomCount= when reporterOomCount == 0
+			d.report();
+			String cleanReport = logged.stream()
+					.filter(m -> m.contains("Audio diagnostics ["))
+					.findFirst().orElse(null);
+			check(cleanReport != null, "clean report() must log summary line");
+			check(!cleanReport.contains("reporterOomCount="),
+					"clean report() must omit reporterOomCount= when count is 0: " + cleanReport);
+
+			// 2) OutOfMemoryError is caught without rethrow, increments reporterOomCount, and allows subsequent ticks
+			final OutOfMemoryError syntheticOom = new OutOfMemoryError("injected-heap-exhaustion");
+			final Runnable throwOom = () -> { throw syntheticOom; };
+			final AtomicInteger okTicks = new AtomicInteger();
+			final Runnable okTick = okTicks::incrementAndGet;
+
+			// Warm up catch path on throwaway instance so allocation check measures steady-state recovery
+			AudioDiagnostics warmup = new AudioDiagnostics("warmup-oom", 48_000, 336, 60_000);
+			warmup.runReporterActionSafely(throwOom);
+			warmup.close();
+
+			long allocBefore = -1L;
+			long allocAfter = -1L;
+			if (ManagementFactory.getThreadMXBean() instanceof com.sun.management.ThreadMXBean tmx
+					&& tmx.isThreadAllocatedMemorySupported()) {
+				tmx.setThreadAllocatedMemoryEnabled(true);
+				long tid = Thread.currentThread().getId();
+				tmx.getThreadAllocatedBytes(tid); // prime MXBean call
+				allocBefore = tmx.getThreadAllocatedBytes(tid);
+				boolean firstOomOk = d.runReporterActionSafely(throwOom);
+				allocAfter = tmx.getThreadAllocatedBytes(tid);
+				check(!firstOomOk, "runReporterActionSafely must return false on OutOfMemoryError");
+			} else {
+				check(!d.runReporterActionSafely(throwOom),
+						"runReporterActionSafely must return false on OutOfMemoryError");
+			}
+			check(allocBefore < 0L || (allocAfter - allocBefore) == 0L,
+					"OutOfMemoryError recovery must allocate 0 bytes, allocated " + (allocAfter - allocBefore));
+			check(!d.runReporterActionSafely(throwOom), "second OOM must also be caught cleanly");
+			check(d.reporterOomCount() == 2L && d.reporterRuntimeFailures() == 0L,
+					"expected reporterOomCount=2, runtimeFailures=0; got oom="
+							+ d.reporterOomCount() + ", runtime=" + d.reporterRuntimeFailures());
+			check(d.runReporterActionSafely(okTick) && okTicks.get() == 1,
+					"subsequent reporter ticks must continue cleanly after OutOfMemoryError");
+
+			// 3) report() MUST append reporterOomCount=2 once count > 0
+			logged.clear();
+			d.report();
+			String postOomReport = logged.stream()
+					.filter(m -> m.contains("Audio diagnostics ["))
+					.findFirst().orElse(null);
+			check(postOomReport != null && postOomReport.contains("reporterOomCount=2"),
+					"report() must emit reporterOomCount=2 when > 0: " + postOomReport);
+
+			// 4) RuntimeException increments reporterRuntimeFailures, logs warning, and continues cleanly
+			logged.clear();
+			check(!d.runReporterActionSafely(() -> { throw new IllegalStateException("injected-runtime-failure"); }),
+					"runReporterActionSafely must return false on RuntimeException");
+			check(d.reporterRuntimeFailures() == 1L && d.reporterOomCount() == 2L,
+					"RuntimeException must increment reporterRuntimeFailures only");
+			check(logged.stream().anyMatch(m -> m.contains("Audio diagnostics reporter tick failed")),
+					"RuntimeException should emit warning log: " + logged);
+			check(d.runReporterActionSafely(okTick) && okTicks.get() == 2,
+					"subsequent reporter ticks must continue cleanly after RuntimeException");
+
+			// Even if the logger handler itself throws OutOfMemoryError while logging a RuntimeException, keep running
+			Handler oomHandler = new Handler() {
+				@Override public void publish(LogRecord record) { throw syntheticOom; }
+				@Override public void flush() { }
+				@Override public void close() { }
+			};
+			global.addHandler(oomHandler);
+			try {
+				check(!d.runReporterActionSafely(() -> { throw new RuntimeException("runtime-with-oom-logger"); }),
+						"nested OOM in warning logger must still be caught cleanly");
+			} finally {
+				global.removeHandler(oomHandler);
+			}
+			check(d.reporterRuntimeFailures() == 2L && d.reporterOomCount() == 3L,
+					"nested logger OOM must bump both counters cleanly: runtime="
+							+ d.reporterRuntimeFailures() + ", oom=" + d.reporterOomCount());
+
+			// 5) Non-OOM fatal Errors MUST NOT be swallowed (propagate cleanly without bumping counters)
+			class FatalTestError extends Error {
+				private static final long serialVersionUID = 1L;
+				FatalTestError(String msg) { super(msg); }
+			}
+			for (Error fatal : new Error[]{new AssertionError("injected-assertion-error"),
+					new FatalTestError("injected-fatal-error")}) {
+				Error caught = null;
+				try {
+					d.runReporterActionSafely(() -> { throw fatal; });
+				} catch (Error e) {
+					caught = e;
+				}
+				check(caught == fatal, "non-OOM Error must propagate untouched: " + fatal);
+			}
+			check(d.reporterOomCount() == 3L && d.reporterRuntimeFailures() == 2L,
+					"propagated non-OOM Errors must not mutate reporter failure counters");
+		} finally {
+			global.removeHandler(handler);
+			global.setUseParentHandlers(prevParent);
+			d.close();
+		}
 	}
 
 	private record ReleaseCall(int frames, int flags) { }

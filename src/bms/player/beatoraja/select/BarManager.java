@@ -204,7 +204,8 @@ public final class BarManager {
 		}
 
 		commands = l.toArray(Bar.class);
-		if (select.main.getIRStatus().length > 0) irTables.start(select.main.getIRStatus()[0].connection);
+		var primaryIr = select.main.getPrimaryIRStatus();
+		if (primaryIr != null && primaryIr.connection != null) irTables.start(primaryIr.connection);
 	}
 
 	private TableBar createLocalTable(TableData data) {

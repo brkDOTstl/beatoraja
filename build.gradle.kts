@@ -412,6 +412,7 @@ val regressionClasses = listOf(
     "bms.player.beatoraja.DistributionDiagnosticsTest",
     "bms.player.beatoraja.StartupDiagnosticsTest",
     "bms.player.beatoraja.IRStartupTest",
+    "bms.player.beatoraja.IRPersistenceAndPrimaryPolicyTest",
     "bms.player.beatoraja.TwitterIntegrationRemovalTest",
     "bms.player.beatoraja.CourseDataAccessorTest",
     "bms.player.beatoraja.play.PracticeConfigurationTest",
@@ -419,6 +420,7 @@ val regressionClasses = listOf(
     "bms.player.beatoraja.ir.IRScorePlaytimeTest",
     "bms.player.beatoraja.ir.IRConnectionManagerTest",
     "bms.player.beatoraja.ir.IRWorkerSecurityTest",
+    "bms.player.beatoraja.ir.IRStrictClasspathTest",
     "bms.player.beatoraja.ir.BundledIRIntegrationTest",
     "bms.player.beatoraja.ir.BundledIRTest",
     "bms.player.beatoraja.select.BarSorterTest",
@@ -441,6 +443,7 @@ val regressionClasses = listOf(
     "bms.player.beatoraja.launcher.ConfigurationRangeTest",
     "bms.player.beatoraja.config.KeyConfigurationControllerAssignmentTest",
     "bms.player.beatoraja.launcher.SkinConfigurationViewTest",
+    "bms.player.beatoraja.launcher.IRConfigurationViewTest",
     "bms.player.beatoraja.skin.SkinResourceLifecycleTest",
     "bms.player.beatoraja.skin.BitmapFontCacheTest",
     "bms.player.beatoraja.skin.LibGdxCompatibilityTest",
@@ -658,16 +661,20 @@ tasks.named<Zip>("distZip") {
     dependsOn(verifyBuildEnvironment)
 }
 
-// These are roots. jlink resolves their dependencies (21 modules on Liberica 17, JavaFX=0).
+// These are roots. jlink resolves their dependencies (31 modules on Liberica 17 Full, including all 7 JavaFX modules).
+val requiredPortableJavaFxModules = listOf(
+    "javafx.base", "javafx.graphics", "javafx.controls", "javafx.fxml", "javafx.media", "javafx.swing", "javafx.web"
+)
 val minimalModules = listOf(
     "java.base", "java.desktop", "java.instrument", "java.logging", "java.management", "java.naming",
     "java.net.http", "java.prefs", "java.scripting", "java.sql", "java.xml", "jdk.charsets", "jdk.crypto.ec",
-    "jdk.httpserver", "jdk.jfr", "jdk.localedata", "jdk.management", "jdk.unsupported"
+    "jdk.httpserver", "jdk.jfr", "jdk.localedata", "jdk.management", "jdk.unsupported",
+    "javafx.controls", "javafx.fxml", "javafx.media", "javafx.swing", "javafx.web"
 )
 val minimalJre = layout.buildDirectory.dir("minimal-jre")
 val buildMinimalJre by tasks.registering(Exec::class) {
     group = "distribution"
-    description = "Link a Java 17 game runtime for the build host, without JavaFX."
+    description = "Link a Java 17 runtime for the build host with full JavaFX support."
     val jdk = java17.map { it.metadata.installationPath }
     val jlink = jdk.map { it.file(if (File.separatorChar == '\\') "bin/jlink.exe" else "bin/jlink") }
     inputs.file(jlink)
@@ -695,10 +702,19 @@ val buildMinimalJre by tasks.registering(Exec::class) {
     doLast {
         val modules = minimalJre.get().file("release").asFile.readLines().first { it.startsWith("MODULES=") }
             .substringAfter('=').trim('"').split(' ')
-        check(modules.containsAll(minimalModules) && modules.none { it.startsWith("javafx.") }) {
-            "Invalid portable Java module set: $modules"
+        val requiredModules = (minimalModules + requiredPortableJavaFxModules + listOf("jdk.httpserver")).distinct()
+        check(modules.containsAll(requiredModules)) {
+            "Invalid portable Java module set (missing ${requiredModules - modules.toSet()}): $modules"
         }
-        logger.lifecycle("Linked ${minimalModules.size} roots to ${modules.size} runtime modules, JavaFX=0")
+        val webkitNative = when {
+            File.separatorChar == '\\' -> "bin/jfxwebkit.dll"
+            System.getProperty("os.name").startsWith("Mac") -> "lib/libjfxwebkit.dylib"
+            else -> "lib/libjfxwebkit.so"
+        }
+        val webkitFile = minimalJre.get().file(webkitNative).asFile
+        check(webkitFile.isFile) { "Missing JavaFX WebKit native library in portable runtime: $webkitFile" }
+        val fxModules = modules.filter { it.startsWith("javafx.") }.sorted()
+        logger.lifecycle("Linked ${minimalModules.size} roots to ${modules.size} runtime modules, JavaFX=${fxModules.size} (${fxModules.joinToString(",")})")
     }
 }
 

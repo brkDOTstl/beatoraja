@@ -15,9 +15,14 @@ import java.util.jar.JarFile;
 /** JDK-only bootstrap: plugin files belong exclusively to the worker classpath. */
 public final class IRProcessSupport {
     public static final String PLUGIN_CLASSPATH = "beatoraja.ir.classpath";
+    public static final String PLUGIN_CLASSPATH_EXPLICIT = "beatoraja.ir.classpath.explicit";
     private static final String RESOURCE = "bms/player/beatoraja/ir/";
 
     private IRProcessSupport() { }
+
+    public static boolean isExplicitPluginClasspath() {
+        return "true".equalsIgnoreCase(System.getProperty(PLUGIN_CLASSPATH_EXPLICIT));
+    }
 
     record Classpaths(List<Path> application, List<Path> plugins) {
         String applicationPath() { return join(application); }
@@ -30,18 +35,23 @@ public final class IRProcessSupport {
 
     static Classpaths classpaths() throws IOException {
         return classpaths(System.getProperty("java.class.path"),
-                System.getProperty(PLUGIN_CLASSPATH), Path.of("ir"));
+                System.getProperty(PLUGIN_CLASSPATH), Path.of("ir"), isExplicitPluginClasspath());
     }
 
     static Classpaths classpaths(String classpath, String configured, Path directory) throws IOException {
+        return classpaths(classpath, configured, directory, false);
+    }
+
+    static Classpaths classpaths(String classpath, String configured, Path directory, boolean explicit) throws IOException {
         Path core = applicationLocation();
         Set<Path> plugins = new LinkedHashSet<>();
         if (configured != null && !configured.isBlank()) {
             for (String entry : configured.split(java.util.regex.Pattern.quote(File.pathSeparator))) {
-                if (!entry.isEmpty()) plugins.add(canonical(Path.of(entry)));
+                String trimmed = entry.trim();
+                if (!trimmed.isEmpty()) plugins.add(canonical(Path.of(trimmed)));
             }
         }
-        if (Files.isDirectory(directory)) {
+        if (!explicit && Files.isDirectory(directory)) {
             try (var files = Files.list(directory)) {
                 for (Path file : files.filter(IRProcessSupport::isJar).sorted().toList()) plugins.add(canonical(file));
             }
@@ -51,7 +61,9 @@ public final class IRProcessSupport {
         for (String entry : classpath.split(java.util.regex.Pattern.quote(File.pathSeparator), -1)) {
             Path file = canonical(Path.of(entry));
             if (!file.equals(core) && (plugins.contains(file) || file.startsWith(pluginDirectory) || containsIR(file))) {
-                plugins.add(file);
+                if (!explicit) {
+                    plugins.add(file);
+                }
             } else {
                 application.add(file);
             }
@@ -127,6 +139,7 @@ public final class IRProcessSupport {
     /** Re-exec legacy classpath launches before any plugin discovery or application startup. */
     public static void ensureParentClasspath(String mainClass, String[] args) {
         try {
+            boolean explicit = isExplicitPluginClasspath();
             Classpaths paths = classpaths();
             System.setProperty(PLUGIN_CLASSPATH, join(paths.plugins()));
             Set<Path> current = new LinkedHashSet<>();
@@ -134,6 +147,9 @@ public final class IRProcessSupport {
                 current.add(canonical(Path.of(entry)));
             if (current.equals(new LinkedHashSet<>(paths.application()))) return;
             List<String> command = javaCommand(false);
+            if (explicit) {
+                command.add("-D" + PLUGIN_CLASSPATH_EXPLICIT + "=true");
+            }
             command.add("-D" + PLUGIN_CLASSPATH + "=" + join(paths.plugins()));
             command.addAll(List.of("-cp", paths.applicationPath(), mainClass));
             command.addAll(Arrays.asList(args));
@@ -152,7 +168,8 @@ public final class IRProcessSupport {
     }
 
     static Process startWorker(String argument) throws IOException {
-        BundledIR.Prepared bundled = BundledIR.prepare();
+        boolean explicit = isExplicitPluginClasspath();
+        BundledIR.Prepared bundled = explicit ? new BundledIR.Prepared(null, List.of()) : BundledIR.prepare();
         Process child = null;
         try {
             List<String> command = javaCommand(true);
@@ -160,6 +177,9 @@ public final class IRProcessSupport {
             Set<Path> plugins = new LinkedHashSet<>(bundled.files());
             plugins.addAll(paths.plugins());
             var worker = new Classpaths(paths.application(), List.copyOf(plugins));
+            if (explicit) {
+                command.add("-D" + PLUGIN_CLASSPATH_EXPLICIT + "=true");
+            }
             command.add("-D" + PLUGIN_CLASSPATH + "=" + join(worker.plugins()));
             command.addAll(List.of("-cp", worker.workerPath(), IRWorkerMain.class.getName(), argument));
             child = new ProcessBuilder(command).redirectError(ProcessBuilder.Redirect.INHERIT).start();
@@ -213,7 +233,9 @@ public final class IRProcessSupport {
                     || arg.startsWith("-Xss") || arg.startsWith("--module-path=") || arg.startsWith("--add-modules=")
                     || arg.startsWith("--add-opens=") || arg.startsWith("--add-exports=") || arg.startsWith("-XX:")
                     || arg.equals("-XstartOnFirstThread"))
-                    && !arg.startsWith("-Djava.class.path=") && !arg.startsWith("-D" + PLUGIN_CLASSPATH + "=")) {
+                    && !arg.startsWith("-Djava.class.path=")
+                    && !arg.startsWith("-D" + PLUGIN_CLASSPATH + "=")
+                    && !arg.startsWith("-D" + PLUGIN_CLASSPATH_EXPLICIT + "=")) {
                 command.add(arg);
             }
         }

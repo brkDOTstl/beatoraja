@@ -16,11 +16,20 @@ import java.util.zip.ZipFile;
 /** Exercise the actual archive, without a system JRE fallback, a display, or player data. */
 public final class Phase5BPortableDistTest {
     private static final boolean WINDOWS = File.separatorChar == '\\';
+    private static final boolean MAC = System.getProperty("os.name", "").startsWith("Mac");
     private static final String ENTRY = "bms.player.beatoraja.DesktopLauncher";
+    private static final Set<String> NON_FX_ROOTS = Set.of("java.base", "java.desktop", "java.instrument",
+            "java.logging", "java.management", "java.naming", "java.net.http", "java.prefs", "java.scripting",
+            "java.sql", "java.xml", "jdk.charsets", "jdk.crypto.ec", "jdk.httpserver", "jdk.jfr", "jdk.localedata",
+            "jdk.management", "jdk.unsupported");
+    private static final Set<String> REQUIRED_JAVAFX_MODULES = Set.of(
+            "javafx.base", "javafx.graphics", "javafx.controls", "javafx.fxml",
+            "javafx.media", "javafx.swing", "javafx.web");
     private static final Set<String> ROOTS = Set.of("java.base", "java.desktop", "java.instrument", "java.logging",
             "java.management", "java.naming", "java.net.http", "java.prefs", "java.scripting", "java.sql",
             "java.xml", "jdk.charsets", "jdk.crypto.ec", "jdk.httpserver", "jdk.jfr", "jdk.localedata",
-            "jdk.management", "jdk.unsupported");
+            "jdk.management", "jdk.unsupported",
+            "javafx.controls", "javafx.fxml", "javafx.media", "javafx.swing", "javafx.web");
 
     public static void main(String[] args) throws Exception {
         if (args.length < 1 || args.length > 2) throw new IllegalArgumentException("ZIP and optional launcher path required");
@@ -42,7 +51,10 @@ public final class Phase5BPortableDistTest {
                 if (line.matches("[A-Za-z0-9_.]+(@.*)?")) modules.add(line.split("@", 2)[0]);
             }
             check(modules.containsAll(ROOTS), "Missing Java modules: " + modules);
-            check(modules.stream().noneMatch(s -> s.startsWith("javafx.")), "JavaFX in portable runtime");
+            check(modules.contains("jdk.httpserver"), "Missing jdk.httpserver in portable runtime: " + modules);
+            check(modules.containsAll(REQUIRED_JAVAFX_MODULES),
+                    "Missing required JavaFX modules in portable runtime: " + modules);
+            long javafxCount = modules.stream().filter(s -> s.startsWith("javafx.")).count();
 
             // Only this one standalone capability probe runs outside the production classpath.
             Path probe = temp.resolve("capabilities");
@@ -53,18 +65,25 @@ public final class Phase5BPortableDistTest {
                 Files.createDirectories(target.getParent());
                 Files.copy(Objects.requireNonNull(bytes), target);
             }
-            check(run(root, java, 0, "-cp", probe.toString(), className).contains("CHARSETS-JFR-HTTPSERVER-OK"),
-                    "Portable charset/JFR/HttpServer probe failed");
+            check(run(root, java, 0, "-cp", probe.toString(), className)
+                    .contains("CHARSETS-JFR-HTTPSERVER-JAVAFX-OK"),
+                    "Portable charset/JFR/HttpServer/JavaFX probe failed");
+            check(run(root, java, 0, "-cp", probe + File.pathSeparator + "lib/*", className, "--check-entry")
+                    .contains("ENTRY-READINESS-OK"),
+                    "Portable DesktopLauncher/MainLoader readiness probe failed");
+            verifyClean(root);
 
             String nativeLog = run(root, java, 0, "-cp", "lib/*", ENTRY, "--runtime-smoke");
             check(nativeLog.contains("Native probe failures=0"), "Packaged native probe failed: " + nativeLog);
             verifyClean(root);
-            String config = run(root, java, 1, "-cp", "lib/*", ENTRY);
+            String nonFxModuleLimit = String.join(",", NON_FX_ROOTS);
+            String config = run(root, java, 1, "--limit-modules", nonFxModuleLimit, "-cp", "lib/*", ENTRY);
             check(config.contains("--game") && config.contains("-s when config_sys.json exists"),
-                    "Missing direct-game guidance: " + config);
+                    "Missing direct-game guidance when JavaFX is excluded: " + config);
             verifyClean(root);
-            System.out.printf("Phase5BPortableDistTest passed: roots=%d modules=%d javafx=0 launcher=%s "
-                    + "nativeFailures=0 configExit=1 charsets=OK JFR=OK httpserver=OK%n", ROOTS.size(), modules.size(), args.length == 2);
+            System.out.printf("Phase5BPortableDistTest passed: roots=%d modules=%d javafx=%d webkit=OK launcher=%s "
+                    + "nativeFailures=0 entryReady=OK configFallbackExit=1 charsets=OK JFR=OK httpserver=OK%n",
+                    ROOTS.size(), modules.size(), javafxCount, args.length == 2);
         } finally {
             try (var paths = Files.walk(temp)) {
                 for (Path path : paths.sorted(Comparator.reverseOrder()).toList()) Files.delete(path);
@@ -98,6 +117,9 @@ public final class Phase5BPortableDistTest {
                 "natives/jportaudio_x64.dll", "skin/default/select.json", "font/VL-Gothic-Regular.ttf")) {
             check(Files.isRegularFile(root.resolve(path)), "Missing " + path);
         }
+        String webkitNative = WINDOWS ? "runtime/bin/jfxwebkit.dll"
+                : MAC ? "runtime/lib/libjfxwebkit.dylib" : "runtime/lib/libjfxwebkit.so";
+        check(Files.isRegularFile(root.resolve(webkitNative)), "Missing " + webkitNative);
         try (var table = Files.list(root.resolve("table"))) {
             check(table.findAny().isEmpty(), "Expected an empty table directory");
         }
@@ -171,6 +193,48 @@ final class PortableRuntimeCapabilities {
         } finally {
             server.stop(0);
         }
-        System.out.println("CHARSETS-JFR-HTTPSERVER-OK");
+        var expectedFxClasses = Map.of(
+                "javafx.base", "javafx.beans.property.SimpleStringProperty",
+                "javafx.graphics", "javafx.application.Application",
+                "javafx.controls", "javafx.scene.control.Control",
+                "javafx.fxml", "javafx.fxml.FXMLLoader",
+                "javafx.media", "javafx.scene.media.Media",
+                "javafx.swing", "javafx.embed.swing.JFXPanel",
+                "javafx.web", "javafx.scene.web.WebView"
+        );
+        ClassLoader cl = PortableRuntimeCapabilities.class.getClassLoader();
+        for (var entry : expectedFxClasses.entrySet()) {
+            ModuleLayer.boot().findModule(entry.getKey())
+                    .orElseThrow(() -> new AssertionError("Missing JavaFX module " + entry.getKey()));
+            Class<?> cls = Class.forName(entry.getValue(), false, cl);
+            if (!entry.getKey().equals(cls.getModule().getName())) {
+                throw new AssertionError("Unexpected module for " + entry.getValue() + ": " + cls.getModule());
+            }
+            cls.getDeclaredMethods();
+        }
+        Class.forName("javafx.scene.web.WebEngine", false, cl).getDeclaredMethods();
+        if (args.length > 0 && "--check-entry".equals(args[0])) {
+            Class<?> desktop = Class.forName("bms.player.beatoraja.DesktopLauncher", false, cl);
+            desktop.getMethod("main", String[].class);
+            Class<?> mainLoader = Class.forName("bms.player.beatoraja.MainLoader", false, cl);
+            Class<?> appClass = Class.forName("javafx.application.Application", false, cl);
+            if (mainLoader.getSuperclass() != appClass) {
+                throw new AssertionError("MainLoader must extend javafx.application.Application: "
+                        + mainLoader.getSuperclass());
+            }
+            mainLoader.getMethod("main", String[].class);
+            mainLoader.getDeclaredMethod("launchConfigUi", String[].class);
+            mainLoader.getMethod("start", Class.forName("javafx.stage.Stage", false, cl));
+            Class.forName("bms.player.beatoraja.launcher.PlayConfigurationView", false, cl).getDeclaredMethods();
+            if (mainLoader.getResource("/bms/player/beatoraja/launcher/PlayConfigurationView.fxml") == null) {
+                throw new AssertionError("Missing PlayConfigurationView.fxml");
+            }
+            if (ResourceBundle.getBundle("resources.UIResources") == null) {
+                throw new AssertionError("Missing resources.UIResources");
+            }
+            System.out.println("ENTRY-READINESS-OK");
+            return;
+        }
+        System.out.println("CHARSETS-JFR-HTTPSERVER-JAVAFX-OK");
     }
 }

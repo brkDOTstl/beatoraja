@@ -95,6 +95,8 @@ final class AudioDiagnostics implements AutoCloseable {
     private final Object anomalyDrainLock = new Object();
 
     private volatile boolean closed;
+    private volatile long reporterOomCount;
+    private volatile long reporterRuntimeFailures;
     private Thread reporter;
     private AutoCloseable gcMonitor;
 
@@ -178,23 +180,58 @@ final class AudioDiagnostics implements AutoCloseable {
         }
         reporter = new Thread(() -> {
             try {
-                long monoNanos = System.nanoTime();
-                long wallMillis = monoToWallMillis(monoNanos);
-                Logger.getGlobal().info(String.format(Locale.ROOT,
-                        "Audio diagnostics enabled [monoMs=%.3f, wallMs=%d, submissionClockOnly=true,"
-                                + " writeReturnNotAudible=true, hardwareLatencyMeasured=false,"
-                                + " hardwareUnderrunsMeasured=false, PCMNotLogged=true] %s",
-                        monoNanos / 1_000_000.0, wallMillis, description));
+                runReporterActionSafely(this::logStartBanner);
                 while (!closed) {
                     Thread.sleep(intervalMillis);
-                    if (!closed) report();
+                    if (!closed) runReporterActionSafely(this::report);
                 }
             } catch (InterruptedException ignored) {
                 Thread.currentThread().interrupt();
-            } finally { report(); }
+            } finally {
+                runReporterActionSafely(this::report);
+            }
         }, "Audio diagnostics");
         reporter.setDaemon(true);
         reporter.start();
+    }
+
+    private void logStartBanner() {
+        long monoNanos = System.nanoTime();
+        long wallMillis = monoToWallMillis(monoNanos);
+        Logger.getGlobal().info(String.format(Locale.ROOT,
+                "Audio diagnostics enabled [monoMs=%.3f, wallMs=%d, submissionClockOnly=true,"
+                        + " writeReturnNotAudible=true, hardwareLatencyMeasured=false,"
+                        + " hardwareUnderrunsMeasured=false, PCMNotLogged=true] %s",
+                monoNanos / 1_000_000.0, wallMillis, description));
+    }
+
+    boolean runReporterActionSafely(Runnable action) {
+        try {
+            action.run();
+            return true;
+        } catch (OutOfMemoryError oom) {
+            // Zero-allocation recovery under heap exhaustion; resume on the next periodic tick.
+            reporterOomCount++;
+            return false;
+        } catch (RuntimeException e) {
+            reporterRuntimeFailures++;
+            try {
+                Logger.getGlobal().warning("Audio diagnostics reporter tick failed (continuing): " + e);
+            } catch (OutOfMemoryError oom) {
+                reporterOomCount++;
+            } catch (RuntimeException ignored) {
+                // Keep reporter loop alive if logger itself fails transiently.
+            }
+            return false;
+        }
+    }
+
+    long reporterOomCount() {
+        return reporterOomCount;
+    }
+
+    long reporterRuntimeFailures() {
+        return reporterRuntimeFailures;
     }
 
     /** Wait-free, zero-allocation single-producer stream observation (never acquires any monitor). */
@@ -616,6 +653,10 @@ final class AudioDiagnostics implements AutoCloseable {
         if (wasapi.observations() > 0L) {
             sb.append(' ').append(formatWasapi(wasapi));
         }
+        long oomCount = reporterOomCount;
+        if (oomCount > 0L) {
+            sb.append(" reporterOomCount=").append(oomCount);
+        }
         Logger.getGlobal().info(sb.toString());
     }
 
@@ -955,7 +996,7 @@ final class AudioDiagnostics implements AutoCloseable {
                         jvmStartMonoNanos, jvmStartWallMs,
                         gcInfo.getStartTime(), gcInfo.getEndTime(), durationMs,
                         gcName, gcAction, gcCause, suppressed));
-            } catch (RuntimeException | LinkageError ignored) {
+            } catch (RuntimeException | LinkageError | OutOfMemoryError ignored) {
             }
         }
 

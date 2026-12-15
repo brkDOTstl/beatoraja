@@ -69,7 +69,10 @@ public class IRConnectionManager {
     private static synchronized IRWorkerProtocol.Metadata[] metadata() {
         if (connections == null) {
             try (var timing = StartupDiagnostics.measure(Step.IR_METADATA)) {
-                if (IRProcessSupport.classpaths().plugins().isEmpty() && !BundledIR.isPresent()) {
+                boolean explicit = IRProcessSupport.isExplicitPluginClasspath();
+                boolean hasPlugins = !IRProcessSupport.classpaths().plugins().isEmpty();
+                boolean hasBundled = !explicit && BundledIR.isPresent();
+                if (!hasPlugins && !hasBundled) {
                     connections = new IRWorkerProtocol.Metadata[0];
                     timing.outcome(Outcome.SKIPPED);
                 } else {
@@ -82,6 +85,10 @@ public class IRConnectionManager {
             }
         }
         return connections;
+    }
+
+    static synchronized void clearMetadataCacheForTest() {
+        connections = null;
     }
 
     static IRWorkerProtocol.Metadata[] discover(long timeoutMillis) throws IOException {

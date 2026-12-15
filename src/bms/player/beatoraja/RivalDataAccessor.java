@@ -79,8 +79,7 @@ public final class RivalDataAccessor implements AutoCloseable {
 		try {
 			syncExecutor.execute(() -> {
 				try {
-					IRStatus[] statuses = main.getIRStatus();
-					updateInBackground(main.getConfig(), statuses.length > 0 ? statuses[0] : null);
+					updateInBackground(main.getConfig(), main.getPrimaryIRStatus());
 				} finally {
 					syncScheduled.set(false);
 				}

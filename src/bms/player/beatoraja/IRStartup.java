@@ -18,10 +18,15 @@ final class IRStartup implements AutoCloseable {
 	private volatile boolean closed;
 
 	IRStartup(IRConfig[] irConfigs) {
-		this(irConfigs, IRConnectionManager::getIRConnection);
+		this(irConfigs, IRConnectionManager::hasIRConnection, IRConnectionManager::getIRConnection);
 	}
 
 	IRStartup(IRConfig[] irConfigs, Function<String, IRConnection> connectionFactory) {
+		this(irConfigs, name -> true, connectionFactory);
+	}
+
+	IRStartup(IRConfig[] irConfigs, Predicate<String> availablePredicate, Function<String, IRConnection> connectionFactory) {
+		Objects.requireNonNull(availablePredicate, "availablePredicate");
 		this.connectionFactory = Objects.requireNonNull(connectionFactory, "connectionFactory");
 		List<Entry> list = new ArrayList<>();
 		if (irConfigs != null) {
@@ -29,6 +34,7 @@ final class IRStartup implements AutoCloseable {
 				if (config == null) continue;
 				String irName = config.getIrname();
 				if (irName == null || irName.isEmpty()) continue;
+				if (!availablePredicate.test(irName)) continue;
 				list.add(new Entry(config, irName, createAccount(config)));
 			}
 		}

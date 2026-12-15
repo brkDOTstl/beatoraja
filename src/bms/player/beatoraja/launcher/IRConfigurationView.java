@@ -41,7 +41,7 @@ public class IRConfigurationView implements Initializable {
 	@FXML
 	private CheckBox syncFavorite;
 	
-	private Map<String, IRConfig> irmap = new HashMap<String, IRConfig>();
+	private Map<String, IRConfig> irmap = new LinkedHashMap<String, IRConfig>();
 	
 	private String primary;
 	
@@ -66,19 +66,26 @@ public class IRConfigurationView implements Initializable {
 		currentir = null;
 		irmap.clear();
     	
-    	for(IRConfig ir : player.getIrconfig()) {
-    		irmap.put(ir.getIrname(), ir);
-    	}
-    	    	
-		primary = player.getIrconfig().length > 0 ? player.getIrconfig()[0].getIrname() : null;
-		if(!irname.getItems().contains(primary)) {
-			if (irname.getItems().size() == 0) {
-				primary = null;
-			} else {
-				primary = irname.getItems().get(0);
+		for(IRConfig ir : player.getIrconfig()) {
+			if(ir != null && ir.getIrname() != null && !ir.getIrname().isBlank()) {
+				irmap.put(ir.getIrname(), ir);
 			}
 		}
-		irname.setValue(primary);
+    	    	
+		primary = player.getIrconfig().length > 0 && player.getIrconfig()[0] != null
+				? player.getIrconfig()[0].getIrname() : null;
+		String selected = primary;
+		if(!irname.getItems().contains(selected)) {
+			if (irname.getItems().size() == 0) {
+				selected = null;
+			} else {
+				selected = irname.getItems().get(0);
+			}
+			if(primary == null || primary.isBlank()) {
+				primary = selected;
+			}
+		}
+		irname.setValue(selected);
 		updateIRConnection();
 
     }
@@ -86,12 +93,19 @@ public class IRConfigurationView implements Initializable {
     public void commit() {
 		updateIRConnection();
 		
+		Set<String> loadedNames = new LinkedHashSet<String>(irname.getItems());
 		List<IRConfig> irlist = new ArrayList<IRConfig>();
 		
-		for(String s : irname.getItems()) {
-			IRConfig ir = irmap.get(s);
-			if(ir != null && ir.getUserid().length() > 0) {
-				if(s.equals(primary) ) {
+		for(Map.Entry<String, IRConfig> entry : irmap.entrySet()) {
+			String s = entry.getKey();
+			IRConfig ir = entry.getValue();
+			if(s == null || s.isBlank() || ir == null) {
+				continue;
+			}
+			// Loaded IRs follow explicit UI editing (clearing userid removes the account);
+			// unloaded/disabled IRs are preserved intact so toggling plugins never wipes credentials.
+			if(!loadedNames.contains(s) || ir.getUserid().length() > 0) {
+				if(s.equals(primary)) {
 					irlist.add(0, ir);
 				} else {
 					irlist.add(ir);
@@ -124,16 +138,31 @@ public class IRConfigurationView implements Initializable {
 		syncReviewLevel.setDisable(selected == null || !selected.equals(primary));
 		syncFavorite.setDisable(selected == null || !selected.equals(primary));
 		
-    	String homeurl = IRConnectionManager.getHomeURL(irname.getValue());
+		if(selected == null || selected.isBlank()) {
+			currentir = null;
+			irhome.setText("");
+			irhome.setOnAction(null);
+			iruserid.setText("");
+			irpassword.setText("");
+			irsend.setValue(IRConfig.IR_SEND_ALWAYS);
+			importscore.setSelected(false);
+			importrival.setSelected(false);
+			syncReviewLevel.setSelected(false);
+			syncFavorite.setSelected(false);
+			primarybutton.setVisible(false);
+			return;
+		}
+
+		String homeurl = IRConnectionManager.getHomeURL(selected);
 		irhome.setText(homeurl);
 		irhome.setOnAction(event -> DesktopActions.openUri(homeurl));
 		
-		if(!irmap.containsKey(irname.getValue())) {
+		if(!irmap.containsKey(selected)) {
 			IRConfig ir = new IRConfig();
-			ir.setIrname(irname.getValue());
-			irmap.put(irname.getValue(), ir);
+			ir.setIrname(selected);
+			irmap.put(selected, ir);
 		}
-		currentir = irmap.get(irname.getValue());
+		currentir = irmap.get(selected);
 		iruserid.setText(currentir.getUserid());
 		irpassword.setText(currentir.getPassword());
 		irsend.setValue(currentir.getIrsend());

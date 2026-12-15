@@ -847,6 +847,34 @@ public final class MainController {
 		return ir;
 	}
 
+	/**
+	 * Returns the logged-in {@link IRStatus} for the configured primary IR ({@code player.getIrconfig()[0]}),
+	 * or {@code null} if no primary IR is configured, its plugin is unloaded, or login failed.
+	 * Never promotes a secondary IR entry into the primary slot.
+	 */
+	public IRStatus getPrimaryIRStatus() {
+		return findPrimaryIRStatus(player != null ? player.getIrconfig() : null, ir);
+	}
+
+	static IRStatus findPrimaryIRStatus(IRConfig[] configured, IRStatus[] loggedIn) {
+		if (configured == null || configured.length == 0 || configured[0] == null
+				|| loggedIn == null || loggedIn.length == 0) {
+			return null;
+		}
+		final IRConfig primary = configured[0];
+		final String primaryName = primary.getIrname();
+		for (IRStatus status : loggedIn) {
+			if (status == null || status.config == null) {
+				continue;
+			}
+			if (status.config == primary
+					|| (primaryName != null && !primaryName.isEmpty() && primaryName.equals(status.config.getIrname()))) {
+				return status;
+			}
+		}
+		return null;
+	}
+
 	public void openFavoriteReview() {
 		if (favoriteOverlay != null || skinAdjustment != null) return;
 		SongData song = null; int lnmode = 0;

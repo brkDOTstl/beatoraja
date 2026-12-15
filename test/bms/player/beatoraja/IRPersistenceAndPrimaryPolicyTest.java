@@ -10,19 +10,29 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import bms.player.beatoraja.MainController.IRStatus;
 import bms.player.beatoraja.ir.IRAccount;
+import bms.player.beatoraja.ir.IRChartData;
 import bms.player.beatoraja.ir.IRConnection;
 import bms.player.beatoraja.ir.IRConnectionManager;
+import bms.player.beatoraja.ir.IRCourseData;
 import bms.player.beatoraja.ir.IRFavoriteSync;
 import bms.player.beatoraja.ir.IRPlayerData;
 import bms.player.beatoraja.ir.IRProcessSupport;
 import bms.player.beatoraja.ir.IRResponse;
 import bms.player.beatoraja.ir.IRReviewSync;
+import bms.player.beatoraja.ir.IRScoreData;
+import bms.player.beatoraja.ir.RankingData;
 import bms.player.beatoraja.ir.TestIRConnectionBase;
+import bms.player.beatoraja.result.CourseResult;
+import bms.player.beatoraja.result.MusicResult;
+import bms.player.beatoraja.skin.property.Event;
+import bms.player.beatoraja.skin.property.EventFactory;
 import bms.player.beatoraja.skin.property.StringProperty;
 import bms.player.beatoraja.skin.property.StringPropertyFactory;
+import bms.player.beatoraja.song.SongData;
 import sun.misc.Unsafe;
 
 /**
@@ -57,8 +67,10 @@ public final class IRPersistenceAndPrimaryPolicyTest {
             testMainControllerFindAndGetPrimaryIRStatusNoPromotion();
             testReviewAndFavoriteSyncNeverPromoteSecondary();
             testStringProperty1020And1021ReflectActivePrimaryOnly();
+            testRankingDataLoadNoSecondaryPromotionAndExceptionRecovery();
+            testEventFactoryOpenIrUsesPrimaryOnly();
             System.out.println("IRPersistenceAndPrimaryPolicyTest passed "
-                    + "(unloaded persistence/AES round-trip, validation, IRStartup skip, no-secondary-promotion, #1020/#1021)");
+                    + "(unloaded persistence/AES round-trip, validation, IRStartup skip, no-secondary-promotion, #1020/#1021, RankingData, open_ir)");
         } finally {
             restoreProperty(IRProcessSupport.PLUGIN_CLASSPATH_EXPLICIT, prevExplicit);
             restoreProperty(IRProcessSupport.PLUGIN_CLASSPATH, prevClasspath);
@@ -443,6 +455,191 @@ public final class IRPersistenceAndPrimaryPolicyTest {
         };
         check("".equals(propIrName.get(nullMainState)), "#1020 null-main safety");
         check("".equals(propIrUser.get(nullMainState)), "#1021 null-main safety");
+    }
+
+    private static void testRankingDataLoadNoSecondaryPromotionAndExceptionRecovery() throws Exception {
+        IRConfig primary = makeConfig(DUMMY_PRIMARY, "p-u", "p-p");
+        IRConfig secondary = makeConfig(DUMMY_SECONDARY, "s-u", "s-p");
+
+        AtomicInteger secondaryPlayCalls = new AtomicInteger();
+        AtomicInteger secondaryCourseCalls = new AtomicInteger();
+        IRStatus secStatus = new IRStatus(secondary, new TestIRConnectionBase() {
+            @Override
+            public IRResponse<IRScoreData[]> getPlayData(IRPlayerData player, IRChartData chart) {
+                secondaryPlayCalls.incrementAndGet();
+                throw new AssertionError("RankingData.load must never query secondary IR getPlayData");
+            }
+
+            @Override
+            public IRResponse<IRScoreData[]> getCoursePlayData(IRPlayerData player, IRCourseData course) {
+                secondaryCourseCalls.incrementAndGet();
+                throw new AssertionError("RankingData.load must never query secondary IR getCoursePlayData");
+            }
+        }, new IRPlayerData("s-id", "SecPlayer", ""));
+
+        PlayerConfig pc = new PlayerConfig();
+        pc.setIrconfig(new IRConfig[]{primary, secondary});
+
+        MainController main = allocate(MainController.class);
+        setField(main, MainController.class, "player", pc);
+        setField(main, MainController.class, "ir", new IRStatus[]{secStatus});
+
+        MainState state = new MainState(main, MainState.MainStateType.MUSICSELECT, null, null) {
+            @Override public void create() {}
+            @Override public void render() {}
+        };
+
+        SongData song = new SongData();
+        song.setSha256("a".repeat(64));
+        CourseData course = new CourseData();
+        course.setName("DummyCourse");
+        course.setSong(new SongData[]{song});
+
+        // 1) Primary disabled, secondary logged in -> synchronous immediate FAIL (never ACCESS, 0 threads, 0 secondary calls)
+        RankingData songRanking = new RankingData();
+        songRanking.load(state, song, null);
+        check(songRanking.getState() == RankingData.FAIL,
+                "RankingData.load(song) must immediately set FAIL when primary is absent, got " + songRanking.getState());
+        check(songRanking.getLastUpdateTime() > 0, "RankingData.load(song) must record lastUpdateTime on FAIL");
+
+        RankingData courseRanking = new RankingData();
+        courseRanking.load(state, course, null);
+        check(courseRanking.getState() == RankingData.FAIL,
+                "RankingData.load(course) must immediately set FAIL when primary is absent, got " + courseRanking.getState());
+        check(courseRanking.getLastUpdateTime() > 0, "RankingData.load(course) must record lastUpdateTime on FAIL");
+        check(secondaryPlayCalls.get() == 0 && secondaryCourseCalls.get() == 0,
+                "secondary IR must receive 0 ranking queries when primary is disabled");
+
+        // 2) Active primary whose getPlayData throws RuntimeException -> transitions cleanly to FAIL (never wedged in ACCESS)
+        AtomicInteger primaryThrowCalls = new AtomicInteger();
+        IRStatus throwingPrimary = new IRStatus(primary, new TestIRConnectionBase() {
+            @Override
+            public IRResponse<IRScoreData[]> getPlayData(IRPlayerData player, IRChartData chart) {
+                primaryThrowCalls.incrementAndGet();
+                throw new RuntimeException("injected primary ranking failure");
+            }
+        }, new IRPlayerData("p-id", "PriPlayer", ""));
+        setField(main, MainController.class, "ir", new IRStatus[]{secStatus, throwingPrimary});
+
+        RankingData throwRanking = new RankingData();
+        throwRanking.load(state, song, null);
+        awaitRankingNotAccessing(throwRanking, "throwing primary must not wedge state in ACCESS");
+        check(throwRanking.getState() == RankingData.FAIL,
+                "throwing primary must transition RankingData to FAIL, got " + throwRanking.getState());
+        check(throwRanking.getLastUpdateTime() > 0, "throwing primary must update lastUpdateTime");
+        check(primaryThrowCalls.get() == 1 && secondaryPlayCalls.get() == 0,
+                "only primary getPlayData should be invoked once");
+
+        // 3) Active primary returning null response -> transitions cleanly to FAIL
+        IRStatus nullRespPrimary = new IRStatus(primary, new TestIRConnectionBase() {
+            @Override
+            public IRResponse<IRScoreData[]> getPlayData(IRPlayerData player, IRChartData chart) {
+                return null;
+            }
+        }, new IRPlayerData("p-id", "PriPlayer", ""));
+        setField(main, MainController.class, "ir", new IRStatus[]{nullRespPrimary});
+
+        RankingData nullRespRanking = new RankingData();
+        nullRespRanking.load(state, song, null);
+        awaitRankingNotAccessing(nullRespRanking, "null-response primary must not wedge state in ACCESS");
+        check(nullRespRanking.getState() == RankingData.FAIL,
+                "null-response primary must transition RankingData to FAIL, got " + nullRespRanking.getState());
+    }
+
+    private static void awaitRankingNotAccessing(RankingData ranking, String message) throws InterruptedException {
+        long deadline = System.nanoTime() + 5_000_000_000L;
+        while (ranking.getState() == RankingData.ACCESS && System.nanoTime() < deadline) {
+            Thread.sleep(5);
+        }
+        check(ranking.getState() != RankingData.ACCESS, message);
+    }
+
+    private static void testEventFactoryOpenIrUsesPrimaryOnly() throws Exception {
+        Event openIr = EventFactory.getEvent(210);
+        check(openIr != null, "EventFactory.open_ir(210) must exist");
+
+        IRConfig primary = makeConfig(DUMMY_PRIMARY, "p-u", "p-p");
+        IRConfig secondary = makeConfig(DUMMY_SECONDARY, "s-u", "s-p");
+
+        AtomicInteger secondarySongUrlCalls = new AtomicInteger();
+        AtomicInteger secondaryCourseUrlCalls = new AtomicInteger();
+        IRStatus secStatus = new IRStatus(secondary, new TestIRConnectionBase() {
+            @Override
+            public String getSongURL(IRChartData chart) {
+                secondarySongUrlCalls.incrementAndGet();
+                throw new AssertionError("open_ir(210) must never call secondary getSongURL");
+            }
+
+            @Override
+            public String getCourseURL(IRCourseData course) {
+                secondaryCourseUrlCalls.incrementAndGet();
+                throw new AssertionError("open_ir(210) must never call secondary getCourseURL");
+            }
+        }, new IRPlayerData("s-id", "SecPlayer", ""));
+
+        AtomicInteger primarySongUrlCalls = new AtomicInteger();
+        AtomicInteger primaryCourseUrlCalls = new AtomicInteger();
+        IRStatus priStatus = new IRStatus(primary, new TestIRConnectionBase() {
+            @Override
+            public String getSongURL(IRChartData chart) {
+                primarySongUrlCalls.incrementAndGet();
+                return null; // null keeps DesktopActions.openUri uninvoked (headless safe)
+            }
+
+            @Override
+            public String getCourseURL(IRCourseData course) {
+                primaryCourseUrlCalls.incrementAndGet();
+                return null;
+            }
+        }, new IRPlayerData("p-id", "PriPlayer", ""));
+
+        PlayerConfig pc = new PlayerConfig();
+        pc.setIrconfig(new IRConfig[]{primary, secondary});
+
+        MainController main = allocate(MainController.class);
+        setField(main, MainController.class, "player", pc);
+
+        SongData song = new SongData();
+        song.setSha256("b".repeat(64));
+        CourseData course = new CourseData();
+        course.setName("DummyCourse");
+        course.setSong(new SongData[]{song});
+
+        PlayerResource resource = allocate(PlayerResource.class);
+        setField(resource, PlayerResource.class, "songdata", song);
+        setField(resource, PlayerResource.class, "coursedata", course);
+
+        MusicResult musicResult = allocate(MusicResult.class);
+        setField(musicResult, MainState.class, "main", main);
+        setField(musicResult, MainState.class, "resource", resource);
+
+        CourseResult courseResult = allocate(CourseResult.class);
+        setField(courseResult, MainState.class, "main", main);
+        setField(courseResult, MainState.class, "resource", resource);
+
+        // 1) Primary disabled, secondary logged in -> 0 secondary calls on both MusicResult & CourseResult
+        setField(main, MainController.class, "ir", new IRStatus[]{secStatus});
+        openIr.exec(musicResult);
+        openIr.exec(courseResult);
+        check(secondarySongUrlCalls.get() == 0 && secondaryCourseUrlCalls.get() == 0,
+                "open_ir(210) must not call secondary getSongURL/getCourseURL when primary is disabled");
+
+        // 2) Active primary present alongside secondary -> calls primary strictly, 0 secondary calls
+        setField(main, MainController.class, "ir", new IRStatus[]{secStatus, priStatus});
+        openIr.exec(musicResult);
+        openIr.exec(courseResult);
+        check(primarySongUrlCalls.get() == 1 && primaryCourseUrlCalls.get() == 1,
+                "open_ir(210) must invoke active primary URL lookup once each: song="
+                        + primarySongUrlCalls.get() + " course=" + primaryCourseUrlCalls.get());
+        check(secondarySongUrlCalls.get() == 0 && secondaryCourseUrlCalls.get() == 0,
+                "open_ir(210) must never invoke secondary when primary is active");
+
+        // 3) state.main == null -> null-safe no-op
+        MainState nullMain = new MainState(null, MainState.MainStateType.MUSICSELECT, null, null) {
+            @Override public void create() {}
+            @Override public void render() {}
+        };
+        openIr.exec(nullMain);
     }
 
     private static IRConfig makeConfig(String irname, String userid, String password) {

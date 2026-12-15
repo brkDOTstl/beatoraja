@@ -178,17 +178,19 @@ final class AudioDiagnostics implements AutoCloseable {
         } catch (RuntimeException | LinkageError e) {
             Logger.getGlobal().info("Audio diagnostics GC listener unavailable: " + e);
         }
+        final Runnable bannerAction = this::logStartBanner;
+        final Runnable reportAction = this::report;
         reporter = new Thread(() -> {
             try {
-                runReporterActionSafely(this::logStartBanner);
+                runReporterActionSafely(bannerAction);
                 while (!closed) {
                     Thread.sleep(intervalMillis);
-                    if (!closed) runReporterActionSafely(this::report);
+                    if (!closed) runReporterActionSafely(reportAction);
                 }
             } catch (InterruptedException ignored) {
                 Thread.currentThread().interrupt();
             } finally {
-                runReporterActionSafely(this::report);
+                runReporterActionSafely(reportAction);
             }
         }, "Audio diagnostics");
         reporter.setDaemon(true);

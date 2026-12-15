@@ -57,7 +57,7 @@ public class RankingData {
 	/**
 	 * IRアクセス状態
 	 */
-	private int state = NONE;
+	private volatile int state = NONE;
 	public static final int NONE = 0;
 	public static final int ACCESS = 1;
 	public static final int FINISH = 2;
@@ -66,7 +66,7 @@ public class RankingData {
 	/**
 	 * 最終更新時間
 	 */
-	private long lastUpdateTime;
+	private volatile long lastUpdateTime;
 	
 	public void load(final MainState mainstate, Object song) {
 		load(mainstate, song, mainstate.getScoreDataProperty().getScoreData());
@@ -75,25 +75,35 @@ public class RankingData {
 	public void load(final MainState mainstate, Object song, ScoreData localScore) {
 		if(!(song instanceof SongData || song instanceof CourseData)) {
 			return;
-		}		
+		}
+		final IRStatus primary = mainstate != null && mainstate.main != null ? mainstate.main.getPrimaryIRStatus() : null;
+		if (primary == null || primary.connection == null) {
+			state = FAIL;
+			lastUpdateTime = System.currentTimeMillis();
+			return;
+		}
 		state = ACCESS;
 		Thread irprocess = new Thread(() -> {
-			final IRStatus[] ir = mainstate.main.getIRStatus();
-	        IRResponse<IRScoreData[]> response = null;
-	        if(song instanceof SongData) {
-	        	 response = ir[0].connection.getPlayData(null, new IRChartData((SongData) song));
-	        } else if(song instanceof CourseData) {
-		        response = ir[0].connection.getCoursePlayData(null, new IRCourseData((CourseData) song, mainstate.main.getPlayerConfig().getLnmode()));
-	        }
-	        if(response.isSucceeded()) {
-				updateScore(ir[0].player, mainstate.main.getRivalDataAccessor(), response.getData(), localScore);
-	            Logger.getGlobal().fine("IRからのスコア取得成功 : " + response.getMessage());
-				state = FINISH;
-	        } else {
-	            Logger.getGlobal().warning("IRからのスコア取得失敗 : " + response.getMessage());
+			try {
+				IRResponse<IRScoreData[]> response = null;
+				if(song instanceof SongData) {
+					response = primary.connection.getPlayData(null, new IRChartData((SongData) song));
+				} else if(song instanceof CourseData) {
+					response = primary.connection.getCoursePlayData(null, new IRCourseData((CourseData) song, mainstate.main.getPlayerConfig().getLnmode()));
+				}
+				if(response != null && response.isSucceeded()) {
+					updateScore(primary.player, mainstate.main.getRivalDataAccessor(), response.getData(), localScore);
+					Logger.getGlobal().fine("IRからのスコア取得成功 : " + response.getMessage());
+					state = FINISH;
+				} else {
+					Logger.getGlobal().warning("IRからのスコア取得失敗 : " + (response != null ? response.getMessage() : "null response"));
+					state = FAIL;
+				}
+			} catch (Exception e) {
+				Logger.getGlobal().warning("IRからのスコア取得時例外 : " + e.getMessage());
 				state = FAIL;
-	        }
-	        lastUpdateTime = System.currentTimeMillis();
+			}
+			lastUpdateTime = System.currentTimeMillis();
 		});
 		irprocess.start();
 

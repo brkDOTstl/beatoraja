@@ -504,7 +504,8 @@ public class EventFactory {
 		 * 楽曲ファイルのIRサイトをOS既定のブラウザーで開く
 		 */
 		open_ir(210, (state) -> {
-			IRConnection ir = state.main.getIRStatus().length > 0 ? state.main.getIRStatus()[0].connection : null;
+			final MainController.IRStatus primary = state.main != null ? state.main.getPrimaryIRStatus() : null;
+			final IRConnection ir = primary != null ? primary.connection : null;
 			if(ir == null) {
 				return;
 			}

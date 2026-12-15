@@ -477,7 +477,7 @@ public class MusicSelector extends MainState {
 				}
 			}
 			
-			if(main.getIRStatus().length > 0 && currentir == null) {
+			if(main.getPrimaryIRStatus() != null && currentir == null) {
 				currentir = new RankingData();
 				main.getRankingDataCache().put(song, config.getLnmode(), currentir);
 			}
@@ -623,13 +623,13 @@ public class MusicSelector extends MainState {
 			resource.setBMSFile(files[0], mode);
 			playedcourse = gradeBar.getCourseData();
 
-			if(main.getIRStatus().length > 0 && currentir == null) {
+			if(main.getPrimaryIRStatus() != null && currentir == null) {
 				currentir = new RankingData();
 				main.getRankingDataCache().put(gradeBar.getCourseData(), config.getLnmode(), currentir);
 			}
 			
 			RankingData songrank = main.getRankingDataCache().get(songs[0], config.getLnmode());
-			if(main.getIRStatus().length > 0 && songrank == null) {
+			if(main.getPrimaryIRStatus() != null && songrank == null) {
 				songrank = new RankingData();
 				main.getRankingDataCache().put(songs[0], config.getLnmode(), songrank);
 			}
@@ -788,7 +788,7 @@ public class MusicSelector extends MainState {
 		showNoteGraph = false;
 
 		final Bar current = manager.getSelected();
-		if(main.getIRStatus().length > 0) {
+		if(main.getPrimaryIRStatus() != null) {
 			if(current instanceof SongBar && ((SongBar) current).existsSong()) {
 				currentir = main.getRankingDataCache().get(((SongBar) current).getSongData(), config.getLnmode());
 				currentRankingDuration = (currentir != null ? Math.max(rankingReloadDuration - (System.currentTimeMillis() - currentir.getLastUpdateTime()) ,0) : 0) + rankingDuration;

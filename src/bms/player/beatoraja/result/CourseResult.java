@@ -143,19 +143,22 @@ public class CourseResult extends AbstractResult {
 
 				if (irsend > 0) {
 					timer.switchTimer(succeed ? TIMER_IR_CONNECT_SUCCESS : TIMER_IR_CONNECT_FAIL, true);
-					try {
-						IRResponse<bms.player.beatoraja.ir.IRScoreData[]> response = ir[0].connection.getCoursePlayData(null, new IRCourseData(resource.getCourseData(), lnmode));
-						if (response.isSucceeded()) {
-							ranking.updateScore(ir[0].player, main.getRivalDataAccessor(), response.getData(), newscore.getExscore() > oldscore.getExscore() ? newscore : oldscore);
-							updateCourseTarget();
-							rankingOffset = ranking.getRank() > 10 ? ranking.getRank() - 5 : 0;
-							Logger.getGlobal().info("IRからのスコア取得成功 : " + response.getMessage());
-						} else {
-							Logger.getGlobal().warning("IRからのスコア取得失敗 : " + response.getMessage());
+					final IRStatus primaryIr = main.getPrimaryIRStatus();
+					if (primaryIr != null && primaryIr.connection != null) {
+						try {
+							IRResponse<bms.player.beatoraja.ir.IRScoreData[]> response = primaryIr.connection.getCoursePlayData(null, new IRCourseData(resource.getCourseData(), lnmode));
+							if (response != null && response.isSucceeded()) {
+								ranking.updateScore(primaryIr.player, main.getRivalDataAccessor(), response.getData(), newscore.getExscore() > oldscore.getExscore() ? newscore : oldscore);
+								updateCourseTarget();
+								rankingOffset = ranking.getRank() > 10 ? ranking.getRank() - 5 : 0;
+								Logger.getGlobal().info("IRからのスコア取得成功 : " + response.getMessage());
+							} else {
+								Logger.getGlobal().warning("IRからのスコア取得失敗 : " + (response != null ? response.getMessage() : "null response"));
+							}
+						} catch (Exception e) {
+							Logger.getGlobal().warning("IRからのスコア取得時例外:" + e.getMessage());
+							e.printStackTrace();
 						}
-					} catch (Exception e) {
-						Logger.getGlobal().warning("IRからのスコア取得時例外:" + e.getMessage());
-						e.printStackTrace();
 					}
 				}
 				state = STATE_IR_FINISHED;

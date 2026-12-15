@@ -408,19 +408,22 @@ public class MusicResult extends AbstractResult {
 
 				if(irsend > 0) {
 					timer.switchTimer(succeed ? TIMER_IR_CONNECT_SUCCESS : TIMER_IR_CONNECT_FAIL, true);
-					try {
-						IRResponse<bms.player.beatoraja.ir.IRScoreData[]> response = ir[0].connection.getPlayData(null, resultChart);
-						if(response.isSucceeded()) {
-								ranking.updateScore(ir[0].player, main.getRivalDataAccessor(), response.getData(),
+					final IRStatus primaryIr = main.getPrimaryIRStatus();
+					if (primaryIr != null && primaryIr.connection != null) {
+						try {
+							IRResponse<bms.player.beatoraja.ir.IRScoreData[]> response = primaryIr.connection.getPlayData(null, resultChart);
+							if(response != null && response.isSucceeded()) {
+								ranking.updateScore(primaryIr.player, main.getRivalDataAccessor(), response.getData(),
 										irScore.score().getExscore() > irScore.previousBest().getExscore() ? irScore.score() : irScore.previousBest());
-							rankingOffset = ranking.getRank() > 10 ? ranking.getRank() - 5 : 0;
-							Logger.getGlobal().info("IRからのスコア取得成功 : " + response.getMessage());
-						} else {
-							Logger.getGlobal().warning("IRからのスコア取得失敗 : " + response.getMessage());
+								rankingOffset = ranking.getRank() > 10 ? ranking.getRank() - 5 : 0;
+								Logger.getGlobal().info("IRからのスコア取得成功 : " + response.getMessage());
+							} else {
+								Logger.getGlobal().warning("IRからのスコア取得失敗 : " + (response != null ? response.getMessage() : "null response"));
+							}
+						} catch (Exception e) {
+							Logger.getGlobal().warning("IRからのスコア取得時例外:" + e.getMessage());
+							e.printStackTrace();
 						}
-					} catch (Exception e) {
-						Logger.getGlobal().warning("IRからのスコア取得時例外:" + e.getMessage());
-						e.printStackTrace();
 					}
 				}
 				state = STATE_IR_FINISHED;
@@ -485,7 +488,7 @@ public class MusicResult extends AbstractResult {
 						}
 					} else if (resource.nextCourse()) {
 						RankingData songrank = main.getRankingDataCache().get(resource.getSongdata(), main.getPlayerConfig().getLnmode());
-						if(main.getIRStatus().length > 0 && songrank == null) {
+						if(main.getPrimaryIRStatus() != null && songrank == null) {
 							songrank = new RankingData();
 							main.getRankingDataCache().put(resource.getSongdata(), main.getPlayerConfig().getLnmode(), songrank);
 						}

@@ -718,7 +718,7 @@ public final class BarManager {
 		/**
 		 * 読み込み終了フラグ
 		 */
-		private boolean stop = false;
+		private volatile boolean stop = false;
 
 		public BarContentsLoaderThread(MusicSelector select, Bar[] bar) {
 			this.select = select;

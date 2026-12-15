@@ -623,6 +623,8 @@ public class SQLiteSongDatabaseAccessor extends SQLiteDatabaseAccessor implement
 		return sorted;
 	}
 
+	static final int PRIMARY_RULES_BATCH_SIZE = 2000;
+
 	public SongData[] getSongDatas(String sql, String score, String scorelog, String info) {
 		return querySongDatas(sql, score, scorelog, info, null);
 	}
@@ -632,50 +634,67 @@ public class SQLiteSongDatabaseAccessor extends SQLiteDatabaseAccessor implement
 	}
 
 	private SongData[] querySongDatas(String sql, String score, String scorelog, String info, Integer lnmode) {
-		return querySongDatas(sql, score, scorelog, info, lnmode, null, null);
+		return querySongDatas(sql, score, scorelog, info, lnmode, null, null, null, null);
 	}
 
 	@Override public SongData[] getSongDatasForScoring(String sql, List<ScoringSource> sources, Map<String, String> rules, String info, int lnmode) {
-		if (sources.isEmpty()) return SongData.EMPTY;
-		return querySongDatas(sql, sources.get(0).score(), sources.get(0).scorelog(), info, Math.max(0, Math.min(2, lnmode)), sources, rules);
-	}
-
-	private SongData[] querySongDatas(String sql, String score, String scorelog, String info, Integer lnmode,
-			List<ScoringSource> sources, Map<String, String> rules) {
-		return querySongDatas(sql, score, scorelog, info, lnmode, sources, rules, null);
+		if (sources == null || sources.isEmpty()) return SongData.EMPTY;
+		return querySongDatas(sql, sources.get(0).score(), sources.get(0).scorelog(), info,
+				Math.max(0, Math.min(2, lnmode)), sources, rules, null, null);
 	}
 
 	@Override public SongData[] getSongDatasForScoring(String sql, List<ScoringSource> sources, Map<String, String> rules,
 			Map<String, Integer> modes, String info, int lnmode) {
-		if (sources.isEmpty()) return SongData.EMPTY;
+		if (sources == null || sources.isEmpty()) return SongData.EMPTY;
 		return querySongDatas(sql, sources.get(0).score(), sources.get(0).scorelog(), info,
-				Math.max(0, Math.min(2, lnmode)), sources, rules, modes);
+				Math.max(0, Math.min(2, lnmode)), sources, rules, modes, null);
+	}
+
+	@Override public SongData[] getSongDatasForScoring(String sql, List<ScoringSource> sources,
+			java.util.function.Function<SongData, ScoringRuleAssignment> resolver, String info, int lnmode) {
+		if (sources == null || sources.isEmpty()) return SongData.EMPTY;
+		return querySongDatas(sql, sources.get(0).score(), sources.get(0).scorelog(), info,
+				Math.max(0, Math.min(2, lnmode)), sources, null, null, resolver);
 	}
 
 	private SongData[] querySongDatas(String sql, String score, String scorelog, String info, Integer lnmode,
-			List<ScoringSource> sources, Map<String, String> rules, Map<String, Integer> modes) {
+			List<ScoringSource> sources, Map<String, String> rules, Map<String, Integer> modes,
+			java.util.function.Function<SongData, ScoringRuleAssignment> resolver) {
 		try (Connection connection = qr.getDataSource().getConnection(); Statement stmt = connection.createStatement()) {
 			stmt.execute("ATTACH DATABASE '" + score.replace("'", "''") + "' as scoredb");
 			stmt.execute("ATTACH DATABASE '" + scorelog.replace("'", "''") + "' as scorelogdb");
 			if (sources != null) {
-				stmt.execute("CREATE TEMP TABLE primary_rules (sha256 TEXT PRIMARY KEY, rule TEXT NOT NULL, mode INTEGER)");
-				try (var insert = connection.prepareStatement("INSERT INTO primary_rules VALUES (?, ?, ?)")) {
-					for (var entry : rules.entrySet()) {
-						insert.setString(1, entry.getKey()); insert.setString(2, entry.getValue());
-						insert.setObject(3, modes != null ? modes.get(entry.getKey()) : null); insert.addBatch();
-					}
-					insert.executeBatch();
+				for (int i = 1; i < sources.size(); i++) {
+					var source = sources.get(i);
+					stmt.execute("ATTACH DATABASE '" + source.score().replace("'", "''") + "' AS rule_score" + i);
+					stmt.execute("ATTACH DATABASE '" + source.scorelog().replace("'", "''") + "' AS rule_log" + i);
 				}
+				Map<String, String> effectiveRules = rules;
+				Map<String, Integer> effectiveModes = modes;
+				if (resolver != null) {
+					SongData[] candidates = queryScoringCandidates(stmt, sources);
+					int capacity = Math.max(16, (int) (candidates.length / 0.75f) + 1);
+					effectiveRules = new HashMap<>(capacity);
+					effectiveModes = new HashMap<>(capacity);
+					for (SongData song : candidates) {
+						String sha256 = song.getSha256();
+						if (sha256 == null || sha256.isEmpty()) {
+							continue;
+						}
+						ScoringRuleAssignment assignment = resolver.apply(song);
+						if (assignment != null && assignment.rule() != null) {
+							effectiveRules.put(sha256, assignment.rule());
+							effectiveModes.put(sha256, assignment.mode());
+						}
+					}
+				}
+				populatePrimaryRules(connection, stmt, effectiveRules, effectiveModes);
 				var scores = new ArrayList<String>();
 				var logs = new ArrayList<String>();
 				for (int i = 0; i < sources.size(); i++) {
 					var source = sources.get(i);
 					String scoreSchema = i == 0 ? "scoredb" : "rule_score" + i;
 					String logSchema = i == 0 ? "scorelogdb" : "rule_log" + i;
-					if (i > 0) {
-						stmt.execute("ATTACH DATABASE '" + source.score().replace("'", "''") + "' AS " + scoreSchema);
-						stmt.execute("ATTACH DATABASE '" + source.scorelog().replace("'", "''") + "' AS " + logSchema);
-					}
 					String filter = " JOIN primary_rules r ON r.sha256 = s.sha256 AND r.rule = '" + source.rule().replace("'", "''")
 							+ "' WHERE s.mode = COALESCE(r.mode, CASE WHEN EXISTS (SELECT 1 FROM main.song c WHERE c.sha256 = s.sha256 AND (c.feature & "
 							+ SongData.FEATURE_UNDEFINEDLN + ") != 0) THEN " + lnmode + " ELSE 0 END)";
@@ -708,23 +727,121 @@ public class SQLiteSongDatabaseAccessor extends SQLiteDatabaseAccessor implement
 						+ "maxbpm,minbpm,song.mode AS mode, judge, feature, content, song.date AS date, favorite, song.notes AS notes, adddate, preview, length, charthash"
 						+ " FROM " + songSource + " AS song INNER JOIN (information LEFT OUTER JOIN (score LEFT OUTER JOIN scorelog ON score.sha256 = scorelog.sha256) ON information.sha256 = score.sha256) "
 						+ "ON song.sha256 = information.sha256 WHERE " + sql;
-				ResultSet rs = stmt.executeQuery(s);
-				m = songhandler.handle(rs);
+				try (ResultSet rs = stmt.executeQuery(s)) {
+					m = songhandler.handle(rs);
+				}
 //				System.out.println(s + " -> result : " + m.size());
 			} else {
 				String s = "SELECT DISTINCT md5, song.sha256 AS sha256, title, subtitle, genre, artist, subartist,path,folder,stagefile,banner,backbmp,parent,song.level AS level,difficulty,"
 						+ "maxbpm,minbpm,song.mode AS mode, judge, feature, content, song.date AS date, favorite, song.notes AS notes, adddate, preview, length, charthash"
 						+ " FROM " + songSource + " AS song LEFT OUTER JOIN (score LEFT OUTER JOIN scorelog ON score.sha256 = scorelog.sha256) ON song.sha256 = score.sha256 WHERE " + sql;
-				ResultSet rs = stmt.executeQuery(s);
-				m = songhandler.handle(rs);
+				try (ResultSet rs = stmt.executeQuery(s)) {
+					m = songhandler.handle(rs);
+				}
 			}
 			return toSongDataArray(m);
 		} catch(Throwable e) {
-			e.printStackTrace();			
+			e.printStackTrace();
 		}
 
 		return SongData.EMPTY;
 
+	}
+
+	private SongData[] queryScoringCandidates(Statement stmt, List<ScoringSource> sources) throws SQLException {
+		StringBuilder union = new StringBuilder();
+		for (int i = 0; i < sources.size(); i++) {
+			String scoreSchema = i == 0 ? "scoredb" : "rule_score" + i;
+			String logSchema = i == 0 ? "scorelogdb" : "rule_log" + i;
+			if (i > 0) {
+				union.append(" UNION ");
+			}
+			union.append("SELECT sha256 FROM ").append(scoreSchema)
+					.append(".score WHERE sha256 IS NOT NULL UNION SELECT sha256 FROM ")
+					.append(logSchema).append(".scorelog WHERE sha256 IS NOT NULL");
+		}
+		try (ResultSet rs = stmt.executeQuery(
+				"SELECT * FROM main.song WHERE sha256 IN (" + union + ") GROUP BY sha256")) {
+			return toSongDataArray(songhandler.handle(rs));
+		}
+	}
+
+	private static void populatePrimaryRules(Connection connection, Statement stmt,
+			Map<String, String> rules, Map<String, Integer> modes) throws SQLException {
+		stmt.execute("CREATE TEMP TABLE primary_rules (sha256 TEXT PRIMARY KEY, rule TEXT NOT NULL, mode INTEGER)");
+		if (rules == null || rules.isEmpty()) {
+			return;
+		}
+		boolean prevAutoCommit = connection.getAutoCommit();
+		boolean txStarted = false;
+		Throwable primaryFailure = null;
+		if (prevAutoCommit) {
+			connection.setAutoCommit(false);
+			txStarted = true;
+		}
+		try (var insert = connection.prepareStatement("INSERT INTO primary_rules VALUES (?, ?, ?)")) {
+			int pending = 0;
+			for (var entry : rules.entrySet()) {
+				String sha256 = entry.getKey();
+				String rule = entry.getValue();
+				if (sha256 == null || rule == null) {
+					continue;
+				}
+				insert.setString(1, sha256);
+				insert.setString(2, rule);
+				insert.setObject(3, modes != null ? modes.get(sha256) : null);
+				insert.addBatch();
+				if (++pending >= PRIMARY_RULES_BATCH_SIZE) {
+					insert.executeBatch();
+					pending = 0;
+				}
+			}
+			if (pending > 0) {
+				insert.executeBatch();
+			}
+			if (txStarted) {
+				connection.commit();
+				txStarted = false;
+			}
+		} catch (Throwable t) {
+			primaryFailure = t;
+			if (txStarted) {
+				try {
+					connection.rollback();
+				} catch (Throwable rollbackError) {
+					t.addSuppressed(rollbackError);
+				}
+				txStarted = false;
+			}
+			if (t instanceof SQLException sqle) {
+				throw sqle;
+			}
+			if (t instanceof RuntimeException re) {
+				throw re;
+			}
+			if (t instanceof Error err) {
+				throw err;
+			}
+			throw new SQLException("Failed to populate primary_rules", t);
+		} finally {
+			if (prevAutoCommit) {
+				try {
+					connection.setAutoCommit(true);
+				} catch (Throwable restoreError) {
+					if (primaryFailure != null) {
+						primaryFailure.addSuppressed(restoreError);
+					} else if (restoreError instanceof SQLException sqle) {
+						throw sqle;
+					} else if (restoreError instanceof RuntimeException re) {
+						throw re;
+					} else if (restoreError instanceof Error err) {
+						throw err;
+					} else {
+						throw new SQLException("Failed to restore autoCommit", restoreError);
+					}
+				}
+			}
+		}
 	}
 
 	public SongData[] getSongDatasByText(String text) {

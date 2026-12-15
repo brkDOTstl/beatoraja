@@ -46,6 +46,23 @@ public interface SongDatabaseAccessor {
 		return getSongDatas(sql, score, scorelog, info);
 	}
 	record ScoringSource(String rule, String score, String scorelog) {}
+	record ScoringRuleAssignment(String rule, Integer mode) {}
+	default SongData[] getSongDatasForScoring(String sql, java.util.List<ScoringSource> sources,
+			java.util.function.Function<SongData, ScoringRuleAssignment> resolver, String info, int lnmode) {
+		if (sources == null || sources.isEmpty()) {
+			return SongData.EMPTY;
+		}
+		var rules = new java.util.HashMap<String, String>();
+		var modes = new java.util.HashMap<String, Integer>();
+		for (var song : getAllSongDatas()) {
+			var assignment = resolver != null ? resolver.apply(song) : null;
+			if (assignment != null && assignment.rule() != null) {
+				rules.put(song.getSha256(), assignment.rule());
+				modes.put(song.getSha256(), assignment.mode());
+			}
+		}
+		return getSongDatasForScoring(sql, sources, rules, modes, info, lnmode);
+	}
 	default SongData[] getSongDatasForScoring(String sql, java.util.List<ScoringSource> sources,
 			java.util.Map<String, String> rules, java.util.Map<String, Integer> modes, String info, int lnmode) {
 		return getSongDatasForScoring(sql, sources, rules, info, lnmode);

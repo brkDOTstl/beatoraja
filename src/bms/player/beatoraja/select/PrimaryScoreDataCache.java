@@ -11,6 +11,7 @@ import java.util.*;
 
 /** Song lamps and personal bests follow the same rule eligibility as single-song play. */
 public final class PrimaryScoreDataCache extends ScoreDataCache {
+    private static final Mode[] MODES = Mode.values();
     private final PlayDataAccessor data;
     private final PlayerConfig config;
     private final Map<String, SecondaryScoringRule> effectiveRules = new java.util.concurrent.ConcurrentHashMap<>();
@@ -20,7 +21,7 @@ public final class PrimaryScoreDataCache extends ScoreDataCache {
     /** One effective score/log view preserves global SQL ordering, limits and per-song fallback. */
     public SongData[] querySongs(SongDatabaseAccessor database, String sql, String info) {
         var rules = java.util.EnumSet.of(SecondaryScoringRule.BEATORAJA);
-        for (var mode : bms.model.Mode.values()) rules.add(config.getPrimaryScoringRule(mode));
+        for (var mode : MODES) rules.add(config.getPrimaryScoringRule(mode));
         var sources = new java.util.ArrayList<SongDatabaseAccessor.ScoringSource>();
         var ordered = new java.util.ArrayList<SecondaryScoringRule>();
         ordered.add(SecondaryScoringRule.BEATORAJA);
@@ -31,13 +32,10 @@ public final class PrimaryScoreDataCache extends ScoreDataCache {
             var paths = data.scoreQueryPaths(rule);
             if (paths != null) sources.add(new SongDatabaseAccessor.ScoringSource(rule.id(), paths.score(), paths.scorelog()));
         }
-        var applied = new java.util.HashMap<String, String>();
-        var modes = new java.util.HashMap<String, Integer>();
-        for (var song : database.getAllSongDatas()) {
-            applied.put(song.getSha256(), effectiveRule(song, config.getLnmode()).id());
-            modes.put(song.getSha256(), scoringMode(song, config.getLnmode()));
-        }
-        return database.getSongDatasForScoring(sql, sources, applied, modes, info, config.getLnmode());
+        int lnmode = config.getLnmode();
+        return database.getSongDatasForScoring(sql, sources,
+                song -> new SongDatabaseAccessor.ScoringRuleAssignment(effectiveRule(song, lnmode).id(), scoringMode(song, lnmode)),
+                info, lnmode);
     }
 
     public boolean usesStandardRule(SongData song, int lnmode) { return effectiveRule(song, lnmode) == SecondaryScoringRule.BEATORAJA; }
@@ -106,14 +104,20 @@ public final class PrimaryScoreDataCache extends ScoreDataCache {
 
     public PrimaryScoreDataCache(PlayDataAccessor data, PlayerConfig config) { this.data = data; this.config = config; }
 
-    private Mode mode(SongData song) {
-        return Arrays.stream(Mode.values()).filter(mode -> mode.id == song.getMode()).findFirst().orElse(null);
+    private static Mode mode(SongData song) {
+        int id = song.getMode();
+        for (Mode mode : MODES) {
+            if (mode.id == id) {
+                return mode;
+            }
+        }
+        return null;
     }
 
     int selectionContext() {
         int key = Objects.hash(config.getGauge(), config.getLnmode(), keyModeConvertContext(), config.getDoubleoption(),
                 config.getLongnoteMode(), config.getLongnoteRate(), modifierContext());
-        for (var mode : Mode.values()) key = 31 * key + config.getPrimaryScoringRule(mode).ordinal();
+        for (var mode : MODES) key = 31 * key + config.getPrimaryScoringRule(mode).ordinal();
         return key;
     }
 

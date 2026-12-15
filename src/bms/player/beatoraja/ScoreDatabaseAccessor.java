@@ -175,47 +175,121 @@ public class ScoreDatabaseAccessor extends SQLiteDatabaseAccessor implements Aut
 		}
 	}
 
+	static final int SCORE_QUERY_BATCH_SIZE = 500;
+	private static final int MAX_LOG_ERROR_CHARS = 256;
+	private static final String FULL_BATCH_SCORE_QUERY = buildSha256InQuery(SCORE_QUERY_BATCH_SIZE);
+
 	/**
 	 * プレイヤースコアデータを取得する
 	 */
 	public void getScoreDatas(ScoreDataCollector collector, SongData[] songs, int mode) {
-		StringBuilder str = new StringBuilder(songs.length * 68);
-		getScoreDatas(collector, songs, mode, str, true);
-		str.setLength(0);
-		getScoreDatas(collector, songs, 0, str, false);
+		getScoreDatas(collector, songs, mode, SCORE_QUERY_BATCH_SIZE);
 	}
-	
-	private void getScoreDatas(ScoreDataCollector collector, SongData[] songs, int mode, StringBuilder str, boolean hasln) {
-		try {
-			for (SongData song : songs) {
-				if((hasln && song.hasUndefinedLongNote()) || (!hasln && !song.hasUndefinedLongNote())) {
-					if (!bms.player.beatoraja.song.SQLiteSongDatabaseAccessor.isHexHash(song.getSha256())) {
-						// 16 進以外は一致し得ない。SQL に入れずに「スコアなし」で返す。 / Cannot match; reported below as no score.
-						continue;
-					}
-					if (str.length() > 0) {
-						str.append(',');
-					}
-					str.append('\'').append(song.getSha256()).append('\'');					
+
+	void getScoreDatas(ScoreDataCollector collector, SongData[] songs, int mode, int batchSize) {
+		if (songs == null || songs.length == 0) {
+			return;
+		}
+		final int effectiveBatchSize = Math.max(1, batchSize);
+		getScoreDatas(collector, songs, mode, true, effectiveBatchSize);
+		getScoreDatas(collector, songs, 0, false, effectiveBatchSize);
+	}
+
+	private void getScoreDatas(ScoreDataCollector collector, SongData[] songs, int mode, boolean hasln, int batchSize) {
+		boolean anyMatchingSong = false;
+		final Set<String> distinctHashes = new LinkedHashSet<>();
+		for (SongData song : songs) {
+			if (song != null && song.hasUndefinedLongNote() == hasln) {
+				anyMatchingSong = true;
+				final String sha256 = song.getSha256();
+				if (bms.player.beatoraja.song.SQLiteSongDatabaseAccessor.isHexHash(sha256)) {
+					distinctHashes.add(sha256);
 				}
 			}
-
-			List<ScoreData> scores = Validatable.removeInvalidElements(qr
-					.query("SELECT * FROM score WHERE sha256 IN (" + str.toString() + ") AND mode = " + mode, scoreHandler));
-			// 以前は曲ごとにスコア一覧を先頭から探していた(曲数 × スコア数)。最初に見つかったものを使う規則は同じ。
-			// Each song used to scan the whole score list (songs x scores); the first match still wins.
-			final java.util.Map<String, ScoreData> bySha256 = new java.util.HashMap<>(scores.size() * 2);
-			for (ScoreData score : scores) {
-				bySha256.putIfAbsent(score.getSha256(), score);
+		}
+		if (!anyMatchingSong) {
+			return;
+		}
+		if (distinctHashes.isEmpty()) {
+			for (SongData song : songs) {
+				if (song != null && song.hasUndefinedLongNote() == hasln) {
+					collector.collect(song, null);
+				}
 			}
-			for(SongData song : songs) {
-				if((hasln && song.hasUndefinedLongNote()) || (!hasln && !song.hasUndefinedLongNote())) {
+			return;
+		}
+		try {
+			final List<String> hashList = new ArrayList<>(distinctHashes);
+			// 以前は曲ごとにスコア一覧を先頭から探していた(曲数 × スコア数)。バッチ分割後もハッシュ重複を排除しているため
+			// 各ハッシュは1バッチにしか現れず、最初に見つかったものを使う規則(first-match-wins)は同じ。
+			final Map<String, ScoreData> bySha256 = new HashMap<>(Math.min(hashList.size(), 4096));
+			try (Connection conn = qr.getDataSource().getConnection()) {
+				final int total = hashList.size();
+				for (int offset = 0; offset < total; offset += batchSize) {
+					final int count = Math.min(batchSize, total - offset);
+					final String sql = count == SCORE_QUERY_BATCH_SIZE ? FULL_BATCH_SCORE_QUERY : buildSha256InQuery(count);
+					final Object[] params = new Object[count + 1];
+					for (int i = 0; i < count; i++) {
+						params[i] = hashList.get(offset + i);
+					}
+					params[count] = mode;
+					final List<ScoreData> scores = Validatable.removeInvalidElements(
+							qr.query(conn, sql, scoreHandler, params));
+					for (ScoreData score : scores) {
+						bySha256.putIfAbsent(score.getSha256(), score);
+					}
+				}
+			}
+			for (SongData song : songs) {
+				if (song != null && song.hasUndefinedLongNote() == hasln) {
 					collector.collect(song, bySha256.get(song.getSha256()));
 				}
 			}
 		} catch (Exception e) {
-			Logger.getGlobal().severe("スコア取得時の例外:" + e.getMessage());
-		}		
+			Logger.getGlobal().severe("スコア取得時の例外 (mode=" + mode
+					+ ", distinctHashes=" + distinctHashes.size()
+					+ ", batchSize=" + batchSize + "): " + summarizeQueryError(e));
+		}
+	}
+
+	private static String buildSha256InQuery(int count) {
+		final StringBuilder sb = new StringBuilder(56 + count * 2);
+		sb.append("SELECT * FROM score WHERE sha256 IN (");
+		for (int i = 0; i < count; i++) {
+			if (i > 0) {
+				sb.append(',');
+			}
+			sb.append('?');
+		}
+		sb.append(") AND mode = ?");
+		return sb.toString();
+	}
+
+	/**
+	 * Strips Apache Commons DbUtils' appended {@code " Query: ... Parameters: [...]"} tail and
+	 * caps length so SQL failures never dump megabytes of SQL text into {@code beatoraja_log.xml}.
+	 */
+	static String summarizeQueryError(Throwable error) {
+		if (error == null) {
+			return "unknown error";
+		}
+		String raw = error.getMessage();
+		if (raw == null || raw.isBlank()) {
+			return error.getClass().getSimpleName();
+		}
+		int cut = raw.indexOf(" Query:");
+		int paramCut = raw.indexOf(" Parameters:");
+		if (paramCut >= 0 && (cut < 0 || paramCut < cut)) {
+			cut = paramCut;
+		}
+		String concise = (cut >= 0 ? raw.substring(0, cut) : raw).trim();
+		if (concise.isEmpty()) {
+			concise = error.getClass().getSimpleName();
+		}
+		if (concise.length() > MAX_LOG_ERROR_CHARS) {
+			return concise.substring(0, MAX_LOG_ERROR_CHARS) + "...";
+		}
+		return concise;
 	}
 
 	public List<ScoreData> getScoreDatas(String sql) {

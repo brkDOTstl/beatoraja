@@ -78,9 +78,11 @@ public final class PrimaryScoreDataCache extends ScoreDataCache {
             var original = song.getBMSModel();
             var info = original != null ? original.getChartInformation() : null;
             if (info == null) return config.getLongnoteMode() == 0 ? original : null;
-            var decoder = info.source != null ? ChartDecoder.getDecoder(info.source) : ChartDecoder.getDecoder(info.path);
+            var decoder = info.source != null ? QuietChartDecoders.getDecoder(info.source) : QuietChartDecoders.getDecoder(info.path);
             var input = info.source != null ? new ChartInformation(info.source, lnmode, null) : new ChartInformation(info.path, lnmode, null);
-            model = decoder != null ? config.getChartScoringPlan(song.getSha256()).decode(decoder, input) : null;
+            model = decoder != null
+                    ? QuietChartDecoders.decodeQuietly(() -> config.getChartScoringPlan(song.getSha256()).decode(decoder, input))
+                    : null;
         }
         else {
             var file = SongResources.fromPath(Path.of(song.getPath()));
@@ -88,8 +90,11 @@ public final class PrimaryScoreDataCache extends ScoreDataCache {
                 public String location() { return file.displayPath(); }
                 public java.io.InputStream openStream() throws java.io.IOException { return file.openStream(); }
             };
-            var decoder = ChartDecoder.getDecoder(source);
-            model = decoder != null ? config.getChartScoringPlan(song.getSha256()).decode(decoder, new ChartInformation(source, lnmode, null)) : null;
+            var decoder = QuietChartDecoders.getDecoder(source);
+            var input = new ChartInformation(source, lnmode, null);
+            model = decoder != null
+                    ? QuietChartDecoders.decodeQuietly(() -> config.getChartScoringPlan(song.getSha256()).decode(decoder, input))
+                    : null;
         }
         if (model != null) {
             bms.model.BMSModelUtils.setStartNoteTime(model, 1000);

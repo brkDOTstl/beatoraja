@@ -28,6 +28,7 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 
 import bms.model.BMSModel;
@@ -80,10 +81,12 @@ public final class PrimaryScoringQueryOptimizationTest {
             testCandidatePruningCountAndSqliteIndexPlan();
             testEmptyScoreDatabasesZeroResolverCalls();
             testMultiChunkBatchOver2000AndRollbackAutoCommitRestore();
+            testWalConcurrentCommitSingleSnapshotConsistency();
+            testResolverExceptionRollbackAndRecovery();
             testCustomSongDatabaseAccessorFallbackCompatibility();
             testModeLookupZeroAllocParityAndVolatileStop();
             System.out.println("PrimaryScoringQueryOptimizationTest passed "
-                    + "(parity pure/multi/scorelog-only/RANDOM/reviews/info, pruning+idx_song_sha256, empty DB, >2000 chunk+rollback, custom fallback, 0B mode()+volatile stop)");
+                    + "(parity pure/multi/scorelog-only/RANDOM/reviews/info, pruning+idx_song_sha256, empty DB, >2000 chunk+rollback, WAL snapshot consistency, resolver-exception recovery, custom fallback, 0B mode()+volatile stop)");
         } finally {
             restoreProperty(IRProcessSupport.PLUGIN_CLASSPATH_EXPLICIT, prevExplicit);
             restoreProperty(IRProcessSupport.PLUGIN_CLASSPATH, prevClasspath);
@@ -553,6 +556,239 @@ public final class PrimaryScoringQueryOptimizationTest {
             }
         } finally {
             deleteTreeBestEffort(root);
+        }
+    }
+
+    private static void testWalConcurrentCommitSingleSnapshotConsistency() throws Exception {
+        // First prove a fresh non-WAL score.db retains its original non-WAL journal mode after getSongDatasForScoring
+        Path nonWalRoot = Files.createTempDirectory("primary-opt-nonwal-");
+        try {
+            Config cfg = new Config();
+            cfg.setPlayerpath(nonWalRoot.toString());
+            cfg.setPlayername("test");
+            Files.createDirectories(nonWalRoot.resolve("test"));
+            PlayDataAccessor data = new PlayDataAccessor(cfg);
+            Path songDbPath = nonWalRoot.resolve("songdata.db");
+            var basePaths = data.scoreQueryPaths(SecondaryScoringRule.BEATORAJA);
+            String modeBefore = readJournalMode(basePaths.score());
+            check(!"wal".equalsIgnoreCase(modeBefore),
+                    "fresh test score.db must start non-WAL, got " + modeBefore);
+            try (SQLiteSongDatabaseAccessor songs = new SQLiteSongDatabaseAccessor(songDbPath.toString(), new String[0])) {
+                List<String> hashes = insertSyntheticSongs(songDbPath, 2, 0);
+                insertScoreRows(basePaths.score(), List.of(hashes.get(0)));
+                List<ScoringSource> sources = List.of(
+                        new ScoringSource(SecondaryScoringRule.BEATORAJA.id(), basePaths.score(), basePaths.scorelog()));
+                SongData[] res = songs.getSongDatasForScoring("score.playcount > 0", sources,
+                        s -> new ScoringRuleAssignment(SecondaryScoringRule.BEATORAJA.id(), 0), null, 0);
+                check(res.length == 1, "non-WAL baseline query must return 1 scored row");
+            }
+            String modeAfter = readJournalMode(basePaths.score());
+            check(modeBefore.equalsIgnoreCase(modeAfter) && !"wal".equalsIgnoreCase(modeAfter),
+                    "production getSongDatasForScoring must not switch non-WAL score.db to WAL: before="
+                            + modeBefore + " after=" + modeAfter);
+        } finally {
+            deleteTreeBestEffort(nonWalRoot);
+        }
+
+        // Scenario 1 (T287): Seed A(playcount=1), B(unplayed). Mid-resolver concurrent WAL tx commits A=2, B=2.
+        // Query for score.playcount = 2 MUST see consistent pre-commit snapshot (0 rows, NEVER torn [A]!),
+        // and the immediate follow-up query for score.playcount = 2 MUST see [A, B].
+        runWalConcurrentScenario(false);
+
+        // Scenario 2 (T287): Same seed + concurrent WAL tx committing A=2, B=2 mid-resolver.
+        // Query for score.playcount = 1 MUST see [A] from the pinned pre-commit snapshot,
+        // and the immediate follow-up query for score.playcount = 2 MUST see [A, B].
+        runWalConcurrentScenario(true);
+    }
+
+    private static void runWalConcurrentScenario(boolean queryPlaycountOne) throws Exception {
+        Path root = Files.createTempDirectory(queryPlaycountOne ? "primary-opt-wal-s2-" : "primary-opt-wal-s1-");
+        try {
+            Config cfg = new Config();
+            cfg.setPlayerpath(root.toString());
+            cfg.setPlayername("test");
+            Files.createDirectories(root.resolve("test"));
+
+            PlayDataAccessor data = new PlayDataAccessor(cfg);
+            Path songDbPath = root.resolve("songdata.db");
+            var basePaths = data.scoreQueryPaths(SecondaryScoringRule.BEATORAJA);
+
+            // Enable WAL strictly on the test's temporary score.db & scorelog.db so concurrent writer commits mid-resolver
+            check("wal".equalsIgnoreCase(setJournalModeWal(basePaths.score())), "failed to set WAL on test score.db");
+            check("wal".equalsIgnoreCase(setJournalModeWal(basePaths.scorelog())), "failed to set WAL on test scorelog.db");
+
+            try (SQLiteSongDatabaseAccessor songs = new SQLiteSongDatabaseAccessor(songDbPath.toString(), new String[0])) {
+                List<String> hashes = insertSyntheticSongs(songDbPath, 2, 0);
+                String hashA = hashes.get(0);
+                String hashB = hashes.get(1);
+                // Seed A with playcount = 1; B remains unplayed (no row in score.db)
+                insertScoreRows(basePaths.score(), List.of(hashA));
+
+                List<ScoringSource> sources = List.of(
+                        new ScoringSource(SecondaryScoringRule.BEATORAJA.id(), basePaths.score(), basePaths.scorelog()));
+
+                AtomicInteger resolverCalls = new AtomicInteger();
+                AtomicBoolean writerCommitted = new AtomicBoolean();
+                AtomicReference<Throwable> writerFailure = new AtomicReference<>();
+
+                Function<SongData, ScoringRuleAssignment> concurrentTriggerResolver = song -> {
+                    resolverCalls.incrementAndGet();
+                    if (hashA.equals(song.getSha256()) && !writerCommitted.get()) {
+                        Thread writer = new Thread(() -> {
+                            try (Connection wc = DriverManager.getConnection("jdbc:sqlite:" + basePaths.score())) {
+                                try (Statement pragma = wc.createStatement()) {
+                                    pragma.execute("PRAGMA busy_timeout=5000");
+                                }
+                                wc.setAutoCommit(false);
+                                try (PreparedStatement upd = wc.prepareStatement(
+                                        "UPDATE score SET playcount = 2 WHERE sha256 = ?");
+                                        PreparedStatement ins = wc.prepareStatement(
+                                                "INSERT INTO score (sha256, mode, clear, epg, lpg, egr, lgr, notes, playcount, date) "
+                                                        + "VALUES (?, 0, 5, 50, 0, 0, 0, 100, 2, 2000)")) {
+                                    upd.setString(1, hashA);
+                                    int updated = upd.executeUpdate();
+                                    if (updated != 1) {
+                                        throw new IllegalStateException("Expected 1 updated row for A, got " + updated);
+                                    }
+                                    ins.setString(1, hashB);
+                                    ins.executeUpdate();
+                                    wc.commit();
+                                    writerCommitted.set(true);
+                                } catch (Throwable t) {
+                                    try { wc.rollback(); } catch (Throwable ignored) { }
+                                    throw t;
+                                }
+                            } catch (Throwable t) {
+                                writerFailure.set(t);
+                            }
+                        }, "wal-concurrent-score-writer");
+                        writer.start();
+                        try {
+                            writer.join(5_000L);
+                        } catch (InterruptedException e) {
+                            Thread.currentThread().interrupt();
+                            writerFailure.set(e);
+                        }
+                        if (writer.isAlive()) {
+                            writer.interrupt();
+                            throw new AssertionError("Concurrent WAL score writer timed out (blocked instead of committing)");
+                        }
+                        if (writerFailure.get() != null) {
+                            throw new AssertionError("Concurrent WAL score writer failed", writerFailure.get());
+                        }
+                    }
+                    return new ScoringRuleAssignment(SecondaryScoringRule.BEATORAJA.id(), 0);
+                };
+
+                String initialSql = queryPlaycountOne
+                        ? "score.playcount = 1 ORDER BY song.sha256"
+                        : "score.playcount = 2 ORDER BY song.sha256";
+                SongData[] snapshotResult = songs.getSongDatasForScoring(
+                        initialSql, sources, concurrentTriggerResolver, null, 0);
+
+                check(writerCommitted.get(), "concurrent WAL writer must commit BEFORE resolver returns");
+                check(resolverCalls.get() == 1,
+                        "candidate query before concurrent commit must see only A (1 candidate), got " + resolverCalls.get());
+                if (queryPlaycountOne) {
+                    check(snapshotResult.length == 1 && hashA.equals(snapshotResult[0].getSha256()),
+                            "Scenario 2 (playcount=1) must observe pinned pre-commit snapshot [A], got "
+                                    + hashes(snapshotResult));
+                } else {
+                    check(snapshotResult.length == 0,
+                            "Scenario 1 (playcount=2) must observe consistent pre-commit snapshot [] (never torn [A]), got "
+                                    + hashes(snapshotResult));
+                }
+
+                // Follow-up fresh query MUST now observe both committed rows [A, B] at playcount = 2
+                SongData[] postCommitResult = songs.getSongDatasForScoring(
+                        "score.playcount = 2 ORDER BY song.sha256",
+                        sources,
+                        s -> new ScoringRuleAssignment(SecondaryScoringRule.BEATORAJA.id(), 0),
+                        null,
+                        0);
+                check(postCommitResult.length == 2
+                                && hashA.equals(postCommitResult[0].getSha256())
+                                && hashB.equals(postCommitResult[1].getSha256()),
+                        "follow-up query must observe both committed rows [A, B], got " + hashes(postCommitResult));
+            }
+        } finally {
+            deleteTreeBestEffort(root);
+        }
+    }
+
+    private static void testResolverExceptionRollbackAndRecovery() throws Exception {
+        Path root = Files.createTempDirectory("primary-opt-resolver-throw-");
+        try {
+            Config cfg = new Config();
+            cfg.setPlayerpath(root.toString());
+            cfg.setPlayername("test");
+            Files.createDirectories(root.resolve("test"));
+
+            PlayDataAccessor data = new PlayDataAccessor(cfg);
+            Path songDbPath = root.resolve("songdata.db");
+            var basePaths = data.scoreQueryPaths(SecondaryScoringRule.BEATORAJA);
+
+            try (SQLiteSongDatabaseAccessor songs = new SQLiteSongDatabaseAccessor(songDbPath.toString(), new String[0])) {
+                List<String> hashes = insertSyntheticSongs(songDbPath, 2, 0);
+                String hashA = hashes.get(0);
+                String hashB = hashes.get(1);
+                insertScoreRows(basePaths.score(), List.of(hashA, hashB));
+
+                List<ScoringSource> sources = List.of(
+                        new ScoringSource(SecondaryScoringRule.BEATORAJA.id(), basePaths.score(), basePaths.scorelog()));
+
+                // Throwing from resolver inside outer DEFERRED tx must return SongData.EMPTY without throwing or leaking a lock
+                AtomicInteger throwingCalls = new AtomicInteger();
+                SongData[] failedResult = songs.getSongDatasForScoring(
+                        "score.playcount > 0",
+                        sources,
+                        song -> {
+                            throwingCalls.incrementAndGet();
+                            throw new RuntimeException("injected resolver failure inside DEFERRED snapshot");
+                        },
+                        null,
+                        0);
+                check(throwingCalls.get() == 1, "resolver should fail on first candidate, got calls=" + throwingCalls.get());
+                check(failedResult.length == 0, "resolver exception must return SongData.EMPTY cleanly");
+
+                // Prove no uncommitted transaction / read lock was leaked on score.db or songdata.db
+                try (Connection wc = DriverManager.getConnection("jdbc:sqlite:" + basePaths.score());
+                        Statement st = wc.createStatement()) {
+                    st.execute("PRAGMA busy_timeout=2000");
+                    int updated = st.executeUpdate("UPDATE score SET playcount = 3 WHERE sha256 = '" + hashA + "'");
+                    check(updated == 1, "independent writer on score.db must not be blocked after resolver rollback");
+                }
+
+                // Immediate follow-up query on the SAME SQLiteSongDatabaseAccessor must succeed cleanly
+                SongData[] recovered = songs.getSongDatasForScoring(
+                        "score.playcount > 0 ORDER BY song.sha256",
+                        sources,
+                        song -> new ScoringRuleAssignment(SecondaryScoringRule.BEATORAJA.id(), 0),
+                        null,
+                        0);
+                check(recovered.length == 2
+                                && hashA.equals(recovered[0].getSha256())
+                                && hashB.equals(recovered[1].getSha256()),
+                        "follow-up query after resolver failure must recover cleanly, got " + hashes(recovered));
+            }
+        } finally {
+            deleteTreeBestEffort(root);
+        }
+    }
+
+    private static String readJournalMode(String dbPath) throws SQLException {
+        try (Connection c = DriverManager.getConnection("jdbc:sqlite:" + dbPath);
+                Statement st = c.createStatement();
+                ResultSet rs = st.executeQuery("PRAGMA journal_mode")) {
+            return rs.next() ? rs.getString(1) : "";
+        }
+    }
+
+    private static String setJournalModeWal(String dbPath) throws SQLException {
+        try (Connection c = DriverManager.getConnection("jdbc:sqlite:" + dbPath);
+                Statement st = c.createStatement();
+                ResultSet rs = st.executeQuery("PRAGMA journal_mode=WAL")) {
+            return rs.next() ? rs.getString(1) : "";
         }
     }
 

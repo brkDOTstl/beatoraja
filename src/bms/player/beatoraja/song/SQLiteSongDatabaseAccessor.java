@@ -661,6 +661,7 @@ public class SQLiteSongDatabaseAccessor extends SQLiteDatabaseAccessor implement
 			List<ScoringSource> sources, Map<String, String> rules, Map<String, Integer> modes,
 			java.util.function.Function<SongData, ScoringRuleAssignment> resolver) {
 		try (Connection connection = qr.getDataSource().getConnection(); Statement stmt = connection.createStatement()) {
+			// Execute all ATTACH DATABASE statements while autoCommit == true (SQLite forbids ATTACH inside a tx).
 			stmt.execute("ATTACH DATABASE '" + score.replace("'", "''") + "' as scoredb");
 			stmt.execute("ATTACH DATABASE '" + scorelog.replace("'", "''") + "' as scorelogdb");
 			if (sources != null) {
@@ -669,26 +670,17 @@ public class SQLiteSongDatabaseAccessor extends SQLiteDatabaseAccessor implement
 					stmt.execute("ATTACH DATABASE '" + source.score().replace("'", "''") + "' AS rule_score" + i);
 					stmt.execute("ATTACH DATABASE '" + source.scorelog().replace("'", "''") + "' AS rule_log" + i);
 				}
-				Map<String, String> effectiveRules = rules;
-				Map<String, Integer> effectiveModes = modes;
-				if (resolver != null) {
-					SongData[] candidates = queryScoringCandidates(stmt, sources);
-					int capacity = Math.max(16, (int) (candidates.length / 0.75f) + 1);
-					effectiveRules = new HashMap<>(capacity);
-					effectiveModes = new HashMap<>(capacity);
-					for (SongData song : candidates) {
-						String sha256 = song.getSha256();
-						if (sha256 == null || sha256.isEmpty()) {
-							continue;
-						}
-						ScoringRuleAssignment assignment = resolver.apply(song);
-						if (assignment != null && assignment.rule() != null) {
-							effectiveRules.put(sha256, assignment.rule());
-							effectiveModes.put(sha256, assignment.mode());
-						}
-					}
-				}
-				populatePrimaryRules(connection, stmt, effectiveRules, effectiveModes);
+			}
+			if (reviewpath != null && reviewpath.length() > 0) {
+				stmt.execute("ATTACH DATABASE '" + reviewpath + "' as reviewdb");
+			}
+			if (info != null) {
+				stmt.execute("ATTACH DATABASE '" + info + "' as infodb");
+			}
+
+			// Execute all CREATE TEMP DDL before starting any transaction.
+			if (sources != null) {
+				stmt.execute("CREATE TEMP TABLE IF NOT EXISTS primary_rules (sha256 TEXT PRIMARY KEY, rule TEXT NOT NULL, mode INTEGER)");
 				var scores = new ArrayList<String>();
 				var logs = new ArrayList<String>();
 				for (int i = 0; i < sources.size(); i++) {
@@ -715,32 +707,89 @@ public class SQLiteSongDatabaseAccessor extends SQLiteDatabaseAccessor implement
 							+ SongData.FEATURE_UNDEFINEDLN + ") != 0) THEN " + lnmode + " ELSE 0 END");
 				}
 			}
-			if (reviewpath != null && reviewpath.length() > 0) {
-				stmt.execute("ATTACH DATABASE '" + reviewpath + "' as reviewdb");
-			}
-			List<SongData> m;
-			String songSource = getReviewedSongSource();
 
-			if(info != null) {
-				stmt.execute("ATTACH DATABASE '" + info + "' as infodb");
-				String s = "SELECT DISTINCT md5, song.sha256 AS sha256, title, subtitle, genre, artist, subartist,path,folder,stagefile,banner,backbmp,parent,song.level AS level,difficulty,"
+			final String songSource = getReviewedSongSource();
+			final String finalSql;
+			if (info != null) {
+				finalSql = "SELECT DISTINCT md5, song.sha256 AS sha256, title, subtitle, genre, artist, subartist,path,folder,stagefile,banner,backbmp,parent,song.level AS level,difficulty,"
 						+ "maxbpm,minbpm,song.mode AS mode, judge, feature, content, song.date AS date, favorite, song.notes AS notes, adddate, preview, length, charthash"
 						+ " FROM " + songSource + " AS song INNER JOIN (information LEFT OUTER JOIN (score LEFT OUTER JOIN scorelog ON score.sha256 = scorelog.sha256) ON information.sha256 = score.sha256) "
 						+ "ON song.sha256 = information.sha256 WHERE " + sql;
-				try (ResultSet rs = stmt.executeQuery(s)) {
-					m = songhandler.handle(rs);
-				}
-//				System.out.println(s + " -> result : " + m.size());
 			} else {
-				String s = "SELECT DISTINCT md5, song.sha256 AS sha256, title, subtitle, genre, artist, subartist,path,folder,stagefile,banner,backbmp,parent,song.level AS level,difficulty,"
+				finalSql = "SELECT DISTINCT md5, song.sha256 AS sha256, title, subtitle, genre, artist, subartist,path,folder,stagefile,banner,backbmp,parent,song.level AS level,difficulty,"
 						+ "maxbpm,minbpm,song.mode AS mode, judge, feature, content, song.date AS date, favorite, song.notes AS notes, adddate, preview, length, charthash"
 						+ " FROM " + songSource + " AS song LEFT OUTER JOIN (score LEFT OUTER JOIN scorelog ON score.sha256 = scorelog.sha256) ON song.sha256 = score.sha256 WHERE " + sql;
-				try (ResultSet rs = stmt.executeQuery(s)) {
+			}
+
+			final List<SongData> m;
+			if (sources != null && resolver != null) {
+				// Keep candidate selection, primary_rules population, and final SELECT in one DEFERRED snapshot
+				// so concurrent score commits cannot produce a torn view between candidate selection and final query.
+				boolean prevAutoCommit = connection.getAutoCommit();
+				boolean outerTxStarted = false;
+				Throwable primaryFailure = null;
+				if (prevAutoCommit) {
+					connection.setAutoCommit(false);
+					outerTxStarted = true;
+				}
+				try {
+					SongData[] candidates = queryScoringCandidates(stmt, sources);
+					int capacity = Math.max(16, (int) (candidates.length / 0.75f) + 1);
+					Map<String, String> effectiveRules = new HashMap<>(capacity);
+					Map<String, Integer> effectiveModes = new HashMap<>(capacity);
+					for (SongData song : candidates) {
+						String sha256 = song.getSha256();
+						if (sha256 == null || sha256.isEmpty()) {
+							continue;
+						}
+						ScoringRuleAssignment assignment = resolver.apply(song);
+						if (assignment != null && assignment.rule() != null) {
+							effectiveRules.put(sha256, assignment.rule());
+							effectiveModes.put(sha256, assignment.mode());
+						}
+					}
+					populatePrimaryRules(connection, stmt, effectiveRules, effectiveModes);
+					try (ResultSet rs = stmt.executeQuery(finalSql)) {
+						m = songhandler.handle(rs);
+					}
+					if (outerTxStarted) {
+						connection.commit();
+						outerTxStarted = false;
+					}
+				} catch (Throwable t) {
+					primaryFailure = t;
+					if (outerTxStarted) {
+						try {
+							connection.rollback();
+						} catch (Throwable rollbackError) {
+							t.addSuppressed(rollbackError);
+						}
+						outerTxStarted = false;
+					}
+					throw t;
+				} finally {
+					if (prevAutoCommit) {
+						try {
+							connection.setAutoCommit(true);
+						} catch (Throwable restoreError) {
+							if (primaryFailure != null) {
+								primaryFailure.addSuppressed(restoreError);
+							} else {
+								throw restoreError;
+							}
+						}
+					}
+				}
+			} else {
+				if (sources != null) {
+					populatePrimaryRules(connection, stmt, rules, modes);
+				}
+				try (ResultSet rs = stmt.executeQuery(finalSql)) {
 					m = songhandler.handle(rs);
 				}
 			}
 			return toSongDataArray(m);
-		} catch(Throwable e) {
+		} catch (Throwable e) {
 			e.printStackTrace();
 		}
 
@@ -768,11 +817,13 @@ public class SQLiteSongDatabaseAccessor extends SQLiteDatabaseAccessor implement
 
 	private static void populatePrimaryRules(Connection connection, Statement stmt,
 			Map<String, String> rules, Map<String, Integer> modes) throws SQLException {
-		stmt.execute("CREATE TEMP TABLE primary_rules (sha256 TEXT PRIMARY KEY, rule TEXT NOT NULL, mode INTEGER)");
+		boolean prevAutoCommit = connection.getAutoCommit();
+		if (prevAutoCommit) {
+			stmt.execute("CREATE TEMP TABLE IF NOT EXISTS primary_rules (sha256 TEXT PRIMARY KEY, rule TEXT NOT NULL, mode INTEGER)");
+		}
 		if (rules == null || rules.isEmpty()) {
 			return;
 		}
-		boolean prevAutoCommit = connection.getAutoCommit();
 		boolean txStarted = false;
 		Throwable primaryFailure = null;
 		if (prevAutoCommit) {

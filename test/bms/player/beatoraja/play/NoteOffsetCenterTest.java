@@ -1,6 +1,10 @@
 package bms.player.beatoraja.play;
 
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.Arrays;
+import java.util.Comparator;
 
 import bms.model.*;
 import bms.player.beatoraja.*;
@@ -11,6 +15,7 @@ import bms.player.beatoraja.skin.SkinObject.SkinOffset;
 import bms.player.beatoraja.skin.SkinObjectOffsetCenterTest.Draw;
 import com.badlogic.gdx.graphics.g2d.TextureRegion;
 import com.badlogic.gdx.math.Rectangle;
+import com.badlogic.gdx.utils.Json;
 
 import static bms.player.beatoraja.skin.SkinObjectOffsetCenterTest.near;
 
@@ -66,86 +71,207 @@ public final class NoteOffsetCenterTest {
                 f.beat(-1);
                 verifyLegacyMigration(f);
                 constantLongNotes(new Fixture(new TextureRegion(texture)));
+                verifyLongNoteEndNullSafetyAndUndefinedType(new Fixture(new TextureRegion(texture)));
+                verifyDrawLongNoteEndJsonDefaults();
             } finally { texture.dispose(); }
         }
-        System.out.println("NoteOffsetCenterTest passed (real SkinNote forwarding, normal/mine/hidden, LN/CN/HCN, held/CONSTANT, beat expansion, PMS and legacy geometry)");
+        System.out.println("NoteOffsetCenterTest passed (real SkinNote forwarding, normal/mine/hidden, LN/CN/HCN, drawLongNoteEnd, held/CONSTANT, beat expansion, PMS and legacy geometry)");
     }
 
     private static void constantLongNotes(Fixture f) throws Exception {
+        check(f.playerConfig.isDrawLongNoteEnd(), "PlayerConfig.drawLongNoteEnd must default to true");
         f.beat(-1);
         f.playConfig.setEnableConstant(true);
         f.playConfig.setDuration(200);
-        for (int type : new int[]{LongNote.TYPE_LONGNOTE, LongNote.TYPE_CHARGENOTE, LongNote.TYPE_HELLCHARGENOTE}) {
-            for (int center : new int[]{0, 2, 5, 8}) {
-                for (int size : new int[]{-4, 0, 12}) {
-                    f.offset.h = size;
-                    f.offset.w = size;
-                    f.longChart(type);
-                    int startImage = type == LongNote.TYPE_HELLCHARGENOTE ? 5 : 1;
-                    int endImage = type == LongNote.TYPE_HELLCHARGENOTE ? 4 : 0;
-                    int bodyImage = type == LongNote.TYPE_HELLCHARGENOTE ? 7 : 3;
-                    Draw start = f.draw(center, 0, f.lane.longImage[startImage]);
-                    Draw body = findDraw(f, bodyImage);
-                    near(body.y(), start.y() + start.height());
-                    near(body.height(), 60);
-                    near(body.width(), start.width());
-                    near(body.y() + body.height(), start.y() + start.height() + 60);
-                    check(!hasDraw(f, endImage), "CONSTANT must not substitute a cap at the clipping boundary");
+        for (boolean drawLnEnd : new boolean[]{true, false}) {
+            f.playerConfig.setDrawLongNoteEnd(drawLnEnd);
+            for (int type : new int[]{LongNote.TYPE_LONGNOTE, LongNote.TYPE_CHARGENOTE, LongNote.TYPE_HELLCHARGENOTE}) {
+                boolean expectEnd = type != LongNote.TYPE_LONGNOTE || drawLnEnd;
+                for (int center : new int[]{0, 2, 5, 8}) {
+                    for (int size : new int[]{-4, 0, 12}) {
+                        f.offset.h = size;
+                        f.offset.w = size;
+                        f.longChart(type);
+                        int startImage = type == LongNote.TYPE_HELLCHARGENOTE ? 5 : 1;
+                        int endImage = type == LongNote.TYPE_HELLCHARGENOTE ? 4 : 0;
+                        int bodyImage = type == LongNote.TYPE_HELLCHARGENOTE ? 7 : 3;
+                        Draw start = f.draw(center, 0, f.lane.longImage[startImage]);
+                        Draw body = findDraw(f, bodyImage);
+                        near(body.y(), start.y() + start.height());
+                        near(body.height(), 60);
+                        near(body.width(), start.width());
+                        near(body.y() + body.height(), start.y() + start.height() + 60);
+                        check(!hasDraw(f, endImage), "CONSTANT must not substitute a cap at the clipping boundary");
 
-                    // The end at 1500 ms enters the 200 ms window at exactly 1300 ms.
-                    f.draw(center, 299, f.lane.longImage[startImage]);
-                    check(!hasDraw(f, endImage), "End remains hidden one millisecond before the boundary");
-                    Draw enteredStart = f.draw(center, 300, f.lane.longImage[startImage]);
-                    Draw enteredBody = findDraw(f, bodyImage);
-                    near(enteredBody.y(), enteredStart.y() + enteredStart.height());
-                    if (type != LongNote.TYPE_LONGNOTE) {
-                        Draw end = findDraw(f, endImage);
-                        near(end.y(), enteredBody.y() + enteredBody.height());
-                        near(end.height(), enteredStart.height());
-                    } else check(!hasDraw(f, endImage), "LN retains its original uncapped end");
-                    f.draw(center, 301, f.lane.longImage[startImage]);
-                    check(hasDraw(f, endImage) == (type != LongNote.TYPE_LONGNOTE),
-                            "Normal endpoint rendering continues after entering the window");
+                        // The end at 1500 ms enters the 200 ms window at exactly 1300 ms.
+                        f.draw(center, 299, f.lane.longImage[startImage]);
+                        check(!hasDraw(f, endImage), "End remains hidden one millisecond before the boundary");
+                        Draw enteredStart = f.draw(center, 300, f.lane.longImage[startImage]);
+                        Draw enteredBody = findDraw(f, bodyImage);
+                        near(enteredBody.y(), enteredStart.y() + enteredStart.height());
+                        if (expectEnd) {
+                            Draw end = findDraw(f, endImage);
+                            near(end.x(), enteredStart.x());
+                            near(end.width(), enteredStart.width());
+                            near(end.y(), enteredBody.y() + enteredBody.height());
+                            near(end.height(), enteredStart.height());
+                        } else {
+                            check(!hasDraw(f, endImage), "LN with drawLongNoteEnd=false retains its original uncapped end");
+                        }
+                        f.draw(center, 301, f.lane.longImage[startImage]);
+                        check(hasDraw(f, endImage) == expectEnd,
+                                "Normal endpoint rendering continues after entering the window");
 
-                    f.playConfig.setEnableConstant(false);
-                    Draw legacyStart = f.draw(center, 0, f.lane.longImage[startImage]);
-                    Draw legacyBody = findDraw(f, bodyImage);
-                    near(legacyBody.y(), legacyStart.y() + legacyStart.height());
-                    near(legacyBody.height(), 150 - legacyStart.height());
-                    check(hasDraw(f, endImage) == (type != LongNote.TYPE_LONGNOTE),
-                            "CONSTANT off retains full-length bodies and original caps");
-                    f.playConfig.setEnableConstant(true);
+                        f.playConfig.setEnableConstant(false);
+                        Draw legacyStart = f.draw(center, 0, f.lane.longImage[startImage]);
+                        Draw legacyBody = findDraw(f, bodyImage);
+                        near(legacyBody.y(), legacyStart.y() + legacyStart.height());
+                        near(legacyBody.height(), 150 - legacyStart.height());
+                        check(hasDraw(f, endImage) == expectEnd,
+                                "CONSTANT off retains full-length bodies and configured caps");
+                        if (expectEnd) {
+                            Draw legacyEnd = findDraw(f, endImage);
+                            near(legacyEnd.y(), legacyBody.y() + legacyBody.height());
+                            near(legacyEnd.height(), legacyStart.height());
+                        }
+                        f.playConfig.setEnableConstant(true);
 
-                    f.longChart(type);
-                    TimeLine changed = Fixture.timeline(0.05, 1_100_000);
-                    changed.setBPM(240);
-                    TimeLine end = Fixture.timeline(0.45, 1_500_000);
-                    end.setBPM(240);
-                    end.setNote(0, ((LongNote) f.line.getNote(0)).getPair());
-                    set(f.renderer, LaneRenderer.class, "timelines", new TimeLine[]{f.line, changed, end});
-                    start = f.draw(center, 0, f.lane.longImage[startImage]);
-                    body = findDraw(f, bodyImage);
-                    near(body.y() + body.height(), start.y() + start.height() + 90);
-                    check(!hasDraw(f, endImage), "BPM change does not expose a clipped end");
+                        f.longChart(type);
+                        TimeLine changed = Fixture.timeline(0.05, 1_100_000);
+                        changed.setBPM(240);
+                        TimeLine end = Fixture.timeline(0.45, 1_500_000);
+                        end.setBPM(240);
+                        end.setNote(0, ((LongNote) f.line.getNote(0)).getPair());
+                        set(f.renderer, LaneRenderer.class, "timelines", new TimeLine[]{f.line, changed, end});
+                        start = f.draw(center, 0, f.lane.longImage[startImage]);
+                        body = findDraw(f, bodyImage);
+                        near(body.y() + body.height(), start.y() + start.height() + 90);
+                        check(!hasDraw(f, endImage), "BPM change does not expose a clipped end");
 
-                    f.longChart(type);
-                    TimeLine stopped = Fixture.timeline(0.05, 1_100_000);
-                    stopped.setStop(200_000);
-                    end = Fixture.timeline(0.25, 1_700_000);
-                    end.setNote(0, ((LongNote) f.line.getNote(0)).getPair());
-                    set(f.renderer, LaneRenderer.class, "timelines", new TimeLine[]{f.line, stopped, end});
-                    start = f.draw(center, 0, f.lane.longImage[startImage]);
-                    body = findDraw(f, bodyImage);
-                    near(body.y() + body.height(), start.y() + start.height() + 30);
-                    check(!hasDraw(f, endImage), "Boundary within STOP must not advance the body or draw a cap");
-                    start = f.draw(center, 150, f.lane.longImage[startImage]);
-                    body = findDraw(f, bodyImage);
-                    near(body.y() + body.height(), start.y() + start.height() + 15);
-                    check(!hasDraw(f, endImage), "Only post-STOP movement counts while the current time is stopped");
-                    f.draw(center, 500, f.lane.longImage[startImage]);
-                    check(hasDraw(f, endImage) == (type != LongNote.TYPE_LONGNOTE),
-                            "End becomes visible on the exact time boundary after STOP");
+                        f.longChart(type);
+                        TimeLine stopped = Fixture.timeline(0.05, 1_100_000);
+                        stopped.setStop(200_000);
+                        end = Fixture.timeline(0.25, 1_700_000);
+                        end.setNote(0, ((LongNote) f.line.getNote(0)).getPair());
+                        set(f.renderer, LaneRenderer.class, "timelines", new TimeLine[]{f.line, stopped, end});
+                        start = f.draw(center, 0, f.lane.longImage[startImage]);
+                        body = findDraw(f, bodyImage);
+                        near(body.y() + body.height(), start.y() + start.height() + 30);
+                        check(!hasDraw(f, endImage), "Boundary within STOP must not advance the body or draw a cap");
+                        start = f.draw(center, 150, f.lane.longImage[startImage]);
+                        body = findDraw(f, bodyImage);
+                        near(body.y() + body.height(), start.y() + start.height() + 15);
+                        check(!hasDraw(f, endImage), "Only post-STOP movement counts while the current time is stopped");
+                        f.draw(center, 500, f.lane.longImage[startImage]);
+                        check(hasDraw(f, endImage) == expectEnd,
+                                "End becomes visible on the exact time boundary after STOP");
+                    }
                 }
+            }
+        }
+    }
+
+    private static void verifyLongNoteEndNullSafetyAndUndefinedType(Fixture f) throws Exception {
+        f.beat(-1);
+        f.offset.w = 0;
+        f.offset.h = 0;
+        f.model.setChartInformation(new ChartInformation(Path.of("synthetic.bms"), BMSModel.LNTYPE_LONGNOTE, new int[0]));
+        check(f.model.getLntype() == BMSModel.LNTYPE_LONGNOTE, "Model lntype must be LNTYPE_LONGNOTE");
+        f.longChart(LongNote.TYPE_UNDEFINED);
+
+        // Model LNTYPE_LONGNOTE + TYPE_UNDEFINED respects drawLongNoteEnd toggle
+        f.playConfig.setEnableConstant(false);
+        f.playerConfig.setDrawLongNoteEnd(true);
+        Draw start = f.draw(0, 0, f.lane.longImage[1]);
+        Draw body = findDraw(f, 3);
+        Draw end = findDraw(f, 0);
+        near(end.y(), body.y() + body.height());
+        near(end.height(), start.height());
+
+        f.playerConfig.setDrawLongNoteEnd(false);
+        f.draw(0, 0, f.lane.longImage[1]);
+        check(!hasDraw(f, 0), "TYPE_UNDEFINED LN with drawLongNoteEnd=false must not draw longImage[0]");
+
+        // Null-safe when a custom skin leaves longImage[0] == null
+        f.playerConfig.setDrawLongNoteEnd(true);
+        TextureRegion savedEnd = f.lane.longImage[0];
+        try {
+            f.lane.longImage[0] = null;
+            f.longChart(LongNote.TYPE_LONGNOTE);
+            f.playConfig.setEnableConstant(false);
+            f.draw(0, 0, f.lane.longImage[1]);
+            check(f.batch.draws.stream().noneMatch(d -> d.image() == null),
+                    "Null longImage[0] must not emit a null draw or throw NPE (CONSTANT off)");
+            check(hasDraw(f, 1) && hasDraw(f, 3), "Start and body still draw when longImage[0] is null");
+
+            f.playConfig.setEnableConstant(true);
+            f.playConfig.setDuration(200);
+            f.draw(0, 300, f.lane.longImage[1]);
+            check(f.batch.draws.stream().noneMatch(d -> d.image() == null),
+                    "Null longImage[0] must not emit a null draw or throw NPE (CONSTANT on)");
+            check(hasDraw(f, 1) && hasDraw(f, 3), "Start and body still draw past CONSTANT boundary when longImage[0] is null");
+        } finally {
+            f.lane.longImage[0] = savedEnd;
+        }
+    }
+
+    private static void verifyDrawLongNoteEndJsonDefaults() throws Exception {
+        PlayerConfig fresh = new PlayerConfig();
+        check(fresh.isDrawLongNoteEnd(), "new PlayerConfig() must default drawLongNoteEnd to true");
+
+        Json json = new Json();
+        json.setIgnoreUnknownFields(true);
+
+        PlayerConfig missingField = json.fromJson(PlayerConfig.class, "{}");
+        missingField.validate();
+        check(missingField.isDrawLongNoteEnd(),
+                "Missing drawLongNoteEnd in JSON must default to true");
+
+        PlayerConfig oldRiceStyle = json.fromJson(PlayerConfig.class,
+                "{\"name\":\"OldRice\",\"forcedcnendings\":false,\"lnmode\":0}");
+        oldRiceStyle.validate();
+        check(oldRiceStyle.isDrawLongNoteEnd(),
+                "forcedcnendings=false must NOT affect drawLongNoteEnd default (true)");
+
+        PlayerConfig explicitFalse = json.fromJson(PlayerConfig.class,
+                "{\"drawLongNoteEnd\":false}");
+        explicitFalse.validate();
+        check(!explicitFalse.isDrawLongNoteEnd(),
+                "Explicit drawLongNoteEnd=false must deserialize to false");
+
+        PlayerConfig explicitTrue = json.fromJson(PlayerConfig.class,
+                "{\"drawLongNoteEnd\":true,\"forcedcnendings\":false}");
+        explicitTrue.validate();
+        check(explicitTrue.isDrawLongNoteEnd(),
+                "Explicit drawLongNoteEnd=true must deserialize to true");
+
+        // End-to-end PlayerConfig.readPlayerConfig / writeWithResult round-trip
+        Path tempRoot = Files.createTempDirectory("playerconfig-ln-end-test");
+        try {
+            Path oldRiceDir = tempRoot.resolve("OldRice");
+            Files.createDirectories(oldRiceDir);
+            Files.writeString(oldRiceDir.resolve("config_player.json"),
+                    "{\"name\":\"OldRice\",\"forcedcnendings\":false,\"lnmode\":0}", StandardCharsets.UTF_8);
+            PlayerConfig loadedOldRice = PlayerConfig.readPlayerConfig(tempRoot.toString(), "OldRice");
+            check(loadedOldRice != null && loadedOldRice.isDrawLongNoteEnd(),
+                    "readPlayerConfig with legacy forcedcnendings=false and no drawLongNoteEnd must default to true");
+
+            loadedOldRice.setDrawLongNoteEnd(false);
+            check(PlayerConfig.writeWithResult(tempRoot.toString(), loadedOldRice), "writeWithResult must succeed");
+            PlayerConfig reloadedFalse = PlayerConfig.readPlayerConfig(tempRoot.toString(), "OldRice");
+            check(reloadedFalse != null && !reloadedFalse.isDrawLongNoteEnd(),
+                    "Persisted drawLongNoteEnd=false must round-trip cleanly");
+
+            reloadedFalse.setDrawLongNoteEnd(true);
+            check(PlayerConfig.writeWithResult(tempRoot.toString(), reloadedFalse), "writeWithResult(true) must succeed");
+            PlayerConfig reloadedTrue = PlayerConfig.readPlayerConfig(tempRoot.toString(), "OldRice");
+            check(reloadedTrue != null && reloadedTrue.isDrawLongNoteEnd(),
+                    "Persisted drawLongNoteEnd=true must round-trip cleanly");
+        } finally {
+            try (var walk = Files.walk(tempRoot)) {
+                walk.sorted(Comparator.reverseOrder()).forEach(path -> {
+                    try { Files.deleteIfExists(path); } catch (Exception ignored) {}
+                });
             }
         }
     }

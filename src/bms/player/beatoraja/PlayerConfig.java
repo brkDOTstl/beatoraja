@@ -338,6 +338,10 @@ public final class PlayerConfig {
 	 * 通過ノートを表示するかどうか
 	 */
 	private boolean showpastnote = false;
+	/**
+	 * LN(通常ロングノート)の終端キャップを描画するかどうか
+	 */
+	private boolean drawLongNoteEnd = true;
 	
 	/**
 	 * チャートプレビューを使用するかどうか
@@ -1039,6 +1043,14 @@ public final class PlayerConfig {
 
 	public void setShowpastnote(boolean showpastnote) {
 		this.showpastnote = showpastnote;
+	}
+
+	public boolean isDrawLongNoteEnd() {
+		return drawLongNoteEnd;
+	}
+
+	public void setDrawLongNoteEnd(boolean drawLongNoteEnd) {
+		this.drawLongNoteEnd = drawLongNoteEnd;
 	}
 
 	

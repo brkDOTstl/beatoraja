@@ -1061,6 +1061,9 @@ public class LaneRenderer implements Disposable {
 			// LN
 			sprite.draw(longImage[main.getJudgeManager().getProcessingLongNote(lane) == ln.getPair() ? 2 : 3], x,
 					y - height + scale, width, bodyHeight);
+			if (showEnd && (config == null || config.isDrawLongNoteEnd()) && longImage[0] != null) {
+				sprite.draw(longImage[0], x, y, width, scale);
+			}
 			sprite.draw(longImage[1], x, y - height, width, scale);
 		}
 	}

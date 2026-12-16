@@ -15,7 +15,10 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Random;
 import java.util.Set;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Consumer;
 import java.util.stream.Collectors;
 import java.util.zip.CRC32;
 import java.util.zip.ZipEntry;
@@ -56,6 +59,7 @@ import bms.player.beatoraja.select.bar.ExecutableBar.RandomFolder;
 import bms.player.beatoraja.select.bar.FolderBar;
 import bms.player.beatoraja.select.bar.GradeBar;
 import bms.player.beatoraja.select.bar.HashBar;
+import bms.player.beatoraja.select.bar.SameFolderBar;
 import bms.player.beatoraja.select.bar.SongBar;
 import bms.player.beatoraja.select.bar.TableBar;
 import bms.player.beatoraja.select.bar.TableLookupBar;
@@ -305,6 +309,56 @@ public final class Phase2ANavigationAndJoinTest {
             h.manager.close();
             h.joinLoader();
             check(h.manager.getDirectory().last() == startFolder, "Second close returns cleanly to startFolder");
+
+            // Case C (T366 #4): Two live tables sharing the exact same display name ("Twin") & level ("L1")
+            // but different URLs (http://twin.test/a vs http://twin.test/b).
+            String twinUrlA = "http://twin.test/a";
+            String twinUrlB = "http://twin.test/b";
+            SongData twinOnlyA = fullSong("ta", "TwinOnlyA", 5, dir);
+            SongData twinOnlyB = fullSong("tb", "TwinOnlyB", 6, dir);
+            TableData twinDataA = makeTable(twinUrlA, "Twin",
+                    makeFolder("L1", hashSong(twinOnlyA.getMd5(), twinOnlyA.getSha256()),
+                            hashSong(target.getMd5(), target.getSha256())));
+            TableData twinDataB = makeTable(twinUrlB, "Twin",
+                    makeFolder("L1", hashSong(twinOnlyB.getMd5(), twinOnlyB.getSha256()),
+                            hashSong(target.getMd5(), target.getSha256())));
+            h.setCustomDbSongs(new SongData[] { s0, s1, target, s3, twinOnlyA, twinOnlyB });
+            TableBar twinBarA = new TableBar(h.select, twinDataA, null);
+            TableBar twinBarB = new TableBar(h.select, twinDataB, null);
+            h.manager.setTablesForTest(new TableBar[] { twinBarA, twinBarB });
+
+            TableEntry entryA = new TableEntry(0, twinUrlA, "Twin", "L1");
+            TableEntry entryB = new TableEntry(1, twinUrlB, "Twin", "L1");
+            TableLookupBar twinLookup = new TableLookupBar(h.select, target, List.of(entryA, entryB));
+            check(h.manager.updateBar(twinLookup), "Open Twin TableLookupBar");
+            h.joinLoader();
+            check(h.manager.currentsongs.length == 2, "Twin TableLookupBar has 2 entries");
+            // Move cursor onto B (index 1, same title "Twin / L1" as A!) and open it
+            h.manager.move(true);
+            TableLookupBar.TableEntryFolderBar selectedB = (TableLookupBar.TableEntryFolderBar) h.manager.getSelected();
+            check(twinUrlB.equals(selectedB.getTableUrl()), "Cursor on Twin B before open");
+            check(h.manager.updateBar(selectedB), "Open Twin B TableEntryFolderBar");
+            h.joinLoader();
+            boolean hasTwinOnlyB = Arrays.stream(h.manager.currentsongs)
+                    .anyMatch(b -> b instanceof SongBar sb && twinOnlyB.getSha256().equals(sb.getSongData().getSha256()));
+            boolean hasTwinOnlyA = Arrays.stream(h.manager.currentsongs)
+                    .anyMatch(b -> b instanceof SongBar sb && twinOnlyA.getSha256().equals(sb.getSongData().getSha256()));
+            check(hasTwinOnlyB && !hasTwinOnlyA, "Opening Twin B must open B's L1, not A's L1");
+            check(h.manager.getSelected() instanceof SongBar sb && target.getSha256().equals(sb.getSongData().getSha256()),
+                    "Twin B jump focuses target song");
+            // Closing Twin B must restore cursor onto B (url=twinUrlB), NOT A (url=twinUrlA)!
+            h.manager.close();
+            h.joinLoader();
+            check(h.manager.getSelected() instanceof TableLookupBar.TableEntryFolderBar returned
+                    && twinUrlB.equals(returned.getTableUrl()),
+                    "Closing Twin B must restore cursor to twinUrlB, got "
+                            + (h.manager.getSelected() instanceof TableLookupBar.TableEntryFolderBar t ? t.getTableUrl() : h.manager.getSelected()));
+
+            // When only Twin A is loaded and Twin B is missing, findTableLevel(twinUrlB, "Twin", "L1") MUST return null!
+            h.manager.setTablesForTest(new TableBar[] { twinBarA });
+            check(h.manager.findTableLevel(twinUrlA, "Twin", "L1") != null, "Live Twin A resolves by URL");
+            check(h.manager.findTableLevel(twinUrlB, "Twin", "L1") == null,
+                    "Missing Twin B with explicit URL must NEVER fall back to same-name Twin A");
         }
     }
 
@@ -634,6 +688,112 @@ public final class Phase2ANavigationAndJoinTest {
             BarManager.CursorState newest = h.manager.getCursorStateForTest("folder:crc-269");
             check(newest != null && a1.getSha256().equals(newest.sha256()),
                     "Newest folder:crc-269 must be retained with a1");
+
+            // 4D) Cross-visit cursor isolation for sibling CommandBars ("LAMP UPDATE/TODAY" vs "SCORE UPDATE/TODAY")
+            //     and same-title SameFolderBars with different CRCs ("12345678" vs "87654321") (T366 #1)
+            h.manager.clearCursorMemoryForTest();
+            CommandBar lampToday = new CommandBar(h.select, "TODAY", "lamp_update_sql") {
+                @Override public Bar[] getChildren() {
+                    return new Bar[] { new SongBar(a0), new SongBar(a1), new SongBar(a2) };
+                }
+            };
+            CommandBar scoreToday = new CommandBar(h.select, "TODAY", "score_update_sql") {
+                @Override public Bar[] getChildren() {
+                    return new Bar[] { new SongBar(a0), new SongBar(a1), new SongBar(a2) };
+                }
+            };
+            ContainerBar lampUpdate = new ContainerBar("LAMP UPDATE", new Bar[] { lampToday });
+            ContainerBar scoreUpdate = new ContainerBar("SCORE UPDATE", new Bar[] { scoreToday });
+
+            check(h.manager.updateBar(null), "Root before CommandBar cross-visit");
+            h.joinLoader();
+            check(h.manager.updateBar(lampUpdate), "Open LAMP UPDATE");
+            h.joinLoader();
+            check(h.manager.updateBar(lampToday), "Open LAMP UPDATE/TODAY");
+            h.joinLoader();
+            String lampTodayKey = h.manager.getCurrentDirectoryKeyForTest();
+            h.manager.move(true);
+            h.manager.move(true); // select a2
+            check(((SongBar) h.manager.getSelected()).getSongData().getSha256().equals(a2.getSha256()),
+                    "Selected a2 in LAMP UPDATE/TODAY");
+
+            h.manager.close();
+            h.joinLoader();
+            h.manager.close();
+            h.joinLoader();
+            check(h.manager.updateBar(scoreUpdate), "Open SCORE UPDATE");
+            h.joinLoader();
+            check(h.manager.updateBar(scoreToday), "Open SCORE UPDATE/TODAY");
+            h.joinLoader();
+            String scoreTodayKey = h.manager.getCurrentDirectoryKeyForTest();
+            check(!lampTodayKey.equals(scoreTodayKey),
+                    "LAMP UPDATE/TODAY and SCORE UPDATE/TODAY must have distinct directoryKeys: " + lampTodayKey);
+            check(((SongBar) h.manager.getSelected()).getSongData().getSha256().equals(a0.getSha256()),
+                    "SCORE UPDATE/TODAY must start at a0, not inherit LAMP UPDATE/TODAY cursor a2");
+            h.manager.move(true); // select a1
+            h.manager.close();
+            h.joinLoader();
+            h.manager.close();
+            h.joinLoader();
+
+            // Re-visit both and confirm independent cursors preserved
+            check(h.manager.updateBar(lampUpdate), "Re-open LAMP UPDATE");
+            h.joinLoader();
+            check(h.manager.updateBar(lampToday), "Re-open LAMP UPDATE/TODAY");
+            h.joinLoader();
+            check(((SongBar) h.manager.getSelected()).getSongData().getSha256().equals(a2.getSha256()),
+                    "LAMP UPDATE/TODAY cursor must still restore a2");
+            h.manager.close();
+            h.joinLoader();
+            h.manager.close();
+            h.joinLoader();
+            check(h.manager.updateBar(scoreUpdate), "Re-open SCORE UPDATE");
+            h.joinLoader();
+            check(h.manager.updateBar(scoreToday), "Re-open SCORE UPDATE/TODAY");
+            h.joinLoader();
+            check(((SongBar) h.manager.getSelected()).getSongData().getSha256().equals(a1.getSha256()),
+                    "SCORE UPDATE/TODAY cursor must still restore a1");
+
+            // SameFolderBar same title ("same song"), different CRCs ("12345678" vs "87654321")
+            SameFolderBar same1 = new SameFolderBar(h.select, "same song", "12345678");
+            SameFolderBar same2 = new SameFolderBar(h.select, "same song", "87654321");
+            h.setCustomDbSongs(new SongData[] { a0, a1, a2 });
+            check(h.manager.updateBar(null), "Return to root before SameFolderBar cross-visit");
+            h.joinLoader();
+            check(h.manager.updateBar(same1), "Open SameFolderBar 12345678");
+            h.joinLoader();
+            String sameKey1 = h.manager.getCurrentDirectoryKeyForTest();
+            check("same:12345678".equals(sameKey1), "SameFolderBar key must use CRC, got " + sameKey1);
+            check(((SongBar) h.manager.getSelected()).getSongData().getSha256().equals(a0.getSha256()),
+                    "SameFolderBar 12345678 starts at a0");
+            h.manager.move(true);
+            h.manager.move(true); // a2
+            check(((SongBar) h.manager.getSelected()).getSongData().getSha256().equals(a2.getSha256()),
+                    "SameFolderBar 12345678 selected a2 before close");
+            h.manager.close();
+            h.joinLoader();
+
+            check(h.manager.updateBar(same2), "Open SameFolderBar 87654321");
+            h.joinLoader();
+            String sameKey2 = h.manager.getCurrentDirectoryKeyForTest();
+            check("same:87654321".equals(sameKey2) && !sameKey1.equals(sameKey2),
+                    "Second SameFolderBar must have distinct CRC key, got " + sameKey2);
+            check(((SongBar) h.manager.getSelected()).getSongData().getSha256().equals(a0.getSha256()),
+                    "SameFolderBar 87654321 must start at a0, not collide with 12345678");
+            h.manager.move(true); // a1
+            h.manager.close();
+            h.joinLoader();
+
+            check(h.manager.updateBar(same1), "Re-open SameFolderBar 12345678");
+            h.joinLoader();
+            check(((SongBar) h.manager.getSelected()).getSongData().getSha256().equals(a2.getSha256()),
+                    "SameFolderBar 12345678 restores a2");
+            h.manager.close();
+            h.joinLoader();
+            check(h.manager.updateBar(same2), "Re-open SameFolderBar 87654321");
+            h.joinLoader();
+            check(((SongBar) h.manager.getSelected()).getSongData().getSha256().equals(a1.getSha256()),
+                    "SameFolderBar 87654321 restores a1");
         }
     }
 
@@ -789,9 +949,68 @@ public final class Phase2ANavigationAndJoinTest {
             h.joinLoader();
             check(h.manager.refreshAfterResult(s0, null), "Fast return succeeds while metadata revision is unchanged");
             h.joinLoader();
+            check(h.manager.refreshAfterResult(s1, null),
+                    "Consecutive fast return also succeeds after prior pixmapsOnly refresh");
+            h.joinLoader();
             h.stubMetadataRevision++;
             check(!h.manager.refreshAfterResult(s0, null),
                     "Metadata revision change on SongDatabaseAccessor must invalidate fast return");
+
+            //   (v) In-flight / interrupted initial BarContentsLoaderThread MUST return false (T366 #2, #leads #215)
+            //       without blocking the UI thread, so trailing songs never lose scores/replays/songinfo.
+            h.putScore(s0, 5, 1500);
+            h.putScore(s1, 5, 1500);
+            h.putScore(s2, 5, 1500);
+            h.player.setSortid(BarSorter.TITLE.name());
+            CountDownLatch enteredFirst = new CountDownLatch(1);
+            CountDownLatch releaseFirst = new CountDownLatch(1);
+            h.scoreReadHook = song -> {
+                if (s0.getSha256().equals(song.getSha256())) {
+                    enteredFirst.countDown();
+                    try {
+                        releaseFirst.await(5, TimeUnit.SECONDS);
+                    } catch (InterruptedException ignored) {
+                        Thread.currentThread().interrupt();
+                    }
+                }
+            };
+            try {
+                check(h.manager.updateBar(countingDir), "Open dir with blocked initial loader");
+                check(enteredFirst.await(5, TimeUnit.SECONDS), "Initial loader entered first song read");
+                // Call refreshAfterResult BEFORE initial loader completes -> MUST return false immediately!
+                check(!h.manager.refreshAfterResult(s1, null),
+                        "refreshAfterResult MUST return false while initial loader non-pixmap phase is incomplete");
+            } finally {
+                h.scoreReadHook = null;
+                releaseFirst.countDown();
+                h.joinLoader();
+            }
+            // Full fallback updateBar populates all 3 songs [5, 5, 5], after which fast return succeeds!
+            check(h.manager.updateBar(countingDir), "Full fallback updateBar after incomplete initial load");
+            h.joinLoader();
+            for (Bar b : h.manager.currentsongs) {
+                check(b.getScore() != null && b.getScore().getClear() == 5,
+                        "Full fallback must populate score=5 for every song, got " + b.getScore() + " on " + b.getTitle());
+            }
+            check(h.manager.refreshAfterResult(s1, null),
+                    "Fast return succeeds cleanly once initial non-pixmap phase completed");
+            h.joinLoader();
+
+            //   (vi) Uncaught exception inside initial loader non-pixmap phase also forces false fallback
+            h.select.getScoreDataCache().clear();
+            h.scoreReadHook = song -> {
+                if (s1.getSha256().equals(song.getSha256())) {
+                    throw new RuntimeException("simulated transient score read failure");
+                }
+            };
+            try {
+                check(h.manager.updateBar(countingDir), "Open dir with throwing initial loader");
+                h.joinLoader();
+                check(!h.manager.refreshAfterResult(s0, null),
+                        "Exception during initial non-pixmap phase must leave nonPixmapPhaseCompleted=false");
+            } finally {
+                h.scoreReadHook = null;
+            }
         }
 
         //   (v) Real SQLiteSongDatabaseAccessor + songreview.db mutations (setSongReviews & setSongReviewLevel)
@@ -863,6 +1082,16 @@ public final class Phase2ANavigationAndJoinTest {
         nestedMixedEntries.put("packroot.bms", chartBytes("Pack Root Song", 6));
         nestedMixedEntries.put("inner/deep.bms", chartBytes("Pack Inner Song", 11));
         writeZip(nestedMixedBmsz, nestedMixedEntries, ZipEntry.STORED);
+
+        // 6E) Loose directory containing a loose song subfolder + a subdirs-only .bmsz (NO root chart!)
+        //     + a flat root-only .bmsz (NO subdirs) (T366 #3, #leads #216)
+        Path looseWithOnlyNested = Files.createDirectory(songsRoot.resolve("loose_with_only_nested"));
+        Path looseSiblingDir = Files.createDirectory(looseWithOnlyNested.resolve("loose_sibling"));
+        Files.write(looseSiblingDir.resolve("a.bms"), chartBytes("Sibling Loose Chart", 5));
+        Path onlyNestedBmsz = looseWithOnlyNested.resolve("only_nested.bmsz");
+        writeZip(onlyNestedBmsz, Map.of("inner/b.bms", chartBytes("Only Nested Pack Chart", 10)), ZipEntry.STORED);
+        Path flatOnlyBmsz = looseWithOnlyNested.resolve("flat_only.bmsz");
+        writeZip(flatOnlyBmsz, Map.of("flat.bms", chartBytes("Flat Root Pack Chart", 3)), ZipEntry.STORED);
 
         // 6C) Legacy single-song .zip (1-level root collapsed)
         Path legacyZipDir = Files.createDirectory(songsRoot.resolve("legacy_zip_dir"));
@@ -970,6 +1199,29 @@ public final class Phase2ANavigationAndJoinTest {
                     .collect(Collectors.toSet());
             check(catChildren.length == 2 && catNames.equals(Set.of("catA", "catB")),
                     "Normal category folder must keep exact FolderBar children {catA, catB}, got " + catNames);
+
+            // Check 6E (T366 #3): loose_with_only_nested/ MUST expose only_nested.bmsz FolderBar alongside
+            // Sibling Loose Chart & Flat Root Pack Chart SongBars, while NOT duplicating flat_only.bmsz as FolderBar!
+            String lwonCrc = SongUtils.crc32(looseWithOnlyNested.toString(), roots, rootpath);
+            FolderData lwonFd = new FolderData();
+            lwonFd.setTitle("loose_with_only_nested");
+            lwonFd.setPath(looseWithOnlyNested.toString());
+            Bar[] lwonChildren = new FolderBar(h.select, lwonFd, lwonCrc).getChildren();
+            List<FolderBar> lwonFolders = Arrays.stream(lwonChildren)
+                    .filter(FolderBar.class::isInstance).map(FolderBar.class::cast).toList();
+            Set<String> lwonSongTitles = Arrays.stream(lwonChildren)
+                    .filter(SongBar.class::isInstance)
+                    .map(b -> ((SongBar) b).getSongData().getTitle())
+                    .collect(Collectors.toSet());
+            check(lwonFolders.size() == 1 && "only_nested.bmsz".equals(lwonFolders.get(0).getTitle()),
+                    "loose_with_only_nested must expose ONLY only_nested.bmsz as FolderBar, got " + lwonFolders);
+            check(lwonSongTitles.equals(Set.of("Sibling Loose Chart", "Flat Root Pack Chart")),
+                    "loose_with_only_nested must keep loose + flat-pack SongBars, got " + lwonSongTitles);
+            // Descending into only_nested.bmsz reaches Only Nested Pack Chart!
+            Bar[] onlyNestedChildren = lwonFolders.get(0).getChildren();
+            check(onlyNestedChildren.length == 1 && onlyNestedChildren[0] instanceof SongBar onsb
+                    && "Only Nested Pack Chart".equals(onsb.getSongData().getTitle()),
+                    "Opening only_nested.bmsz must reach inner/b.bms, got " + Arrays.toString(onlyNestedChildren));
         }
     }
 
@@ -988,6 +1240,7 @@ public final class Phase2ANavigationAndJoinTest {
         final SQLiteSongDatabaseAccessor ownedDb;
         SongData[] customDbSongs;
         long stubMetadataRevision;
+        volatile Consumer<SongData> scoreReadHook;
 
         Harness(Path tempDir, List<SongData> initialSongs) throws Exception {
             this(tempDir, null, initialSongs);
@@ -1029,6 +1282,10 @@ public final class Phase2ANavigationAndJoinTest {
             set(select, MusicSelector.class, "songdb", songDb);
             set(select, MusicSelector.class, "scorecache", new ScoreDataCache() {
                 @Override protected ScoreData readScoreDatasFromSource(SongData song, int mode) {
+                    Consumer<SongData> hook = scoreReadHook;
+                    if (hook != null) {
+                        hook.accept(song);
+                    }
                     return scores.get(song.getSha256());
                 }
                 @Override protected void readScoreDatasFromSource(ScoreDatabaseAccessor.ScoreDataCollector c, SongData[] songs, int mode) {
@@ -1095,6 +1352,9 @@ public final class Phase2ANavigationAndJoinTest {
                     (proxy, method, args) -> switch (method.getName()) {
                         case "getSongDatas" -> {
                             if (args != null && args.length == 1 && args[0] instanceof String[]) {
+                                yield customDbSongs != null ? customDbSongs : new SongData[0];
+                            }
+                            if (args != null && args.length == 2 && "folder".equals(args[0])) {
                                 yield customDbSongs != null ? customDbSongs : new SongData[0];
                             }
                             yield new SongData[0];

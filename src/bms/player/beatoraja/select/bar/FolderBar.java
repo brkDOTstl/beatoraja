@@ -74,29 +74,35 @@ public class FolderBar extends DirectoryBar {
         }
 
         if (parentSongs.length > 0) {
-            boolean hasMultiSongPackSong = false;
-            for (SongData s : parentSongs) {
-                if (isMultiSongPackPath(s.getPath())) {
-                    hasMultiSongPackSong = true;
-                    break;
-                }
-            }
-            if (!hasMultiSongPackSong) {
-                return SongBar.toSongBarArray(parentSongs);
-            }
-            // Loose directory containing a mixed root+subdir .bmsz pack: expose the pack FolderBar alongside songs.
+            // Loose directory may contain both direct loose song subfolders and sibling .bmsz packs
+            // (including .bmsz packs with only nested subdirs and no root chart). Expose any child .bmsz
+            // pack that has nested subfolders or child songs alongside parentSongs, while leaving ordinary
+            // loose/zip/rar directories and flat root-only .bmsz packs 100% unchanged.
             FolderData[] childFolders = songdb.getFolderDatas("parent", crc);
-            List<Bar> combined = new ArrayList<>(childFolders.length + parentSongs.length);
+            List<FolderBar> nestedPacks = null;
             for (FolderData child : childFolders) {
                 if (isMultiSongPackFolder(child)) {
                     String ccrc = childCrc(child, rootpath);
-                    if (songdb.getFolderDatas("parent", ccrc).length > 0) {
-                        combined.add(new FolderBar(selector, child, ccrc));
+                    if (songdb.getFolderDatas("parent", ccrc).length > 0
+                            || songdb.getSongDatas("parent", ccrc).length > 0) {
+                        if (nestedPacks == null) {
+                            nestedPacks = new ArrayList<>();
+                        }
+                        nestedPacks.add(new FolderBar(selector, child, ccrc));
                     }
                 }
             }
-            combined.addAll(Arrays.asList(SongBar.toSongBarArray(parentSongs)));
-            return combined.toArray(Bar[]::new);
+            if (nestedPacks == null) {
+                return SongBar.toSongBarArray(parentSongs);
+            }
+            SongBar[] songBars = SongBar.toSongBarArray(parentSongs);
+            Bar[] combined = new Bar[nestedPacks.size() + songBars.length];
+            int idx = 0;
+            for (FolderBar packBar : nestedPacks) {
+                combined[idx++] = packBar;
+            }
+            System.arraycopy(songBars, 0, combined, idx, songBars.length);
+            return combined;
         }
 
         return Stream.of(songdb.getFolderDatas("parent", crc))

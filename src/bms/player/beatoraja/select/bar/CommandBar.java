@@ -33,6 +33,10 @@ public class CommandBar extends DirectoryBar {
         return title;
     }
 
+    public String getSql() {
+        return sql;
+    }
+
     @Override
     public Bar[] getChildren() {
         return SongBar.toSongBarArray(querySongs());

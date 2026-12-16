@@ -27,6 +27,10 @@ public class SameFolderBar extends DirectoryBar {
         return title;
     }
 
+    public final String getCRC() {
+        return crc;
+    }
+
     @Override
     public final Bar[] getChildren() {
         return SongBar.toSongBarArray(selector.getSongDatabase().getSongDatas("folder", crc));

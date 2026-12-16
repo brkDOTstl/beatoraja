@@ -93,7 +93,7 @@ public final class BarManager {
 
 	static final int MAX_CURSOR_MEMORY_ENTRIES = 256;
 
-	record CursorState(String sha256, String md5, Class<? extends Bar> barClass, String title) {
+	record CursorState(String sha256, String md5, Class<? extends Bar> barClass, String identity, String title) {
 	}
 
 	private final LinkedHashMap<String, CursorState> cursorMemory = new LinkedHashMap<>(128, 0.75f, true) {
@@ -110,6 +110,7 @@ public final class BarManager {
 	private boolean hasScoreFilteredRandomFolder = false;
 
 	BarContentsLoaderThread loader;
+	private BarContentsLoaderThread initialLoader;
 
 	public BarManager(MusicSelector select) {
 		this.select = select;
@@ -310,8 +311,20 @@ public final class BarManager {
 					}
 				}
 			}
+			// Explicit tableUrl did not match any loaded TableBar; never fall back to a different
+			// table that merely shares the same display name.
+			return null;
 		}
 		if (tableName != null && !tableName.isEmpty()) {
+			for (TableBar tb : tables) {
+				if (tb != null && (tb.getUrl() == null || tb.getUrl().isEmpty())
+						&& tableName.equals(tb.getTitle())) {
+					HashBar level = findLevelInTable(tb, folderName);
+					if (level != null) {
+						return level;
+					}
+				}
+			}
 			for (TableBar tb : tables) {
 				if (tb != null && tableName.equals(tb.getTitle())) {
 					HashBar level = findLevelInTable(tb, folderName);
@@ -361,7 +374,7 @@ public final class BarManager {
 		this.tables = tables != null ? tables : new TableBar[0];
 	}
 
-	public void dispose() { disposed = true; irTables.close(); }
+	public void dispose() { disposed = true; initialLoader = null; irTables.close(); }
 
 	static TableData toTableData(IRTableData entry) {
 		Objects.requireNonNull(entry);
@@ -607,6 +620,7 @@ public final class BarManager {
 				loader.stopRunning();
 			}
 			loader = new BarContentsLoaderThread(select, currentsongs, false);
+			initialLoader = loader;
 			loader.start();
 			select.getScoreDataProperty().update(currentsongs[selectedindex].getScore(),
 					currentsongs[selectedindex].getRivalScore());
@@ -643,6 +657,7 @@ public final class BarManager {
 			loader.stopRunning();
 			loader = null;
 		}
+		initialLoader = null;
 		dir.clear();
 		sourcebars.clear();
 		if (parent != null) {
@@ -672,7 +687,9 @@ public final class BarManager {
 				|| GameLauncher.getIllegalSongCount() > 0
 				|| structureDirty
 				|| hasScoreFilteredRandomFolder
-				|| currentSongMetadataRevision() != lastSongMetadataRevision) {
+				|| currentSongMetadataRevision() != lastSongMetadataRevision
+				|| initialLoader == null
+				|| !initialLoader.isNonPixmapPhaseCompleted()) {
 			return false;
 		}
 		if (dir.size > 0 && dir.last() instanceof CommandBar) {
@@ -812,9 +829,30 @@ public final class BarManager {
 	private static CursorState toCursorState(Bar bar) {
 		if (bar instanceof SongBar sb && sb.getSongData() != null) {
 			SongData sd = sb.getSongData();
-			return new CursorState(sd.getSha256(), sd.getMd5(), bar.getClass(), bar.getTitle());
+			return new CursorState(sd.getSha256(), sd.getMd5(), bar.getClass(), null, bar.getTitle());
 		}
-		return new CursorState(null, null, bar.getClass(), bar.getTitle());
+		return new CursorState(null, null, bar.getClass(), barIdentity(bar), bar.getTitle());
+	}
+
+	private static String barIdentity(Bar bar) {
+		if (bar instanceof TableLookupBar.TableEntryFolderBar tefb) {
+			return "tefb:" + Objects.toString(tefb.getTableUrl(), "") + '\0'
+					+ Objects.toString(tefb.getTableName(), "") + '\0'
+					+ Objects.toString(tefb.getTableLevel(), "");
+		}
+		if (bar instanceof TableBar tb) {
+			return "table:" + Objects.toString(tb.getUrl(), "") + '\0' + Objects.toString(tb.getTitle(), "");
+		}
+		if (bar instanceof FolderBar fb) {
+			return "folder:" + Objects.toString(fb.getCRC(), "");
+		}
+		if (bar instanceof SameFolderBar sfb) {
+			return "same:" + Objects.toString(sfb.getCRC(), "");
+		}
+		if (bar instanceof CommandBar cb) {
+			return "cmd:" + Objects.toString(cb.getTitle(), "") + '\0' + Objects.toString(cb.getSql(), "");
+		}
+		return null;
 	}
 
 	private static int findSongIndex(Bar[] bars, SongData target) {
@@ -862,12 +900,24 @@ public final class BarManager {
 				}
 			}
 		}
+		if (state.identity() != null) {
+			for (int i = 0; i < bars.length; i++) {
+				if (bars[i].getClass() == state.barClass() && state.identity().equals(barIdentity(bars[i]))) {
+					return i;
+				}
+			}
+			return 0;
+		}
 		for (int i = 0; i < bars.length; i++) {
 			if (bars[i].getClass() == state.barClass() && Objects.equals(bars[i].getTitle(), state.title())) {
 				return i;
 			}
 		}
 		return 0;
+	}
+
+	private static String tableKey(String url, String name) {
+		return url != null && !url.isEmpty() ? url : Objects.toString(name, "");
 	}
 
 	static String directoryKey(Queue<DirectoryBar> stack) {
@@ -879,18 +929,27 @@ public final class BarManager {
 			return "folder:" + fb.getCRC();
 		}
 		if (top instanceof TableBar tb) {
-			return "table:" + Objects.toString(tb.getUrl(), tb.getTitle());
+			return "table:" + tableKey(tb.getUrl(), tb.getTitle());
 		}
 		if (top instanceof HashBar hb) {
-			String parentTableKey = "";
+			String parentTableKey = null;
 			for (int i = stack.size - 2; i >= 0; i--) {
 				DirectoryBar ancestor = stack.get(i);
 				if (ancestor instanceof TableBar tb) {
-					parentTableKey = Objects.toString(tb.getUrl(), tb.getTitle());
+					parentTableKey = tableKey(tb.getUrl(), tb.getTitle());
 					break;
 				}
 			}
-			return "hash:" + parentTableKey + "/" + hb.getTitle();
+			if (parentTableKey != null) {
+				return "hash:" + parentTableKey + "/" + hb.getTitle();
+			}
+			StringBuilder sb = new StringBuilder("hash:");
+			for (int i = 0; i < stack.size; i++) {
+				if (i > 0) sb.append('\0');
+				DirectoryBar seg = stack.get(i);
+				sb.append(seg.getClass().getSimpleName()).append(':').append(Objects.toString(seg.getTitle(), ""));
+			}
+			return sb.toString();
 		}
 		if (top instanceof TableLookupBar tlb) {
 			SongData target = tlb.getTargetSong();
@@ -899,16 +958,24 @@ public final class BarManager {
 			return "tablelookup:" + id;
 		}
 		if (top instanceof TableLookupBar.TableEntryFolderBar tefb) {
-			return "hash:" + Objects.toString(tefb.getTableUrl(), tefb.getTableName()) + "/" + tefb.getTableLevel();
+			return "hash:" + tableKey(tefb.getTableUrl(), tefb.getTableName()) + "/" + tefb.getTableLevel();
 		}
 		if (top instanceof CommandBar cb) {
-			return "cmd:" + cb.getTitle();
+			StringBuilder sb = new StringBuilder("cmd:");
+			for (int i = 0; i < stack.size; i++) {
+				if (i > 0) sb.append('\0');
+				DirectoryBar seg = stack.get(i);
+				sb.append(seg.getClass().getSimpleName()).append(':').append(Objects.toString(seg.getTitle(), ""));
+			}
+			sb.append('\0').append(Objects.toString(cb.getSql(), ""));
+			return sb.toString();
 		}
 		if (top instanceof SearchWordBar swb) {
 			return "search:" + swb.getTitle();
 		}
 		if (top instanceof SameFolderBar sfb) {
-			return "same:" + sfb.getTitle();
+			String crc = sfb.getCRC();
+			return "same:" + (crc != null && !crc.isEmpty() ? crc : Objects.toString(sfb.getTitle(), ""));
 		}
 		StringBuilder sb = new StringBuilder("dir:").append(top.getClass().getSimpleName()).append(':');
 		for (int i = 0; i < stack.size; i++) {
@@ -1092,6 +1159,7 @@ public final class BarManager {
 		 * 読み込み終了フラグ
 		 */
 		private volatile boolean stop = false;
+		private volatile boolean nonPixmapPhaseCompleted = false;
 
 		public BarContentsLoaderThread(MusicSelector select, Bar[] bar) {
 			this(select, bar, false);
@@ -1164,6 +1232,9 @@ public final class BarManager {
 				if(info != null && !stop) {
 					info.getInformation(songs);
 				}
+				if (!stop) {
+					nonPixmapPhaseCompleted = true;
+				}
 			}
 			// loading banner
 			// loading stagefile
@@ -1205,6 +1276,10 @@ public final class BarManager {
 					break;
 				}
 			}
+		}
+
+		boolean isNonPixmapPhaseCompleted() {
+			return nonPixmapPhaseCompleted;
 		}
 
 		/**

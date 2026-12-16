@@ -5,6 +5,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.nio.channels.ClosedByInterruptException;
 import java.nio.channels.FileChannel;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
@@ -67,12 +68,15 @@ public final class PackHandleCacheAndBmszTest {
             verifyDeepBmszRoundTripAndDbIsolation(Files.createDirectory(root.resolve("deep-bmsz")));
             verifyZip64Over4GiBDirectRead(Files.createDirectory(root.resolve("zip64-4gib")));
             verifyZeroTempCimAndTgaDecode(Files.createDirectory(root.resolve("cim-tga")));
+            verifyInterruptRecoveryWithLeaseAndIndependentStreams(Files.createDirectory(root.resolve("interrupt-recovery")));
+            verifyCrossGenerationLeaseIsolationAndRejectedRecovery(Files.createDirectory(root.resolve("cross-gen")));
         } finally {
             SongArchives.shutdownPackCache();
             deleteTree(root);
         }
         System.out.println("PackHandleCacheAndBmszTest passed (single-parse, 16-thread/interleaved reads, LRU eviction, "
-                + "case-ambiguity UTF-8 tie-break, deep .bmsz round-trip/DB isolation, sparse ZIP64 >4GiB, zero-temp .cim/.tga)");
+                + "case-ambiguity UTF-8 tie-break, deep .bmsz round-trip/DB isolation, sparse ZIP64 >4GiB, zero-temp .cim/.tga, "
+                + "interrupt recovery with lease, cross-generation isolation)");
     }
 
     private static void verifySingleParseAndInvalidation(Path dir) throws Exception {
@@ -711,6 +715,175 @@ public final class PackHandleCacheAndBmszTest {
         byte[] data = new byte[length];
         new Random(seed).nextBytes(data);
         return data;
+    }
+
+    private static void verifyInterruptRecoveryWithLeaseAndIndependentStreams(Path dir) throws Exception {
+        verifyInterruptRecoveryFlavor(dir.resolve("interrupt-store.bmsz"), ZipEntry.STORED);
+        verifyInterruptRecoveryFlavor(dir.resolve("interrupt-deflated.zip"), ZipEntry.DEFLATED);
+    }
+
+    private static void verifyInterruptRecoveryFlavor(Path archive, int method) throws Exception {
+        PackHandleCache.clearCacheForTest();
+        byte[] payloadA = patternBytes(64 * 1024, 3001 + method);
+        byte[] payloadB = patternBytes(64 * 1024, 4001 + method);
+        byte[] payloadC = patternBytes(32 * 1024, 5001 + method);
+        Map<String, byte[]> entries = new LinkedHashMap<>();
+        entries.put("song/a.bin", payloadA);
+        entries.put("song/b.bin", payloadB);
+        entries.put("song/c.bin", payloadC);
+        writeZip(archive, entries, method, StandardCharsets.UTF_8);
+
+        SongResource rootRes = SongResources.fromPath(SongArchives.virtualRoot(archive));
+        SongResource resA = SongResources.fromPath(SongArchives.virtualPath(archive, "song/a.bin"));
+        SongResource resB = SongResources.fromPath(SongArchives.virtualPath(archive, "song/b.bin"));
+        SongResource resC = SongResources.fromPath(SongArchives.virtualPath(archive, "song/c.bin"));
+
+        try (SongArchives.Lease lease = SongArchives.openLease(rootRes);
+                InputStream streamA = resA.openStream();
+                InputStream streamB = resB.openStream()) {
+            check(PackHandleCache.getOpenChannelCountForTest() == 1,
+                    "Lease + streams A/B must share 1 FileChannel (" + archive.getFileName() + ")");
+
+            byte[] aHead = readExact(streamA, 10);
+            byte[] bHead = readExact(streamB, 10);
+            check(Arrays.equals(aHead, Arrays.copyOfRange(payloadA, 0, 10)), "A head 10B mismatch");
+            check(Arrays.equals(bHead, Arrays.copyOfRange(payloadB, 0, 10)), "B head 10B mismatch");
+
+            // For DEFLATED streams, InflaterInputStream buffers 8 KiB in memory; drain past the buffer on the
+            // interrupted worker thread so it hits FileChannel.read with the interrupt flag set.
+            Throwable[] workerError = new Throwable[1];
+            boolean[] interruptPreserved = new boolean[1];
+            Thread interruptedWorker = new Thread(() -> {
+                Thread.currentThread().interrupt();
+                try {
+                    if (method == ZipEntry.STORED) {
+                        streamA.read();
+                    } else {
+                        byte[] drain = new byte[16 * 1024];
+                        while (streamA.read(drain) >= 0) {
+                            // keep reading until InflaterInputStream refills from FileChannel
+                        }
+                    }
+                } catch (Throwable t) {
+                    workerError[0] = t;
+                    interruptPreserved[0] = Thread.currentThread().isInterrupted();
+                }
+            }, "interrupt-repro-" + method);
+            interruptedWorker.start();
+            interruptedWorker.join(5000);
+            check(!interruptedWorker.isAlive(), "Interrupted worker must finish promptly");
+            check(workerError[0] instanceof ClosedByInterruptException,
+                    "Interrupted stream A must throw ClosedByInterruptException, got: " + workerError[0]);
+            check(interruptPreserved[0],
+                    "Interrupted stream A must preserve Thread.currentThread().isInterrupted() == true");
+
+            // Uninterrupted stream B MUST recover transparently on the exact same generation and read to EOF
+            byte[] bTail = streamB.readAllBytes();
+            check(Arrays.equals(bTail, Arrays.copyOfRange(payloadB, 10, payloadB.length)),
+                    "Uninterrupted stream B must recover and read exact remaining bytes (" + archive.getFileName() + ")");
+
+            // Brand-new stream C opened while Lease, A, and B are STILL open MUST also succeed cleanly
+            try (InputStream streamC = resC.openStream()) {
+                byte[] cAll = streamC.readAllBytes();
+                check(Arrays.equals(cAll, payloadC),
+                        "Fresh stream C must read exact full payload while lease+A+B remain open (" + archive.getFileName() + ")");
+            }
+        }
+
+        check(PackHandleCache.getOpenChannelCountForTest() == 0,
+                "All channels must close immediately after closing A, B, C, and Lease (" + archive.getFileName() + ")");
+        Path moved = Files.move(archive, archive.resolveSibling(archive.getFileName() + ".moved"));
+        Files.delete(moved);
+        check(!Files.exists(moved), "Archive moved & deleted immediately on Windows after interrupt recovery");
+    }
+
+    private static void verifyCrossGenerationLeaseIsolationAndRejectedRecovery(Path dir) throws Exception {
+        // (a) Active Lease + mtime change on open NTFS read-only file -> new PackIndex + distinct ChannelKey
+        PackHandleCache.clearCacheForTest();
+        Path genPack = dir.resolve("gen-isolation.bmsz");
+        byte[] payload = patternBytes(32 * 1024, 9191);
+        writeZip(genPack, Map.of("song/data.bin", payload), ZipEntry.STORED, StandardCharsets.UTF_8);
+
+        SongResource rootRes = SongResources.fromPath(SongArchives.virtualRoot(genPack));
+        SongResource dataRes = SongResources.fromPath(SongArchives.virtualPath(genPack, "song/data.bin"));
+
+        try (SongArchives.Lease oldLease = SongArchives.openLease(rootRes);
+                InputStream s1 = dataRes.openStream()) {
+            check(Arrays.equals(readExact(s1, 16), Arrays.copyOfRange(payload, 0, 16)), "S1 head mismatch");
+            check(PackHandleCache.getOpenChannelCountForTest() == 1, "Old lease + S1 share 1 channel");
+
+            // Bump mtime while oldLease + S1 hold generation-1 channel open (permitted on NTFS read-only handle)
+            FileTime bumped = FileTime.from(Files.getLastModifiedTime(genPack).toInstant().plusSeconds(30));
+            Files.setLastModifiedTime(genPack, bumped);
+
+            long parsesBefore = PackHandleCache.getParseCountForTest();
+            try (InputStream s2 = dataRes.openStream()) {
+                check(PackHandleCache.getParseCountForTest() == parsesBefore + 1,
+                        "Changed mtime must trigger new PackIndex build");
+                check(PackHandleCache.getOpenChannelCountForTest() == 2,
+                        "New generation stream S2 must acquire distinct ChannelKey instead of reusing oldLease's channel");
+                check(Arrays.equals(s2.readAllBytes(), payload), "S2 full payload mismatch");
+            }
+            check(PackHandleCache.getOpenChannelCountForTest() == 1,
+                    "Closing S2 releases generation-2 channel while oldLease+S1 still hold generation-1 channel");
+            check(Arrays.equals(s1.readAllBytes(), Arrays.copyOfRange(payload, 16, payload.length)),
+                    "S1 finishes cleanly on generation-1 channel");
+        }
+        check(PackHandleCache.getOpenChannelCountForTest() == 0,
+                "Closing all streams & oldLease leaves 0 open channels");
+        Path movedGen = Files.move(genPack, dir.resolve("gen-isolation-moved.bmsz"));
+        Files.delete(movedGen);
+        check(!Files.exists(movedGen), "Generation-isolation archive moved & deleted cleanly on Windows");
+
+        // (b) Cross-generation recovery rejection: if disk FileStamp changed before uninterrupted stream B
+        //     recovers from another thread's interrupt, recovery MUST fail with IOException rather than
+        //     silently reading from a different generation!
+        PackHandleCache.clearCacheForTest();
+        Path rejectPack = dir.resolve("gen-reject.bmsz");
+        byte[] payloadReject = patternBytes(32 * 1024, 9292);
+        writeZip(rejectPack, Map.of("song/a.bin", payloadReject, "song/b.bin", payloadReject),
+                ZipEntry.STORED, StandardCharsets.UTF_8);
+
+        SongResource rejectRoot = SongResources.fromPath(SongArchives.virtualRoot(rejectPack));
+        SongResource rejectA = SongResources.fromPath(SongArchives.virtualPath(rejectPack, "song/a.bin"));
+        SongResource rejectB = SongResources.fromPath(SongArchives.virtualPath(rejectPack, "song/b.bin"));
+
+        try (SongArchives.Lease lease = SongArchives.openLease(rejectRoot);
+                InputStream streamA = rejectA.openStream();
+                InputStream streamB = rejectB.openStream()) {
+            check(Arrays.equals(readExact(streamB, 16), Arrays.copyOfRange(payloadReject, 0, 16)), "Reject B head");
+
+            // Change on-disk FileStamp (mtime) before interrupting the shared channel
+            FileTime bumped = FileTime.from(Files.getLastModifiedTime(rejectPack).toInstant().plusSeconds(45));
+            Files.setLastModifiedTime(rejectPack, bumped);
+
+            Throwable[] workerError = new Throwable[1];
+            Thread worker = new Thread(() -> {
+                Thread.currentThread().interrupt();
+                try {
+                    streamA.read();
+                } catch (Throwable t) {
+                    workerError[0] = t;
+                }
+            }, "interrupt-cross-gen");
+            worker.start();
+            worker.join(5000);
+            check(workerError[0] instanceof ClosedByInterruptException,
+                    "Expected ClosedByInterruptException on streamA, got: " + workerError[0]);
+
+            // Uninterrupted streamB MUST refuse cross-generation reopen because FileStamp changed on disk
+            boolean rejected = false;
+            try {
+                streamB.readAllBytes();
+            } catch (IOException expected) {
+                rejected = expected.getMessage() != null && expected.getMessage().contains("changed on disk");
+            }
+            check(rejected, "Uninterrupted stream B must reject cross-generation recovery when disk FileStamp changed");
+        }
+        check(PackHandleCache.getOpenChannelCountForTest() == 0,
+                "All channels released after cross-generation rejection");
+        Files.delete(rejectPack);
+        check(!Files.exists(rejectPack), "Cross-generation reject archive deleted cleanly on Windows");
     }
 
     private static void deleteTree(Path root) throws IOException {

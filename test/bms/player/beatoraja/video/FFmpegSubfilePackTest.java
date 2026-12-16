@@ -81,6 +81,7 @@ public final class FFmpegSubfilePackTest {
 
             verifyStoreBmszSubfilePlayback(root, mp4Bytes, uploads);
             verifyReopenAfterOffsetReplacement(root, mp4Bytes, uploads);
+            verifyStoreToDeflatedReplacementFallback(root, mp4Bytes, uploads);
             verifyDeflatedFallbackAndMemoryCap(root, mp4Bytes, uploads);
         } finally {
             FFmpegProcessor.resetMaxBufferedArchiveMovieBytesForTest();
@@ -90,7 +91,7 @@ public final class FFmpegSubfilePackTest {
             deleteTree(root);
         }
         System.out.println("FFmpegSubfilePackTest passed (STORE .bmsz special-char subfile:file:, 0 retained bytes, "
-                + "reopen fresh offset after replacement, DEFLATED fallback + bounded memory cap)");
+                + "reopen fresh offset after replacement, STORE->DEFLATED fallback + cap, DEFLATED fallback + bounded memory cap)");
     }
 
     private static void verifyStoreBmszSubfilePlayback(
@@ -224,6 +225,101 @@ public final class FFmpegSubfilePackTest {
 
         Files.delete(pack);
         check(!Files.exists(pack), "Replaced .bmsz deleted immediately on Windows after dispose()");
+    }
+
+    private static void verifyStoreToDeflatedReplacementFallback(
+            Path root, byte[] mp4Bytes, LinkedBlockingQueue<Runnable> uploads) throws Exception {
+        uploads.clear();
+        Path pack = root.resolve("store-to-deflated.bmsz");
+        writeZip(pack, Map.of(VIDEO_ENTRY, mp4Bytes), ZipEntry.STORED);
+
+        SongResource videoRes = SongResources.fromPath(SongArchives.virtualPath(pack, VIDEO_ENTRY));
+        check(((SeekableSongResource) videoRes).storedSlice().isPresent(), "Initial pack must be STORE");
+
+        FFmpegProcessor processor = new FFmpegProcessor(1);
+        processor.create(videoRes);
+        final Thread worker = worker(processor);
+        try {
+            processor.play(0, false);
+            await(() -> processor.getFrame(0) != null, uploads, worker);
+            check(processor.isUsingDirectSliceForTest() && processor.getRetainedMovieBytes() == 0L,
+                    "Initial STORE .bmsz must use direct subfile:file: with 0 retained bytes");
+
+            // Park worker and release grabber OS handle so Windows allows in-place replacement
+            processor.stop();
+            await(() -> number(worker, "waitMillis") == -1 && worker.getState() == Thread.State.WAITING, uploads, worker);
+            var closeGrabber = worker.getClass().getDeclaredMethod("closeGrabber");
+            closeGrabber.setAccessible(true);
+            closeGrabber.invoke(worker);
+
+            // Replace same-path .bmsz with a DEFLATED archive containing the MP4
+            writeZip(pack, Map.of(VIDEO_ENTRY, mp4Bytes), ZipEntry.DEFLATED);
+            Files.setLastModifiedTime(pack, FileTime.from(Instant.now().plusSeconds(20)));
+            check(((SeekableSongResource) videoRes).storedSlice().isEmpty(),
+                    "Replaced DEFLATED .bmsz must return Optional.empty() for storedSlice()");
+
+            // 1) Verify refreshDirectSliceOptions returns false when slice disappeared
+            var refreshDirect = worker.getClass().getDeclaredMethod("refreshDirectSliceOptions", FFmpegFrameGrabber.class);
+            refreshDirect.setAccessible(true);
+            check(!(boolean) refreshDirect.invoke(worker, new Object[] { null }),
+                    "refreshDirectSliceOptions must return false after STORE -> DEFLATED replacement");
+
+            // 2) Reopen (mirroring restart/seek fallback when refreshDirectSliceOptions returns false)
+            //    must abandon subfile:file:, switch to bounded memory stream, and decode live frames cleanly!
+            var reopenGrabber = worker.getClass().getDeclaredMethod("reopenGrabber");
+            reopenGrabber.setAccessible(true);
+            reopenGrabber.invoke(worker);
+            check(!processor.isUsingDirectSliceForTest(),
+                    "STORE -> DEFLATED reopen must abandon subfile:file: direct slice");
+            check(processor.getRetainedMovieBytes() == mp4Bytes.length,
+                    "STORE -> DEFLATED reopen must buffer DEFLATED stream (" + mp4Bytes.length + " B), got "
+                            + processor.getRetainedMovieBytes());
+
+            long restartsBefore = number(worker, "restartCount");
+            long uploadsBefore = number(worker, "uploadCount");
+            processor.play(0, false);
+            await(() -> number(worker, "restartCount") > restartsBefore
+                    && number(worker, "uploadCount") > uploadsBefore
+                    && processor.getFrame(0) != null, uploads, worker);
+
+            long decoded = number(worker, "framecount");
+            processor.getFrame(250);
+            await(() -> number(worker, "framecount") > decoded, uploads, worker);
+
+            // 3) Verify cap enforcement also holds during STORE -> DEFLATED reopen fallback
+            processor.stop();
+            await(() -> number(worker, "waitMillis") == -1 && worker.getState() == Thread.State.WAITING, uploads, worker);
+            FFmpegProcessor.setMaxBufferedArchiveMovieBytesForTest(1024L);
+            try {
+                boolean capRejected = false;
+                try {
+                    reopenGrabber.invoke(worker);
+                } catch (java.lang.reflect.InvocationTargetException expected) {
+                    Throwable cause = expected.getCause();
+                    capRejected = cause != null && cause.getCause() != null
+                            && cause.getCause().getMessage() != null
+                            && cause.getCause().getMessage().contains("memory buffer limit");
+                }
+                check(capRejected, "STORE -> DEFLATED reopen must still enforce MAX_BUFFERED_ARCHIVE_MOVIE_BYTES");
+                check(!processor.isUsingDirectSliceForTest() && processor.getRetainedMovieBytes() == 0L,
+                        "Cap-rejected reopen must leave 0 retained bytes and no stale subfile grabber");
+            } finally {
+                FFmpegProcessor.resetMaxBufferedArchiveMovieBytesForTest();
+            }
+
+            processor.dispose();
+            worker.join(5000);
+            check(!worker.isAlive(), "Worker exited cleanly after STORE -> DEFLATED replacement test");
+            assertReleasedFields(worker);
+        } finally {
+            FFmpegProcessor.resetMaxBufferedArchiveMovieBytesForTest();
+            processor.dispose();
+            worker.join(5000);
+            drain(uploads);
+        }
+
+        Files.delete(pack);
+        check(!Files.exists(pack), "store-to-deflated.bmsz deleted immediately on Windows after dispose()");
     }
 
     private static void verifyDeflatedFallbackAndMemoryCap(

@@ -506,12 +506,24 @@ public class FFmpegProcessor implements VideoProcessor {
 					openBufferedGrabber();
 				}
 			}
-			while (!haltRequested && grabber.getVideoBitrate() < 10
+			int probeAttempts = 0;
+			boolean switchedToBuffered = false;
+			while (!haltRequested && probeAttempts++ < 6 && grabber.getVideoBitrate() < 10
 					&& (grabber.getImageWidth() <= 0 || grabber.getImageHeight() <= 0)) {
 				final int videoStream = grabber.getVideoStream();
 				try {
-					if (usingDirectSlice) {
-						refreshDirectSliceOptions(grabber);
+					if (usingDirectSlice && !refreshDirectSliceOptions(grabber)) {
+						if (switchedToBuffered) {
+							break;
+						}
+						switchedToBuffered = true;
+						FFmpegFrameGrabber stale = grabber;
+						grabber = null;
+						usingDirectSlice = false;
+						closeGrabberQuietly(stale);
+						movieBytes = null;
+						openBufferedGrabber();
+						continue;
 					}
 					if (videoStream < 5) {
 						grabber.setVideoStream(videoStream + 1);
@@ -523,16 +535,22 @@ public class FFmpegProcessor implements VideoProcessor {
 					}
 				} catch (Throwable e) {
 					logFailure("stream-probe", e);
+					if (grabber == null) {
+						throw e instanceof Exception ge ? ge : new Exception("Stream probe fallback failed", e);
+					}
+					break;
 				}
 			}
 		}
 
-		private void refreshDirectSliceOptions(FFmpegFrameGrabber currentGrabber) {
+		private boolean refreshDirectSliceOptions(FFmpegFrameGrabber currentGrabber) {
 			SeekableSongResource.StoredSlice fresh = resolveFreshStoredSlice();
-			if (fresh != null) {
-				currentGrabber.setOption("start", Long.toString(fresh.dataOffset()));
-				currentGrabber.setOption("end", Long.toString(fresh.dataOffset() + fresh.size()));
+			if (fresh == null) {
+				return false;
 			}
+			currentGrabber.setOption("start", Long.toString(fresh.dataOffset()));
+			currentGrabber.setOption("end", Long.toString(fresh.dataOffset() + fresh.size()));
+			return true;
 		}
 
 		private void openBufferedGrabber() throws Exception {
@@ -654,11 +672,12 @@ public class FFmpegProcessor implements VideoProcessor {
 				}
 			} else {
 				try {
-					if (usingDirectSlice) {
-						refreshDirectSliceOptions(grabber);
+					if (usingDirectSlice && !refreshDirectSliceOptions(grabber)) {
+						reopenGrabber();
+					} else {
+						grabber.restart();
+						grabDecodedFrame(grabber);
 					}
-					grabber.restart();
-					grabDecodedFrame(grabber);
 				} catch (Throwable e) {
 					logFailure("restart-reopen", e);
 					reopenGrabber();

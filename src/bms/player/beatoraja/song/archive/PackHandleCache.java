@@ -5,6 +5,9 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.nio.channels.ClosedByInterruptException;
+import java.nio.channels.ClosedChannelException;
+import java.nio.channels.FileChannel;
 import java.nio.charset.CharacterCodingException;
 import java.nio.charset.Charset;
 import java.nio.charset.CodingErrorAction;
@@ -55,6 +58,7 @@ import bms.player.beatoraja.song.SeekableSongResource.StoredSlice;
 final class PackHandleCache {
 
 	private static final int MAX_CACHED_INDEXES = 64;
+	private static final int MAX_CHANNEL_RECOVERY_RETRIES = 2;
 	private static final int LOCAL_FILE_HEADER_SIGNATURE = 0x04034b50;
 	private static final int LOCAL_FILE_HEADER_FIXED_BYTES = 30;
 	private static final Charset LEGACY_ZIP_CHARSET = Charset.forName("MS932");
@@ -70,7 +74,7 @@ final class PackHandleCache {
 	};
 
 	private static final Object CHANNEL_LOCK = new Object();
-	private static final Map<Path, SharedChannel> OPEN_CHANNELS = new HashMap<>();
+	private static final Map<ChannelKey, SharedChannel> OPEN_CHANNELS = new HashMap<>();
 
 	private static final AtomicLong PARSE_COUNT = new AtomicLong();
 	private static final AtomicLong AMBIGUITY_WARNING_COUNT = new AtomicLong();
@@ -90,7 +94,8 @@ final class PackHandleCache {
 		}
 		Path key = canonical(archive);
 		try {
-			SharedChannel shared = acquireChannel(key);
+			FileStamp stamp = readFileStamp(key);
+			SharedChannel shared = acquireChannel(new ChannelKey(key, stamp));
 			AtomicBoolean closed = new AtomicBoolean();
 			return () -> {
 				if (closed.compareAndSet(false, true)) {
@@ -111,21 +116,20 @@ final class PackHandleCache {
 		if (!attrs.isRegularFile()) {
 			throw new IOException("ZIP archive is not a regular file: " + archive);
 		}
-		long fileSize = attrs.size();
-		long mtimeNanos = toNanos(attrs);
-		String stamp = key + ":" + fileSize + ":" + attrs.lastModifiedTime();
+		FileStamp fileStamp = new FileStamp(attrs.size(), toNanos(attrs), attrs.fileKey());
+		String stamp = key + ":" + fileStamp.size() + ":" + attrs.lastModifiedTime();
 
 		synchronized (INDEX_LOCK) {
 			PackIndex cached = INDEX_CACHE.get(key);
-			if (cached != null && cached.fileSize == fileSize && cached.mtimeNanos == mtimeNanos) {
+			if (cached != null && cached.fileStamp.equals(fileStamp)) {
 				return cached;
 			}
 		}
 
-		PackIndex built = buildIndex(key, fileSize, mtimeNanos, stamp);
+		PackIndex built = buildIndex(key, fileStamp, stamp);
 		synchronized (INDEX_LOCK) {
 			PackIndex existing = INDEX_CACHE.get(key);
-			if (existing != null && existing.fileSize == fileSize && existing.mtimeNanos == mtimeNanos) {
+			if (existing != null && existing.fileStamp.equals(fileStamp)) {
 				return existing;
 			}
 			INDEX_CACHE.put(key, built);
@@ -181,11 +185,11 @@ final class PackHandleCache {
 		}
 		long dataOffset = entry.cachedDataOffset.get();
 		if (dataOffset < 0) {
-			SharedChannel shared = acquireChannel(index.path);
+			SharedChannel[] holder = { acquireChannel(index.channelKey) };
 			try {
-				dataOffset = entry.resolveDataOffset(shared.channel, index.fileSize);
+				dataOffset = entry.resolveDataOffset(holder, index.channelKey);
 			} finally {
-				releaseChannel(shared);
+				releaseChannel(holder[0]);
 			}
 		}
 		return Optional.of(new StoredSlice(index.path, dataOffset, entry.uncompressedSize()));
@@ -247,19 +251,20 @@ final class PackHandleCache {
 	private static InputStream openEntryStream(PackIndex index, EntryMeta entry) throws IOException {
 		int method = entry.method();
 		if (method == ZipEntry.STORED || method == ZipEntry.DEFLATED) {
-			SharedChannel shared = acquireChannel(index.path);
+			SharedChannel[] holder = { acquireChannel(index.channelKey) };
 			try {
-				long dataOffset = entry.resolveDataOffset(shared.channel, index.fileSize);
+				long dataOffset = entry.resolveDataOffset(holder, index.channelKey);
 				if (method == ZipEntry.STORED) {
 					if (entry.compressedSize() != entry.uncompressedSize()) {
 						throw new IOException("Corrupt STORED ZIP entry sizes: " + entry.name());
 					}
-					return new FileChannelSliceInputStream(shared, dataOffset, entry.uncompressedSize());
+					return new FileChannelSliceInputStream(holder[0], index.channelKey, dataOffset, entry.uncompressedSize());
 				}
-				FileChannelSliceInputStream raw = new FileChannelSliceInputStream(shared, dataOffset, entry.compressedSize());
+				FileChannelSliceInputStream raw = new FileChannelSliceInputStream(
+						holder[0], index.channelKey, dataOffset, entry.compressedSize());
 				return new DeflatedSliceInputStream(raw);
 			} catch (IOException | RuntimeException e) {
-				releaseChannel(shared);
+				releaseChannel(holder[0]);
 				throw e;
 			}
 		}
@@ -282,7 +287,7 @@ final class PackHandleCache {
 		}
 	}
 
-	private static PackIndex buildIndex(Path key, long fileSize, long mtimeNanos, String stamp) throws IOException {
+	private static PackIndex buildIndex(Path key, FileStamp fileStamp, String stamp) throws IOException {
 		PARSE_COUNT.incrementAndGet();
 		List<RawEntry> rawEntries = new ArrayList<>();
 		boolean needsLegacyCharset = false;
@@ -420,8 +425,7 @@ final class PackHandleCache {
 
 		return new PackIndex(
 				key,
-				fileSize,
-				mtimeNanos,
+				fileStamp,
 				stamp,
 				resolvedCharset,
 				List.copyOf(orderedEntries),
@@ -447,20 +451,23 @@ final class PackHandleCache {
 		}
 	}
 
-	private static SharedChannel acquireChannel(Path key) throws IOException {
+	private static SharedChannel acquireChannel(ChannelKey key) throws IOException {
 		synchronized (CHANNEL_LOCK) {
 			SharedChannel existing = OPEN_CHANNELS.get(key);
-			if (existing != null && existing.refCount > 0) {
-				existing.refCount++;
-				return existing;
+			if (existing != null) {
+				if (existing.refCount > 0 && existing.isOpen()) {
+					existing.refCount++;
+					return existing;
+				}
+				OPEN_CHANNELS.remove(key, existing);
 			}
 		}
-		java.nio.channels.FileChannel opened = java.nio.channels.FileChannel.open(key, StandardOpenOption.READ);
+		FileChannel opened = FileChannel.open(key.canonicalPath(), StandardOpenOption.READ);
 		SharedChannel winner = null;
 		boolean closeOpened = false;
 		synchronized (CHANNEL_LOCK) {
 			SharedChannel existing = OPEN_CHANNELS.get(key);
-			if (existing != null && existing.refCount > 0) {
+			if (existing != null && existing.refCount > 0 && existing.isOpen()) {
 				existing.refCount++;
 				winner = existing;
 				closeOpened = true;
@@ -478,17 +485,47 @@ final class PackHandleCache {
 		return winner;
 	}
 
+	private static void evictIfClosed(SharedChannel shared) {
+		if (shared == null || shared.isOpen()) {
+			return;
+		}
+		synchronized (CHANNEL_LOCK) {
+			if (OPEN_CHANNELS.get(shared.key) == shared) {
+				OPEN_CHANNELS.remove(shared.key);
+			}
+		}
+	}
+
+	private static SharedChannel reopenSameGeneration(SharedChannel dead, ChannelKey expectedKey) throws IOException {
+		evictIfClosed(dead);
+		FileStamp currentStamp = readFileStamp(expectedKey.canonicalPath());
+		if (!expectedKey.stamp().equals(currentStamp)) {
+			throw new IOException("Archive changed on disk during read: " + expectedKey.canonicalPath());
+		}
+		return acquireChannel(expectedKey);
+	}
+
 	private static void releaseChannel(SharedChannel shared) throws IOException {
-		java.nio.channels.FileChannel toClose = null;
+		FileChannel toClose = null;
 		synchronized (CHANNEL_LOCK) {
 			if (shared.refCount > 0 && --shared.refCount == 0) {
-				OPEN_CHANNELS.remove(shared.key, shared);
+				if (OPEN_CHANNELS.get(shared.key) == shared) {
+					OPEN_CHANNELS.remove(shared.key);
+				}
 				toClose = shared.channel;
 			}
 		}
-		if (toClose != null) {
+		if (toClose != null && toClose.isOpen()) {
 			toClose.close();
 		}
+	}
+
+	private static FileStamp readFileStamp(Path canonical) throws IOException {
+		BasicFileAttributes attrs = Files.readAttributes(canonical, BasicFileAttributes.class);
+		if (!attrs.isRegularFile()) {
+			throw new IOException("ZIP archive is not a regular file: " + canonical);
+		}
+		return new FileStamp(attrs.size(), toNanos(attrs), attrs.fileKey());
 	}
 
 	private static Path canonical(Path archive) {
@@ -498,6 +535,12 @@ final class PackHandleCache {
 	private static long toNanos(BasicFileAttributes attrs) {
 		var instant = attrs.lastModifiedTime().toInstant();
 		return instant.getEpochSecond() * 1_000_000_000L + instant.getNano();
+	}
+
+	record FileStamp(long size, long mtimeNanos, Object fileKey) {
+	}
+
+	record ChannelKey(Path canonicalPath, FileStamp stamp) {
 	}
 
 	private record RawEntry(
@@ -517,6 +560,8 @@ final class PackHandleCache {
 
 	static final class PackIndex {
 		final Path path;
+		final FileStamp fileStamp;
+		final ChannelKey channelKey;
 		final long fileSize;
 		final long mtimeNanos;
 		final String stamp;
@@ -531,8 +576,7 @@ final class PackHandleCache {
 
 		PackIndex(
 				Path path,
-				long fileSize,
-				long mtimeNanos,
+				FileStamp fileStamp,
 				String stamp,
 				Charset charset,
 				List<String> orderedEntries,
@@ -542,8 +586,10 @@ final class PackHandleCache {
 				Map<String, List<String>> lowerDirIndex,
 				Map<String, List<ChildEntry>> directChildren) {
 			this.path = path;
-			this.fileSize = fileSize;
-			this.mtimeNanos = mtimeNanos;
+			this.fileStamp = fileStamp;
+			this.channelKey = new ChannelKey(path, fileStamp);
+			this.fileSize = fileStamp.size();
+			this.mtimeNanos = fileStamp.mtimeNanos();
 			this.stamp = stamp;
 			this.charset = charset;
 			this.orderedEntries = orderedEntries;
@@ -678,11 +724,12 @@ final class PackHandleCache {
 			return crc32;
 		}
 
-		long resolveDataOffset(java.nio.channels.FileChannel channel, long fileSize) throws IOException {
+		long resolveDataOffset(SharedChannel[] holder, ChannelKey channelKey) throws IOException {
 			long existing = cachedDataOffset.get();
 			if (existing >= 0) {
 				return existing;
 			}
+			long fileSize = channelKey.stamp().size();
 			if (localHeaderOffset < 0 || fileSize < LOCAL_FILE_HEADER_FIXED_BYTES
 					|| localHeaderOffset > fileSize - LOCAL_FILE_HEADER_FIXED_BYTES) {
 				throw new IOException("Corrupt ZIP local file header offset for " + name + ": " + localHeaderOffset);
@@ -691,13 +738,34 @@ final class PackHandleCache {
 				throw new IOException("Negative ZIP entry size for " + name);
 			}
 			ByteBuffer header = ByteBuffer.allocate(LOCAL_FILE_HEADER_FIXED_BYTES).order(ByteOrder.LITTLE_ENDIAN);
-			long readPos = localHeaderOffset;
-			while (header.hasRemaining()) {
-				int read = channel.read(header, readPos);
-				if (read < 0) {
-					throw new EOFException("Truncated ZIP local file header for " + name);
+			for (int attempt = 0; ; attempt++) {
+				header.clear();
+				long readPos = localHeaderOffset;
+				SharedChannel current = holder[0];
+				try {
+					while (header.hasRemaining()) {
+						int read = current.channel.read(header, readPos);
+						if (read < 0) {
+							throw new EOFException("Truncated ZIP local file header for " + name);
+						}
+						readPos += read;
+					}
+					break;
+				} catch (ClosedByInterruptException e) {
+					evictIfClosed(current);
+					throw e;
+				} catch (ClosedChannelException e) {
+					evictIfClosed(current);
+					if (Thread.currentThread().isInterrupted() || attempt >= MAX_CHANNEL_RECOVERY_RETRIES) {
+						throw e;
+					}
+					SharedChannel replacement = reopenSameGeneration(current, channelKey);
+					holder[0] = replacement;
+					try {
+						releaseChannel(current);
+					} catch (IOException ignored) {
+					}
 				}
-				readPos += read;
 			}
 			header.flip();
 			int signature = header.getInt(0);
@@ -721,30 +789,39 @@ final class PackHandleCache {
 	}
 
 	private static final class SharedChannel {
-		final Path key;
-		final java.nio.channels.FileChannel channel;
+		final ChannelKey key;
+		final FileChannel channel;
 		int refCount = 1;
 
-		SharedChannel(Path key, java.nio.channels.FileChannel channel) {
+		SharedChannel(ChannelKey key, FileChannel channel) {
 			this.key = key;
 			this.channel = channel;
+		}
+
+		boolean isOpen() {
+			return channel.isOpen();
 		}
 	}
 
 	/**
-	 * Thread-safe positional byte-range stream over a shared {@link java.nio.channels.FileChannel}.
-	 * Supports O(1) {@code mark/reset/skip} without buffering and releases its channel lease on close.
+	 * Thread-safe positional byte-range stream over a shared {@link FileChannel}.
+	 * Supports O(1) {@code mark/reset/skip} without buffering, transparent same-generation recovery
+	 * for uninterrupted readers if another thread's interrupt closes the shared {@link FileChannel},
+	 * and immediate channel release on close.
 	 */
 	private static final class FileChannelSliceInputStream extends InputStream {
-		private final SharedChannel shared;
+		private final Object streamLock = new Object();
+		private final ChannelKey channelKey;
 		private final long dataOffset;
 		private final long length;
-		private final AtomicBoolean closed = new AtomicBoolean();
+		private SharedChannel shared;
+		private boolean closed;
 		private long pos;
 		private long markPos;
 
-		FileChannelSliceInputStream(SharedChannel shared, long dataOffset, long length) {
+		FileChannelSliceInputStream(SharedChannel shared, ChannelKey channelKey, long dataOffset, long length) {
 			this.shared = shared;
+			this.channelKey = channelKey;
 			this.dataOffset = dataOffset;
 			this.length = length;
 		}
@@ -759,46 +836,110 @@ final class PackHandleCache {
 		@Override
 		public int read(byte[] b, int off, int len) throws IOException {
 			Objects.checkFromIndexSize(off, len, b.length);
-			if (closed.get()) {
-				throw new IOException("Stream closed");
-			}
 			if (len == 0) {
+				synchronized (streamLock) {
+					if (closed) {
+						throw new IOException("Stream closed");
+					}
+				}
 				return 0;
 			}
-			long remaining = length - pos;
-			if (remaining <= 0) {
-				return -1;
+			for (int attempt = 0; ; attempt++) {
+				SharedChannel current;
+				long readOffset;
+				int toRead;
+				synchronized (streamLock) {
+					if (closed) {
+						throw new IOException("Stream closed");
+					}
+					long remaining = length - pos;
+					if (remaining <= 0) {
+						return -1;
+					}
+					toRead = (int) Math.min(len, remaining);
+					readOffset = dataOffset + pos;
+					current = shared;
+				}
+				ByteBuffer dst = ByteBuffer.wrap(b, off, toRead);
+				try {
+					int read = current.channel.read(dst, readOffset);
+					if (read < 0) {
+						return -1;
+					}
+					synchronized (streamLock) {
+						pos += read;
+					}
+					return read;
+				} catch (ClosedByInterruptException e) {
+					evictIfClosed(current);
+					throw e;
+				} catch (ClosedChannelException e) {
+					evictIfClosed(current);
+					if (Thread.currentThread().isInterrupted() || attempt >= MAX_CHANNEL_RECOVERY_RETRIES) {
+						throw e;
+					}
+					synchronized (streamLock) {
+						if (closed) {
+							throw new IOException("Stream closed", e);
+						}
+					}
+					SharedChannel replacement = reopenSameGeneration(current, channelKey);
+					SharedChannel toRelease = null;
+					boolean releaseReplacement = false;
+					synchronized (streamLock) {
+						if (closed) {
+							releaseReplacement = true;
+						} else if (shared == current) {
+							toRelease = shared;
+							shared = replacement;
+						} else {
+							releaseReplacement = true;
+						}
+					}
+					if (releaseReplacement) {
+						try {
+							releaseChannel(replacement);
+						} catch (IOException ignored) {
+						}
+						synchronized (streamLock) {
+							if (closed) {
+								throw new IOException("Stream closed", e);
+							}
+						}
+					} else if (toRelease != null) {
+						try {
+							releaseChannel(toRelease);
+						} catch (IOException ignored) {
+						}
+					}
+				}
 			}
-			int toRead = (int) Math.min(len, remaining);
-			ByteBuffer dst = ByteBuffer.wrap(b, off, toRead);
-			int read = shared.channel.read(dst, dataOffset + pos);
-			if (read < 0) {
-				return -1;
-			}
-			pos += read;
-			return read;
 		}
 
 		@Override
 		public long skip(long n) throws IOException {
-			if (closed.get()) {
-				throw new IOException("Stream closed");
+			synchronized (streamLock) {
+				if (closed) {
+					throw new IOException("Stream closed");
+				}
+				if (n <= 0) {
+					return 0;
+				}
+				long remaining = length - pos;
+				long skipped = Math.min(n, remaining);
+				pos += skipped;
+				return skipped;
 			}
-			if (n <= 0) {
-				return 0;
-			}
-			long remaining = length - pos;
-			long skipped = Math.min(n, remaining);
-			pos += skipped;
-			return skipped;
 		}
 
 		@Override
 		public int available() {
-			if (closed.get()) {
-				return 0;
+			synchronized (streamLock) {
+				if (closed) {
+					return 0;
+				}
+				return (int) Math.min(Integer.MAX_VALUE, Math.max(0L, length - pos));
 			}
-			return (int) Math.min(Integer.MAX_VALUE, Math.max(0L, length - pos));
 		}
 
 		@Override
@@ -807,22 +948,34 @@ final class PackHandleCache {
 		}
 
 		@Override
-		public synchronized void mark(int readlimit) {
-			markPos = pos;
+		public void mark(int readlimit) {
+			synchronized (streamLock) {
+				markPos = pos;
+			}
 		}
 
 		@Override
-		public synchronized void reset() throws IOException {
-			if (closed.get()) {
-				throw new IOException("Stream closed");
+		public void reset() throws IOException {
+			synchronized (streamLock) {
+				if (closed) {
+					throw new IOException("Stream closed");
+				}
+				pos = markPos;
 			}
-			pos = markPos;
 		}
 
 		@Override
 		public void close() throws IOException {
-			if (closed.compareAndSet(false, true)) {
-				releaseChannel(shared);
+			SharedChannel toRelease = null;
+			synchronized (streamLock) {
+				if (!closed) {
+					closed = true;
+					toRelease = shared;
+					shared = null;
+				}
+			}
+			if (toRelease != null) {
+				releaseChannel(toRelease);
 			}
 		}
 	}

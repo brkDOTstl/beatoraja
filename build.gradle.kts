@@ -226,7 +226,14 @@ val fatJarTools = sourceSets.create("fatJarTools") {
     java.setSrcDirs(listOf("gradle/fat-jar"))
     resources.setSrcDirs(emptyList<String>())
 }
-dependencies { testImplementation(fatJarTools.output) }
+val enhancedReleaseTools = sourceSets.create("enhancedReleaseTools") {
+    java.setSrcDirs(listOf("gradle/enhanced-release"))
+    resources.setSrcDirs(emptyList<String>())
+}
+dependencies {
+    testImplementation(fatJarTools.output)
+    testImplementation(enhancedReleaseTools.output)
+}
 val prepareFatJarContent by tasks.registering(JavaExec::class) {
     group = "build"
     description = "Merge the explicit runtime dependencies using Java 17 class/resource precedence."
@@ -797,18 +804,106 @@ val portableDistSmokeTest by tasks.registering(JavaExec::class) {
     timeout.set(Duration.ofMinutes(4))
 }
 
+val enhancedReleaseDir = layout.buildDirectory.dir("enhanced-release")
+val enhancedReleaseTag = providers.gradleProperty("enhancedReleaseTag")
+    .map { it.trim() }
+    .filter { it.isNotEmpty() }
+    .orElse("enhanced-v${project.version}-local")
+val enhancedReleaseBuildId = providers.gradleProperty("enhancedReleaseBuildId")
+    .map { it.trim() }
+    .filter { it.isNotEmpty() }
+    .orElse("2026121601")
+val enhancedReleaseCommitSha = providers.gradleProperty("enhancedReleaseCommitSha")
+    .map { it.trim() }
+    .filter { it.isNotEmpty() }
+    .orElse(providers.exec {
+        workingDir = projectDir
+        commandLine("git", "rev-parse", "HEAD")
+    }.standardOutput.asText.map { it.trim() })
+val enhancedReleasePublishedAt = providers.gradleProperty("enhancedReleasePublishedAt")
+    .map { it.trim() }
+    .filter { it.isNotEmpty() }
+val enhancedReleaseMinLauncherVersion = providers.gradleProperty("enhancedReleaseMinLauncherVersion")
+    .map { it.trim() }
+    .filter { it.isNotEmpty() }
+    .orElse("0.2.0")
+val enhancedReleasePackage by tasks.registering(JavaExec::class) {
+    group = "distribution"
+    description = "Package deterministic modular Windows x64 enhanced release ZIPs, manifest and SHA256SUMS."
+    dependsOn(tasks.jar, tasks.startScripts, buildMinimalJre, preparePortableFiles,
+        tasks.named(enhancedReleaseTools.classesTaskName))
+    classpath = enhancedReleaseTools.runtimeClasspath
+    mainClass.set("bms.build.EnhancedReleasePackager")
+    val portableFilesDir = layout.buildDirectory.dir("portable-files")
+    inputs.file(tasks.jar.flatMap { it.archiveFile })
+    inputs.dir(portableFilesDir)
+    inputs.files(configurations.runtimeClasspath)
+    inputs.dir(tasks.startScripts.map { it.outputDir!! })
+    inputs.file("gradle/distribution-files.txt")
+    inputs.files(distributionFiles
+        .filterNot { it.startsWith("docs/") || it.startsWith("native/") || it.startsWith("scripts/") }
+        .map { file(it) })
+    inputs.dir(minimalJre)
+    inputs.property("enhancedReleaseTag", enhancedReleaseTag)
+    inputs.property("enhancedReleaseBuildId", enhancedReleaseBuildId)
+    inputs.property("enhancedReleaseGameVersion", project.version.toString())
+    inputs.property("enhancedReleaseCommitSha", enhancedReleaseCommitSha)
+    inputs.property("enhancedReleasePublishedAt", enhancedReleasePublishedAt.orElse(""))
+    inputs.property("enhancedReleaseMinLauncherVersion", enhancedReleaseMinLauncherVersion)
+    outputs.dir(enhancedReleaseDir)
+    doFirst {
+        delete(enhancedReleaseDir)
+        val depsJars = configurations.runtimeClasspath.get().files
+            .filterNot { it.name.lowercase(Locale.ROOT).startsWith("beatoraja-") }
+            .sortedBy { it.name }
+            .map { it.absolutePath }
+        val cliArgs = mutableListOf(
+            "--output-dir", enhancedReleaseDir.get().asFile.absolutePath,
+            "--tag", enhancedReleaseTag.get(),
+            "--build-id", enhancedReleaseBuildId.get(),
+            "--game-version", project.version.toString(),
+            "--commit-sha", enhancedReleaseCommitSha.get(),
+            "--min-launcher-version", enhancedReleaseMinLauncherVersion.get(),
+            "--core-jar", tasks.jar.get().archiveFile.get().asFile.absolutePath,
+            "--portable-files-dir", portableFilesDir.get().asFile.absolutePath,
+            "--deps-lib-jars"
+        )
+        cliArgs.addAll(depsJars)
+        cliArgs.addAll(listOf(
+            "--start-scripts-dir", tasks.startScripts.get().outputDir!!.absolutePath,
+            "--project-dir", projectDir.absolutePath,
+            "--runtime-dir", minimalJre.get().asFile.absolutePath
+        ))
+        enhancedReleasePublishedAt.orNull?.let {
+            cliArgs.add("--published-at")
+            cliArgs.add(it)
+        }
+        setArgs(cliArgs)
+    }
+}
+val enhancedReleaseSmokeTest by tasks.registering(JavaExec::class) {
+    group = "verification"
+    description = "Verify enhanced release manifest, checksums, ZIPs, runtime probes and packager guards."
+    dependsOn(enhancedReleasePackage, tasks.testClasses)
+    classpath = sourceSets.test.get().runtimeClasspath
+    mainClass.set("bms.player.beatoraja.build.EnhancedReleasePackageTest")
+    systemProperty("beatoraja.enhancedRelease.expectedGameVersion", project.version.toString())
+    args(enhancedReleaseDir.get().asFile.absolutePath)
+    timeout.set(Duration.ofMinutes(4))
+}
+
 val verifyDistributionTaskGraph by tasks.registering {
     group = "verification"
     description = "Verify that ordinary distributions do not depend on test compilation or audio fixture generation."
     doLast {
-        for (name in listOf("distZip", "distTar", "installDist", "portableDist", "portableDistZip")) {
+        for (name in listOf("distZip", "distTar", "installDist", "portableDist", "portableDistZip", "enhancedReleasePackage")) {
             val dependencies = linkedSetOf<Task>()
             fun visit(task: Task) {
                 if (dependencies.add(task)) task.taskDependencies.getDependencies(task).forEach(::visit)
             }
             visit(tasks.getByName(name))
             val names = dependencies.map { it.name }.toSet()
-            val portable = name == "portableDist" || name == "portableDistZip"
+            val portable = name == "portableDist" || name == "portableDistZip" || name == "enhancedReleasePackage"
             val withFixtures = !portable && includeAudioTestAssets
             check(("buildMinimalJre" in names) == portable) { "Unexpected jlink dependency for $name" }
             check(("generateAudioBackendTestAssets" in names) == withFixtures) {

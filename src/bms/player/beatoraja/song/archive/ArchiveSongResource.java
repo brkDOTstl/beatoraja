@@ -4,14 +4,14 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.nio.file.Path;
 import java.util.ArrayList;
-import java.util.HashSet;
 import java.util.List;
-import java.util.Set;
+import java.util.Optional;
 
+import bms.player.beatoraja.song.SeekableSongResource;
 import bms.player.beatoraja.song.SongResource;
 
 /** A read-only view of a file or directory inside a song archive. */
-final class ArchiveSongResource implements SongResource {
+final class ArchiveSongResource implements SeekableSongResource {
 
 	private final Path archive;
 	private final String entryName;
@@ -23,6 +23,10 @@ final class ArchiveSongResource implements SongResource {
 		this.entryName = entryName;
 		this.visibleRoot = visibleRoot;
 		this.directory = directory;
+	}
+
+	Path archive() {
+		return archive;
 	}
 
 	@Override
@@ -40,7 +44,7 @@ final class ArchiveSongResource implements SongResource {
 		if (relativePath.isEmpty()) {
 			return this;
 		}
-		String base = directory ? entryName : parentEntryName();
+		String base = isEffectiveDirectorySilent() ? entryName : parentEntryName();
 		String resolved = SongArchives.resolveEntryName(base, relativePath);
 		if (visibleRoot != null && !resolved.equals(visibleRoot) && !resolved.startsWith(visibleRoot + "/")) {
 			throw new IllegalArgumentException("Archive resource escapes visible root: " + relativePath);
@@ -78,17 +82,26 @@ final class ArchiveSongResource implements SongResource {
 		if (directory) {
 			return SongArchives.hasDirectory(archive, entryName);
 		}
-		return SongArchives.hasEntry(archive, entryName);
+		if (SongArchives.hasEntry(archive, entryName)) {
+			return true;
+		}
+		return SongArchives.isMultiSongPack(archive) && SongArchives.hasDirectory(archive, entryName);
 	}
 
 	@Override
-	public boolean isDirectory() {
-		return directory;
+	public boolean isDirectory() throws IOException {
+		if (directory) {
+			return true;
+		}
+		if (!SongArchives.isMultiSongPack(archive)) {
+			return false;
+		}
+		return !SongArchives.hasEntry(archive, entryName) && SongArchives.hasDirectory(archive, entryName);
 	}
 
 	@Override
 	public long size() throws IOException {
-		if (directory) {
+		if (isDirectory()) {
 			throw new IOException("Archive directories do not have a size: " + displayPath());
 		}
 		return SongArchives.entrySize(archive, entryName);
@@ -96,37 +109,45 @@ final class ArchiveSongResource implements SongResource {
 
 	@Override
 	public InputStream openStream() throws IOException {
-		if (directory) {
+		if (isDirectory()) {
 			throw new IOException("Cannot open an archive directory: " + displayPath());
 		}
 		return SongArchives.openEntry(archive, entryName);
 	}
 
 	@Override
+	public Optional<StoredSlice> storedSlice() throws IOException {
+		if (isDirectory()) {
+			return Optional.empty();
+		}
+		return SongArchives.storedSlice(archive, entryName);
+	}
+
+	@Override
 	public List<SongResource> list() throws IOException {
-		if (!directory) {
+		if (!isDirectory()) {
 			throw new IOException("Cannot list an archive file: " + displayPath());
 		}
-		String prefix = entryName.isEmpty() ? "" : entryName + "/";
-		List<SongResource> children = new ArrayList<>();
-		Set<String> childNames = new HashSet<>();
-		for (String candidate : SongArchives.listEntries(archive)) {
-			if (!candidate.startsWith(prefix)) {
-				continue;
-			}
-			String remainder = candidate.substring(prefix.length());
-			if (remainder.isEmpty()) {
-				continue;
-			}
-			int separator = remainder.indexOf('/');
-			String childName = separator >= 0 ? remainder.substring(0, separator) : remainder;
-			if (!childNames.add(childName)) {
-				continue;
-			}
-			String childEntry = prefix + childName;
-			children.add(new ArchiveSongResource(archive, childEntry, visibleRoot, separator >= 0));
+		List<PackHandleCache.ChildEntry> entries = SongArchives.listDirectChildren(archive, entryName);
+		List<SongResource> children = new ArrayList<>(entries.size());
+		for (PackHandleCache.ChildEntry child : entries) {
+			children.add(new ArchiveSongResource(archive, child.entryName(), visibleRoot, child.directory()));
 		}
 		return children;
+	}
+
+	private boolean isEffectiveDirectorySilent() {
+		if (directory) {
+			return true;
+		}
+		if (!SongArchives.isMultiSongPack(archive)) {
+			return false;
+		}
+		try {
+			return !SongArchives.hasEntry(archive, entryName) && SongArchives.hasDirectory(archive, entryName);
+		} catch (IOException e) {
+			return false;
+		}
 	}
 
 	private String parentEntryName() {

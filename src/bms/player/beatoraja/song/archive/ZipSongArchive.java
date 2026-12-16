@@ -1,253 +1,104 @@
 package bms.player.beatoraja.song.archive;
 
 import java.io.ByteArrayOutputStream;
-import java.io.FilterInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Optional;
 import java.util.Set;
-import java.util.zip.ZipEntry;
-import java.util.zip.ZipException;
-import java.util.zip.ZipFile;
 
-/** ZIP implementation, including CP932 fallback for legacy Japanese archives. */
+import bms.player.beatoraja.song.SeekableSongResource.StoredSlice;
+
+/**
+ * ZIP and {@code .bmsz} multi-song pack implementation backed by {@link PackHandleCache},
+ * including single-pass CP932 ({@code MS932}) fallback for legacy Japanese archives.
+ */
 public final class ZipSongArchive extends SongArchive {
 
-	private static final String LEGACY_ZIP_ENCODING = "MS932";
-
 	public ZipSongArchive() {
-		super(".zip");
+		super(".zip", ".bmsz");
 	}
 
 	@Override
 	public List<String> listEntries(Path archive) throws IOException {
-		try {
-			return listEntriesWithDefaultEncoding(archive);
-		} catch (ZipException e) {
-			return listEntriesWithLegacyEncoding(archive);
-		}
+		return PackHandleCache.getIndex(archive).orderedEntries;
 	}
 
 	@Override
 	public long entrySize(Path archive, String entryName) throws IOException {
-		try {
-			return entrySizeWithDefaultEncoding(archive, entryName);
-		} catch (ZipException e) {
-			return entrySizeWithLegacyEncoding(archive, entryName);
-		}
+		return PackHandleCache.entrySize(archive, entryName);
 	}
 
 	@Override
 	public InputStream openEntry(Path archive, String entryName) throws IOException {
-		try {
-			return openEntryWithDefaultEncoding(archive, entryName);
-		} catch (ZipException e) {
-			return openEntryWithLegacyEncoding(archive, entryName);
-		}
-	}
-
-	private long entrySizeWithDefaultEncoding(Path archive, String entryName) throws IOException {
-		try (ZipFile zip = new ZipFile(archive.toFile())) {
-			ZipEntry entry = zip.getEntry(entryName);
-			if (entry == null || entry.isDirectory()) {
-				throw new IOException("ZIP entry does not exist: " + entryName);
-			}
-			return entry.getSize();
-		}
-	}
-
-	private long entrySizeWithLegacyEncoding(Path archive, String entryName) throws IOException {
-		try (var zip = new org.apache.commons.compress.archivers.zip.ZipFile(archive.toFile(), LEGACY_ZIP_ENCODING)) {
-			var entry = zip.getEntry(entryName);
-			if (entry == null || entry.isDirectory()) {
-				throw new IOException("ZIP entry does not exist: " + entryName);
-			}
-			return entry.getSize();
-		}
+		return PackHandleCache.openEntry(archive, entryName);
 	}
 
 	@Override
 	public byte[] readEntry(Path archive, String entryName) throws IOException {
-		try {
-			return readEntryWithDefaultEncoding(archive, entryName);
-		} catch (ZipException e) {
-			return readEntryWithLegacyEncoding(archive, entryName);
-		}
-	}
-
-	private InputStream openEntryWithDefaultEncoding(Path archive, String entryName) throws IOException {
-		ZipFile zip = new ZipFile(archive.toFile());
-		try {
-			ZipEntry entry = zip.getEntry(entryName);
-			if (entry == null || entry.isDirectory()) {
-				throw new IOException("ZIP entry does not exist: " + entryName);
-			}
-			return closeArchiveWithStream(zip.getInputStream(entry), zip);
-		} catch (IOException | RuntimeException e) {
-			zip.close();
-			throw e;
-		}
-	}
-
-	private InputStream openEntryWithLegacyEncoding(Path archive, String entryName) throws IOException {
-		var zip = new org.apache.commons.compress.archivers.zip.ZipFile(archive.toFile(), LEGACY_ZIP_ENCODING);
-		try {
-			var entry = zip.getEntry(entryName);
-			if (entry == null || entry.isDirectory()) {
-				throw new IOException("ZIP entry does not exist: " + entryName);
-			}
-			return closeArchiveWithStream(zip.getInputStream(entry), zip);
-		} catch (IOException | RuntimeException e) {
-			zip.close();
-			throw e;
-		}
-	}
-
-	private InputStream closeArchiveWithStream(InputStream stream, AutoCloseable archive) {
-		return new FilterInputStream(stream) {
-			@Override
-			public void close() throws IOException {
-				try {
-					super.close();
-				} finally {
-					try {
-						archive.close();
-					} catch (Exception e) {
-						if (e instanceof IOException ioException) {
-							throw ioException;
-						}
-						throw new IOException(e);
-					}
-				}
-			}
-		};
-	}
-
-	@Override
-	public void extract(Path archive, Path root) throws IOException {
-		try {
-			extractWithDefaultEncoding(archive, root);
-		} catch (ZipException e) {
-			extractWithLegacyEncoding(archive, root);
-		}
-	}
-
-	private List<String> listEntriesWithDefaultEncoding(Path archive) throws IOException {
-		List<String> entries = new ArrayList<>();
-		try (ZipFile zip = new ZipFile(archive.toFile())) {
-			if (zip.size() > MAX_ENTRY_COUNT) {
-				throw new IOException("ZIP contains too many entries: " + archive);
-			}
-			Set<String> names = new HashSet<>();
-			var zipEntries = zip.entries();
-			while (zipEntries.hasMoreElements()) {
-				ZipEntry entry = zipEntries.nextElement();
-				if (entry.isDirectory()) {
-					continue;
-				}
-				addEntry(entries, names, entry.getName());
-			}
-		}
-		return entries;
-	}
-
-	private List<String> listEntriesWithLegacyEncoding(Path archive) throws IOException {
-		List<String> entries = new ArrayList<>();
-		try (var zip = new org.apache.commons.compress.archivers.zip.ZipFile(archive.toFile(), LEGACY_ZIP_ENCODING)) {
-			Set<String> names = new HashSet<>();
-			var zipEntries = zip.getEntries();
-			int entryCount = 0;
-			while (zipEntries.hasMoreElements()) {
-				if (++entryCount > MAX_ENTRY_COUNT) {
-					throw new IOException("ZIP contains too many entries: " + archive);
-				}
-				var entry = zipEntries.nextElement();
-				if (entry.isDirectory()) {
-					continue;
-				}
-				addEntry(entries, names, entry.getName());
-			}
-		}
-		return entries;
-	}
-
-	private byte[] readEntryWithDefaultEncoding(Path archive, String entryName) throws IOException {
-		try (ZipFile zip = new ZipFile(archive.toFile())) {
-			ZipEntry entry = zip.getEntry(entryName);
-			if (entry == null || entry.isDirectory()) {
-				throw new IOException("ZIP entry does not exist: " + entryName);
-			}
-			return readEntry(zip.getInputStream(entry), entry.getSize(), entryName);
-		}
-	}
-
-	private byte[] readEntryWithLegacyEncoding(Path archive, String entryName) throws IOException {
-		try (var zip = new org.apache.commons.compress.archivers.zip.ZipFile(archive.toFile(), LEGACY_ZIP_ENCODING)) {
-			var entry = zip.getEntry(entryName);
-			if (entry == null || entry.isDirectory()) {
-				throw new IOException("ZIP entry does not exist: " + entryName);
-			}
-			return readEntry(zip.getInputStream(entry), entry.getSize(), entryName);
-		}
-	}
-
-	private byte[] readEntry(InputStream input, long entrySize, String entryName) throws IOException {
-		if (entrySize > MAX_CHART_SIZE) {
+		long size = PackHandleCache.entrySize(archive, entryName);
+		if (size > MAX_CHART_SIZE) {
 			throw new IOException("ZIP chart is too large: " + entryName);
 		}
-		try (input; ByteArrayOutputStream output = new ByteArrayOutputStream((int) Math.max(entrySize, 0))) {
+		try (InputStream input = PackHandleCache.openEntry(archive, entryName);
+				ByteArrayOutputStream output = new ByteArrayOutputStream((int) Math.min(Math.max(size, 0L), MAX_CHART_SIZE))) {
 			return readLimited(input, output, MAX_CHART_SIZE, "ZIP chart is too large: " + entryName);
 		}
 	}
 
-	private void extractWithDefaultEncoding(Path archive, Path root) throws IOException {
-		long extractedSize = 0;
-		try (ZipFile zip = new ZipFile(archive.toFile())) {
-			if (zip.size() > MAX_ENTRY_COUNT) {
-				throw new IOException("ZIP contains too many entries: " + archive);
-			}
-			var entries = zip.entries();
-			Set<String> names = new HashSet<>();
-			byte[] buffer = new byte[8192];
-			while (entries.hasMoreElements()) {
-				ZipEntry entry = entries.nextElement();
-				if (entry.isDirectory()) {
-					continue;
-				}
-				String name = checkedEntryName(names, entry.getName());
-				extractedSize = extractEntry(zip.getInputStream(entry), root, name, buffer, extractedSize, archive);
-			}
-		}
+	@Override
+	public boolean hasEntry(Path archive, String entryName) throws IOException {
+		return PackHandleCache.hasEntry(archive, entryName);
 	}
 
-	private void extractWithLegacyEncoding(Path archive, Path root) throws IOException {
-		long extractedSize = 0;
-		try (var zip = new org.apache.commons.compress.archivers.zip.ZipFile(archive.toFile(), LEGACY_ZIP_ENCODING)) {
-			var entries = zip.getEntries();
-			Set<String> names = new HashSet<>();
-			byte[] buffer = new byte[8192];
-			int entryCount = 0;
-			while (entries.hasMoreElements()) {
-				if (++entryCount > MAX_ENTRY_COUNT) {
-					throw new IOException("ZIP contains too many entries: " + archive);
-				}
-				var entry = entries.nextElement();
-				if (entry.isDirectory()) {
-					continue;
-				}
-				String name = checkedEntryName(names, entry.getName());
-				extractedSize = extractEntry(zip.getInputStream(entry), root, name, buffer, extractedSize, archive);
-			}
-		}
+	@Override
+	public boolean hasDirectory(Path archive, String dirName) throws IOException {
+		return PackHandleCache.hasDirectory(archive, dirName);
 	}
 
-	private void addEntry(List<String> entries, Set<String> names, String entryName) throws IOException {
-		entries.add(checkedEntryName(names, entryName));
+	@Override
+	public Optional<StoredSlice> storedSlice(Path archive, String entryName) throws IOException {
+		return PackHandleCache.storedSlice(archive, entryName);
+	}
+
+	@Override
+	public String cacheKey(Path archive) {
+		return PackHandleCache.cacheStamp(archive);
+	}
+
+	@Override
+	SongArchives.Lease openLease(Path archive) {
+		return PackHandleCache.openLease(archive);
+	}
+
+	@Override
+	void invalidateCache(Path archive) {
+		PackHandleCache.invalidate(archive);
+	}
+
+	@Override
+	List<PackHandleCache.ChildEntry> listDirectChildren(Path archive, String dirName) throws IOException {
+		return PackHandleCache.listDirectChildren(archive, dirName);
+	}
+
+	@Override
+	public void extract(Path archive, Path root) throws IOException {
+		PackHandleCache.PackIndex index = PackHandleCache.getIndex(archive);
+		long extractedSize = 0;
+		Set<String> names = new HashSet<>();
+		byte[] buffer = new byte[8192];
+		try (SongArchives.Lease ignored = PackHandleCache.openLease(archive)) {
+			for (String entryName : index.orderedEntries) {
+				String name = checkedEntryName(names, entryName);
+				try (InputStream input = PackHandleCache.openEntry(archive, name)) {
+					extractedSize = extractEntry(input, root, name, buffer, extractedSize, archive);
+				}
+			}
+		}
 	}
 
 	private String checkedEntryName(Set<String> names, String entryName) throws IOException {
@@ -262,7 +113,7 @@ public final class ZipSongArchive extends SongArchive {
 			Path archive) throws IOException {
 		Path target = extractionTarget(root, entryName, "ZIP entry");
 		Files.createDirectories(target.getParent());
-		try (input; OutputStream output = Files.newOutputStream(target)) {
+		try (OutputStream output = Files.newOutputStream(target)) {
 			int read;
 			while ((read = input.read(buffer)) >= 0) {
 				extractedSize += read;

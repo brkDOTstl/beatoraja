@@ -9,7 +9,9 @@ import java.nio.file.StandardCopyOption;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
+import java.util.Optional;
 
+import bms.player.beatoraja.song.SeekableSongResource.StoredSlice;
 import bms.player.beatoraja.song.SongResource;
 import bms.player.beatoraja.song.SongResources;
 
@@ -26,6 +28,39 @@ public final class SongArchives {
 
 	public static boolean isSupportedArchive(Path path) {
 		return archiveFor(path) != null;
+	}
+
+	/** Returns {@code true} for multi-song direct-read pack containers ({@code .bmsz}). */
+	public static boolean isMultiSongPack(Path path) {
+		if (path == null) {
+			return false;
+		}
+		Path filename = path.getFileName();
+		return filename != null && filename.toString().toLowerCase(Locale.ROOT).endsWith(".bmsz");
+	}
+
+	/** No-throw scoped lease pinning an archive channel open across burst asset reads. */
+	public interface Lease extends AutoCloseable {
+		@Override
+		void close();
+	}
+
+	private static final Lease NOOP_LEASE = () -> { };
+
+	/** Opens a scoped channel lease for archive-backed resources; no-op for local/remote resources. */
+	public static Lease openLease(SongResource resource) {
+		if (resource instanceof ArchiveSongResource archiveResource) {
+			SongArchive impl = archiveFor(archiveResource.archive());
+			if (impl != null) {
+				return impl.openLease(archiveResource.archive());
+			}
+		}
+		return NOOP_LEASE;
+	}
+
+	/** Shutdown-only hook: clears cached pack indexes and force-closes any remaining open shared channels. */
+	public static void shutdownPackCache() {
+		PackHandleCache.closeAllChannels();
 	}
 
 	/** Converts a local or virtual archive path into a resource abstraction. */
@@ -66,6 +101,14 @@ public final class SongArchives {
 				: Path.of(archive + "!-" + normalizeRootDirectory(rootDirectory));
 	}
 
+	/** Returns a virtual path representing an internal directory inside a pack archive. */
+	public static Path virtualDirectory(Path archive, String directoryEntry) {
+		if (directoryEntry == null || directoryEntry.isEmpty()) {
+			return virtualRoot(archive);
+		}
+		return Path.of(archive + "!/" + normalizeEntryName(directoryEntry));
+	}
+
 	public static boolean isVirtualPath(Path path) {
 		return parse(path) != null;
 	}
@@ -100,6 +143,9 @@ public final class SongArchives {
 	 */
 	public static Path expandToSongDirectory(Path archive) throws IOException {
 		Path normalizedArchive = archive.toAbsolutePath().normalize();
+		if (isMultiSongPack(normalizedArchive)) {
+			throw new IOException("Multi-song .bmsz pack archives are read directly and cannot be auto-expanded: " + archive);
+		}
 		ArchiveContents contents = readContents(normalizedArchive);
 		if (contents.entries().stream().noneMatch(SongArchives::isChartEntry)) {
 			throw new IOException("Song archive does not contain a chart within one directory level: " + archive);
@@ -118,7 +164,9 @@ public final class SongArchives {
 
 		Path staging = Files.createTempDirectory(parent, "." + archiveBaseName + "-extract-");
 		try {
-			archiveForRequired(normalizedArchive).extract(normalizedArchive, staging);
+			SongArchive impl = archiveForRequired(normalizedArchive);
+			impl.extract(normalizedArchive, staging);
+			impl.invalidateCache(normalizedArchive);
 			Path extractedRoot = contents.rootDirectory() != null ? staging.resolve(contents.rootDirectory()) : staging;
 			if (!Files.isDirectory(extractedRoot)) {
 				throw new IOException("Song archive root was not extracted: " + normalizedArchive);
@@ -158,22 +206,33 @@ public final class SongArchives {
 	}
 
 	static boolean hasEntry(Path archive, String entryName) throws IOException {
-		return listEntries(archive).contains(entryName);
+		return archiveForRequired(archive).hasEntry(archive, entryName);
 	}
 
 	static boolean hasDirectory(Path archive, String entryName) throws IOException {
-		String prefix = entryName.isEmpty() ? "" : entryName + "/";
-		return listEntries(archive).stream().anyMatch(candidate -> candidate.startsWith(prefix));
+		return archiveForRequired(archive).hasDirectory(archive, entryName);
 	}
 
 	static long entrySize(Path archive, String entryName) throws IOException {
 		return archiveForRequired(archive).entrySize(archive, entryName);
 	}
 
+	static Optional<StoredSlice> storedSlice(Path archive, String entryName) throws IOException {
+		return archiveForRequired(archive).storedSlice(archive, entryName);
+	}
+
+	static List<PackHandleCache.ChildEntry> listDirectChildren(Path archive, String entryName) throws IOException {
+		return archiveForRequired(archive).listDirectChildren(archive, entryName);
+	}
+
 	static String archiveCacheKey(Path archive) {
-		final Path absolute = archive.toAbsolutePath();
+		SongArchive impl = archiveFor(archive);
+		if (impl != null) {
+			return impl.cacheKey(archive);
+		}
+		final Path absolute = archive.toAbsolutePath().normalize();
 		try {
-			final var attrs = Files.readAttributes(archive, java.nio.file.attribute.BasicFileAttributes.class);
+			final var attrs = Files.readAttributes(absolute, java.nio.file.attribute.BasicFileAttributes.class);
 			return absolute + ":" + attrs.size() + ":" + attrs.lastModifiedTime();
 		} catch (IOException e) {
 			return absolute.toString();
@@ -315,13 +374,24 @@ public final class SongArchives {
 	 * visible-root collapsing. Resource access is not subject to this depth limit.
 	 */
 	public static boolean isChartEntry(String entry) {
+		return isChartEntry(entry, false);
+	}
+
+	/**
+	 * Detects chart entries inside an archive. Legacy single-song {@code .zip}/{@code .rar}
+	 * archives pass {@code allowDeep = false} (depth 0/1 only); multi-song {@code .bmsz}
+	 * packs pass {@code allowDeep = true} (arbitrary safe nesting).
+	 */
+	public static boolean isChartEntry(String entry, boolean allowDeep) {
 		String normalized = normalizeEntryNameOrNull(entry);
-		if (normalized == null) {
+		if (normalized == null || isArchiveMetadata(normalized)) {
 			return false;
 		}
-		int separator = normalized.indexOf('/');
-		if (separator >= 0 && normalized.indexOf('/', separator + 1) >= 0) {
-			return false;
+		if (!allowDeep) {
+			int separator = normalized.indexOf('/');
+			if (separator >= 0 && normalized.indexOf('/', separator + 1) >= 0) {
+				return false;
+			}
 		}
 		String lowerCase = normalized.toLowerCase(Locale.ROOT);
 		return lowerCase.endsWith(".bms") || lowerCase.endsWith(".bme") || lowerCase.endsWith(".bml")

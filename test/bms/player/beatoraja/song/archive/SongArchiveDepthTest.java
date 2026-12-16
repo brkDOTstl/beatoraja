@@ -80,60 +80,61 @@ public final class SongArchiveDepthTest {
 
         Path database = root.resolve("songdata.db");
         String[] roots = {songs.toString()};
-        var db = new SQLiteSongDatabaseAccessor(database.toString(), roots, null,
-                SQLiteSongDatabaseAccessor.SongUpdaterType.BATCHED, true);
-        db.updateSongDatas(null, roots, true, null);
-        Path chartPath = SongArchives.virtualPath(archive, shallow, contents.rootDirectory());
-        check(db.getSongDatas("path", chartPath.toString()).length == 1, "Register shallow chart: " + archive);
-        check(songCount(database) == (collapsed ? 1 : 2), "Only depth 0/1 charts registered: " + archive);
+        try (var db = new SQLiteSongDatabaseAccessor(database.toString(), roots, null,
+                SQLiteSongDatabaseAccessor.SongUpdaterType.BATCHED, true)) {
+            db.updateSongDatas(null, roots, true, null);
+            Path chartPath = SongArchives.virtualPath(archive, shallow, contents.rootDirectory());
+            check(db.getSongDatas("path", chartPath.toString()).length == 1, "Register shallow chart: " + archive);
+            check(songCount(database) == (collapsed ? 1 : 2), "Only depth 0/1 charts registered: " + archive);
 
-        long materialized = SongResources.getMaterializedStatistics().fileCount();
-        var directory = SongResources.fromPath(chartPath).parent();
-        for (String asset : List.of("assets/audio/key.ogg", "assets/image/banner.png", "assets/video/movie.mp4")) {
-            try (var input = directory.resolve(asset).openStream()) {
-                check(Arrays.equals(input.readAllBytes(), entries.get(assetRoot + asset)), "Read deep asset: " + asset);
+            long materialized = SongResources.getMaterializedStatistics().fileCount();
+            var directory = SongResources.fromPath(chartPath).parent();
+            for (String asset : List.of("assets/audio/key.ogg", "assets/image/banner.png", "assets/video/movie.mp4")) {
+                try (var input = directory.resolve(asset).openStream()) {
+                    check(Arrays.equals(input.readAllBytes(), entries.get(assetRoot + asset)), "Read deep asset: " + asset);
+                }
             }
-        }
-        check(materialized == SongResources.getMaterializedStatistics().fileCount(), "No asset extraction");
+            check(materialized == SongResources.getMaterializedStatistics().fileCount(), "No asset extraction");
 
-        // Old versions registered these rows under the chart's actual parent, not the virtual archive root.
-        Path deepPath = SongArchives.virtualPath(archive, deep, contents.rootDirectory());
-        var stale = new SongData();
-        stale.setTitle("Old deep chart");
-        stale.setSha256("a".repeat(64));
-        stale.setMd5("b".repeat(32));
-        stale.setPath(deepPath.toString());
-        stale.setFolder(SongUtils.crc32(deepPath.getParent().toString(), roots, Path.of(".").toString()));
-        db.setSongDatas(new SongData[] {stale});
-        check(songCount(database) == (collapsed ? 2 : 3), "Seed old deep record");
-        List<Path> unrelated = List.of(
-                SongArchives.virtualPath(songs.resolve("song_AX ." + extension), "other.bms"),
-                SongArchives.virtualPath(songs.resolve("song_% ." + extension.toLowerCase(java.util.Locale.ROOT)), "other.bms"));
-        for (Path path : unrelated) {
-            var other = new SongData();
-            other.setTitle("Unrelated archive");
-            other.setSha256("c".repeat(64));
-            other.setMd5("d".repeat(32));
-            other.setPath(path.toString());
-            db.setSongDatas(new SongData[] {other});
-        }
-        db.updateSongDatas(null, roots, false, null);
-        check(db.getSongDatas("path", deepPath.toString()).length == 0, "Remove old deep record");
-        for (Path path : unrelated) {
-            check(db.getSongDatas("path", path.toString()).length == 1, "Preserve distinct archive prefix: " + path);
-        }
-        try (var connection = DriverManager.getConnection("jdbc:sqlite:" + database);
-                var statement = connection.prepareStatement("DELETE FROM song WHERE path = ?")) {
+            // Old versions registered these rows under the chart's actual parent, not the virtual archive root.
+            Path deepPath = SongArchives.virtualPath(archive, deep, contents.rootDirectory());
+            var stale = new SongData();
+            stale.setTitle("Old deep chart");
+            stale.setSha256("a".repeat(64));
+            stale.setMd5("b".repeat(32));
+            stale.setPath(deepPath.toString());
+            stale.setFolder(SongUtils.crc32(deepPath.getParent().toString(), roots, Path.of(".").toString()));
+            db.setSongDatas(new SongData[] {stale});
+            check(songCount(database) == (collapsed ? 2 : 3), "Seed old deep record");
+            List<Path> unrelated = List.of(
+                    SongArchives.virtualPath(songs.resolve("song_AX ." + extension), "other.bms"),
+                    SongArchives.virtualPath(songs.resolve("song_% ." + extension.toLowerCase(java.util.Locale.ROOT)), "other.bms"));
             for (Path path : unrelated) {
-                statement.setString(1, path.toString());
-                statement.executeUpdate();
+                var other = new SongData();
+                other.setTitle("Unrelated archive");
+                other.setSha256("c".repeat(64));
+                other.setMd5("d".repeat(32));
+                other.setPath(path.toString());
+                db.setSongDatas(new SongData[] {other});
             }
-        }
-        check(songCount(database) == (collapsed ? 1 : 2), "Retain eligible charts on incremental update");
+            db.updateSongDatas(null, roots, false, null);
+            check(db.getSongDatas("path", deepPath.toString()).length == 0, "Remove old deep record");
+            for (Path path : unrelated) {
+                check(db.getSongDatas("path", path.toString()).length == 1, "Preserve distinct archive prefix: " + path);
+            }
+            try (var connection = DriverManager.getConnection("jdbc:sqlite:" + database);
+                    var statement = connection.prepareStatement("DELETE FROM song WHERE path = ?")) {
+                for (Path path : unrelated) {
+                    statement.setString(1, path.toString());
+                    statement.executeUpdate();
+                }
+            }
+            check(songCount(database) == (collapsed ? 1 : 2), "Retain eligible charts on incremental update");
 
-        writeArchive(archive, Map.of("pack/song/deep.bms", chart("Only deep chart")));
-        db.updateSongDatas(null, roots, false, null);
-        check(songCount(database) == 0, "Remove archive records when all charts exceed depth limit");
+            writeArchive(archive, Map.of("pack/song/deep.bms", chart("Only deep chart")));
+            db.updateSongDatas(null, roots, false, null);
+            check(songCount(database) == 0, "Remove archive records when all charts exceed depth limit");
+        }
         try {
             SongArchives.expandToSongDirectory(archive);
             throw new AssertionError("Deep-only archives must not be automatically expanded");
@@ -151,10 +152,11 @@ public final class SongArchiveDepthTest {
         Files.write(chart, chart("Local deep chart"));
         Path database = root.resolve("songdata.db");
         String[] roots = {songs.toString()};
-        var db = new SQLiteSongDatabaseAccessor(database.toString(), roots, null,
-                SQLiteSongDatabaseAccessor.SongUpdaterType.BATCHED, true);
-        db.updateSongDatas(null, roots, true, null);
-        check(db.getSongDatas("path", chart.toString()).length == 1, "Local chart depth remains unlimited");
+        try (var db = new SQLiteSongDatabaseAccessor(database.toString(), roots, null,
+                SQLiteSongDatabaseAccessor.SongUpdaterType.BATCHED, true)) {
+            db.updateSongDatas(null, roots, true, null);
+            check(db.getSongDatas("path", chart.toString()).length == 1, "Local chart depth remains unlimited");
+        }
     }
 
     private static byte[] chart(String title) {

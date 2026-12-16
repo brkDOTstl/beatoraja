@@ -1,7 +1,9 @@
 package bms.player.beatoraja.video;
 
 import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.IOException;
 import java.io.InputStream;
 import java.io.PrintWriter;
 import java.io.StringWriter;
@@ -23,6 +25,7 @@ import com.badlogic.gdx.graphics.Pixmap;
 import com.badlogic.gdx.graphics.Texture;
 import com.badlogic.gdx.utils.GdxRuntimeException;
 
+import bms.player.beatoraja.song.SeekableSongResource;
 import bms.player.beatoraja.song.SongResource;
 import bms.player.beatoraja.song.SongResources;
 
@@ -32,6 +35,18 @@ import bms.player.beatoraja.song.SongResources;
  * @author exch
  */
 public class FFmpegProcessor implements VideoProcessor {
+	/** Hard upper bound for in-memory buffering of compressed/non-seekable archived videos. */
+	static final long MAX_BUFFERED_ARCHIVE_MOVIE_BYTES = 256L * 1024 * 1024;
+	private static volatile long maxBufferedArchiveMovieBytes = MAX_BUFFERED_ARCHIVE_MOVIE_BYTES;
+
+	static void setMaxBufferedArchiveMovieBytesForTest(long limit) {
+		maxBufferedArchiveMovieBytes = limit > 0 ? limit : MAX_BUFFERED_ARCHIVE_MOVIE_BYTES;
+	}
+
+	static void resetMaxBufferedArchiveMovieBytesForTest() {
+		maxBufferedArchiveMovieBytes = MAX_BUFFERED_ARCHIVE_MOVIE_BYTES;
+	}
+
 	/** JavaCV 1.5.14 exposes the borrowed AVFrame through processed RAW frames without owning their planes. */
 	static Frame grabDecodedFrame(FFmpegFrameGrabber grabber) throws Exception {
 		return grabber.grabImage();
@@ -125,6 +140,12 @@ public class FFmpegProcessor implements VideoProcessor {
 		return seekThread != null ? seekThread.getRetainedMovieBytes() : 0;
 	}
 
+	/** Returns {@code true} when decoding directly from a STORE-mode pack byte range via FFmpeg {@code subfile}. */
+	boolean isUsingDirectSliceForTest() {
+		MovieSeekThread seekThread = movieseek;
+		return seekThread != null && seekThread.usingDirectSlice;
+	}
+
 	/**
 	 * 動画再生用スレッド
 	 *
@@ -175,6 +196,7 @@ public class FFmpegProcessor implements VideoProcessor {
 		private boolean invalidateUpload;
 		private boolean buffersClosed;
 		private volatile byte[] movieBytes;
+		private volatile boolean usingDirectSlice;
 		private File movieFile;
 
 		private final SongResource resource;
@@ -192,10 +214,8 @@ public class FFmpegProcessor implements VideoProcessor {
 			try {
 				if (haltRequested) return;
 				movieFile = resource.localPath().map(Path::toFile).orElse(null);
-				if (movieFile == null) {
-					try (InputStream input = resource.openStream()) {
-						movieBytes = input.readAllBytes();
-					}
+				if (movieFile == null && !hasDirectSliceCandidate()) {
+					movieBytes = readBoundedMovieBytes(resource, maxBufferedArchiveMovieBytes);
 				}
 				if (haltRequested) return;
 				phase = "initialize";
@@ -296,6 +316,7 @@ public class FFmpegProcessor implements VideoProcessor {
 						catch (Throwable e) { cleanupFailed = true; logFailure("converter-cleanup", e); }
 						converter = null;
 						movieBytes = null;
+						usingDirectSlice = false;
 						synchronized (this) {
 							finished = true;
 							commands.clear();
@@ -433,15 +454,65 @@ public class FFmpegProcessor implements VideoProcessor {
 					+ System.lineSeparator() + details, error);
 		}
 
+		private boolean hasDirectSliceCandidate() throws IOException {
+			if (resource instanceof SeekableSongResource seekable) {
+				var slice = seekable.storedSlice();
+				return slice.isPresent() && slice.get().size() > 0;
+			}
+			return false;
+		}
+
+		private SeekableSongResource.StoredSlice resolveFreshStoredSlice() {
+			if (!(resource instanceof SeekableSongResource seekable)) {
+				return null;
+			}
+			try {
+				return seekable.storedSlice().filter(slice -> slice.size() > 0).orElse(null);
+			} catch (IOException e) {
+				Logger.getGlobal().log(Level.FINE, "Direct slice lookup failed for " + resource.displayPath(), e);
+				return null;
+			}
+		}
+
 		private void openGrabber() throws Exception {
-			grabber = movieFile != null ? new FFmpegFrameGrabber(movieFile)
-					: new FFmpegFrameGrabber(new ByteArrayInputStream(movieBytes));
-			grabber.setImageMode(ImageMode.RAW);
-			grabber.start();
+			usingDirectSlice = false;
+			if (movieFile != null) {
+				grabber = new FFmpegFrameGrabber(movieFile);
+				grabber.setImageMode(ImageMode.RAW);
+				grabber.start();
+			} else {
+				// Always resolve storedSlice fresh so initial open, stream probe, and reopen observe current offsets.
+				SeekableSongResource.StoredSlice slice = resolveFreshStoredSlice();
+				if (slice != null) {
+					FFmpegFrameGrabber sliceGrabber = new FFmpegFrameGrabber(
+							"subfile:file:" + slice.archive().toAbsolutePath());
+					sliceGrabber.setOption("start", Long.toString(slice.dataOffset()));
+					sliceGrabber.setOption("end", Long.toString(slice.dataOffset() + slice.size()));
+					sliceGrabber.setImageMode(ImageMode.RAW);
+					try {
+						sliceGrabber.start();
+						grabber = sliceGrabber;
+						movieBytes = null;
+						usingDirectSlice = true;
+					} catch (Throwable subfileFailure) {
+						closeGrabberQuietly(sliceGrabber);
+						Logger.getGlobal().log(Level.FINE,
+								"FFmpeg subfile open failed, falling back to bounded memory stream: "
+										+ resource.displayPath(),
+								subfileFailure);
+						openBufferedGrabber();
+					}
+				} else {
+					openBufferedGrabber();
+				}
+			}
 			while (!haltRequested && grabber.getVideoBitrate() < 10
 					&& (grabber.getImageWidth() <= 0 || grabber.getImageHeight() <= 0)) {
 				final int videoStream = grabber.getVideoStream();
 				try {
+					if (usingDirectSlice) {
+						refreshDirectSliceOptions(grabber);
+					}
 					if (videoStream < 5) {
 						grabber.setVideoStream(videoStream + 1);
 						grabber.restart();
@@ -456,8 +527,108 @@ public class FFmpegProcessor implements VideoProcessor {
 			}
 		}
 
+		private void refreshDirectSliceOptions(FFmpegFrameGrabber currentGrabber) {
+			SeekableSongResource.StoredSlice fresh = resolveFreshStoredSlice();
+			if (fresh != null) {
+				currentGrabber.setOption("start", Long.toString(fresh.dataOffset()));
+				currentGrabber.setOption("end", Long.toString(fresh.dataOffset() + fresh.size()));
+			}
+		}
+
+		private void openBufferedGrabber() throws Exception {
+			if (movieBytes == null) {
+				try {
+					movieBytes = readBoundedMovieBytes(resource, maxBufferedArchiveMovieBytes);
+				} catch (IOException e) {
+					throw new Exception("Failed to buffer archived movie: " + resource.displayPath(), e);
+				}
+			}
+			grabber = new FFmpegFrameGrabber(new ByteArrayInputStream(movieBytes));
+			grabber.setImageMode(ImageMode.RAW);
+			grabber.start();
+		}
+
+		private static void closeGrabberQuietly(FFmpegFrameGrabber failed) {
+			if (failed == null) {
+				return;
+			}
+			try {
+				failed.stop();
+			} catch (Throwable ignored) {
+			} finally {
+				try {
+					failed.close();
+				} catch (Throwable ignored) {
+				}
+			}
+		}
+
+		private static byte[] readBoundedMovieBytes(SongResource resource, long maxBytes) throws IOException {
+			long declaredSize = -1L;
+			try {
+				declaredSize = resource.size();
+				if (declaredSize > maxBytes) {
+					throw new IOException("Archived video exceeds memory buffer limit (" + declaredSize + " > "
+							+ maxBytes + " bytes); store uncompressed in .bmsz/.zip for direct streaming: "
+							+ resource.displayPath());
+				}
+			} catch (UnsupportedOperationException ignored) {
+				// Lightweight test SongResource proxies may omit size(); streaming read below still enforces maxBytes.
+			}
+			try (InputStream input = resource.openStream()) {
+				// Single-allocation fast path when declaredSize matches stream length (avoids 2x ByteArrayOutputStream copy).
+				if (declaredSize > 0 && declaredSize <= Integer.MAX_VALUE) {
+					int expected = (int) declaredSize;
+					byte[] exact = new byte[expected];
+					int offset = 0;
+					while (offset < expected) {
+						int n = input.read(exact, offset, expected - offset);
+						if (n < 0) {
+							return java.util.Arrays.copyOf(exact, offset);
+						}
+						offset += n;
+					}
+					int extra = input.read();
+					if (extra < 0) {
+						return exact;
+					}
+					if ((long) offset + 1L > maxBytes) {
+						throw new IOException("Archived video exceeds memory buffer limit (" + ((long) offset + 1L)
+								+ " > " + maxBytes + " bytes); store uncompressed in .bmsz/.zip for direct streaming: "
+								+ resource.displayPath());
+					}
+					ByteArrayOutputStream overflow = new ByteArrayOutputStream(
+							(int) Math.min(maxBytes, Math.max(expected + 65536L, 65536L)));
+					overflow.write(exact);
+					overflow.write(extra);
+					return drainBoundedStream(input, overflow, (long) offset + 1L, maxBytes, resource);
+				}
+				return drainBoundedStream(input, new ByteArrayOutputStream(), 0L, maxBytes, resource);
+			}
+		}
+
+		private static byte[] drainBoundedStream(InputStream input, ByteArrayOutputStream output, long initialTotal,
+				long maxBytes, SongResource resource) throws IOException {
+			byte[] buffer = new byte[65536];
+			long total = initialTotal;
+			int read;
+			while ((read = input.read(buffer)) >= 0) {
+				total += read;
+				if (total > maxBytes) {
+					throw new IOException("Archived video exceeds memory buffer limit (" + total + " > "
+							+ maxBytes + " bytes); store uncompressed in .bmsz/.zip for direct streaming: "
+							+ resource.displayPath());
+				}
+				output.write(buffer, 0, read);
+			}
+			return output.toByteArray();
+		}
+
 		private void reopenGrabber() throws Exception {
 			closeGrabber();
+			if (resource instanceof SeekableSongResource) {
+				movieBytes = null;
+			}
 			openGrabber();
 		}
 
@@ -483,6 +654,9 @@ public class FFmpegProcessor implements VideoProcessor {
 				}
 			} else {
 				try {
+					if (usingDirectSlice) {
+						refreshDirectSliceOptions(grabber);
+					}
 					grabber.restart();
 					grabDecodedFrame(grabber);
 				} catch (Throwable e) {

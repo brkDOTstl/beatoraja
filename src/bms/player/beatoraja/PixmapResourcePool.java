@@ -3,6 +3,7 @@ package bms.player.beatoraja;
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayInputStream;
 import java.io.File;
+import java.io.IOException;
 import java.io.InputStream;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
@@ -18,14 +19,17 @@ import javax.imageio.ImageIO;
 import javax.imageio.ImageReader;
 
 import com.badlogic.gdx.Gdx;
+import com.badlogic.gdx.files.FileHandle;
 import com.badlogic.gdx.graphics.GL20;
 import com.badlogic.gdx.graphics.Pixmap;
 import com.badlogic.gdx.graphics.PixmapIO;
 import com.badlogic.gdx.utils.BufferUtils;
+import com.badlogic.gdx.utils.GdxRuntimeException;
 import org.bytedeco.javacv.FFmpegFrameGrabber;
 import org.bytedeco.javacv.Frame;
 import org.bytedeco.javacv.Java2DFrameConverter;
 
+import bms.player.beatoraja.song.SeekableSongResource;
 import bms.player.beatoraja.song.SongResource;
 import bms.player.beatoraja.song.SongResources;
 
@@ -195,9 +199,16 @@ public class PixmapResourcePool extends ResourcePool<String, PixmapResourcePool.
 			if (lower.endsWith(".webp")) {
 				return loadWebpWithFFmpeg(resource);
 			}
-			// libGDX supplies the decoder for these formats; cache only this entry.
-			if (lower.endsWith(".cim") || lower.endsWith(".tga")) {
-				return loadLocalPictureResource(resource.materialize().toString());
+			// Decode libGDX-native .cim / .tga directly from the resource stream without temp-file spills.
+			if (lower.endsWith(".cim")) {
+				Pixmap cim = PixmapIO.readCIM(new StreamFileHandle(resource));
+				return cim != null ? new PixmapResource(cim) : null;
+			}
+			if (lower.endsWith(".tga")) {
+				try (InputStream input = resource.openStream()) {
+					byte[] bytes = input.readAllBytes();
+					return new PixmapResource(new Pixmap(bytes, 0, bytes.length));
+				}
 			}
 			try (InputStream input = resource.openStream()) {
 				BufferedImage image = ImageIO.read(input);
@@ -291,11 +302,65 @@ public class PixmapResourcePool extends ResourcePool<String, PixmapResourcePool.
 	}
 
 	private static PixmapResource loadWebpWithFFmpeg(SongResource resource) {
+		if (resource instanceof SeekableSongResource seekable) {
+			try {
+				var sliceOpt = seekable.storedSlice();
+				if (sliceOpt.isPresent() && sliceOpt.get().size() > 0) {
+					var slice = sliceOpt.get();
+					PixmapResource direct = loadWebpWithSubfile(slice, resource.displayPath());
+					if (direct != null) {
+						return direct;
+					}
+				}
+			} catch (Throwable ignored) {
+				// Fall through to stream-buffered WebP decode.
+			}
+		}
 		try (InputStream input = resource.openStream()) {
 			return loadWebpWithFFmpeg(input.readAllBytes(), resource.displayPath());
 		} catch (Throwable e) {
 			Logger.getGlobal().warning("WebPファイル読み込み失敗。" + e.getMessage());
 			return null;
+		}
+	}
+
+	private static PixmapResource loadWebpWithSubfile(SeekableSongResource.StoredSlice slice, String name) {
+		List<Pixmap> frames = new ArrayList<>();
+		try (FFmpegFrameGrabber grabber = new FFmpegFrameGrabber("subfile:file:" + slice.archive().toAbsolutePath())) {
+			grabber.setOption("start", Long.toString(slice.dataOffset()));
+			grabber.setOption("end", Long.toString(slice.dataOffset() + slice.size()));
+			grabber.start();
+			Java2DFrameConverter converter = new Java2DFrameConverter();
+			Frame frame;
+			while ((frame = grabber.grabImage()) != null) {
+				BufferedImage image = converter.convert(frame);
+				if (image != null) {
+					frames.add(toPixmap(image));
+				}
+			}
+			return toSpriteSheetPixmap(frames);
+		} catch (Throwable e) {
+			frames.forEach(Pixmap::dispose);
+			Logger.getGlobal().fine("WebP subfile decode fallback for " + name + " : " + e.getMessage());
+			return null;
+		}
+	}
+
+	private static final class StreamFileHandle extends FileHandle {
+		private final SongResource resource;
+
+		StreamFileHandle(SongResource resource) {
+			super(resource.name());
+			this.resource = resource;
+		}
+
+		@Override
+		public InputStream read() {
+			try {
+				return resource.openStream();
+			} catch (IOException e) {
+				throw new GdxRuntimeException("Error reading song resource: " + resource.displayPath(), e);
+			}
 		}
 	}
 

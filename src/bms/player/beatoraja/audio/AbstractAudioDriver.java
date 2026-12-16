@@ -5,6 +5,7 @@ import bms.player.beatoraja.ResourcePool;
 import bms.player.beatoraja.audio.TimeStretchProcessor;
 import bms.player.beatoraja.song.SongResource;
 import bms.player.beatoraja.song.SongResources;
+import bms.player.beatoraja.song.archive.SongArchives;
 
 import java.nio.file.Path;
 import java.nio.file.Paths;
@@ -428,7 +429,7 @@ public abstract class AbstractAudioDriver<T> implements AudioDriver {
 		Map<Integer, List<Note>> map = new HashMap<>();
 		notemap.iterator().forEachRemaining(m -> map.put(m.key, m.value));
 		final long loadsBefore = cache.getLoadAttempts();
-		try {
+		try (SongArchives.Lease ignoredLease = SongArchives.openLease(directory)) {
 			map.entrySet().parallelStream().forEach(waventry -> {
 				final int wavid = waventry.getKey();
 				if (progress.get() >= noteMapSize) {

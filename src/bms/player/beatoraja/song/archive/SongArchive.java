@@ -6,9 +6,13 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
+import java.util.Optional;
+
+import bms.player.beatoraja.song.SeekableSongResource.StoredSlice;
 
 /**
  * Base class for a song archive format. Implementations provide archive-format
@@ -51,6 +55,58 @@ public abstract class SongArchive {
 	public abstract byte[] readEntry(Path archive, String entryName) throws IOException;
 
 	public abstract void extract(Path archive, Path root) throws IOException;
+
+	public boolean hasEntry(Path archive, String entryName) throws IOException {
+		return listEntries(archive).contains(entryName);
+	}
+
+	public boolean hasDirectory(Path archive, String dirName) throws IOException {
+		String prefix = dirName == null || dirName.isEmpty() ? "" : dirName + "/";
+		return listEntries(archive).stream().anyMatch(candidate -> candidate.startsWith(prefix));
+	}
+
+	public Optional<StoredSlice> storedSlice(Path archive, String entryName) throws IOException {
+		return Optional.empty();
+	}
+
+	public String cacheKey(Path archive) {
+		final Path absolute = archive.toAbsolutePath().normalize();
+		try {
+			final BasicFileAttributes attrs = Files.readAttributes(absolute, BasicFileAttributes.class);
+			return absolute + ":" + attrs.size() + ":" + attrs.lastModifiedTime();
+		} catch (IOException e) {
+			return absolute.toString();
+		}
+	}
+
+	SongArchives.Lease openLease(Path archive) {
+		return () -> { };
+	}
+
+	void invalidateCache(Path archive) {
+	}
+
+	List<PackHandleCache.ChildEntry> listDirectChildren(Path archive, String dirName) throws IOException {
+		String prefix = dirName == null || dirName.isEmpty() ? "" : dirName + "/";
+		java.util.List<PackHandleCache.ChildEntry> children = new java.util.ArrayList<>();
+		java.util.Set<String> childNames = new java.util.HashSet<>();
+		for (String candidate : listEntries(archive)) {
+			if (!candidate.startsWith(prefix)) {
+				continue;
+			}
+			String remainder = candidate.substring(prefix.length());
+			if (remainder.isEmpty()) {
+				continue;
+			}
+			int separator = remainder.indexOf('/');
+			String childName = separator >= 0 ? remainder.substring(0, separator) : remainder;
+			if (!childNames.add(childName)) {
+				continue;
+			}
+			children.add(new PackHandleCache.ChildEntry(prefix + childName, separator >= 0));
+		}
+		return children;
+	}
 
 	protected static String normalizeEntryName(String entryName) {
 		String normalized = normalizeEntryNameOrNull(entryName);

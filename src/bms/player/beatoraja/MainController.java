@@ -779,6 +779,7 @@ public final class MainController {
 		ShaderManager.dispose();
 		Optional.ofNullable(download).ifPresent(SongDownloadService::close);
 		shutdownDatabases(2000L);
+		bms.player.beatoraja.song.archive.SongArchives.shutdownPackCache();
 		Optional.ofNullable(systemfont).ifPresent(BitmapFont::dispose);
 		systemfont = null;
 		Optional.ofNullable(messageRenderer).ifPresent(MessageRenderer::dispose);

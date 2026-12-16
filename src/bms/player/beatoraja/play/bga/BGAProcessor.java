@@ -19,6 +19,7 @@ import bms.player.beatoraja.video.VideoProcessor;
 import bms.player.beatoraja.song.ResourceResolver;
 import bms.player.beatoraja.song.SongResource;
 import bms.player.beatoraja.song.SongResources;
+import bms.player.beatoraja.song.archive.SongArchives;
 
 import com.badlogic.gdx.Gdx;
 import com.badlogic.gdx.graphics.*;
@@ -127,48 +128,50 @@ public final class BGAProcessor {
 			SongResource directory = chartResource.parent();
 
 			movies = new VideoProcessor[model.getBgaList().length];
-			for (String name : model.getBgaList()) {
-				if (progress == 1) {
-					break;
-				}
-				SongResource f = null;
-				try {
-					final String resolved = ResourceResolver.resolveBga(name, ResourceResolver.Lookup.of(directory));
-					if (resolved != null) {
-						f = directory.resolve(resolved);
+			try (SongArchives.Lease ignoredLease = SongArchives.openLease(directory)) {
+				for (String name : model.getBgaList()) {
+					if (progress == 1) {
+						break;
 					}
-				} catch (IOException | IllegalArgumentException e) {
-					Logger.getGlobal().warning(e.getMessage());
-				}
+					SongResource f = null;
+					try {
+						final String resolved = ResourceResolver.resolveBga(name, ResourceResolver.Lookup.of(directory));
+						if (resolved != null) {
+							f = directory.resolve(resolved);
+						}
+					} catch (IOException | IllegalArgumentException e) {
+						Logger.getGlobal().warning(e.getMessage());
+					}
 
-				if (f != null) {
-					boolean isMovie = false;
-					for (String mov : VideoFormat.getAllExtensions()) {
-						if (f.name().toLowerCase().endsWith(mov)) {
-							try {
-								SongResource movieResource = f;
-								VideoProcessor mm = mpgresource.get(f.cacheKey(), () -> {
-									FFmpegProcessor processor = new FFmpegProcessor(config.getFrameskip());
-									processor.create(movieResource);
-									return processor;
-								});
-								movies[id] = mm;
-								isMovie = true;
-								break;
-							} catch (Throwable e) {
-								Logger.getGlobal().warning("BGAファイル読み込み失敗。" + e.getMessage());
-								e.printStackTrace();
+					if (f != null) {
+						boolean isMovie = false;
+						for (String mov : VideoFormat.getAllExtensions()) {
+							if (f.name().toLowerCase().endsWith(mov)) {
+								try {
+									SongResource movieResource = f;
+									VideoProcessor mm = mpgresource.get(f.cacheKey(), () -> {
+										FFmpegProcessor processor = new FFmpegProcessor(config.getFrameskip());
+										processor.create(movieResource);
+										return processor;
+									});
+									movies[id] = mm;
+									isMovie = true;
+									break;
+								} catch (Throwable e) {
+									Logger.getGlobal().warning("BGAファイル読み込み失敗。" + e.getMessage());
+									e.printStackTrace();
+								}
 							}
 						}
+						if(isMovie) {
+						} else {
+							cache.put(id, f);
+						}
 					}
-					if(isMovie) {
-					} else {
-						cache.put(id, f);
-					}
-				}
 
-				progress += 1f / model.getBgaList().length;
-				id++;
+					progress += 1f / model.getBgaList().length;
+					id++;
+				}
 			}
 		}
 		timelines = tls.toArray(TimeLine.class);

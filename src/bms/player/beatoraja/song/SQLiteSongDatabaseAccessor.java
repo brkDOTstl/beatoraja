@@ -1175,12 +1175,19 @@ public class SQLiteSongDatabaseAccessor extends SQLiteDatabaseAccessor implement
 					if (parent != null) {
 						if (scanSongArchives && SongArchives.isSupportedArchive(file)) {
 							try {
+								long mtime = attrs.lastModifiedTime().toMillis() / 1000;
 								SongArchives.ArchiveContents contents = SongArchives.readContents(file);
-								BMSFolder archive = createArchiveFolder(file, bmsroot, attrs.lastModifiedTime().toMillis() / 1000,
-										contents.rootDirectory());
-								archive.addArchiveFiles(file, contents);
-								if (archive.containsChartFiles()) {
-									parent.dirs.add(archive);
+								if (SongArchives.isMultiSongPack(file)) {
+									BMSFolder pack = createMultiSongPackFolder(file, bmsroot, mtime, contents);
+									if (pack != null) {
+										parent.dirs.add(pack);
+									}
+								} else {
+									BMSFolder archive = createArchiveFolder(file, bmsroot, mtime, contents.rootDirectory());
+									archive.addArchiveFiles(file, contents);
+									if (archive.containsChartFiles()) {
+										parent.dirs.add(archive);
+									}
 								}
 							} catch (IOException e) {
 								Logger.getGlobal().warning("楽曲アーカイブ読み込み失敗:" + file + " : " + e.getMessage());
@@ -1223,7 +1230,7 @@ public class SQLiteSongDatabaseAccessor extends SQLiteDatabaseAccessor implement
 					if (isHidden(file)) {
 						return FileVisitResult.CONTINUE;
 					}
-					if (SongArchives.isSupportedArchive(file)) {
+					if (SongArchives.isSupportedArchive(file) && !SongArchives.isMultiSongPack(file)) {
 						archives.add(file);
 					}
 					return FileVisitResult.CONTINUE;
@@ -1255,6 +1262,71 @@ public class SQLiteSongDatabaseAccessor extends SQLiteDatabaseAccessor implement
 		private BMSFolder createArchiveFolder(Path archive, String[] bmsroot, long lastModifiedTime, String rootDirectory) {
 			return new BMSFolder(SongArchives.virtualRoot(archive, rootDirectory), bmsroot, lastModifiedTime,
 					archive.getFileName().toString());
+		}
+
+		private BMSFolder createMultiSongPackFolder(Path pack, String[] bmsroot, long lastModifiedTime,
+				SongArchives.ArchiveContents contents) {
+			Set<String> sharedPackEntries = new HashSet<>(Math.max(16, contents.entries().size() * 2));
+			for (String entry : contents.entries()) {
+				if (!isHiddenEntry(entry)) {
+					sharedPackEntries.add(entry.toLowerCase(Locale.ROOT));
+				}
+			}
+
+			BMSFolder packRoot = new BMSFolder(SongArchives.virtualRoot(pack), bmsroot, lastModifiedTime,
+					pack.getFileName().toString(), sharedPackEntries);
+			Map<String, BMSFolder> byRelDir = new LinkedHashMap<>();
+			byRelDir.put("", packRoot);
+
+			for (String entry : contents.entries()) {
+				if (isHiddenEntry(entry)) {
+					continue;
+				}
+				int lastSlash = entry.lastIndexOf('/');
+				String relDir = lastSlash >= 0 ? entry.substring(0, lastSlash) : "";
+				String filename = lastSlash >= 0 ? entry.substring(lastSlash + 1) : entry;
+				String lowerFilename = filename.toLowerCase(Locale.ROOT);
+				boolean isTxt = lowerFilename.endsWith(".txt");
+				boolean isPreview = packRoot.isPreviewFile(lowerFilename);
+				boolean isChart = SongArchives.isChartEntry(entry, true);
+				if (!isTxt && !isPreview && !isChart) {
+					continue;
+				}
+				BMSFolder target = ensurePackSubfolder(pack, bmsroot, lastModifiedTime, relDir, byRelDir, sharedPackEntries);
+				if (isTxt) {
+					target.txt = true;
+				}
+				if (target.previewpath == null && isPreview) {
+					target.previewpath = filename;
+				}
+				if (isChart) {
+					target.bmsfiles.add(new ChartFile(SongArchives.virtualPath(pack, entry), lastModifiedTime));
+				}
+			}
+
+			return pruneEmptyPackFolders(packRoot) ? packRoot : null;
+		}
+
+		private BMSFolder ensurePackSubfolder(Path pack, String[] bmsroot, long lastModifiedTime, String relDir,
+				Map<String, BMSFolder> byRelDir, Set<String> sharedPackEntries) {
+			BMSFolder existing = byRelDir.get(relDir);
+			if (existing != null) {
+				return existing;
+			}
+			int slash = relDir.lastIndexOf('/');
+			String parentRel = slash >= 0 ? relDir.substring(0, slash) : "";
+			String dirTitle = slash >= 0 ? relDir.substring(slash + 1) : relDir;
+			BMSFolder parent = ensurePackSubfolder(pack, bmsroot, lastModifiedTime, parentRel, byRelDir, sharedPackEntries);
+			BMSFolder created = new BMSFolder(SongArchives.virtualDirectory(pack, relDir), bmsroot, lastModifiedTime,
+					dirTitle, sharedPackEntries);
+			parent.dirs.add(created);
+			byRelDir.put(relDir, created);
+			return created;
+		}
+
+		private boolean pruneEmptyPackFolders(BMSFolder folder) {
+			folder.dirs.removeIf(child -> !pruneEmptyPackFolders(child));
+			return !folder.bmsfiles.isEmpty() || !folder.dirs.isEmpty();
 		}
 
 	}
@@ -1637,7 +1709,7 @@ public class SQLiteSongDatabaseAccessor extends SQLiteDatabaseAccessor implement
 		private boolean txt = false;
 		private final List<ChartFile> bmsfiles = new ArrayList<ChartFile>();
 		private final List<BMSFolder> dirs = new ArrayList<BMSFolder>();
-		private final Set<String> archiveEntries = new HashSet<>();
+		private final Set<String> archiveEntries;
 		private String previewpath = null;
 		private final String[] bmsroot;
 		private final long lastModifiedTime;
@@ -1648,14 +1720,19 @@ public class SQLiteSongDatabaseAccessor extends SQLiteDatabaseAccessor implement
 		}
 
 		public BMSFolder(Path path, String[] bmsroot, long lastModifiedTime) {
-			this(path, bmsroot, lastModifiedTime, path.getFileName().toString());
+			this(path, bmsroot, lastModifiedTime, path.getFileName().toString(), new HashSet<>());
 		}
 
 		private BMSFolder(Path path, String[] bmsroot, long lastModifiedTime, String title) {
+			this(path, bmsroot, lastModifiedTime, title, new HashSet<>());
+		}
+
+		private BMSFolder(Path path, String[] bmsroot, long lastModifiedTime, String title, Set<String> archiveEntries) {
 			this.path = path;
 			this.bmsroot = bmsroot;
 			this.lastModifiedTime = lastModifiedTime;
 			this.title = title;
+			this.archiveEntries = archiveEntries;
 		}
 
 		private void addFile(Path file, long lastModifiedTime) {
@@ -1703,8 +1780,9 @@ public class SQLiteSongDatabaseAccessor extends SQLiteDatabaseAccessor implement
 		private void processDirectory(SongDatabaseUpdaterProperty property)
 				throws IOException, SQLException, ReflectiveOperationException, IllegalArgumentException, InvocationTargetException, IntrospectionException {
 			Path archive = SongArchives.archivePath(path);
+			boolean isMultiSongPack = archive != null && SongArchives.isMultiSongPack(archive);
 			final List<SongData> records;
-			if (archive != null) {
+			if (archive != null && !isMultiSongPack) {
 				String archiveName = archive.startsWith(root) ? root.relativize(archive).toString() : archive.toString();
 				// Include old nested records using an indexed, case-sensitive prefix range.
 				// '"' immediately follows the virtual-path marker '!' in binary order.
@@ -1738,7 +1816,7 @@ public class SQLiteSongDatabaseAccessor extends SQLiteDatabaseAccessor implement
 				}
 			});
 
-			if(!containsBMS) {
+			if(!containsBMS || isMultiSongPack) {
 				dirs.forEach(bf -> {
 					try {
 						bf.processDirectory(property);

@@ -144,6 +144,15 @@ public interface SongDatabaseAccessor {
 		return 0;
 	}
 
+	/**
+	 * Monotonically incremented whenever song metadata or per-player song review flags
+	 * (visibility, favorites, review levels, folder rescans) are persisted through this accessor.
+	 * Used by {@code BarManager.refreshAfterResult} to detect mutations made outside the song select screen.
+	 */
+	default long getSongMetadataRevision() {
+		return 0L;
+	}
+
 	/** Number of charts with a missing #WAV or #BMP file. */
 	default int countMissingResourceSongs() {
 		return 0;

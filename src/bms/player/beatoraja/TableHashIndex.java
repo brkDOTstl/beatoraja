@@ -27,9 +27,12 @@ import bms.player.beatoraja.song.SongData;
  * {@link TableDataAccessor#readAll()} scope) as well as explicit {@link #invalidate(String)} calls
  * from {@link TableDataAccessor#write} (covering same-size/same-mtime refreshes).
  */
-final class TableHashIndex {
+public final class TableHashIndex {
 
-	record TableMatch(int order, String tableName, String folderName) {
+	public record TableMatch(int order, String tableName, String folderName) {
+	}
+
+	public record TableEntry(int order, String tableUrl, String tableName, String folderName) {
 	}
 
 	private record FileStamp(String name, long size, long mtimeNanos, boolean directory) {
@@ -38,17 +41,58 @@ final class TableHashIndex {
 	private record CacheKey(String normalizedDir, List<String> urls, long generation, List<FileStamp> files) {
 	}
 
-	private record CachedEntry(CacheKey key, Map<String, TableMatch> md5Index, Map<String, TableMatch> sha256Index) {
+	private record CachedEntry(
+			CacheKey key,
+			Map<String, List<TableEntry>> md5Index,
+			Map<String, List<TableEntry>> sha256Index) {
+
 		TableMatch find(String md5, String sha256) {
-			TableMatch md5Hit = isNonEmpty(md5) ? md5Index.get(md5) : null;
-			TableMatch shaHit = isNonEmpty(sha256) ? sha256Index.get(sha256) : null;
+			List<TableEntry> md5List = isNonEmpty(md5) ? md5Index.get(md5) : null;
+			List<TableEntry> shaList = isNonEmpty(sha256) ? sha256Index.get(sha256) : null;
+			TableEntry md5Hit = (md5List != null && !md5List.isEmpty()) ? md5List.get(0) : null;
+			TableEntry shaHit = (shaList != null && !shaList.isEmpty()) ? shaList.get(0) : null;
+			TableEntry best;
 			if (md5Hit == null) {
-				return shaHit;
+				best = shaHit;
+			} else if (shaHit == null) {
+				best = md5Hit;
+			} else {
+				best = md5Hit.order() <= shaHit.order() ? md5Hit : shaHit;
 			}
-			if (shaHit == null) {
-				return md5Hit;
+			return best != null ? new TableMatch(best.order(), best.tableName(), best.folderName()) : null;
+		}
+
+		List<TableEntry> findAll(String md5, String sha256) {
+			List<TableEntry> md5List = isNonEmpty(md5) ? md5Index.get(md5) : null;
+			List<TableEntry> shaList = isNonEmpty(sha256) ? sha256Index.get(sha256) : null;
+			if ((md5List == null || md5List.isEmpty()) && (shaList == null || shaList.isEmpty())) {
+				return List.of();
 			}
-			return md5Hit.order() <= shaHit.order() ? md5Hit : shaHit;
+			int cap = (md5List != null ? md5List.size() : 0) + (shaList != null ? shaList.size() : 0);
+			List<TableEntry> merged = new ArrayList<>(cap);
+			java.util.Set<String> seenKeys = new java.util.HashSet<>(Math.max(16, cap * 2));
+			int i = 0;
+			int j = 0;
+			int mLen = md5List != null ? md5List.size() : 0;
+			int sLen = shaList != null ? shaList.size() : 0;
+			int lastOrder = -1;
+			while (i < mLen || j < sLen) {
+				TableEntry next;
+				if (j >= sLen || (i < mLen && md5List.get(i).order() <= shaList.get(j).order())) {
+					next = md5List.get(i++);
+				} else {
+					next = shaList.get(j++);
+				}
+				if (next.order() == lastOrder) {
+					continue;
+				}
+				lastOrder = next.order();
+				String dedupKey = next.tableUrl() + "\0" + next.tableName() + "\0" + next.folderName();
+				if (seenKeys.add(dedupKey)) {
+					merged.add(next);
+				}
+			}
+			return Collections.unmodifiableList(merged);
 		}
 	}
 
@@ -73,7 +117,7 @@ final class TableHashIndex {
 		}
 	}
 
-	static void clearCacheForTest() {
+	public static void clearCacheForTest() {
 		generations.clear();
 		buildCount.set(0);
 		synchronized (cacheLock) {
@@ -81,7 +125,7 @@ final class TableHashIndex {
 		}
 	}
 
-	static long buildCountForTest() {
+	public static long buildCountForTest() {
 		return buildCount.get();
 	}
 
@@ -94,7 +138,29 @@ final class TableHashIndex {
 		if (!isNonEmpty(md5) && !isNonEmpty(sha256)) {
 			return null;
 		}
+		CachedEntry entry = getOrBuildIndex(tabledir, urls);
+		return entry != null ? entry.find(md5, sha256) : null;
+	}
 
+	/**
+	 * Returns all matching difficulty table entries for {@code song} in deterministic
+	 * URL -> file-traversal -> folder -> chart order, deduplicating dual MD5/SHA-256 matches
+	 * and repeated {@code (tableUrl, tableName, folderName)} entries (keeping earliest order).
+	 */
+	public static List<TableEntry> lookupAll(String tabledir, String[] urls, SongData song) {
+		if (tabledir == null || urls == null || urls.length == 0 || song == null) {
+			return List.of();
+		}
+		final String md5 = song.getMd5();
+		final String sha256 = song.getSha256();
+		if (!isNonEmpty(md5) && !isNonEmpty(sha256)) {
+			return List.of();
+		}
+		CachedEntry entry = getOrBuildIndex(tabledir, urls);
+		return entry != null ? entry.findAll(md5, sha256) : List.of();
+	}
+
+	private static CachedEntry getOrBuildIndex(String tabledir, String[] urls) {
 		final String normDir = normalizeDir(tabledir);
 		final long genBefore = generationOf(normDir);
 		final List<String> urlList = copyUrls(urls);
@@ -107,7 +173,7 @@ final class TableHashIndex {
 		final CacheKey key = new CacheKey(normDir, urlList, genBefore, stamps);
 		synchronized (cacheLock) {
 			if (cached != null && cached.key().equals(key)) {
-				return cached.find(md5, sha256);
+				return cached;
 			}
 		}
 
@@ -128,8 +194,8 @@ final class TableHashIndex {
 			}
 		}
 
-		Map<String, TableMatch> md5Index = new HashMap<>();
-		Map<String, TableMatch> sha256Index = new HashMap<>();
+		Map<String, List<TableEntry>> md5Index = new HashMap<>();
+		Map<String, List<TableEntry>> sha256Index = new HashMap<>();
 		int nextOrder = 0;
 		for (String url : urlList) {
 			if (url == null) {
@@ -156,12 +222,12 @@ final class TableHashIndex {
 								continue;
 							}
 							int order = nextOrder++;
-							TableMatch match = new TableMatch(order, tableName, folderName);
+							TableEntry match = new TableEntry(order, url, tableName, folderName);
 							if (isNonEmpty(ts.getMd5())) {
-								md5Index.putIfAbsent(ts.getMd5(), match);
+								md5Index.computeIfAbsent(ts.getMd5(), k -> new ArrayList<>(1)).add(match);
 							}
 							if (isNonEmpty(ts.getSha256())) {
-								sha256Index.putIfAbsent(ts.getSha256(), match);
+								sha256Index.computeIfAbsent(ts.getSha256(), k -> new ArrayList<>(1)).add(match);
 							}
 						}
 					}
@@ -178,7 +244,7 @@ final class TableHashIndex {
 				}
 			}
 		}
-		return built.find(md5, sha256);
+		return built;
 	}
 
 	private static List<FileStamp> fingerprintDirectory(Path dir, List<Path> listedOut) {

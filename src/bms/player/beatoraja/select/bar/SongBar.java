@@ -7,7 +7,9 @@ import com.badlogic.gdx.graphics.Pixmap;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.stream.Collectors;
 
 /**
@@ -95,11 +97,36 @@ public class SongBar extends SelectableBar {
 
     protected static SongBar[] toSongBarArray(SongData[] songs, SongData[] elements) {
         SongBar[] result = new SongBar[elements.length];
+        if (songs == null || songs.length == 0) {
+            for (int i = 0; i < elements.length; i++) {
+                SongData element = elements[i];
+                element.setPath(null);
+                result[i] = new SongBar(element);
+            }
+            return result;
+        }
+        int capacity = Math.max(16, songs.length * 2);
+        Map<String, Integer> md5FirstIndex = new HashMap<>(capacity);
+        Map<String, Integer> shaFirstIndex = new HashMap<>(capacity);
+        for (int i = 0; i < songs.length; i++) {
+            SongData song = songs[i];
+            if (song == null) {
+                continue;
+            }
+            String md5 = song.getMd5();
+            if (md5 != null && !md5.isEmpty()) {
+                md5FirstIndex.putIfAbsent(md5, i);
+            }
+            String sha = song.getSha256();
+            if (sha != null && !sha.isEmpty()) {
+                shaFirstIndex.putIfAbsent(sha, i);
+            }
+        }
         for (int i = 0; i < elements.length; i++) {
             SongData element = elements[i];
             element.setPath(null);
 
-            SongData song = findSongData(songs, element);
+            SongData song = findFirstMatchingSong(songs, md5FirstIndex, shaFirstIndex, element);
             if (song != null) {
                 element.setPath(song.getPath());
                 song.merge(element);
@@ -111,17 +138,32 @@ public class SongBar extends SelectableBar {
         return result;
     }
 
-    private static SongData findSongData(SongData[] songs, SongData element) {
-        for (SongData song : songs) {
-            if (song != null && matches(song, element)) {
-                return song;
-            }
+    static SongData findFirstMatchingSong(
+            SongData[] songs,
+            Map<String, Integer> md5FirstIndex,
+            Map<String, Integer> shaFirstIndex,
+            SongData element) {
+        Integer md5Idx = null;
+        String md5 = element.getMd5();
+        if (md5 != null && !md5.isEmpty()) {
+            md5Idx = md5FirstIndex.get(md5);
         }
-        return null;
-    }
-
-    private static boolean matches(SongData song, SongData element) {
-        return (element.getMd5().length() > 0 && element.getMd5().equals(song.getMd5()))
-                || (element.getSha256().length() > 0 && element.getSha256().equals(song.getSha256()));
+        Integer shaIdx = null;
+        String sha = element.getSha256();
+        if (sha != null && !sha.isEmpty()) {
+            shaIdx = shaFirstIndex.get(sha);
+        }
+        int bestIdx;
+        if (md5Idx == null) {
+            if (shaIdx == null) {
+                return null;
+            }
+            bestIdx = shaIdx;
+        } else if (shaIdx == null) {
+            bestIdx = md5Idx;
+        } else {
+            bestIdx = Math.min(md5Idx, shaIdx);
+        }
+        return songs[bestIdx];
     }
 }

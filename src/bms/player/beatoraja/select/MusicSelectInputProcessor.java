@@ -335,6 +335,9 @@ public final class MusicSelectInputProcessor {
             if (keyboard.consumeShortcut(KeyboardShortcut.SAME_FOLDER)) {
                 select.execute(MusicSelectCommand.SHOW_SONGS_ON_SAME_FOLDER);
             }
+            if (keyboard.consumeShortcut(KeyboardShortcut.SHOW_TABLES)) {
+                select.execute(MusicSelectCommand.SHOW_TABLES_CONTAINING_SONG);
+            }
             if (keyboard.consumeShortcut(KeyboardShortcut.OPEN_DOCUMENT)) {
                 select.executeEvent(EventType.open_document);
             }

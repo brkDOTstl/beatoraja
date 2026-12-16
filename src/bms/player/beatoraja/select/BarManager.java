@@ -91,6 +91,24 @@ public final class BarManager {
 	 */
 	private final Array<RandomCourseResult> randomCourseResult = new Array<>();
 
+	static final int MAX_CURSOR_MEMORY_ENTRIES = 256;
+
+	record CursorState(String sha256, String md5, Class<? extends Bar> barClass, String title) {
+	}
+
+	private final LinkedHashMap<String, CursorState> cursorMemory = new LinkedHashMap<>(128, 0.75f, true) {
+		@Override
+		protected boolean removeEldestEntry(Map.Entry<String, CursorState> eldest) {
+			return size() > MAX_CURSOR_MEMORY_ENTRIES;
+		}
+	};
+
+	private boolean structureDirty = true;
+	private long lastSongMetadataRevision = -1L;
+	private boolean currentDirIsSortable = true;
+	private int leadingExecutableCount = 0;
+	private boolean hasScoreFilteredRandomFolder = false;
+
 	BarContentsLoaderThread loader;
 
 	public BarManager(MusicSelector select) {
@@ -225,6 +243,7 @@ public final class BarManager {
 			var updated = Arrays.copyOf(previous, index < 0 ? previous.length + 1 : previous.length);
 			updated[index < 0 ? previous.length : index] = replacement;
 			tables = updated;
+			structureDirty = true;
 			if (dir.size == 0 && !updateBar()) {
 				tables = previous;
 				return false;
@@ -270,8 +289,76 @@ public final class BarManager {
 		}
 		if (combined.size() == tables.length) return;
 		tables = combined.toArray(TableBar[]::new);
+		structureDirty = true;
 		// Do not navigate out of a folder or rebuild its contents when metadata arrives.
 		if (dir.size == 0) updateBar();
+	}
+
+	/**
+	 * Finds a live {@link HashBar} for {@code (tableUrl, tableName, folderName)} across loaded tables.
+	 */
+	public HashBar findTableLevel(String tableUrl, String tableName, String folderName) {
+		if (folderName == null || tables == null) {
+			return null;
+		}
+		if (tableUrl != null && !tableUrl.isEmpty()) {
+			for (TableBar tb : tables) {
+				if (tb != null && tableUrl.equals(tb.getUrl())) {
+					HashBar level = findLevelInTable(tb, folderName);
+					if (level != null) {
+						return level;
+					}
+				}
+			}
+		}
+		if (tableName != null && !tableName.isEmpty()) {
+			for (TableBar tb : tables) {
+				if (tb != null && tableName.equals(tb.getTitle())) {
+					HashBar level = findLevelInTable(tb, folderName);
+					if (level != null) {
+						return level;
+					}
+				}
+			}
+		}
+		return null;
+	}
+
+	private static HashBar findLevelInTable(TableBar table, String folderName) {
+		HashBar[] levels = table.getLevels();
+		if (levels == null) {
+			return null;
+		}
+		for (HashBar level : levels) {
+			if (level != null && folderName.equals(level.getTitle())) {
+				return level;
+			}
+		}
+		return null;
+	}
+
+	public void markStructureDirty() {
+		structureDirty = true;
+	}
+
+	int getCursorMemorySizeForTest() {
+		return cursorMemory.size();
+	}
+
+	CursorState getCursorStateForTest(String directoryKey) {
+		return cursorMemory.get(directoryKey);
+	}
+
+	String getCurrentDirectoryKeyForTest() {
+		return directoryKey(dir);
+	}
+
+	void clearCursorMemoryForTest() {
+		cursorMemory.clear();
+	}
+
+	void setTablesForTest(TableBar[] tables) {
+		this.tables = tables != null ? tables : new TableBar[0];
 	}
 
 	public void dispose() { disposed = true; irTables.close(); }
@@ -316,7 +403,15 @@ public final class BarManager {
 	}
 
 	public boolean updateBar(DirectoryBar bar) {
-		Bar prevbar = currentsongs != null ? currentsongs[selectedindex] : null;
+		Bar prevbar = currentsongs != null && selectedindex >= 0 && selectedindex < currentsongs.length
+				? currentsongs[selectedindex] : null;
+		final String prevDirKey = currentsongs != null ? directoryKey(dir) : null;
+		if (prevDirKey != null && prevbar != null) {
+			saveCursorState(prevDirKey, prevbar);
+		}
+		final DirectoryBar prevDirTop = dir.size > 0 ? dir.last() : null;
+		final boolean sameDirectoryRefresh = (bar == null && prevDirTop == null && currentsongs != null)
+				|| (bar != null && bar == prevDirTop);
 		int prevdirsize = dir.size;
 		Bar sourcebar = null;
 		Array<Bar> l = new Array<Bar>();
@@ -446,6 +541,7 @@ public final class BarManager {
 			}
 
 			Array<Bar> bars = new Array<Bar>();
+			boolean scoreFilteredRandom = false;
 			if (select.main.getPlayerConfig().isRandomSelect()) {
 				try {
 					for (RandomFolder randomFolder : randomFolderList) {
@@ -453,6 +549,7 @@ public final class BarManager {
 								songBar -> songBar instanceof SongBar && ((SongBar) songBar).getSongData().getPath() != null)
 								.map(songBar -> ((SongBar) songBar).getSongData()).toArray(SongData[]::new);
 						if (randomFolder.getFilter() != null) {
+							scoreFilteredRandom = true;
 							randomTargets = Stream.of(randomTargets).
 									filter(r -> randomFolder.filter(select.getScoreDataCache().readScoreData(r, config.getLnmode()))).toArray(SongData[]::new);
 						}
@@ -468,6 +565,12 @@ public final class BarManager {
 				}
 			}
 
+			leadingExecutableCount = bars.size;
+			currentDirIsSortable = isSortable;
+			hasScoreFilteredRandomFolder = scoreFilteredRandom;
+			structureDirty = false;
+			lastSongMetadataRevision = currentSongMetadataRevision();
+
 			bars.addAll(newcurrentsongs);
 
 			currentsongs = bars.toArray(Bar.class);
@@ -476,33 +579,34 @@ public final class BarManager {
 
 			selectedindex = 0;
 
-			// 変更前と同じバーがあればカーソル位置を保持する
+			// Cursor restore precedence:
+			// 1) sourcebar (exiting child folder -> land on exited folder bar)
+			// 2) TableEntryFolderBar target song (cross-table jump -> focus directly on jumped chart)
+			// 3) prevbar on same-directory in-place refresh (keep cursor on current bar)
+			// 4) Per-folder cursor LRU memory (re-entering previously visited folder)
+			// 5) Fallback index 0
+			final String targetDirKey = directoryKey(dir);
 			if (sourcebar != null) {
-				prevbar = sourcebar;
-			}
-			if (prevbar != null) {
-				if (prevbar instanceof SongBar prevsong && prevsong.existsSong()) {
-					for (int i = 0; i < currentsongs.length; i++) {
-						if (currentsongs[i] instanceof SongBar sb && sb.existsSong() && sb.getSongData().getSha256().equals(prevsong.getSongData().getSha256())) {
-							selectedindex = i;
-							break;
-						}
-					}
-				} else {
-					for (int i = 0; i < currentsongs.length; i++) {
-						if (currentsongs[i].getClass() == prevbar.getClass() && currentsongs[i].getTitle().equals(prevbar.getTitle())) {
-							selectedindex = i;
-							break;
-						}
-					}
-
+				selectedindex = findBarIndex(currentsongs, toCursorState(sourcebar));
+			} else if (bar instanceof TableLookupBar.TableEntryFolderBar tefb) {
+				int idx = findSongIndex(currentsongs, tefb.getTargetSong());
+				selectedindex = idx >= 0 ? idx : 0;
+			} else if (sameDirectoryRefresh && prevbar != null) {
+				selectedindex = findBarIndex(currentsongs, toCursorState(prevbar));
+			} else {
+				CursorState remembered = cursorMemory.get(targetDirKey);
+				if (remembered != null) {
+					selectedindex = findBarIndex(currentsongs, remembered);
+				} else if (prevbar != null) {
+					selectedindex = findBarIndex(currentsongs, toCursorState(prevbar));
 				}
 			}
+			saveCursorState(targetDirKey, currentsongs[selectedindex]);
 
 			if (loader != null) {
 				loader.stopRunning();
 			}
-			loader = new BarContentsLoaderThread(select, currentsongs);
+			loader = new BarContentsLoaderThread(select, currentsongs, false);
 			loader.start();
 			select.getScoreDataProperty().update(currentsongs[selectedindex].getScore(),
 					currentsongs[selectedindex].getRivalScore());
@@ -547,9 +651,271 @@ public final class BarManager {
 		dirString = parent != null ? parent.getTitle() + " > " : "";
 		currentsongs = bars;
 		selectedindex = selected;
+		structureDirty = true;
 		select.getBarRender().updateBarText();
 		select.getScoreDataProperty().update(currentsongs[selectedindex].getScore(),
 				currentsongs[selectedindex].getRivalScore());
+	}
+
+	private long currentSongMetadataRevision() {
+		final bms.player.beatoraja.song.SongDatabaseAccessor db = select != null ? select.getSongDatabase() : null;
+		return db != null ? db.getSongMetadataRevision() : -1L;
+	}
+
+	/**
+	 * Incremental fast return from {@code MusicResult} / {@code CourseResult} / {@code Play}
+	 * without rebuilding the folder via {@code bar.getChildren()} or re-querying {@code songinfo.db}.
+	 * Falls back cleanly (returning {@code false}) whenever folder membership could have changed.
+	 */
+	public boolean refreshAfterResult(SongData playedSong, CourseData playedCourse) {
+		if (currentsongs == null || currentsongs.length == 0
+				|| GameLauncher.getIllegalSongCount() > 0
+				|| structureDirty
+				|| hasScoreFilteredRandomFolder
+				|| currentSongMetadataRevision() != lastSongMetadataRevision) {
+			return false;
+		}
+		if (dir.size > 0 && dir.last() instanceof CommandBar) {
+			return false;
+		}
+
+		final PlayerConfig config = select.resource.getPlayerConfig();
+		final int lnmode = config.getLnmode();
+		final ScoreDataCache scoreCache = select.getScoreDataCache();
+		final ScoreDataCache rivalCache = select.getRivalScoreDataCache();
+		final String rivalName = rivalCache != null && select.getRival() != null ? select.getRival().getName() : null;
+		final PlayDataAccessor pda = select.main != null ? select.main.getPlayDataAccessor() : null;
+
+		if (loader != null) {
+			loader.stopRunning();
+			loader = null;
+		}
+
+		final Bar previouslySelected = getSelected();
+		final CursorState previousCursor = previouslySelected != null ? toCursorState(previouslySelected) : null;
+
+		Set<String> updatedSha256 = null;
+		if (playedSong != null && playedSong.getSha256() != null && !playedSong.getSha256().isEmpty()) {
+			updatedSha256 = new HashSet<>(2);
+			updatedSha256.add(playedSong.getSha256());
+		}
+		if (playedCourse != null && playedCourse.getSong() != null) {
+			if (updatedSha256 == null) {
+				updatedSha256 = new HashSet<>(Math.max(4, playedCourse.getSong().length * 2));
+			}
+			for (SongData sd : playedCourse.getSong()) {
+				if (sd != null && sd.getSha256() != null && !sd.getSha256().isEmpty()) {
+					updatedSha256.add(sd.getSha256());
+				}
+			}
+		}
+
+		boolean anySongUpdated = false;
+		for (Bar b : currentsongs) {
+			if (b instanceof SongBar sb && sb.existsSong()) {
+				// D2 #leads #211: MusicSelector.shutdown() calls banners/stagefiles.disposeOld();
+				// clear any disposed Pixmap references before loadSelectedSongImages() touches them.
+				if (sb.getBanner() != null && sb.getBanner().isDisposed()) {
+					sb.setBanner(null);
+				}
+				if (sb.getStagefile() != null && sb.getStagefile().isDisposed()) {
+					sb.setStagefile(null);
+				}
+				SongData sd = sb.getSongData();
+				if (updatedSha256 != null && sd != null && updatedSha256.contains(sd.getSha256())) {
+					sb.setScore(scoreCache.readScoreData(sd, lnmode));
+					boolean compatible = !(scoreCache instanceof PrimaryScoreDataCache cache)
+							|| cache.usesStandardRule(sd, lnmode);
+					if (!compatible) {
+						sb.setRivalScore(null);
+					} else if (rivalCache != null && sb.getRivalScore() == null) {
+						ScoreData rivalScore = rivalCache.readScoreData(sd, lnmode);
+						if (rivalScore != null) {
+							rivalScore.setPlayer(rivalName);
+						}
+						sb.setRivalScore(rivalScore);
+					}
+					if (pda != null) {
+						for (int i = 0; i < MusicSelector.REPLAY; i++) {
+							sb.setExistsReplay(i, pda.existsReplayData(sd.getSha256(), sd.hasUndefinedLongNote(), lnmode, i));
+						}
+					}
+					anySongUpdated = true;
+				}
+			} else if (playedCourse != null && b instanceof GradeBar gb && gb.existsAllSongs() && pda != null) {
+				if (matchesCourse(gb.getCourseData(), playedCourse)) {
+					SongData[] courseSongs = gb.getSongDatas();
+					String[] hash = new String[courseSongs.length];
+					boolean ln = false;
+					for (int j = 0; j < courseSongs.length; j++) {
+						hash[j] = courseSongs[j].getSha256();
+						ln |= courseSongs[j].hasUndefinedLongNote();
+					}
+					CourseDataConstraint[] constraint = gb.getCourseData().getConstraint();
+					gb.setScore(pda.readScoreData(hash, ln, lnmode, 0, constraint));
+					gb.setMirrorScore(pda.readScoreData(hash, ln, lnmode, 1, constraint));
+					gb.setRandomScore(pda.readScoreData(hash, ln, lnmode, 2, constraint));
+					for (int i = 0; i < MusicSelector.REPLAY; i++) {
+						gb.setExistsReplay(i, pda.existsReplayData(hash, ln, lnmode, i, constraint));
+					}
+				}
+			}
+		}
+
+		final String sortId = select.main != null && select.main.getPlayerConfig() != null
+				? select.main.getPlayerConfig().getSortid() : config.getSortid();
+		final BarSorter activeSorter = sortId != null ? BarSorter.valueOf(sortId) : null;
+		final BarSorter effectiveSorter = activeSorter != null ? activeSorter : BarSorter.TITLE;
+		if (anySongUpdated && currentDirIsSortable && effectiveSorter.isScoreDependent()) {
+			int start = Math.min(Math.max(leadingExecutableCount, 0), currentsongs.length);
+			if (start < currentsongs.length) {
+				Sort.instance().sort(currentsongs, effectiveSorter.sorter, start, currentsongs.length);
+			}
+			if (previousCursor != null) {
+				selectedindex = findBarIndex(currentsongs, previousCursor);
+			}
+			select.getBarRender().updateBarText();
+		} else if (selectedindex < 0 || selectedindex >= currentsongs.length) {
+			selectedindex = 0;
+		}
+
+		saveCursorState(directoryKey(dir), currentsongs[selectedindex]);
+		select.getScoreDataProperty().update(currentsongs[selectedindex].getScore(),
+				currentsongs[selectedindex].getRivalScore());
+
+		// Lightweight pixmap-only loader re-touches surviving pool entries (resetting gen=0)
+		// and reloads any banners/stagefiles evicted by shutdown(), with zero DB/songinfo queries.
+		loader = new BarContentsLoaderThread(select, currentsongs, true);
+		loader.start();
+
+		select.selectedBarMoved();
+		return true;
+	}
+
+	private static boolean matchesCourse(CourseData candidate, CourseData played) {
+		if (candidate == played) {
+			return true;
+		}
+		if (candidate == null || played == null) {
+			return false;
+		}
+		return Objects.equals(candidate.getName(), played.getName());
+	}
+
+	private void saveCursorState(String dirKey, Bar bar) {
+		if (dirKey == null || bar == null) {
+			return;
+		}
+		cursorMemory.put(dirKey, toCursorState(bar));
+	}
+
+	private static CursorState toCursorState(Bar bar) {
+		if (bar instanceof SongBar sb && sb.getSongData() != null) {
+			SongData sd = sb.getSongData();
+			return new CursorState(sd.getSha256(), sd.getMd5(), bar.getClass(), bar.getTitle());
+		}
+		return new CursorState(null, null, bar.getClass(), bar.getTitle());
+	}
+
+	private static int findSongIndex(Bar[] bars, SongData target) {
+		if (bars == null || target == null) {
+			return -1;
+		}
+		String sha = target.getSha256();
+		if (sha != null && !sha.isEmpty()) {
+			for (int i = 0; i < bars.length; i++) {
+				if (bars[i] instanceof SongBar sb && sb.getSongData() != null
+						&& sha.equals(sb.getSongData().getSha256())) {
+					return i;
+				}
+			}
+		}
+		String md5 = target.getMd5();
+		if (md5 != null && !md5.isEmpty()) {
+			for (int i = 0; i < bars.length; i++) {
+				if (bars[i] instanceof SongBar sb && sb.getSongData() != null
+						&& md5.equals(sb.getSongData().getMd5())) {
+					return i;
+				}
+			}
+		}
+		return -1;
+	}
+
+	private static int findBarIndex(Bar[] bars, CursorState state) {
+		if (bars == null || bars.length == 0 || state == null) {
+			return 0;
+		}
+		if (state.sha256() != null && !state.sha256().isEmpty()) {
+			for (int i = 0; i < bars.length; i++) {
+				if (bars[i] instanceof SongBar sb && sb.getSongData() != null
+						&& state.sha256().equals(sb.getSongData().getSha256())) {
+					return i;
+				}
+			}
+		}
+		if (state.md5() != null && !state.md5().isEmpty()) {
+			for (int i = 0; i < bars.length; i++) {
+				if (bars[i] instanceof SongBar sb && sb.getSongData() != null
+						&& state.md5().equals(sb.getSongData().getMd5())) {
+					return i;
+				}
+			}
+		}
+		for (int i = 0; i < bars.length; i++) {
+			if (bars[i].getClass() == state.barClass() && Objects.equals(bars[i].getTitle(), state.title())) {
+				return i;
+			}
+		}
+		return 0;
+	}
+
+	static String directoryKey(Queue<DirectoryBar> stack) {
+		if (stack == null || stack.size == 0) {
+			return "root";
+		}
+		DirectoryBar top = stack.last();
+		if (top instanceof FolderBar fb) {
+			return "folder:" + fb.getCRC();
+		}
+		if (top instanceof TableBar tb) {
+			return "table:" + Objects.toString(tb.getUrl(), tb.getTitle());
+		}
+		if (top instanceof HashBar hb) {
+			String parentTableKey = "";
+			for (int i = stack.size - 2; i >= 0; i--) {
+				DirectoryBar ancestor = stack.get(i);
+				if (ancestor instanceof TableBar tb) {
+					parentTableKey = Objects.toString(tb.getUrl(), tb.getTitle());
+					break;
+				}
+			}
+			return "hash:" + parentTableKey + "/" + hb.getTitle();
+		}
+		if (top instanceof TableLookupBar tlb) {
+			SongData target = tlb.getTargetSong();
+			String id = target.getSha256() != null && !target.getSha256().isEmpty()
+					? target.getSha256() : Objects.toString(target.getMd5(), target.getFullTitle());
+			return "tablelookup:" + id;
+		}
+		if (top instanceof TableLookupBar.TableEntryFolderBar tefb) {
+			return "hash:" + Objects.toString(tefb.getTableUrl(), tefb.getTableName()) + "/" + tefb.getTableLevel();
+		}
+		if (top instanceof CommandBar cb) {
+			return "cmd:" + cb.getTitle();
+		}
+		if (top instanceof SearchWordBar swb) {
+			return "search:" + swb.getTitle();
+		}
+		if (top instanceof SameFolderBar sfb) {
+			return "same:" + sfb.getTitle();
+		}
+		StringBuilder sb = new StringBuilder("dir:").append(top.getClass().getSimpleName()).append(':');
+		for (int i = 0; i < stack.size; i++) {
+			if (i > 0) sb.append('/');
+			sb.append(stack.get(i).getTitle());
+		}
+		return sb.toString();
 	}
 
 	private void loadSongInformation(Array<Bar> bars) {
@@ -595,6 +961,7 @@ public final class BarManager {
 		for (int i = 0; i < currentsongs.length; i++) {
 			if (currentsongs[i].getTitle().equals(bar.getTitle())) {
 				selectedindex = i;
+				saveCursorState(directoryKey(dir), currentsongs[selectedindex]);
 				select.getScoreDataProperty().update(currentsongs[selectedindex].getScore(),
 						currentsongs[selectedindex].getRivalScore());
 				break;
@@ -610,6 +977,7 @@ public final class BarManager {
 		if (value >= 0 && value < 1) {
 			selectedindex = (int) (currentsongs.length * value);
 		}
+		saveCursorState(directoryKey(dir), currentsongs[selectedindex]);
 		select.getScoreDataProperty().update(currentsongs[selectedindex].getScore(),
 				currentsongs[selectedindex].getRivalScore());
 	}
@@ -621,6 +989,7 @@ public final class BarManager {
 			selectedindex += currentsongs.length - 1;
 		}
 		selectedindex = selectedindex % currentsongs.length;
+		saveCursorState(directoryKey(dir), currentsongs[selectedindex]);
 		select.getScoreDataProperty().update(currentsongs[selectedindex].getScore(),
 				currentsongs[selectedindex].getRivalScore());
 	}
@@ -644,6 +1013,7 @@ public final class BarManager {
 			search.removeIndex(0);
 		}
 		search.add(bar);
+		structureDirty = true;
 	}
 
 	public void addRandomCourse(GradeBar bar, String dirString) {
@@ -651,10 +1021,12 @@ public final class BarManager {
 			randomCourseResult.removeIndex(0);
 		}
 		randomCourseResult.add(new RandomCourseResult(bar, dirString));
+		structureDirty = true;
 	}
 
 	synchronized public void setAppendDirectoryBar(String key, Bar bar) {
 	    this.appendFolders.put(key, bar);
+		structureDirty = true;
 	}
 
 	public static final class CommandFolder {
@@ -715,98 +1087,118 @@ public final class BarManager {
 		 * データ読み込み対象の選曲バー
 		 */
 		private Bar[] bars;
+		private final boolean pixmapsOnly;
 		/**
 		 * 読み込み終了フラグ
 		 */
 		private volatile boolean stop = false;
 
 		public BarContentsLoaderThread(MusicSelector select, Bar[] bar) {
+			this(select, bar, false);
+		}
+
+		BarContentsLoaderThread(MusicSelector select, Bar[] bar, boolean pixmapsOnly) {
 			this.select = select;
 			this.bars = bar;
+			this.pixmapsOnly = pixmapsOnly;
 		}
 
 		@Override
 		public void run() {
 			final MainController main = select.main;
-			final PlayerConfig config = select.resource.getPlayerConfig();
-			final ScoreDataCache rival = select.getRivalScoreDataCache();
-			final String rivalName = rival != null ? select.getRival().getName() : null;
+			if (!pixmapsOnly) {
+				final PlayerConfig config = select.resource.getPlayerConfig();
+				final ScoreDataCache rival = select.getRivalScoreDataCache();
+				final String rivalName = rival != null ? select.getRival().getName() : null;
 
-			final SongData[] songs = Stream.of(bars).filter(bar -> bar instanceof SongBar && ((SongBar) bar).existsSong())
-					.map(bar -> ((SongBar) bar).getSongData()).toArray(SongData[]::new);
-			// loading score
-			// TODO collectorを使用してスコアをまとめて取得
-			for (Bar bar : bars) {
-				if (bar instanceof SongBar sb && sb.existsSong()) {
-					SongData sd = sb.getSongData();
-					if (bar.getScore() == null) {
-						bar.setScore(select.getScoreDataCache().readScoreData(sd, config.getLnmode()));
-					}
-					boolean compatible = !(select.getScoreDataCache() instanceof PrimaryScoreDataCache cache)
-							|| cache.usesStandardRule(sd, config.getLnmode());
-					if (!compatible) bar.setRivalScore(null);
-					if (compatible && rival != null && bar.getRivalScore() == null) {
-						final ScoreData rivalScore = rival.readScoreData(sd, config.getLnmode());
-						if(rivalScore != null) {
-							rivalScore.setPlayer(rivalName);							
+				final SongData[] songs = Stream.of(bars).filter(bar -> bar instanceof SongBar && ((SongBar) bar).existsSong())
+						.map(bar -> ((SongBar) bar).getSongData()).toArray(SongData[]::new);
+				// loading score
+				// TODO collectorを使用してスコアをまとめて取得
+				for (Bar bar : bars) {
+					if (bar instanceof SongBar sb && sb.existsSong()) {
+						SongData sd = sb.getSongData();
+						if (bar.getScore() == null) {
+							bar.setScore(select.getScoreDataCache().readScoreData(sd, config.getLnmode()));
 						}
-						bar.setRivalScore(rivalScore);
+						boolean compatible = !(select.getScoreDataCache() instanceof PrimaryScoreDataCache cache)
+								|| cache.usesStandardRule(sd, config.getLnmode());
+						if (!compatible) bar.setRivalScore(null);
+						if (compatible && rival != null && bar.getRivalScore() == null) {
+							final ScoreData rivalScore = rival.readScoreData(sd, config.getLnmode());
+							if(rivalScore != null) {
+								rivalScore.setPlayer(rivalName);
+							}
+							bar.setRivalScore(rivalScore);
+						}
+						for(int i = 0;i < MusicSelector.REPLAY;i++) {
+							sb.setExistsReplay(i, main.getPlayDataAccessor().existsReplayData(sd.getSha256(), sd.hasUndefinedLongNote(),config.getLnmode(), i));
+						}
+					} else if (bar instanceof GradeBar gb && gb.existsAllSongs()) {
+						String[] hash = new String[gb.getSongDatas().length];
+						boolean ln = false;
+						for (int j = 0; j < gb.getSongDatas().length; j++) {
+							hash[j] = gb.getSongDatas()[j].getSha256();
+							ln |= gb.getSongDatas()[j].hasUndefinedLongNote();
+						}
+						CourseDataConstraint[] constraint = gb.getCourseData().getConstraint();
+						gb.setScore(main.getPlayDataAccessor().readScoreData(hash, ln, config.getLnmode(), 0, constraint));
+						gb.setMirrorScore(main.getPlayDataAccessor().readScoreData(hash, ln, config.getLnmode(), 1, constraint));
+						gb.setRandomScore(main.getPlayDataAccessor().readScoreData(hash, ln, config.getLnmode(), 2, constraint));
+						for(int i = 0;i < MusicSelector.REPLAY;i++) {
+							gb.setExistsReplay(i, main.getPlayDataAccessor().existsReplayData(hash, ln ,config.getLnmode(), i, constraint));
+						}
 					}
-					for(int i = 0;i < MusicSelector.REPLAY;i++) {
-						sb.setExistsReplay(i, main.getPlayDataAccessor().existsReplayData(sd.getSha256(), sd.hasUndefinedLongNote(),config.getLnmode(), i));						
-					}
-				} else if (bar instanceof GradeBar gb && gb.existsAllSongs()) {
-					String[] hash = new String[gb.getSongDatas().length];
-					boolean ln = false;
-					for (int j = 0; j < gb.getSongDatas().length; j++) {
-						hash[j] = gb.getSongDatas()[j].getSha256();
-						ln |= gb.getSongDatas()[j].hasUndefinedLongNote();
-					}
-					CourseDataConstraint[] constraint = gb.getCourseData().getConstraint();
-					gb.setScore(main.getPlayDataAccessor().readScoreData(hash, ln, config.getLnmode(), 0, constraint));
-					gb.setMirrorScore(main.getPlayDataAccessor().readScoreData(hash, ln, config.getLnmode(), 1, constraint));
-					gb.setRandomScore(main.getPlayDataAccessor().readScoreData(hash, ln, config.getLnmode(), 2, constraint));
-					for(int i = 0;i < MusicSelector.REPLAY;i++) {
-						gb.setExistsReplay(i, main.getPlayDataAccessor().existsReplayData(hash, ln ,config.getLnmode(), i, constraint));						
-					}
-				}
 
-				if (select.resource.getConfig().isFolderlamp()) {
-					if (bar instanceof DirectoryBar) {
-						((DirectoryBar) bar).updateFolderStatus();
+					if (select.resource.getConfig().isFolderlamp()) {
+						if (bar instanceof DirectoryBar) {
+							((DirectoryBar) bar).updateFolderStatus();
+						}
+					}
+					if (stop) {
+						break;
 					}
 				}
-				if (stop) {
-					break;
+				// loading song information
+				final SongInformationAccessor info = main.getInfoDatabase();
+				if(info != null && !stop) {
+					info.getInformation(songs);
 				}
-			}
-			// loading song information
-			final SongInformationAccessor info = main.getInfoDatabase();
-			if(info != null) {
-				info.getInformation(songs);
 			}
 			// loading banner
 			// loading stagefile
-				for (Bar bar : bars) {
-					if (bar instanceof SongBar songbar && songbar.existsSong()) {
-						SongData song = songbar.getSongData();
+			if (stop) {
+				return;
+			}
+			final PixmapResourcePool banners = select.getBannerResource();
+			final PixmapResourcePool stagefiles = select.getStagefileResource();
+			if (banners == null && stagefiles == null) {
+				return;
+			}
+			for (Bar bar : bars) {
+				if (bar instanceof SongBar songbar && songbar.existsSong()) {
+					SongData song = songbar.getSongData();
+					if (banners != null && song.getBanner() != null && !song.getBanner().isEmpty()) {
 						try {
 							SongResource chartResource = SongResources.fromPath(Path.of(song.getPath()));
 							SongResource bannerResource = chartResource.parent().resolve(song.getBanner());
-							if (!song.getBanner().isEmpty() && bannerResource.exists()) {
-								songbar.setBanner(select.getBannerResource().getPixmap(bannerResource));
+							if (bannerResource.exists()) {
+								songbar.setBanner(banners.getPixmap(bannerResource));
 							}
 						} catch (Exception e) {
-						Logger.getGlobal().warning("banner読み込み失敗 : " + song.getBanner());
+							Logger.getGlobal().warning("banner読み込み失敗 : " + song.getBanner());
 						}
+					}
+					if (stagefiles != null && song.getStagefile() != null && !song.getStagefile().isEmpty()) {
 						try {
 							SongResource chartResource = SongResources.fromPath(Path.of(song.getPath()));
 							SongResource stagefileResource = chartResource.parent().resolve(song.getStagefile());
-							if (!song.getStagefile().isEmpty() && stagefileResource.exists()) {
-								songbar.setStagefile(select.getStagefileResource().getPixmap(stagefileResource));
+							if (stagefileResource.exists()) {
+								songbar.setStagefile(stagefiles.getPixmap(stagefileResource));
 							}
-					} catch (Exception e) {
-						Logger.getGlobal().warning("stagefile読み込み失敗 : " + song.getStagefile());
+						} catch (Exception e) {
+							Logger.getGlobal().warning("stagefile読み込み失敗 : " + song.getStagefile());
+						}
 					}
 				}
 				if (stop) {

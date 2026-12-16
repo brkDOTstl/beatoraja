@@ -2,9 +2,14 @@ package bms.player.beatoraja.select.bar;
 
 import bms.player.beatoraja.select.MusicSelector;
 import bms.player.beatoraja.song.*;
+import bms.player.beatoraja.song.archive.SongArchives;
 
 import java.io.File;
+import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
 import java.util.stream.Stream;
 
 /**
@@ -39,31 +44,111 @@ public class FolderBar extends DirectoryBar {
     @Override
     public Bar[] getChildren() {
         final SongDatabaseAccessor songdb = selector.getSongDatabase();
-        final SongData[] songs = songdb.getSongDatas("parent", crc);
-        if (songs.length > 0) {
-            return SongBar.toSongBarArray(songs);
+        final SongData[] parentSongs = songdb.getSongDatas("parent", crc);
+        final String rootpath = Paths.get(".").toAbsolutePath().toString();
+        final boolean packFolder = isMultiSongPackFolder(folder);
+
+        if (packFolder) {
+            final SongData[] directSongs = songdb.getSongDatas("folder", crc);
+            final FolderData[] childFolders = songdb.getFolderDatas("parent", crc);
+            if (directSongs.length > 0) {
+                List<Bar> combined = new ArrayList<>(childFolders.length + directSongs.length);
+                for (FolderData child : childFolders) {
+                    combined.add(toChildFolderBar(child, rootpath));
+                }
+                combined.addAll(Arrays.asList(SongBar.toSongBarArray(directSongs)));
+                return combined.toArray(Bar[]::new);
+            }
+            if (parentSongs.length > 0) {
+                List<Bar> combined = new ArrayList<>(childFolders.length + parentSongs.length);
+                for (FolderData child : childFolders) {
+                    String ccrc = childCrc(child, rootpath);
+                    if (songdb.getFolderDatas("parent", ccrc).length > 0) {
+                        combined.add(new FolderBar(selector, child, ccrc));
+                    }
+                }
+                combined.addAll(Arrays.asList(SongBar.toSongBarArray(parentSongs)));
+                return combined.toArray(Bar[]::new);
+            }
+            return Stream.of(childFolders).map(child -> toChildFolderBar(child, rootpath)).toArray(Bar[]::new);
         }
 
-        final String rootpath = Paths.get(".").toAbsolutePath().toString();
-        return Stream.of(songdb.getFolderDatas("parent", crc)).map(folder -> {
-            String path = folder.getPath();
-            if (path.endsWith(String.valueOf(File.separatorChar))) {
-                path = path.substring(0, path.length() - 1);
+        if (parentSongs.length > 0) {
+            boolean hasMultiSongPackSong = false;
+            for (SongData s : parentSongs) {
+                if (isMultiSongPackPath(s.getPath())) {
+                    hasMultiSongPackSong = true;
+                    break;
+                }
             }
+            if (!hasMultiSongPackSong) {
+                return SongBar.toSongBarArray(parentSongs);
+            }
+            // Loose directory containing a mixed root+subdir .bmsz pack: expose the pack FolderBar alongside songs.
+            FolderData[] childFolders = songdb.getFolderDatas("parent", crc);
+            List<Bar> combined = new ArrayList<>(childFolders.length + parentSongs.length);
+            for (FolderData child : childFolders) {
+                if (isMultiSongPackFolder(child)) {
+                    String ccrc = childCrc(child, rootpath);
+                    if (songdb.getFolderDatas("parent", ccrc).length > 0) {
+                        combined.add(new FolderBar(selector, child, ccrc));
+                    }
+                }
+            }
+            combined.addAll(Arrays.asList(SongBar.toSongBarArray(parentSongs)));
+            return combined.toArray(Bar[]::new);
+        }
 
-            String ccrc = SongUtils.crc32(path, new String[0], rootpath);
-            return new FolderBar(selector, folder, ccrc);
-        }).toArray(Bar[]::new);
+        return Stream.of(songdb.getFolderDatas("parent", crc))
+                .map(child -> toChildFolderBar(child, rootpath))
+                .toArray(Bar[]::new);
     }
 
     public void updateFolderStatus() {
         SongDatabaseAccessor songdb = selector.getSongDatabase();
-        String path = folder.getPath();
-        if (path.endsWith(String.valueOf(File.separatorChar))) {
-            path = path.substring(0, path.length() - 1);
-        }
+        String path = stripTrailingSeparator(folder.getPath());
         final String ccrc = SongUtils.crc32(path, new String[0], new File(".").getAbsolutePath());
+        SongData[] parentSongs = songdb.getSongDatas("parent", ccrc);
+        if (isMultiSongPackFolder(folder)) {
+            SongData[] directSongs = songdb.getSongDatas("folder", ccrc);
+            if (directSongs.length > 0) {
+                SongData[] merged = Arrays.copyOf(parentSongs, parentSongs.length + directSongs.length);
+                System.arraycopy(directSongs, 0, merged, parentSongs.length, directSongs.length);
+                updateFolderStatus(merged);
+                return;
+            }
+        }
+        updateFolderStatus(parentSongs);
+    }
 
-        updateFolderStatus(songdb.getSongDatas("parent", ccrc));
+    private FolderBar toChildFolderBar(FolderData child, String rootpath) {
+        return new FolderBar(selector, child, childCrc(child, rootpath));
+    }
+
+    private static String childCrc(FolderData child, String rootpath) {
+        return SongUtils.crc32(stripTrailingSeparator(child.getPath()), new String[0], rootpath);
+    }
+
+    private static String stripTrailingSeparator(String path) {
+        if (path != null && path.endsWith(String.valueOf(File.separatorChar))) {
+            return path.substring(0, path.length() - 1);
+        }
+        return path;
+    }
+
+    private static boolean isMultiSongPackFolder(FolderData folder) {
+        return folder != null && isMultiSongPackPath(stripTrailingSeparator(folder.getPath()));
+    }
+
+    private static boolean isMultiSongPackPath(String rawPath) {
+        if (rawPath == null || rawPath.isEmpty() || rawPath.indexOf('!') < 0) {
+            return false;
+        }
+        try {
+            Path archive = SongArchives.archivePath(Path.of(rawPath));
+            return archive != null && SongArchives.isMultiSongPack(archive);
+        } catch (RuntimeException e) {
+            return false;
+        }
     }
 }

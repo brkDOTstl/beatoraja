@@ -15,6 +15,7 @@ import java.nio.file.attribute.BasicFileAttributes;
 import java.sql.*;
 import java.util.*;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.logging.Logger;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -70,7 +71,9 @@ public class SQLiteSongDatabaseAccessor extends SQLiteDatabaseAccessor implement
 	private Map<String, SongReview> songReviewCache = Collections.emptyMap();
 
 	private boolean songReviewCacheLoaded;
-	
+
+	private final AtomicLong songMetadataRevision = new AtomicLong();
+
 	private List<SongDatabaseAccessorPlugin> plugins = new ArrayList();
 	
 	public SQLiteSongDatabaseAccessor(String filepath, String[] bmsroot) throws ClassNotFoundException {
@@ -934,6 +937,11 @@ public class SQLiteSongDatabaseAccessor extends SQLiteDatabaseAccessor implement
 		return FolderData.EMPTY;
 	}
 
+	@Override
+	public long getSongMetadataRevision() {
+		return songMetadataRevision.get();
+	}
+
 	/**
 	 * 楽曲を更新する
 	 * 
@@ -954,6 +962,8 @@ public class SQLiteSongDatabaseAccessor extends SQLiteDatabaseAccessor implement
 			conn.close();
 		} catch (Exception e) {
 			Logger.getGlobal().severe("song.db更新時の例外:" + e.getMessage());
+		} finally {
+			songMetadataRevision.incrementAndGet();
 		}
 	}
 
@@ -961,6 +971,7 @@ public class SQLiteSongDatabaseAccessor extends SQLiteDatabaseAccessor implement
 		if (reviewdb != null) {
 			reviewdb.setSongReviews(songs);
 			songReviewCacheLoaded = false;
+			songMetadataRevision.incrementAndGet();
 		} else {
 			for (SongData song : songs) {
 				if (song != null) {
@@ -978,7 +989,10 @@ public class SQLiteSongDatabaseAccessor extends SQLiteDatabaseAccessor implement
 
 	@Override
 	public void setIRReview(String account, bms.player.beatoraja.ir.IRReviewState state) {
-		if (reviewdb != null) reviewdb.setIRReview(account, state);
+		if (reviewdb != null) {
+			reviewdb.setIRReview(account, state);
+			songMetadataRevision.incrementAndGet();
+		}
 	}
 
 	@Override
@@ -999,6 +1013,7 @@ public class SQLiteSongDatabaseAccessor extends SQLiteDatabaseAccessor implement
 		} else if (cached != review) {
 			cached.setLevelreview(level);
 		}
+		songMetadataRevision.incrementAndGet();
 		return true;
 	}
 
@@ -1035,6 +1050,7 @@ public class SQLiteSongDatabaseAccessor extends SQLiteDatabaseAccessor implement
 					: new LegacySongDatabaseUpdater(updateAll, bmsroot, info);
 		};
 		updater.updateSongDatas(path == null ? Stream.of(bmsroot).map(p -> Paths.get(p)) : Stream.of(Paths.get(path)));
+		songMetadataRevision.incrementAndGet();
 	}
 
 	private interface SongUpdater {

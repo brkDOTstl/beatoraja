@@ -20,6 +20,7 @@ public enum KeyboardShortcut {
     KEY_CONFIG(Keys.NUM_6, "Open KeyConfig", MUSICSELECT),
     RIVAL(Keys.NUM_7, "Change rival", MUSICSELECT),
     SAME_FOLDER(Keys.NUM_8, "Show songs in the same folder", MUSICSELECT),
+    SHOW_TABLES(chord(Keys.NUM_8, MASK_CTRL), "Show tables containing song", MUSICSELECT),
     OPEN_DOCUMENT(Keys.NUM_9, "Open song document", MUSICSELECT),
     UPDATE_FOLDER(Keys.F2, "Update folder / local table", MUSICSELECT),
     OPEN_EXPLORER(Keys.F3, "Open song folder", MUSICSELECT),

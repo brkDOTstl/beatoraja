@@ -262,6 +262,17 @@ public enum BarSorter {
 	public static final BarSorter[] allSorter = BarSorter.values();
 
 	/**
+	 * Returns {@code true} when sort order depends on player or rival score/lamp/play metadata
+	 * (requiring an in-place re-sort after returning from play).
+	 */
+	public boolean isScoreDependent() {
+		return switch (this) {
+			case TITLE, ARTIST, BPM, LENGTH, LEVEL -> false;
+			case CLEAR, SCORE, MISSCOUNT, DURATION, LASTUPDATE, RIVALCOMPARE_CLEAR, RIVALCOMPARE_SCORE -> true;
+		};
+	}
+
+	/**
 	 * ソート名称
 	 */
 	public final Comparator<Bar> sorter;

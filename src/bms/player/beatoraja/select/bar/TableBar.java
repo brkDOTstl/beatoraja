@@ -61,17 +61,32 @@ public class TableBar extends DirectoryBar {
 		Set<String> hashset = Stream.of(courses).flatMap(course -> Stream.of(course.getSong()))
 				.map(song -> song.getSha256().length() > 0 ? song.getSha256() : song.getMd5()).collect(Collectors.toSet());
 		final SongData[] songs = selector.getSongDatabase().getSongDatas(hashset.toArray(new String[hashset.size()]));
+		int capacity = Math.max(16, songs.length * 2);
+		Map<String, Integer> md5FirstIndex = new HashMap<>(capacity);
+		Map<String, Integer> shaFirstIndex = new HashMap<>(capacity);
+		for (int i = 0; i < songs.length; i++) {
+			SongData sd = songs[i];
+			if (sd == null) {
+				continue;
+			}
+			String md5 = sd.getMd5();
+			if (md5 != null && !md5.isEmpty()) {
+				md5FirstIndex.putIfAbsent(md5, i);
+			}
+			String sha = sd.getSha256();
+			if (sha != null && !sha.isEmpty()) {
+				shaFirstIndex.putIfAbsent(sha, i);
+			}
+		}
 
 		grades = Stream.of(courses).map(course -> {
 			SongData[] songlist = course.getSong();
 			for (int j = 0;j < songlist.length;j++) {
 				final SongData hash = songlist[j];
-				for (SongData sd : songs) {
-					if ((hash.getMd5().length() > 0 && hash.getMd5().equals(sd.getMd5())) || (hash.getSha256().length() > 0 && hash.getSha256().equals(sd.getSha256()))) {
-						sd.merge(hash);
-						songlist[j] = sd;
-						break;
-					}
+				SongData sd = SongBar.findFirstMatchingSong(songs, md5FirstIndex, shaFirstIndex, hash);
+				if (sd != null) {
+					sd.merge(hash);
+					songlist[j] = sd;
 				}
 			}
 			return new GradeBar(course);

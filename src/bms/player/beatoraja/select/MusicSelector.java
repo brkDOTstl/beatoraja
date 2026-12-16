@@ -166,6 +166,7 @@ public class MusicSelector extends MainState {
 		final int index = IntStream.range(0, rivals.getRivalCount()).filter(i -> rival == rivals.getRivalInformation(i)).findFirst().orElse(-1);
 		this.rival = index != -1 ? rivals.getRivalInformation(index) : null;
 		rivalcache = index != -1 ? rivals.getRivalScoreDataCache(index) : null;
+		manager.markStructureDirty();
 		manager.updateBar();
 		Logger.getGlobal().info("Rival変更:" + (rival != null ? rival.getName() : "なし"));
 	}
@@ -230,6 +231,8 @@ public class MusicSelector extends MainState {
 		play = null;
 		showNoteGraph = false;
 		resource.setPlayerData(main.getPlayDataAccessor().readPlayerData());
+		final SongData returnedSong = playedsong;
+		final CourseData returnedCourse = playedcourse;
 		if (playedsong != null) {
 			config.refreshChartScoringPlan(playedsong.getSha256());
 			scorecache.update(playedsong, config.getLnmode());
@@ -241,6 +244,13 @@ public class MusicSelector extends MainState {
 				scorecache.update(sd, config.getLnmode());
 			}
 			playedcourse = null;
+		}
+		if (scorecache instanceof PrimaryScoreDataCache cache) {
+			int context = cache.selectionContext();
+			if (context != scoringContext) {
+				scoringContext = context;
+				manager.markStructureDirty();
+			}
 		}
 
 		preview = new PreviewMusicProcessor(main.getAudioProcessor(), resource.getConfig());
@@ -257,7 +267,8 @@ public class MusicSelector extends MainState {
 			input.setMidiConfig(bindings.getMidiConfig());
 		}
 		try (var timing = StartupDiagnostics.measure(StartupDiagnostics.Step.SELECT_BAR_BUILD, initial)) {
-			boolean built = manager.updateBar();
+			boolean built = (!initial && manager.refreshAfterResult(returnedSong, returnedCourse))
+					|| manager.updateBar();
 			timing.outcome(built ? StartupDiagnostics.Outcome.OK : StartupDiagnostics.Outcome.FAILED);
 		}
 
@@ -275,6 +286,7 @@ public class MusicSelector extends MainState {
 		int context = ((PrimaryScoreDataCache) scorecache).selectionContext();
 		if (context != scoringContext) {
 			scoringContext = context;
+			manager.markStructureDirty();
 			manager.updateBar();
 		}
 		manager.updateIRTables();
@@ -459,20 +471,25 @@ public class MusicSelector extends MainState {
 			// TODO 表名、フォルダ名をPlayerResource上でも重複実施している
 			final Queue<DirectoryBar> dir = manager.getDirectory();
 			if(dir.size > 0 && !(dir.last() instanceof SameFolderBar)) {
-				Array<String> urls = new Array<String>(resource.getConfig().getTableURL());
+				if (dir.last() instanceof TableLookupBar.TableEntryFolderBar tefb) {
+					resource.setTablename(tefb.getTableName());
+					resource.setTablelevel(tefb.getTableLevel());
+				} else {
+					Array<String> urls = new Array<String>(resource.getConfig().getTableURL());
 
-				boolean isdtable = false;
-				for (DirectoryBar bar : dir) {
-					if (bar instanceof TableBar) {
-						String currenturl = ((TableBar) bar).getUrl();
-						if (currenturl != null && urls.contains(currenturl, false)) {
-							isdtable = true;
-							resource.setTablename(bar.getTitle());
+					boolean isdtable = false;
+					for (DirectoryBar bar : dir) {
+						if (bar instanceof TableBar) {
+							String currenturl = ((TableBar) bar).getUrl();
+							if (currenturl != null && urls.contains(currenturl, false)) {
+								isdtable = true;
+								resource.setTablename(bar.getTitle());
+							}
 						}
-					}
-					if (bar instanceof HashBar && isdtable) {
-						resource.setTablelevel(bar.getTitle());
-						break;
+						if (bar instanceof HashBar && isdtable) {
+							resource.setTablelevel(bar.getTitle());
+							break;
+						}
 					}
 				}
 			}
@@ -809,10 +826,10 @@ public class MusicSelector extends MainState {
 		// banner
 		// stagefile
 		final Bar current = manager.getSelected();
-		resource.getBMSResource().setBanner(
-				current instanceof SongBar ? ((SongBar) current).getBanner() : null);
-		resource.getBMSResource().setStagefile(
-				current instanceof SongBar ? ((SongBar) current).getStagefile() : null);
+		com.badlogic.gdx.graphics.Pixmap banner = current instanceof SongBar sb ? sb.getBanner() : null;
+		com.badlogic.gdx.graphics.Pixmap stagefile = current instanceof SongBar sb ? sb.getStagefile() : null;
+		resource.getBMSResource().setBanner(banner != null && !banner.isDisposed() ? banner : null);
+		resource.getBMSResource().setStagefile(stagefile != null && !stagefile.isDisposed() ? stagefile : null);
 	}
 
 	public void selectSong(BMSPlayerMode mode) {

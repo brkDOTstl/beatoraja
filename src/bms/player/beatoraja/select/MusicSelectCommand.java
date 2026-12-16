@@ -7,6 +7,7 @@ import java.util.List;
 import java.util.function.Consumer;
 import java.util.stream.Collectors;
 
+import bms.player.beatoraja.TableHashIndex;
 import bms.player.beatoraja.select.bar.*;
 import bms.player.beatoraja.song.SongData;
 import bms.player.beatoraja.skin.property.EventFactory.EventType;
@@ -116,6 +117,30 @@ public enum MusicSelectCommand {
 			List<Bar> songbars = Arrays.asList(((GradeBar) current).getSongDatas()).stream().distinct()
 					.map(SongBar::new).collect(Collectors.toList());
 			bar.updateBar(new ContainerBar(selector, current.getTitle(), songbars.toArray(new Bar[songbars.size()])));
+			selector.play(FOLDER_OPEN);
+		}
+	}),
+	/**
+	 * 選択中の譜面を含む全ての難易度表フォルダを一覧表示する
+	 */
+	SHOW_TABLES_CONTAINING_SONG(selector -> {
+		final BarManager bar = selector.getBarManager();
+		Bar current = bar.getSelected();
+		if (!(current instanceof SongBar songBar) || songBar.getSongData() == null) {
+			return;
+		}
+		if (bar.getDirectory().size > 0 && bar.getDirectory().last() instanceof TableLookupBar) {
+			return;
+		}
+		final SongData song = songBar.getSongData();
+		final var config = selector.resource.getConfig();
+		List<TableHashIndex.TableEntry> entries = TableHashIndex.lookupAll(
+				config.getTablepath(), config.getTableURL(), song);
+		if (entries.isEmpty()) {
+			selector.main.getMessageRenderer().addMessage("No difficulty tables contain this chart", 2000, Color.LIGHT_GRAY, 0);
+			return;
+		}
+		if (bar.updateBar(new TableLookupBar(selector, song, entries))) {
 			selector.play(FOLDER_OPEN);
 		}
 	});

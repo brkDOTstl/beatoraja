@@ -96,12 +96,25 @@ public final class BarManager {
 	record CursorState(String sha256, String md5, Class<? extends Bar> barClass, String identity, String title) {
 	}
 
-	private final LinkedHashMap<String, CursorState> cursorMemory = new LinkedHashMap<>(128, 0.75f, true) {
-		@Override
-		protected boolean removeEldestEntry(Map.Entry<String, CursorState> eldest) {
-			return size() > MAX_CURSOR_MEMORY_ENTRIES;
+	private LinkedHashMap<String, CursorState> cursorMemory = createCursorMemory();
+
+	private static LinkedHashMap<String, CursorState> createCursorMemory() {
+		return new LinkedHashMap<>(128, 0.75f, true) {
+			@Override
+			protected boolean removeEldestEntry(Map.Entry<String, CursorState> eldest) {
+				return size() > MAX_CURSOR_MEMORY_ENTRIES;
+			}
+		};
+	}
+
+	private LinkedHashMap<String, CursorState> cursorMemory() {
+		LinkedHashMap<String, CursorState> map = this.cursorMemory;
+		if (map == null) {
+			map = createCursorMemory();
+			this.cursorMemory = map;
 		}
-	};
+		return map;
+	}
 
 	private boolean structureDirty = true;
 	private long lastSongMetadataRevision = -1L;
@@ -355,11 +368,11 @@ public final class BarManager {
 	}
 
 	int getCursorMemorySizeForTest() {
-		return cursorMemory.size();
+		return cursorMemory().size();
 	}
 
 	CursorState getCursorStateForTest(String directoryKey) {
-		return cursorMemory.get(directoryKey);
+		return cursorMemory().get(directoryKey);
 	}
 
 	String getCurrentDirectoryKeyForTest() {
@@ -367,7 +380,7 @@ public final class BarManager {
 	}
 
 	void clearCursorMemoryForTest() {
-		cursorMemory.clear();
+		cursorMemory().clear();
 	}
 
 	void setTablesForTest(TableBar[] tables) {
@@ -615,7 +628,7 @@ public final class BarManager {
 			} else if (sameDirectoryRefresh && prevbar != null) {
 				selectedindex = findBarIndex(currentsongs, toCursorState(prevbar));
 			} else {
-				CursorState remembered = cursorMemory.get(targetDirKey);
+				CursorState remembered = cursorMemory().get(targetDirKey);
 				if (remembered != null) {
 					selectedindex = findBarIndex(currentsongs, remembered);
 				} else if (prevbar != null) {
@@ -844,7 +857,7 @@ public final class BarManager {
 		if (dirKey == null || bar == null) {
 			return;
 		}
-		cursorMemory.put(dirKey, toCursorState(bar));
+		cursorMemory().put(dirKey, toCursorState(bar));
 	}
 
 	private static CursorState toCursorState(Bar bar) {

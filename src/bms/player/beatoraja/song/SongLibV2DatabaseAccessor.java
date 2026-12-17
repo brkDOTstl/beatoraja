@@ -1577,19 +1577,8 @@ public class SongLibV2DatabaseAccessor implements SongDatabaseAccessor, AutoClos
 					}
 				}
 
-				// 2. Clean up online rows when updateAll or outside configured roots (NEVER touching offline roots).
-				if (updatepath == null) {
-					if (updateAll) {
-						deleteOnlineFolders(conn, offlinePrefixes);
-						try (Statement stmt = conn.createStatement()) {
-							stmt.executeUpdate("DELETE FROM chart_location WHERE availability = 0");
-						}
-					} else {
-						deleteOutOfRootEntries(conn, configuredRoots);
-					}
-				}
-
-				// 3. Scan online targets first so unreadable archives/walk failures are protected globally.
+				// 2. Scan online targets BEFORE cleanup so unreadable archives/walk failures are protected
+				// under both incremental updates and full rebuilds (updateAll == true).
 				List<Path> scanTargets;
 				if (updatepath != null) {
 					Path single = Paths.get(updatepath);
@@ -1616,6 +1605,24 @@ public class SongLibV2DatabaseAccessor implements SongDatabaseAccessor, AutoClos
 
 				V2UpdateContext ctx = new V2UpdateContext(conn, writers, bmsroot, rootIds, tags, favorites,
 						offlinePrefixes, onlineRootPrefixes, unreadablePrefixes, nowSec, info, inlineV2Info, updatedCount);
+
+				// 3. Clean up online rows when updateAll or outside configured roots
+				// (NEVER deleting offline roots, unreadable archives/dirs, or their ancestor folders).
+				if (updatepath == null) {
+					if (updateAll) {
+						deleteOnlineFolders(conn, ctx);
+						StringBuilder locDel = new StringBuilder("DELETE FROM chart_location WHERE availability = 0");
+						List<Object> locParams = new ArrayList<>();
+						appendEffectiveProtectedExclusions(locDel, locParams, ctx);
+						try (PreparedStatement ps = conn.prepareStatement(locDel.toString())) {
+							bindParams(ps, locParams);
+							ps.executeUpdate();
+						}
+					} else {
+						deleteOutOfRootEntries(conn, configuredRoots);
+					}
+				}
+
 				for (V2ScanResult scanned : scannedTrees) {
 					processDirectory(scanned.rootFolder(), ctx);
 				}
@@ -1926,22 +1933,39 @@ public class SongLibV2DatabaseAccessor implements SongDatabaseAccessor, AutoClos
 		}
 	}
 
-	private static void deleteOnlineFolders(Connection conn, List<String> offlinePrefixes) throws SQLException {
-		if (offlinePrefixes.isEmpty()) {
+	private static void deleteOnlineFolders(Connection conn, V2UpdateContext ctx) throws SQLException {
+		if (ctx.offlinePrefixes.isEmpty() && ctx.unreadablePrefixes.isEmpty()) {
 			try (Statement stmt = conn.createStatement()) {
 				stmt.executeUpdate("DELETE FROM folder_entry");
 			}
 			return;
 		}
-		StringBuilder sql = new StringBuilder("DELETE FROM folder_entry WHERE ");
-		List<Object> params = new ArrayList<>();
-		for (int i = 0; i < offlinePrefixes.size(); i++) {
-			if (i > 0) sql.append(" AND ");
-			appendPathPrefixPredicate(sql, params, "path", offlinePrefixes.get(i), true);
+		List<String> toDelete = new ArrayList<>();
+		try (Statement stmt = conn.createStatement();
+			 ResultSet rs = stmt.executeQuery("SELECT path FROM folder_entry")) {
+			while (rs.next()) {
+				String candidate = rs.getString(1);
+				if (!isProtectedPath(candidate, ctx) && !isAncestorOfProtectedPath(candidate, ctx)) {
+					toDelete.add(candidate);
+				}
+			}
 		}
-		try (PreparedStatement ps = conn.prepareStatement(sql.toString())) {
-			bindParams(ps, params);
-			ps.executeUpdate();
+		if (toDelete.isEmpty()) {
+			return;
+		}
+		int pending = 0;
+		try (PreparedStatement ps = conn.prepareStatement("DELETE FROM folder_entry WHERE path = ?")) {
+			for (String path : toDelete) {
+				ps.setString(1, path);
+				ps.addBatch();
+				if (++pending >= SongLibV2Schema.IMPORT_BATCH_SIZE) {
+					ps.executeBatch();
+					pending = 0;
+				}
+			}
+			if (pending > 0) {
+				ps.executeBatch();
+			}
 		}
 	}
 

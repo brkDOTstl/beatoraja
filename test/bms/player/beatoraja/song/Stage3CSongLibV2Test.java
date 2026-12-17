@@ -1394,14 +1394,27 @@ public final class Stage3CSongLibV2Test {
 	}
 
 	/**
-	 * S7e: Temporarily unreadable/corrupt archive on disk must be preserved (NOT wiped),
-	 * repaired archive must refresh cleanly, and truly deleted archive must be pruned.
+	 * S7e: Temporarily unreadable/corrupt archive on disk must be preserved (NOT wiped) under BOTH
+	 * updateAll=false (incremental) AND updateAll=true ("Rebuild BMS Database") while healthy siblings
+	 * still rebuild cleanly, repaired archive refreshes cleanly, and truly deleted archive is pruned.
 	 */
 	private static void verify7e_T441_UnreadableArchivePreservedRepairedDeleted(Path dir) throws Exception {
+		verify7e_ArchiveLifecycleMode(Files.createDirectory(dir.resolve("incremental")), false);
+		verify7e_ArchiveLifecycleMode(Files.createDirectory(dir.resolve("rebuild_all")), true);
+	}
+
+	private static void verify7e_ArchiveLifecycleMode(Path dir, boolean updateAll) throws Exception {
+		String label = updateAll ? "S7e[updateAll=true]" : "S7e[updateAll=false]";
 		Path bmsRoot = Files.createDirectory(dir.resolve("bmsroot"));
-		Path archive = bmsRoot.resolve("collection.bmsz");
+		Path packsDir = Files.createDirectory(bmsRoot.resolve("packs"));
+		Path healthyDir = Files.createDirectory(bmsRoot.resolve("healthy"));
+		Path archive = packsDir.resolve("collection.bmsz");
+		Path healthySibling = healthyDir.resolve("sibling.bms");
+
 		writeZipArchive(archive, Map.of("inside/song.bms", buildBms("IntactPack", "ArtistPack", 140.0, 3)));
 		Files.setLastModifiedTime(archive, FileTime.from(Instant.ofEpochSecond(1736000000L, 100_000_000L)));
+		Files.writeString(healthySibling, buildBms("HealthyBefore", "ArtistHealthy", 130.0, 2), StandardCharsets.UTF_8);
+		Files.setLastModifiedTime(healthySibling, FileTime.from(Instant.ofEpochSecond(1736000000L, 100_000_000L)));
 
 		String[] roots = {bmsRoot.toString()};
 		Path v2Db = dir.resolve("songlib_v2.db");
@@ -1410,46 +1423,63 @@ public final class Stage3CSongLibV2Test {
 				v2Db.toString(), roots, null, true, Config.SongArchiveExtractMode.NO_TEMPORARY_FILES)) {
 			SongLibV2InformationAccessor v2Info = v2.createInformationAccessor();
 			try {
-				// 1) Initial valid scan
+				// 1) Initial valid scan -> IntactPack + HealthyBefore both indexed, collection.bmsz! & ancestor packs\ exist
 				v2.updateSongDatas(null, roots, false, v2Info);
-				check(v2.getSongDatasByText("IntactPack").length == 1, "S7e initial IntactPack indexed");
-				check("1".equals(querySingleString(v2Db, "SELECT COUNT(*) FROM chart_location")), "S7e initial chart_location == 1");
+				check(v2.getSongDatasByText("IntactPack").length == 1, label + " initial IntactPack indexed");
+				check(v2.getSongDatasByText("HealthyBefore").length == 1, label + " initial HealthyBefore indexed");
+				check("2".equals(querySingleString(v2Db, "SELECT COUNT(*) FROM chart_location")), label + " initial chart_location == 2");
+				check("2".equals(querySingleString(v2Db, "SELECT COUNT(*) FROM chart")), label + " initial chart == 2");
 				check(Integer.parseInt(querySingleString(v2Db,
 						"SELECT COUNT(*) FROM folder_entry WHERE lower(path) LIKE '%collection.bmsz!%'")) >= 1,
-						"S7e initial collection.bmsz! folder_entry exists");
+						label + " initial collection.bmsz! folder_entry exists");
+				check(Integer.parseInt(querySingleString(v2Db,
+						"SELECT COUNT(*) FROM folder_entry WHERE lower(path) LIKE '%packs\\' OR lower(path) LIKE '%packs/'")) >= 1,
+						label + " initial ancestor packs\\ folder_entry exists");
 
-				// 2) Corrupt collection.bmsz on disk -> incremental scan MUST preserve existing rows!
+				// 2) Corrupt collection.bmsz in-place AND update healthy/sibling.bms -> scan with updateAll
 				Files.writeString(archive, "CORRUPT-TRUNCATED-NON-ZIP-GARBAGE", StandardCharsets.UTF_8);
-				v2.updateSongDatas(null, roots, false, v2Info);
-				check("1".equals(querySingleString(v2Db, "SELECT COUNT(*) FROM chart_location")),
-						"S7e corrupt archive preserved chart_location == 1 (NOT wiped)");
-				check("1".equals(querySingleString(v2Db, "SELECT COUNT(*) FROM chart")),
-						"S7e corrupt archive preserved chart == 1");
-				check(v2.getSongDatasByText("IntactPack").length == 1, "S7e IntactPack still searchable");
+				Files.writeString(healthySibling, buildBms("HealthyUpdated", "ArtistHealthy", 150.0, 5), StandardCharsets.UTF_8);
+				Files.setLastModifiedTime(healthySibling, FileTime.from(Instant.ofEpochSecond(1736000000L, 500_000_000L)));
+				v2.updateSongDatas(null, roots, updateAll, v2Info);
+
+				check("1".equals(querySingleString(v2Db,
+						"SELECT COUNT(*) FROM chart_location WHERE lower(path) LIKE '%collection.bmsz!%'")),
+						label + " corrupt archive preserved collection.bmsz! chart_location == 1");
+				check("2".equals(querySingleString(v2Db, "SELECT COUNT(*) FROM chart")),
+						label + " corrupt archive + updated sibling chart count == 2");
+				check(v2.getSongDatasByText("IntactPack").length == 1, label + " IntactPack still searchable");
 				check(Integer.parseInt(querySingleString(v2Db,
 						"SELECT COUNT(*) FROM folder_entry WHERE lower(path) LIKE '%collection.bmsz!%'")) >= 1,
-						"S7e corrupt archive preserved collection.bmsz! folder_entry");
+						label + " corrupt archive preserved collection.bmsz! folder_entry");
+				check(Integer.parseInt(querySingleString(v2Db,
+						"SELECT COUNT(*) FROM folder_entry WHERE lower(path) LIKE '%packs\\' OR lower(path) LIKE '%packs/'")) >= 1,
+						label + " corrupt archive preserved ancestor packs\\ folder_entry");
+				check(v2.getSongDatasByText("HealthyUpdated").length == 1
+						&& v2.getSongDatasByText("HealthyBefore").length == 0,
+						label + " healthy sibling rebuilt cleanly to HealthyUpdated");
 
-				// 3) Repair collection.bmsz with valid updated archive -> incremental scan refreshes to RepairedPack!
+				// 3) Repair collection.bmsz with valid updated archive -> refreshes to RepairedPack!
 				writeZipArchive(archive, Map.of("inside/song.bms", buildBms("RepairedPack", "ArtistPack", 165.0, 7)));
 				Files.setLastModifiedTime(archive, FileTime.from(Instant.ofEpochSecond(1736000000L, 900_000_000L)));
-				v2.updateSongDatas(null, roots, false, v2Info);
+				v2.updateSongDatas(null, roots, updateAll, v2Info);
 				check(v2.getSongDatasByText("RepairedPack").length == 1
 						&& v2.getSongDatasByText("IntactPack").length == 0,
-						"S7e repaired archive refreshed cleanly to RepairedPack");
-				check("1".equals(querySingleString(v2Db, "SELECT COUNT(*) FROM chart_location")),
-						"S7e repaired archive chart_location == 1");
+						label + " repaired archive refreshed cleanly to RepairedPack");
+				check(v2.getSongDatasByText("HealthyUpdated").length == 1, label + " HealthyUpdated preserved after repair");
 
-				// 4) Actually delete collection.bmsz -> incremental scan prunes everything!
+				// 4) Delete collection.bmsz from disk -> archive rows pruned while HealthyUpdated stays 1!
 				Files.delete(archive);
-				v2.updateSongDatas(null, roots, false, v2Info);
-				check("0".equals(querySingleString(v2Db, "SELECT COUNT(*) FROM chart_location")),
-						"S7e deleted archive pruned chart_location == 0");
-				check("0".equals(querySingleString(v2Db, "SELECT COUNT(*) FROM chart")),
-						"S7e deleted archive pruned chart == 0");
+				v2.updateSongDatas(null, roots, updateAll, v2Info);
+				check("0".equals(querySingleString(v2Db,
+						"SELECT COUNT(*) FROM chart_location WHERE lower(path) LIKE '%collection.bmsz!%'")),
+						label + " deleted archive pruned collection.bmsz! chart_location == 0");
+				check(v2.getSongDatasByText("RepairedPack").length == 0, label + " deleted archive pruned RepairedPack");
 				check("0".equals(querySingleString(v2Db,
 						"SELECT COUNT(*) FROM folder_entry WHERE lower(path) LIKE '%collection.bmsz!%'")),
-						"S7e deleted archive pruned collection.bmsz! folder_entry");
+						label + " deleted archive pruned collection.bmsz! folder_entry == 0");
+				check(v2.getSongDatasByText("HealthyUpdated").length == 1, label + " HealthyUpdated stays 1 after archive deletion");
+				check("1".equals(querySingleString(v2Db, "SELECT COUNT(*) FROM chart_location")),
+						label + " only HealthyUpdated chart_location remains");
 			} finally {
 				v2Info.close();
 			}

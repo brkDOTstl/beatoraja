@@ -2,6 +2,7 @@ package bms.player.beatoraja.song;
 
 import java.io.File;
 import java.io.IOException;
+import java.io.PrintStream;
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.InvalidPathException;
@@ -15,9 +16,14 @@ import java.sql.SQLException;
 import java.sql.Statement;
 import java.sql.Types;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.logging.Logger;
 
 import org.sqlite.SQLiteConfig;
@@ -47,7 +53,111 @@ import bms.player.beatoraja.song.archive.SongArchives;
  */
 public final class SongLibV2Importer {
 
+	private static final boolean OS_IS_WINDOWS =
+			System.getProperty("os.name", "").toLowerCase(Locale.ROOT).contains("win");
+
 	private SongLibV2Importer() {
+	}
+
+	/** Explicit read-only CLI entry point; never mutates config_sys.json or source DBs. */
+	public static void main(String[] args) {
+		System.exit(runCli(args, System.out, System.err));
+	}
+
+	/**
+	 * Executes the explicit CLI importer.
+	 *
+	 * @return {@code 0} on success or {@code --help}, {@code 1} on import failure, {@code 2} on invalid arguments
+	 */
+	public static int runCli(String[] args, PrintStream out, PrintStream err) {
+		PrintStream stdout = out != null ? out : System.out;
+		PrintStream stderr = err != null ? err : System.err;
+		if (args == null || args.length == 0) {
+			stderr.println("Missing required arguments.");
+			printCliUsage(stderr);
+			return 2;
+		}
+		Path songData = null;
+		Path songInfo = null;
+		Path output = null;
+		List<String> roots = new ArrayList<>();
+		boolean overwrite = false;
+
+		for (int i = 0; i < args.length; i++) {
+			String arg = args[i];
+			if ("--help".equals(arg) || "-h".equals(arg)) {
+				printCliUsage(stdout);
+				return 0;
+			} else if ("--overwrite".equals(arg)) {
+				overwrite = true;
+			} else if ("--songdata".equals(arg)) {
+				if (++i >= args.length) {
+					stderr.println("Missing value for --songdata");
+					printCliUsage(stderr);
+					return 2;
+				}
+				try {
+					songData = Paths.get(args[i]);
+				} catch (InvalidPathException e) {
+					stderr.println("Invalid --songdata path: " + args[i]);
+					return 2;
+				}
+			} else if ("--songinfo".equals(arg)) {
+				if (++i >= args.length) {
+					stderr.println("Missing value for --songinfo");
+					printCliUsage(stderr);
+					return 2;
+				}
+				try {
+					songInfo = Paths.get(args[i]);
+				} catch (InvalidPathException e) {
+					stderr.println("Invalid --songinfo path: " + args[i]);
+					return 2;
+				}
+			} else if ("--output".equals(arg)) {
+				if (++i >= args.length) {
+					stderr.println("Missing value for --output");
+					printCliUsage(stderr);
+					return 2;
+				}
+				try {
+					output = Paths.get(args[i]);
+				} catch (InvalidPathException e) {
+					stderr.println("Invalid --output path: " + args[i]);
+					return 2;
+				}
+			} else if ("--root".equals(arg)) {
+				if (++i >= args.length) {
+					stderr.println("Missing value for --root");
+					printCliUsage(stderr);
+					return 2;
+				}
+				roots.add(args[i]);
+			} else {
+				stderr.println("Unknown argument: " + arg);
+				printCliUsage(stderr);
+				return 2;
+			}
+		}
+
+		if (songData == null || output == null) {
+			stderr.println("Both --songdata and --output are required.");
+			printCliUsage(stderr);
+			return 2;
+		}
+
+		ImportReport report = importFromLegacy(songData, songInfo, output,
+				roots.toArray(new String[0]), overwrite);
+		if (report.success()) {
+			stdout.println(report.message());
+			return 0;
+		}
+		stderr.println(report.message());
+		return 1;
+	}
+
+	private static void printCliUsage(PrintStream stream) {
+		stream.println("Usage: SongLibV2Importer --songdata <path> [--songinfo <path>] --output <path> [--root <dir>]... [--overwrite] [--help]");
 	}
 
 	public record ImportReport(
@@ -86,7 +196,26 @@ public final class SongLibV2Importer {
 		if (targetSongLibV2Db == null) {
 			return ImportReport.failure(false, "Target songlib_v2.db path must not be null");
 		}
-		if (!overwrite && Files.exists(targetSongLibV2Db)) {
+		Path targetAbs = targetSongLibV2Db.toAbsolutePath().normalize();
+
+		// Pre-flight target guards BEFORE opening source DBs or creating temp files.
+		if (Files.isDirectory(targetAbs)) {
+			return ImportReport.failure(false, "Target songlib_v2.db path is a directory: " + targetAbs);
+		}
+		if (aliasesSourceOrSidecar(targetAbs, legacySongDataDb)) {
+			return ImportReport.failure(false,
+					"Target songlib_v2.db (or its WAL/SHM sidecar) aliases source songdata.db: " + targetAbs);
+		}
+		if (aliasesSourceOrSidecar(targetAbs, legacySongInfoDb)) {
+			return ImportReport.failure(false,
+					"Target songlib_v2.db (or its WAL/SHM sidecar) aliases source songinfo.db: " + targetAbs);
+		}
+		if (PlayDataAccessor.hasNonEmptyWal(targetAbs)) {
+			return ImportReport.failure(false,
+					"Target songlib_v2.db has an active non-empty WAL file (" + targetAbs
+							+ "-wal); close any process using it before importing.");
+		}
+		if (!overwrite && Files.exists(targetAbs)) {
 			return ImportReport.failure(false,
 					"Target songlib_v2.db already exists and overwrite is false: " + targetSongLibV2Db);
 		}
@@ -111,7 +240,6 @@ public final class SongLibV2Importer {
 			return ImportReport.failure(false, "SQLite JDBC driver unavailable: " + e.getMessage());
 		}
 
-		Path targetAbs = targetSongLibV2Db.toAbsolutePath().normalize();
 		Path targetParent = targetAbs.getParent();
 		Path tempFile = null;
 		boolean moved = false;
@@ -204,6 +332,11 @@ public final class SongLibV2Importer {
 			deleteQuietly(Paths.get(tempFile.toString() + "-wal"));
 			deleteQuietly(Paths.get(tempFile.toString() + "-shm"));
 
+			if (PlayDataAccessor.hasNonEmptyWal(targetAbs)) {
+				return ImportReport.failure(false,
+						"Target songlib_v2.db gained an active non-empty WAL file during import (" + targetAbs
+								+ "-wal); aborting swap to prevent corruption.");
+			}
 			if (overwrite) {
 				moveReplacing(tempFile, targetAbs);
 				moved = true;
@@ -234,6 +367,76 @@ public final class SongLibV2Importer {
 				deleteQuietly(tempFile);
 			}
 		}
+	}
+
+	private static boolean aliasesSourceOrSidecar(Path targetAbs, Path sourcePath) {
+		if (targetAbs == null || sourcePath == null) {
+			return false;
+		}
+		Path[] targets = {
+				targetAbs,
+				Paths.get(targetAbs.toString() + "-wal"),
+				Paths.get(targetAbs.toString() + "-shm")
+		};
+		Path sourceAbs = sourcePath.toAbsolutePath().normalize();
+		Path[] sources = {
+				sourceAbs,
+				Paths.get(sourceAbs.toString() + "-wal"),
+				Paths.get(sourceAbs.toString() + "-shm")
+		};
+		for (Path t : targets) {
+			for (Path s : sources) {
+				if (pathsAlias(t, s)) {
+					return true;
+				}
+			}
+		}
+		return false;
+	}
+
+	private static boolean pathsAlias(Path a, Path b) {
+		Path normA = a.toAbsolutePath().normalize();
+		Path normB = b.toAbsolutePath().normalize();
+		if (pathEquals(normA.toString(), normB.toString())) {
+			return true;
+		}
+		Path realA = resolveRealOrParent(normA);
+		Path realB = resolveRealOrParent(normB);
+		if (pathEquals(realA.toString(), realB.toString())) {
+			return true;
+		}
+		if (Files.exists(normA) && Files.exists(normB)) {
+			try {
+				if (Files.isSameFile(normA, normB)) {
+					return true;
+				}
+			} catch (IOException ignored) {
+			}
+		}
+		return false;
+	}
+
+	private static Path resolveRealOrParent(Path normalized) {
+		try {
+			if (Files.exists(normalized)) {
+				return normalized.toRealPath();
+			}
+			Path parent = normalized.getParent();
+			Path fileName = normalized.getFileName();
+			if (parent != null && fileName != null && Files.exists(parent)) {
+				return parent.toRealPath().resolve(fileName);
+			}
+		} catch (IOException ignored) {
+		}
+		return normalized;
+	}
+
+	private static boolean pathEquals(String a, String b) {
+		return OS_IS_WINDOWS ? a.equalsIgnoreCase(b) : a.equals(b);
+	}
+
+	private static String pathKey(String path) {
+		return OS_IS_WINDOWS ? path.toLowerCase(Locale.ROOT) : path;
 	}
 
 	private static String validateLegacySource(Path path, String label, boolean required) {
@@ -287,6 +490,7 @@ public final class SongLibV2Importer {
 			throws SQLException {
 		Map<String, Long> rootIds = new LinkedHashMap<>();
 		Map<Long, Boolean> rootOffline = new HashMap<>();
+		Set<String> seenKeys = new HashSet<>();
 		if (bmsRoots == null || bmsRoots.length == 0) {
 			return new RootTable(rootIds, rootOffline);
 		}
@@ -306,7 +510,7 @@ public final class SongLibV2Importer {
 					continue;
 				}
 				String abs = p.toAbsolutePath().normalize().toString();
-				if (rootIds.containsKey(abs)) {
+				if (!seenKeys.add(pathKey(abs))) {
 					continue;
 				}
 				String label = p.getFileName() != null ? p.getFileName().toString() : abs;
@@ -742,19 +946,26 @@ public final class SongLibV2Importer {
 			return null;
 		}
 		String abs = filePath.toAbsolutePath().normalize().toString();
+		String absCmp = pathKey(abs).replace('\\', '/');
 		Long bestId = null;
 		String bestRoot = null;
+		int bestLen = -1;
 		for (var entry : rootIds.entrySet()) {
 			String rootAbs = entry.getKey();
-			if (abs.startsWith(rootAbs) && (bestRoot == null || rootAbs.length() > bestRoot.length())) {
-				if (abs.length() == rootAbs.length()
-						|| abs.charAt(rootAbs.length()) == File.separatorChar
-						|| abs.charAt(rootAbs.length()) == '/'
-						|| rootAbs.endsWith(File.separator)
-						|| rootAbs.endsWith("/")) {
-					bestRoot = rootAbs;
-					bestId = entry.getValue();
+			String rootCmp = pathKey(rootAbs).replace('\\', '/');
+			while (rootCmp.length() > 1 && rootCmp.endsWith("/")) {
+				if (rootCmp.length() == 3 && rootCmp.charAt(1) == ':') {
+					break;
 				}
+				rootCmp = rootCmp.substring(0, rootCmp.length() - 1);
+			}
+			boolean matches = absCmp.equals(rootCmp)
+					|| (absCmp.startsWith(rootCmp) && (rootCmp.endsWith("/")
+							|| (absCmp.length() > rootCmp.length() && absCmp.charAt(rootCmp.length()) == '/')));
+			if (matches && rootCmp.length() > bestLen) {
+				bestLen = rootCmp.length();
+				bestRoot = rootAbs;
+				bestId = entry.getValue();
 			}
 		}
 		if (bestId == null) {

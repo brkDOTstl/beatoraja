@@ -235,9 +235,9 @@ public class SongLibV2InformationAccessor extends SongInformationAccessor {
 	}
 
 	private SongInformation mapScalarRow(ResultSet rs) throws SQLException {
-		final long chartId = rs.getLong(1);
+		final String sha256 = SongLibV2Schema.readHashNonNull(rs, 2);
 		SongInformation info = new SongInformation();
-		info.setSha256(SongLibV2Schema.readHashNonNull(rs, 2));
+		info.setSha256(sha256);
 		info.setN(rs.getInt(3));
 		info.setLn(rs.getInt(4));
 		info.setS(rs.getInt(5));
@@ -247,19 +247,24 @@ public class SongLibV2InformationAccessor extends SongInformationAccessor {
 		info.setPeakdensity(rs.getDouble(9));
 		info.setEnddensity(rs.getDouble(10));
 		info.setMainbpm(rs.getDouble(11));
-		info.attachLazyGraphLoader(() -> loadGraphBlob(chartId));
+		info.attachLazyGraphLoader(() -> loadGraphBlob(sha256));
 		return info;
 	}
 
-	private ChartGraphCodec.DecodedGraph loadGraphBlob(long chartId) {
+	private ChartGraphCodec.DecodedGraph loadGraphBlob(String sha256) {
 		graphBlobLoadCount.incrementAndGet();
+		if (sha256 == null || sha256.isEmpty()) {
+			return ChartGraphCodec.DecodedGraph.EMPTY;
+		}
 		if (isClosed()) {
-			Logger.getGlobal().warning("chart_graph lazy load skipped: songlib_v2 accessor is closed (chart_id=" + chartId + ")");
+			Logger.getGlobal().warning("chart_graph lazy load skipped: songlib_v2 accessor is closed (sha256=" + sha256 + ")");
 			return ChartGraphCodec.DecodedGraph.EMPTY;
 		}
 		try (Connection conn = ds.getConnection();
-			 PreparedStatement ps = conn.prepareStatement("SELECT graph_blob FROM chart_graph WHERE chart_id = ?")) {
-			ps.setLong(1, chartId);
+			 PreparedStatement ps = conn.prepareStatement(
+					 "SELECT g.graph_blob FROM chart c JOIN chart_graph g ON g.chart_id = c.chart_id "
+							 + "WHERE c.sha256 = ? AND c.has_info = 1")) {
+			SongLibV2Schema.bindHash(ps, 1, sha256, 64);
 			try (ResultSet rs = ps.executeQuery()) {
 				if (!rs.next()) {
 					return ChartGraphCodec.DecodedGraph.EMPTY;
@@ -271,7 +276,7 @@ public class SongLibV2InformationAccessor extends SongInformationAccessor {
 				return ChartGraphCodec.decode(blob);
 			}
 		} catch (SQLException | RuntimeException e) {
-			Logger.getGlobal().warning("chart_graph lazy load failed (chart_id=" + chartId + "): " + e.getMessage());
+			Logger.getGlobal().warning("chart_graph lazy load failed (sha256=" + sha256 + "): " + e.getMessage());
 			return ChartGraphCodec.DecodedGraph.EMPTY;
 		}
 	}

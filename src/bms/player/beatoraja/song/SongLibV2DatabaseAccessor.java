@@ -5,6 +5,7 @@ import java.io.IOException;
 import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
 import java.nio.file.InvalidPathException;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.nio.file.SimpleFileVisitor;
@@ -18,6 +19,7 @@ import java.sql.Types;
 import java.util.ArrayList;
 import java.util.Calendar;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -64,6 +66,9 @@ import bms.player.beatoraja.song.archive.SongArchives;
  * </ul>
  */
 public class SongLibV2DatabaseAccessor implements SongDatabaseAccessor, AutoCloseable {
+
+	private static final boolean OS_IS_WINDOWS =
+			System.getProperty("os.name", "").toLowerCase(Locale.ROOT).contains("win");
 
 	private static final Pattern LIKE_WILDCARD_SPLIT = Pattern.compile("[%_]+");
 
@@ -1493,29 +1498,54 @@ public class SongLibV2DatabaseAccessor implements SongDatabaseAccessor, AutoClos
 		try (Connection conn = ds.getConnection()) {
 			conn.setAutoCommit(false);
 			try (V2WriteStatements writers = new V2WriteStatements(conn)) {
-				// 1. Register roots & mark offline roots (NEVER pruning offline locations/folders).
+				// 1. Register roots & mark offline/online roots shallow-to-deep with deepest-root ownership.
 				Map<String, Long> rootIds = new LinkedHashMap<>();
-				List<String> offlinePrefixes = new ArrayList<>();
-				List<Path> onlineRoots = new ArrayList<>();
+				List<ConfiguredRoot> configuredRoots = new ArrayList<>();
+				Set<String> seenRootKeys = new HashSet<>();
 
 				for (String rawRoot : bmsroot) {
 					if (rawRoot == null || rawRoot.isBlank()) {
 						continue;
 					}
-					Path p = Paths.get(rawRoot);
+					Path p;
+					try {
+						p = Paths.get(rawRoot);
+					} catch (InvalidPathException e) {
+						continue;
+					}
 					String abs = p.toAbsolutePath().normalize().toString();
+					if (!seenRootKeys.add(normalizeComparable(abs))) {
+						continue;
+					}
 					boolean online = Files.isDirectory(p);
 					long rootId = ensureLibraryRoot(conn, abs, !online, online ? nowSec : 0L);
 					rootIds.put(abs, rootId);
-					if (!online) {
-						offlinePrefixes.add(rawRoot);
-						if (!abs.equals(rawRoot)) {
-							offlinePrefixes.add(abs);
+					configuredRoots.add(new ConfiguredRoot(rawRoot, abs, relativePath(p), p, online, rootId));
+				}
+
+				configuredRoots.sort(Comparator.comparingInt((ConfiguredRoot r) -> r.absRoot().length())
+						.thenComparing(ConfiguredRoot::absRoot));
+
+				List<String> offlinePrefixes = new ArrayList<>();
+				List<String> onlineRootPrefixes = new ArrayList<>();
+				List<Path> onlineRoots = new ArrayList<>();
+				for (ConfiguredRoot r : configuredRoots) {
+					List<ConfiguredRoot> deeperRoots = new ArrayList<>();
+					for (ConfiguredRoot candidate : configuredRoots) {
+						if (candidate != r && isStrictDescendantPath(candidate.absRoot(), r.absRoot())) {
+							deeperRoots.add(candidate);
 						}
-						markLocationsForRoot(conn, rootId, rawRoot, abs, 1);
+					}
+					markLocationsForRoot(conn, r, deeperRoots);
+					if (!r.online()) {
+						addUniquePrefix(offlinePrefixes, r.rawRoot());
+						addUniquePrefix(offlinePrefixes, r.absRoot());
+						addUniquePrefix(offlinePrefixes, r.relRoot());
 					} else {
-						markLocationsForRoot(conn, rootId, rawRoot, abs, 0);
-						onlineRoots.add(p);
+						addUniquePrefix(onlineRootPrefixes, r.rawRoot());
+						addUniquePrefix(onlineRootPrefixes, r.absRoot());
+						addUniquePrefix(onlineRootPrefixes, r.relRoot());
+						onlineRoots.add(r.path());
 					}
 				}
 
@@ -1555,11 +1585,11 @@ public class SongLibV2DatabaseAccessor implements SongDatabaseAccessor, AutoClos
 							stmt.executeUpdate("DELETE FROM chart_location WHERE availability = 0");
 						}
 					} else {
-						deleteOutOfRootEntries(conn, bmsroot);
+						deleteOutOfRootEntries(conn, configuredRoots);
 					}
 				}
 
-				// 3. Scan online targets.
+				// 3. Scan online targets first so unreadable archives/walk failures are protected globally.
 				List<Path> scanTargets;
 				if (updatepath != null) {
 					Path single = Paths.get(updatepath);
@@ -1568,15 +1598,26 @@ public class SongLibV2DatabaseAccessor implements SongDatabaseAccessor, AutoClos
 					scanTargets = onlineRoots;
 				}
 
-				V2UpdateContext ctx = new V2UpdateContext(conn, writers, bmsroot, rootIds, tags, favorites,
-						nowSec, info, inlineV2Info, updatedCount);
+				List<String> unreadablePrefixes = new ArrayList<>();
+				List<V2ScanResult> scannedTrees = new ArrayList<>(scanTargets.size());
 				for (Path target : scanTargets) {
 					try {
-						V2Folder scanned = scanDirectory(target, bmsroot);
-						processDirectory(scanned, ctx);
+						V2ScanResult scanned = scanDirectory(target, bmsroot);
+						scannedTrees.add(scanned);
+						for (String unreadable : scanned.unreadablePrefixes()) {
+							addUniquePrefix(unreadablePrefixes, unreadable);
+						}
 					} catch (IOException e) {
 						Logger.getGlobal().severe("songlib_v2 scan failed for " + target + ": " + e.getMessage());
+						addUniquePrefix(unreadablePrefixes, relativePath(target));
+						addUniquePrefix(unreadablePrefixes, target.toAbsolutePath().normalize().toString());
 					}
+				}
+
+				V2UpdateContext ctx = new V2UpdateContext(conn, writers, bmsroot, rootIds, tags, favorites,
+						offlinePrefixes, onlineRootPrefixes, unreadablePrefixes, nowSec, info, inlineV2Info, updatedCount);
+				for (V2ScanResult scanned : scannedTrees) {
+					processDirectory(scanned.rootFolder(), ctx);
 				}
 
 				// 4. Prune charts whose LAST location was removed (preserving offline & multi-location charts).
@@ -1634,6 +1675,168 @@ public class SongLibV2DatabaseAccessor implements SongDatabaseAccessor, AutoClos
 		throw new SQLException("Failed to resolve root_id for " + absPath);
 	}
 
+	private record ConfiguredRoot(String rawRoot, String absRoot, String relRoot,
+			Path path, boolean online, long rootId) {}
+
+	private record V2ScanResult(V2Folder rootFolder, List<String> unreadablePrefixes) {}
+
+	private static String normalizeComparable(String path) {
+		return OS_IS_WINDOWS ? path.toLowerCase(Locale.ROOT) : path;
+	}
+
+	/** ASCII-only lowercasing matching SQLite's built-in {@code lower()} semantics. */
+	private static String toAsciiLower(String s) {
+		StringBuilder sb = null;
+		for (int i = 0; i < s.length(); i++) {
+			char c = s.charAt(i);
+			if (c >= 'A' && c <= 'Z') {
+				if (sb == null) {
+					sb = new StringBuilder(s.length());
+					sb.append(s, 0, i);
+				}
+				sb.append((char) (c + 32));
+			} else if (sb != null) {
+				sb.append(c);
+			}
+		}
+		return sb != null ? sb.toString() : s;
+	}
+
+	private static String normalizeSlashComparable(String path) {
+		return normalizeComparable(stripTrailingSeparators(path)).replace('\\', '/');
+	}
+
+	private static boolean isStrictDescendantPath(String candidateAbs, String parentAbs) {
+		String c = normalizeSlashComparable(candidateAbs);
+		String p = normalizeSlashComparable(parentAbs);
+		if (c.length() <= p.length() || !c.startsWith(p)) {
+			return false;
+		}
+		return p.endsWith("/") || p.endsWith("!") || c.charAt(p.length()) == '/';
+	}
+
+	private static boolean matchesPrefix(String path, String rawPrefix) {
+		if (path == null || rawPrefix == null || rawPrefix.isEmpty()) {
+			return false;
+		}
+		String p = normalizeSlashComparable(path);
+		String b = normalizeSlashComparable(rawPrefix);
+		if (b.endsWith("!")) {
+			return p.startsWith(b);
+		}
+		if (p.equals(b)) {
+			return true;
+		}
+		String bSlash = b.endsWith("/") ? b : (b + "/");
+		return p.startsWith(bSlash);
+	}
+
+	private static boolean matchesAnyPrefix(String path, List<String> prefixes) {
+		if (path == null || prefixes == null || prefixes.isEmpty()) {
+			return false;
+		}
+		for (String prefix : prefixes) {
+			if (matchesPrefix(path, prefix)) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	private static boolean isAncestorOfAnyPrefix(String dirPath, List<String> prefixes) {
+		if (dirPath == null || prefixes == null || prefixes.isEmpty()) {
+			return false;
+		}
+		String d = normalizeSlashComparable(dirPath);
+		if (d.endsWith("!")) {
+			return false;
+		}
+		String dSlash = d.endsWith("/") ? d : (d + "/");
+		for (String prefix : prefixes) {
+			if (prefix == null || prefix.isEmpty()) {
+				continue;
+			}
+			String p = normalizeSlashComparable(prefix);
+			if (p.length() > dSlash.length() && p.startsWith(dSlash)) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	private static boolean isProtectedPath(String path, V2UpdateContext ctx) {
+		if (matchesAnyPrefix(path, ctx.unreadablePrefixes)) {
+			return true;
+		}
+		if (path == null || ctx.offlinePrefixes.isEmpty()) {
+			return false;
+		}
+		for (String off : ctx.offlinePrefixes) {
+			if (!matchesPrefix(path, off)) {
+				continue;
+			}
+			boolean overriddenByDeeperOnline = false;
+			for (String on : ctx.onlineRootPrefixes) {
+				if (isStrictDescendantPath(on, off) && matchesPrefix(path, on)) {
+					overriddenByDeeperOnline = true;
+					break;
+				}
+			}
+			if (!overriddenByDeeperOnline) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	private static boolean isAncestorOfProtectedPath(String dirPath, V2UpdateContext ctx) {
+		if (isAncestorOfAnyPrefix(dirPath, ctx.unreadablePrefixes)) {
+			return true;
+		}
+		return isAncestorOfAnyPrefix(dirPath, ctx.offlinePrefixes);
+	}
+
+	private static void appendEffectiveProtectedExclusions(StringBuilder sql, List<Object> params,
+			V2UpdateContext ctx) {
+		for (String unreadable : ctx.unreadablePrefixes) {
+			sql.append(" AND ");
+			appendPathPrefixPredicate(sql, params, "path", unreadable, true);
+		}
+		for (String off : ctx.offlinePrefixes) {
+			List<String> deeperOnline = new ArrayList<>();
+			for (String on : ctx.onlineRootPrefixes) {
+				if (isStrictDescendantPath(on, off)) {
+					deeperOnline.add(on);
+				}
+			}
+			if (deeperOnline.isEmpty()) {
+				sql.append(" AND ");
+				appendPathPrefixPredicate(sql, params, "path", off, true);
+			} else {
+				sql.append(" AND (");
+				appendPathPrefixPredicate(sql, params, "path", off, true);
+				for (String on : deeperOnline) {
+					sql.append(" OR ");
+					appendPathPrefixPredicate(sql, params, "path", on, false);
+				}
+				sql.append(')');
+			}
+		}
+	}
+
+	private static void addUniquePrefix(List<String> target, String prefix) {
+		if (prefix == null || prefix.isEmpty()) {
+			return;
+		}
+		String key = normalizeSlashComparable(prefix);
+		for (String existing : target) {
+			if (normalizeSlashComparable(existing).equals(key)) {
+				return;
+			}
+		}
+		target.add(prefix);
+	}
+
 	private static String stripTrailingSeparators(String path) {
 		int end = path.length();
 		while (end > 1 && (path.charAt(end - 1) == '\\' || path.charAt(end - 1) == '/')) {
@@ -1647,33 +1850,49 @@ public class SongLibV2DatabaseAccessor implements SongDatabaseAccessor, AutoClos
 
 	/**
 	 * Appends an exact, wildcard-free, separator-bounded path prefix predicate:
-	 * matches {@code column = base}, {@code column LIKE base + '\...'}, or {@code base + '/...'}
+	 * matches {@code column = base}, {@code column} under {@code base + '\'}, or {@code base + '/'}
 	 * via literal {@code substr} so {@code D:\Songs} NEVER matches {@code D:\Songs2} and
 	 * {@code _}/{@code %} characters in folder names are treated literally.
 	 */
 	private static void appendPathPrefixPredicate(StringBuilder sql, List<Object> params,
 			String column, String rawPrefix, boolean negate) {
 		String base = stripTrailingSeparators(rawPrefix);
+		String colExpr = OS_IS_WINDOWS ? ("lower(" + column + ")") : column;
+		String cmpBase = OS_IS_WINDOWS ? toAsciiLower(base) : base;
 		if (negate) {
 			sql.append("NOT ");
 		}
-		if (base.endsWith("!")) {
-			sql.append("(substr(").append(column).append(", 1, ?) = ?)");
-			params.add(base.length());
-			params.add(base);
+		if (cmpBase.endsWith("!")) {
+			sql.append("(substr(").append(colExpr).append(", 1, ?) = ?)");
+			params.add(cmpBase.length());
+			params.add(cmpBase);
 			return;
 		}
-		String withBackslash = base.endsWith("\\") || base.endsWith("/") ? base : (base + "\\");
-		String withSlash = base.endsWith("\\") || base.endsWith("/")
-				? (base.substring(0, base.length() - 1) + "/")
-				: (base + "/");
-		sql.append("(").append(column).append(" = ? OR substr(").append(column).append(", 1, ?) = ? OR substr(")
-				.append(column).append(", 1, ?) = ?)");
-		params.add(base);
+		String withBackslash = cmpBase.endsWith("\\") || cmpBase.endsWith("/") ? cmpBase : (cmpBase + "\\");
+		String withSlash = cmpBase.endsWith("\\") || cmpBase.endsWith("/")
+				? (cmpBase.substring(0, cmpBase.length() - 1) + "/")
+				: (cmpBase + "/");
+		sql.append("(").append(colExpr).append(" = ? OR substr(").append(colExpr).append(", 1, ?) = ? OR substr(")
+				.append(colExpr).append(", 1, ?) = ?)");
+		params.add(cmpBase);
 		params.add(withBackslash.length());
 		params.add(withBackslash);
 		params.add(withSlash.length());
 		params.add(withSlash);
+	}
+
+	private static void appendRootMatchPredicate(StringBuilder sql, List<Object> params, ConfiguredRoot r) {
+		sql.append("(COALESCE(root_id, -1) = ?");
+		params.add(r.rootId());
+		List<String> forms = new ArrayList<>(3);
+		addUniquePrefix(forms, r.rawRoot());
+		addUniquePrefix(forms, r.absRoot());
+		addUniquePrefix(forms, r.relRoot());
+		for (String form : forms) {
+			sql.append(" OR ");
+			appendPathPrefixPredicate(sql, params, "path", form, false);
+		}
+		sql.append(')');
 	}
 
 	private static void bindParams(PreparedStatement ps, List<Object> params) throws SQLException {
@@ -1689,18 +1908,17 @@ public class SongLibV2DatabaseAccessor implements SongDatabaseAccessor, AutoClos
 		}
 	}
 
-	private static void markLocationsForRoot(Connection conn, long rootId, String rawRoot, String absRoot,
-			int availability) throws SQLException {
+	private static void markLocationsForRoot(Connection conn, ConfiguredRoot r, List<ConfiguredRoot> deeperRoots)
+			throws SQLException {
 		StringBuilder sql = new StringBuilder(
-				"UPDATE chart_location SET availability = ?, root_id = COALESCE(root_id, ?) WHERE root_id = ? OR ");
+				"UPDATE chart_location SET availability = ?, root_id = ? WHERE ");
 		List<Object> params = new ArrayList<>();
-		params.add(availability);
-		params.add(rootId);
-		params.add(rootId);
-		appendPathPrefixPredicate(sql, params, "path", rawRoot, false);
-		if (!absRoot.equals(rawRoot)) {
-			sql.append(" OR ");
-			appendPathPrefixPredicate(sql, params, "path", absRoot, false);
+		params.add(r.online() ? 0 : 1);
+		params.add(r.rootId());
+		appendRootMatchPredicate(sql, params, r);
+		for (ConfiguredRoot deeper : deeperRoots) {
+			sql.append(" AND NOT ");
+			appendRootMatchPredicate(sql, params, deeper);
 		}
 		try (PreparedStatement ps = conn.prepareStatement(sql.toString())) {
 			bindParams(ps, params);
@@ -1727,15 +1945,12 @@ public class SongLibV2DatabaseAccessor implements SongDatabaseAccessor, AutoClos
 		}
 	}
 
-	private static void deleteOutOfRootEntries(Connection conn, String[] bmsroot) throws SQLException {
+	private static void deleteOutOfRootEntries(Connection conn, List<ConfiguredRoot> configuredRoots) throws SQLException {
 		List<String> prefixes = new ArrayList<>();
-		for (String r : bmsroot) {
-			if (r == null || r.isBlank()) continue;
-			prefixes.add(r);
-			String abs = normalizeRootPath(r);
-			if (!abs.equals(r)) {
-				prefixes.add(abs);
-			}
+		for (ConfiguredRoot r : configuredRoots) {
+			addUniquePrefix(prefixes, r.rawRoot());
+			addUniquePrefix(prefixes, r.absRoot());
+			addUniquePrefix(prefixes, r.relRoot());
 		}
 		if (prefixes.isEmpty()) {
 			return;
@@ -1770,20 +1985,19 @@ public class SongLibV2DatabaseAccessor implements SongDatabaseAccessor, AutoClos
 		if (filePath == null || rootIds.isEmpty()) {
 			return null;
 		}
-		String abs = filePath.toAbsolutePath().normalize().toString();
+		Path physical = SongArchives.archivePath(filePath);
+		Path target = physical != null ? physical : filePath;
+		String absCmp = normalizeSlashComparable(target.toAbsolutePath().normalize().toString());
 		Long bestId = null;
 		int bestLen = -1;
 		for (var entry : rootIds.entrySet()) {
-			String rootAbs = entry.getKey();
-			if (abs.startsWith(rootAbs) && rootAbs.length() > bestLen) {
-				if (abs.length() == rootAbs.length()
-						|| abs.charAt(rootAbs.length()) == File.separatorChar
-						|| abs.charAt(rootAbs.length()) == '/'
-						|| rootAbs.endsWith(File.separator)
-						|| rootAbs.endsWith("/")) {
-					bestLen = rootAbs.length();
-					bestId = entry.getValue();
-				}
+			String rootCmp = normalizeSlashComparable(entry.getKey());
+			boolean matches = absCmp.equals(rootCmp)
+					|| (absCmp.startsWith(rootCmp) && (rootCmp.endsWith("/")
+							|| (absCmp.length() > rootCmp.length() && absCmp.charAt(rootCmp.length()) == '/')));
+			if (matches && rootCmp.length() > bestLen) {
+				bestLen = rootCmp.length();
+				bestId = entry.getValue();
 			}
 		}
 		return bestId;
@@ -1807,8 +2021,9 @@ public class SongLibV2DatabaseAccessor implements SongDatabaseAccessor, AutoClos
 		return fallbackPath != null ? fallbackPath : "";
 	}
 
-	private V2Folder scanDirectory(Path start, String[] bmsroot) throws IOException {
+	private V2ScanResult scanDirectory(Path start, String[] bmsroot) throws IOException {
 		Map<Path, V2Folder> folders = new LinkedHashMap<>();
+		List<String> unreadablePrefixes = new ArrayList<>();
 		Files.walkFileTree(start, new SimpleFileVisitor<Path>() {
 			@Override
 			public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes attrs) {
@@ -1839,22 +2054,28 @@ public class SongLibV2DatabaseAccessor implements SongDatabaseAccessor, AutoClos
 					if (scanSongArchives && SongArchives.isSupportedArchive(file)) {
 						try {
 							long mtime = attrs.lastModifiedTime().toMillis() / 1000L;
+							long archiveMtimeNs = attrs.lastModifiedTime().to(TimeUnit.NANOSECONDS);
+							long archiveFileSize = attrs.size();
 							SongArchives.ArchiveContents contents = SongArchives.readContents(file);
 							if (SongArchives.isMultiSongPack(file)) {
-								V2Folder pack = createMultiSongPackFolder(file, mtime, contents);
+								V2Folder pack = createMultiSongPackFolder(file, mtime, archiveMtimeNs,
+										archiveFileSize, contents);
 								if (pack != null) {
 									parent.dirs.add(pack);
 								}
 							} else {
 								V2Folder archive = new V2Folder(SongArchives.virtualRoot(file, contents.rootDirectory()),
 										mtime, file.getFileName().toString());
-								archive.addArchiveFiles(file, contents);
+								archive.addArchiveFiles(file, contents, archiveMtimeNs, archiveFileSize);
 								if (!archive.bmsfiles.isEmpty()) {
 									parent.dirs.add(archive);
 								}
 							}
-						} catch (IOException e) {
-							Logger.getGlobal().warning("songlib_v2 archive read failed: " + file + " : " + e.getMessage());
+						} catch (IOException | RuntimeException | java.util.zip.ZipError e) {
+							Logger.getGlobal().warning("songlib_v2 archive read failed (preserving existing entries): "
+									+ file + " : " + e.getMessage());
+							addUniquePrefix(unreadablePrefixes, relativePath(file) + "!");
+							addUniquePrefix(unreadablePrefixes, file.toAbsolutePath().normalize().toString() + "!");
 						}
 					} else {
 						parent.addFile(file, attrs.lastModifiedTime().toMillis() / 1000L,
@@ -1867,6 +2088,25 @@ public class SongLibV2DatabaseAccessor implements SongDatabaseAccessor, AutoClos
 			@Override
 			public FileVisitResult visitFileFailed(Path file, IOException e) {
 				Logger.getGlobal().warning("songlib_v2 walk failed: " + file + " : " + e.getMessage());
+				if (!(e instanceof NoSuchFileException)) {
+					addUniquePrefix(unreadablePrefixes, relativePath(file));
+					addUniquePrefix(unreadablePrefixes, file.toAbsolutePath().normalize().toString());
+					if (scanSongArchives && SongArchives.isSupportedArchive(file)) {
+						addUniquePrefix(unreadablePrefixes, relativePath(file) + "!");
+						addUniquePrefix(unreadablePrefixes, file.toAbsolutePath().normalize().toString() + "!");
+					}
+				}
+				return FileVisitResult.CONTINUE;
+			}
+
+			@Override
+			public FileVisitResult postVisitDirectory(Path dir, IOException exc) {
+				if (exc != null && !(exc instanceof NoSuchFileException)) {
+					Logger.getGlobal().warning("songlib_v2 directory traversal error (preserving existing entries): "
+							+ dir + " : " + exc.getMessage());
+					addUniquePrefix(unreadablePrefixes, relativePath(dir));
+					addUniquePrefix(unreadablePrefixes, dir.toAbsolutePath().normalize().toString());
+				}
 				return FileVisitResult.CONTINUE;
 			}
 		});
@@ -1875,10 +2115,11 @@ public class SongLibV2DatabaseAccessor implements SongDatabaseAccessor, AutoClos
 		if (rootFolder == null) {
 			throw new IOException("Cannot read song directory: " + start);
 		}
-		return rootFolder;
+		return new V2ScanResult(rootFolder, unreadablePrefixes);
 	}
 
-	private V2Folder createMultiSongPackFolder(Path pack, long lastModifiedTime, SongArchives.ArchiveContents contents) {
+	private V2Folder createMultiSongPackFolder(Path pack, long lastModifiedTime,
+			long archiveMtimeNs, long archiveFileSize, SongArchives.ArchiveContents contents) {
 		Set<String> sharedEntries = new HashSet<>(Math.max(16, contents.entries().size() * 2));
 		for (String entry : contents.entries()) {
 			if (!isHiddenEntry(entry)) {
@@ -1908,7 +2149,8 @@ public class SongLibV2DatabaseAccessor implements SongDatabaseAccessor, AutoClos
 			if (isTxt) target.txt = true;
 			if (target.previewpath == null && isPreview) target.previewpath = filename;
 			if (isChart) {
-				target.bmsfiles.add(new ChartFile(SongArchives.virtualPath(pack, entry), lastModifiedTime, 0L, 0L));
+				target.bmsfiles.add(new ChartFile(SongArchives.virtualPath(pack, entry),
+						lastModifiedTime, archiveMtimeNs, archiveFileSize));
 			}
 		}
 		return pruneEmptyPackFolders(packRoot) ? packRoot : null;
@@ -1939,6 +2181,7 @@ public class SongLibV2DatabaseAccessor implements SongDatabaseAccessor, AutoClos
 		Path archive = SongArchives.archivePath(folder.path);
 		boolean isMultiSongPack = archive != null && SongArchives.isMultiSongPack(archive);
 		String folderCrc = SongUtils.crc32(folder.path.toString(), ctx.bmsroot, root.toString());
+		String currentDirPath = relativePath(folder.path) + File.separatorChar;
 
 		List<ExistingLoc> existingLocs = new ArrayList<>();
 		if (archive != null && !isMultiSongPack) {
@@ -1962,7 +2205,11 @@ public class SongLibV2DatabaseAccessor implements SongDatabaseAccessor, AutoClos
 				ps.setString(1, folderCrc);
 				try (ResultSet rs = ps.executeQuery()) {
 					while (rs.next()) {
-						existingLocs.add(new ExistingLoc(rs.getLong(1), rs.getString(2), rs.getInt(3),
+						String locPath = rs.getString(2);
+						if (!isStrictDescendantPath(locPath, currentDirPath)) {
+							continue;
+						}
+						existingLocs.add(new ExistingLoc(rs.getLong(1), locPath, rs.getInt(3),
 								rs.getString(4), rs.getInt(5), rs.getLong(6), rs.getLong(7)));
 					}
 				}
@@ -1975,7 +2222,13 @@ public class SongLibV2DatabaseAccessor implements SongDatabaseAccessor, AutoClos
 			ps.setString(1, folderCrc);
 			try (ResultSet rs = ps.executeQuery()) {
 				while (rs.next()) {
-					existingFolders.add(new ExistingFolder(rs.getString(1), rs.getInt(2)));
+					String childPath = rs.getString(1);
+					// Never treat currentDirPath itself or sibling/other roots colliding on
+					// SongUtils.crc32 == "e2977170" as stale children of this directory.
+					if (!isStrictDescendantPath(childPath, currentDirPath)) {
+						continue;
+					}
+					existingFolders.add(new ExistingFolder(childPath, rs.getInt(2)));
 				}
 			}
 		}
@@ -2022,16 +2275,52 @@ public class SongLibV2DatabaseAccessor implements SongDatabaseAccessor, AutoClos
 			if (stale == null) {
 				continue;
 			}
-			StringBuilder folderDel = new StringBuilder("DELETE FROM folder_entry WHERE ");
-			List<Object> folderParams = new ArrayList<>();
-			appendPathPrefixPredicate(folderDel, folderParams, "path", stale.path(), false);
-			try (PreparedStatement delFolder = ctx.conn.prepareStatement(folderDel.toString())) {
-				bindParams(delFolder, folderParams);
-				delFolder.executeUpdate();
+			if (isProtectedPath(stale.path(), ctx)) {
+				continue;
 			}
+			if (!isAncestorOfProtectedPath(stale.path(), ctx)) {
+				StringBuilder folderDel = new StringBuilder("DELETE FROM folder_entry WHERE ");
+				List<Object> folderParams = new ArrayList<>();
+				appendPathPrefixPredicate(folderDel, folderParams, "path", stale.path(), false);
+				appendEffectiveProtectedExclusions(folderDel, folderParams, ctx);
+				try (PreparedStatement delFolder = ctx.conn.prepareStatement(folderDel.toString())) {
+					bindParams(delFolder, folderParams);
+					delFolder.executeUpdate();
+				}
+			} else {
+				// Stale folder is an ancestor of an offline/unreadable descendant: delete only
+				// unprotected child folder_entry rows while keeping this ancestor and protected subtrees.
+				StringBuilder folderSel = new StringBuilder("SELECT path FROM folder_entry WHERE ");
+				List<Object> selParams = new ArrayList<>();
+				appendPathPrefixPredicate(folderSel, selParams, "path", stale.path(), false);
+				List<String> toDelete = new ArrayList<>();
+				try (PreparedStatement psSel = ctx.conn.prepareStatement(folderSel.toString())) {
+					bindParams(psSel, selParams);
+					try (ResultSet rs = psSel.executeQuery()) {
+						while (rs.next()) {
+							String candidate = rs.getString(1);
+							if (!isProtectedPath(candidate, ctx) && !isAncestorOfProtectedPath(candidate, ctx)) {
+								toDelete.add(candidate);
+							}
+						}
+					}
+				}
+				if (!toDelete.isEmpty()) {
+					try (PreparedStatement delOne = ctx.conn.prepareStatement(
+							"DELETE FROM folder_entry WHERE path = ?")) {
+						for (String delPath : toDelete) {
+							delOne.setString(1, delPath);
+							delOne.addBatch();
+						}
+						delOne.executeBatch();
+					}
+				}
+			}
+
 			StringBuilder locDel = new StringBuilder("DELETE FROM chart_location WHERE availability = 0 AND ");
 			List<Object> locParams = new ArrayList<>();
 			appendPathPrefixPredicate(locDel, locParams, "path", stale.path(), false);
+			appendEffectiveProtectedExclusions(locDel, locParams, ctx);
 			try (PreparedStatement delLoc = ctx.conn.prepareStatement(locDel.toString())) {
 				bindParams(delLoc, locParams);
 				delLoc.executeUpdate();
@@ -2062,10 +2351,11 @@ public class SongLibV2DatabaseAccessor implements SongDatabaseAccessor, AutoClos
 				if (rec != null && rec.path().equals(pathname)) {
 					records.set(i, null);
 					previousContent = rec.contentFlags();
-					boolean unchangedFile = ((chart.fileSize() == 0L && mtimeNs == 0L)
-							|| (rec.fileSize() == 0L && rec.mtimeNs() == 0L))
-							? (rec.date() == mtime)
-							: (rec.fileSize() == chart.fileSize() && rec.mtimeNs() == mtimeNs);
+					boolean hasRecordedStamp = !(rec.fileSize() == 0L && rec.mtimeNs() == 0L);
+					boolean hasScannedStamp = !(chart.fileSize() == 0L && mtimeNs == 0L);
+					boolean unchangedFile = hasRecordedStamp && hasScannedStamp
+							&& rec.fileSize() == chart.fileSize()
+							&& rec.mtimeNs() == mtimeNs;
 					if (unchangedFile) {
 						needsUpdate = false;
 						UpdateTarget unchanged = new UpdateTarget(chartPath, pathname, mtime, mtimeNs, chart.fileSize(), previousContent);
@@ -2168,9 +2458,9 @@ public class SongLibV2DatabaseAccessor implements SongDatabaseAccessor, AutoClos
 			}
 		}
 
-		// Remove deleted files in this online folder.
+		// Remove deleted files in this online folder (skipping any offline/unreadable protected paths).
 		for (ExistingLoc stale : records) {
-			if (stale == null) {
+			if (stale == null || isProtectedPath(stale.path(), ctx)) {
 				continue;
 			}
 			try (PreparedStatement del = ctx.conn.prepareStatement(
@@ -2315,20 +2605,27 @@ public class SongLibV2DatabaseAccessor implements SongDatabaseAccessor, AutoClos
 		final Map<String, Long> rootIds;
 		final Map<String, String> tags;
 		final Map<String, Integer> favorites;
+		final List<String> offlinePrefixes;
+		final List<String> onlineRootPrefixes;
+		final List<String> unreadablePrefixes;
 		final long updatetime;
 		final SongInformationAccessor info;
 		final boolean inlineV2Info;
 		final AtomicInteger updatedCount;
 
 		V2UpdateContext(Connection conn, V2WriteStatements writers, String[] bmsroot, Map<String, Long> rootIds,
-				Map<String, String> tags, Map<String, Integer> favorites, long updatetime,
-				SongInformationAccessor info, boolean inlineV2Info, AtomicInteger updatedCount) {
+				Map<String, String> tags, Map<String, Integer> favorites,
+				List<String> offlinePrefixes, List<String> onlineRootPrefixes, List<String> unreadablePrefixes,
+				long updatetime, SongInformationAccessor info, boolean inlineV2Info, AtomicInteger updatedCount) {
 			this.conn = conn;
 			this.writers = writers;
 			this.bmsroot = bmsroot;
 			this.rootIds = rootIds;
 			this.tags = tags;
 			this.favorites = favorites;
+			this.offlinePrefixes = offlinePrefixes;
+			this.onlineRootPrefixes = onlineRootPrefixes;
+			this.unreadablePrefixes = unreadablePrefixes;
 			this.updatetime = updatetime;
 			this.info = info;
 			this.inlineV2Info = inlineV2Info;
@@ -2366,7 +2663,8 @@ public class SongLibV2DatabaseAccessor implements SongDatabaseAccessor, AutoClos
 			if (isChartFile(s)) bmsfiles.add(new ChartFile(file, mtime, mtimeNs, size));
 		}
 
-		void addArchiveFiles(Path archive, SongArchives.ArchiveContents contents) {
+		void addArchiveFiles(Path archive, SongArchives.ArchiveContents contents,
+				long archiveMtimeNs, long archiveFileSize) {
 			for (String entry : contents.entries()) {
 				if (isHiddenEntry(entry)) continue;
 				if (contents.rootDirectory() != null && !entry.startsWith(contents.rootDirectory() + "/")) continue;
@@ -2378,7 +2676,7 @@ public class SongLibV2DatabaseAccessor implements SongDatabaseAccessor, AutoClos
 				}
 				if (SongArchives.isChartEntry(entry)) {
 					bmsfiles.add(new ChartFile(SongArchives.virtualPath(archive, entry, contents.rootDirectory()),
-							lastModifiedTime, 0L, 0L));
+							lastModifiedTime, archiveMtimeNs, archiveFileSize));
 				}
 			}
 		}
@@ -2475,7 +2773,7 @@ public class SongLibV2DatabaseAccessor implements SongDatabaseAccessor, AutoClos
 					    favorite = excluded.favorite,
 					    tag = excluded.tag,
 					    date = excluded.date,
-					    adddate = excluded.adddate,
+					    adddate = CASE WHEN chart_location.adddate > 0 THEN chart_location.adddate ELSE excluded.adddate END,
 					    availability = excluded.availability,
 					    last_seen_epoch = excluded.last_seen_epoch
 					""");

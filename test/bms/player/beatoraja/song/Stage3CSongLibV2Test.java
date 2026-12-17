@@ -1,17 +1,21 @@
 package bms.player.beatoraja.song;
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.PrintStream;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.FileTime;
 import java.security.MessageDigest;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.Statement;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
@@ -25,6 +29,8 @@ import java.util.Set;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipOutputStream;
 
 import bms.player.beatoraja.Config;
 import bms.player.beatoraja.GameLauncher;
@@ -57,6 +63,12 @@ public final class Stage3CSongLibV2Test {
 			runSection(failures, "S4", () -> verify4_LazyGraphLoadingAndDefensiveGuards(Files.createDirectory(root.resolve("s4"))));
 			runSection(failures, "S5", () -> verify5_MultiLocationOfflineSiblingRootsAndFacades(Files.createDirectory(root.resolve("s5"))));
 			runSection(failures, "S6", () -> verify6_GameLauncherFactoryToggleAndFailClosed(Files.createDirectory(root.resolve("s6"))));
+			runSection(failures, "S7a", () -> verify7a_T441_ImportedZeroStampSameSecondEditAndAdddate(Files.createDirectory(root.resolve("s7a"))));
+			runSection(failures, "S7b", () -> verify7b_T441_SameSecondArchiveReplacement(Files.createDirectory(root.resolve("s7b"))));
+			runSection(failures, "S7c", () -> verify7c_T441_StaleLazyInfoChartIdReuse(Files.createDirectory(root.resolve("s7c"))));
+			runSection(failures, "S7d", () -> verify7d_T441_OverlappingNestedRootsOrderIndependent(Files.createDirectory(root.resolve("s7d"))));
+			runSection(failures, "S7e", () -> verify7e_T441_UnreadableArchivePreservedRepairedDeleted(Files.createDirectory(root.resolve("s7e"))));
+			runSection(failures, "S7f", () -> verify7f_T441_ImporterTargetGuardsAndReadOnlyCli(Files.createDirectory(root.resolve("s7f"))));
 		} finally {
 			deleteTree(root);
 		}
@@ -72,7 +84,8 @@ public final class Stage3CSongLibV2Test {
 				+ "S3 FTS5 trigram vs legacy 0-mismatch parity incl. surrogate pairs & live add/same-sec-modify/delete sync, "
 				+ "S4 600-song 0-BLOB lazy info & 8-thread race & setter override & closed/corrupt guards, "
 				+ "S5 multi-location online-preference & sibling-root isolation & zero-ATTACH CommandBar/ScoringSource/Review/PreviewGuard, "
-				+ "S6 GameLauncher false->true->false toggle & fail-closed corrupt V2 DB)");
+				+ "S6 GameLauncher false->true->false toggle & fail-closed corrupt V2 DB, "
+				+ "S7a-S7f D2 T441 v4 exact repros)");
 	}
 
 	// =============================================================================================
@@ -1110,6 +1123,482 @@ public final class Stage3CSongLibV2Test {
 	}
 
 	// =============================================================================================
+	// S7a-S7f. D2 T441 v4 Exact Repro Regression Tests
+	// =============================================================================================
+
+	/**
+	 * S7a: Imported legacy zero-stamp row (file_size=0, mtime_ns=0) must NOT skip via 1-second date fallback
+	 * on same-second edit, must backfill real (file_size, mtime_ns), and must preserve historical adddate.
+	 */
+	private static void verify7a_T441_ImportedZeroStampSameSecondEditAndAdddate(Path dir) throws Exception {
+		Path bmsRoot = Files.createDirectory(dir.resolve("bmsroot"));
+		Path pack = Files.createDirectory(bmsRoot.resolve("pack"));
+		Path bmsFile = pack.resolve("chart.bms");
+		Files.writeString(bmsFile, buildBms("AlphaBefore", "Artist7a", 150.0, 2), StandardCharsets.UTF_8);
+		Files.setLastModifiedTime(bmsFile, FileTime.from(Instant.ofEpochSecond(1736000000L, 100_000_000L)));
+
+		String[] roots = {bmsRoot.toString()};
+		Path legacyDb = dir.resolve("legacy_songdata.db");
+		Path v2Db = dir.resolve("songlib_v2.db");
+
+		SQLiteSongDatabaseAccessor legacy = new SQLiteSongDatabaseAccessor(legacyDb.toString(), roots);
+		try {
+			legacy.updateSongDatas(null, roots, false, null);
+			SongData[] legacyHits = legacy.getSongDatasByText("AlphaBefore");
+			check(legacyHits.length == 1 && legacyHits[0].getAdddate() > 0, "S7a legacy scanned AlphaBefore with adddate > 0");
+		} finally {
+			legacy.close();
+		}
+		// Stamp a distinct historical adddate so preservation across first-scan backfill is unmistakable
+		long historicalAdddate = 1600000123L;
+		try (Connection c = DriverManager.getConnection("jdbc:sqlite:" + legacyDb);
+				Statement st = c.createStatement()) {
+			st.execute("PRAGMA journal_mode=DELETE");
+		}
+		try (Connection c = DriverManager.getConnection("jdbc:sqlite:" + legacyDb);
+				Statement st = c.createStatement()) {
+			st.executeUpdate("UPDATE song SET adddate = " + historicalAdddate);
+		}
+		Files.deleteIfExists(Path.of(legacyDb + "-wal"));
+		Files.deleteIfExists(Path.of(legacyDb + "-shm"));
+
+		SongLibV2Importer.ImportReport imp = SongLibV2Importer.importFromLegacy(legacyDb, null, v2Db, roots, false);
+		check(imp.success() && imp.chartsImported() == 1 && imp.locationsImported() == 1, "S7a import succeeded: " + imp);
+		String importedStamp = querySingleString(v2Db, "SELECT file_size || '|' || mtime_ns || '|' || date || '|' || adddate FROM chart_location");
+		check(("0|0|1736000000|" + historicalAdddate).equals(importedStamp),
+				"S7a imported zero-stamp row & adddate exact: actual=" + importedStamp);
+
+		// Edit in-place within the EXACT SAME second (1736000000.800s) with extra notes
+		Files.writeString(bmsFile, buildBms("BetaAfterWithExtraNotes", "Artist7a", 160.0, 6), StandardCharsets.UTF_8);
+		Files.setLastModifiedTime(bmsFile, FileTime.from(Instant.ofEpochSecond(1736000000L, 800_000_000L)));
+
+		try (SongLibV2DatabaseAccessor v2 = new SongLibV2DatabaseAccessor(v2Db.toString(), roots)) {
+			SongLibV2InformationAccessor v2Info = v2.createInformationAccessor();
+			try {
+				v2.updateSongDatas(null, roots, false, v2Info);
+				check(v2.getSongDatasByText("BetaAfterWithExtraNotes").length == 1, "S7a same-second edit detected on incremental scan");
+				check(v2.getSongDatasByText("AlphaBefore").length == 0, "S7a old title removed from FTS5");
+
+				long backfilledSize = Long.parseLong(querySingleString(v2Db, "SELECT file_size FROM chart_location"));
+				long backfilledMtimeNs = Long.parseLong(querySingleString(v2Db, "SELECT mtime_ns FROM chart_location"));
+				long preservedAdddate = Long.parseLong(querySingleString(v2Db, "SELECT adddate FROM chart_location"));
+				check(backfilledSize == Files.size(bmsFile) && backfilledSize > 0, "S7a real file_size backfilled: " + backfilledSize);
+				check(backfilledMtimeNs > 0, "S7a real mtime_ns backfilled: " + backfilledMtimeNs);
+				check(preservedAdddate == historicalAdddate,
+						"S7a original historical adddate preserved: expected=" + historicalAdddate + " actual=" + preservedAdddate);
+
+				// Second immediate incremental scan with NO file change skips cleanly without dropping/mutating row
+				v2.updateSongDatas(null, roots, false, v2Info);
+				check(v2.getSongDatasByText("BetaAfterWithExtraNotes").length == 1, "S7a repeat no-op scan keeps BetaAfterWithExtraNotes");
+				check(Long.parseLong(querySingleString(v2Db, "SELECT adddate FROM chart_location")) == historicalAdddate,
+						"S7a repeat no-op scan preserves adddate");
+			} finally {
+				v2Info.close();
+			}
+		}
+	}
+
+	/**
+	 * S7b: Multi-song .bmsz AND single-song .zip same-second archive replacements must be detected incrementally.
+	 */
+	private static void verify7b_T441_SameSecondArchiveReplacement(Path dir) throws Exception {
+		Path bmsRoot = Files.createDirectory(dir.resolve("bmsroot"));
+		Path packArchive = bmsRoot.resolve("collection.bmsz");
+		Path singleZip = bmsRoot.resolve("single.zip");
+
+		writeZipArchive(packArchive, Map.of("inside/song.bms", buildBms("PackBefore", "PackArtist", 140.0, 2)));
+		writeZipArchive(singleZip, Map.of("single.bms", buildBms("ZipBefore", "ZipArtist", 145.0, 2)));
+		FileTime t1 = FileTime.from(Instant.ofEpochSecond(1736000000L, 110_000_000L));
+		Files.setLastModifiedTime(packArchive, t1);
+		Files.setLastModifiedTime(singleZip, t1);
+
+		String[] roots = {bmsRoot.toString()};
+		Path v2Db = dir.resolve("songlib_v2.db");
+
+		try (SongLibV2DatabaseAccessor v2 = new SongLibV2DatabaseAccessor(
+				v2Db.toString(), roots, null, true, Config.SongArchiveExtractMode.NO_TEMPORARY_FILES)) {
+			SongLibV2InformationAccessor v2Info = v2.createInformationAccessor();
+			try {
+				v2.updateSongDatas(null, roots, false, v2Info);
+				check(v2.getSongDatasByText("PackBefore").length == 1, "S7b initial .bmsz indexed");
+				check(v2.getSongDatasByText("ZipBefore").length == 1, "S7b initial .zip indexed");
+				check("2".equals(querySingleString(v2Db, "SELECT COUNT(*) FROM chart_location WHERE file_size > 0 AND mtime_ns > 0")),
+						"S7b both archive chart_locations persisted non-zero (file_size, mtime_ns)");
+
+				// Replace BOTH archives in-place within the EXACT SAME wall-clock second (1736000000.890s)
+				writeZipArchive(packArchive, Map.of("inside/song.bms", buildBms("PackAfterWithExtraNotes", "PackArtist", 160.0, 7)));
+				writeZipArchive(singleZip, Map.of("single.bms", buildBms("ZipAfterWithExtraNotes", "ZipArtist", 170.0, 8)));
+				FileTime t2 = FileTime.from(Instant.ofEpochSecond(1736000000L, 890_000_000L));
+				Files.setLastModifiedTime(packArchive, t2);
+				Files.setLastModifiedTime(singleZip, t2);
+
+				v2.updateSongDatas(null, roots, false, v2Info);
+				check(v2.getSongDatasByText("PackAfterWithExtraNotes").length == 1
+						&& v2.getSongDatasByText("PackBefore").length == 0,
+						"S7b same-second .bmsz replacement detected incrementally");
+				check(v2.getSongDatasByText("ZipAfterWithExtraNotes").length == 1
+						&& v2.getSongDatasByText("ZipBefore").length == 0,
+						"S7b same-second .zip replacement detected incrementally");
+			} finally {
+				v2Info.close();
+			}
+		}
+	}
+
+	/**
+	 * S7c: Stale unloaded SongInformation must bind logical sha256 so deleting chart A (chart_id=1)
+	 * and scanning chart B (reusing chart_id=1) NEVER returns chart B's graph for infoA.
+	 */
+	private static void verify7c_T441_StaleLazyInfoChartIdReuse(Path dir) throws Exception {
+		Path bmsRoot = Files.createDirectory(dir.resolve("bmsroot"));
+		Path pack = Files.createDirectory(bmsRoot.resolve("pack"));
+		Path fileA = pack.resolve("a.bms");
+		Path fileB = pack.resolve("b.bms");
+		String[] roots = {bmsRoot.toString()};
+		Path v2Db = dir.resolve("songlib_v2.db");
+
+		Files.writeString(fileA, buildBms("ChartA", "ArtistA", 120.0, 4), StandardCharsets.UTF_8);
+
+		try (SongLibV2DatabaseAccessor v2 = new SongLibV2DatabaseAccessor(v2Db.toString(), roots)) {
+			SongLibV2InformationAccessor v2Info = v2.createInformationAccessor();
+			try {
+				v2.updateSongDatas(null, roots, false, v2Info);
+				SongData[] hitsA = v2.getSongDatasByText("ChartA");
+				check(hitsA.length == 1, "S7c ChartA indexed");
+				String shaA = hitsA[0].getSha256();
+				check("1".equals(querySingleString(v2Db, "SELECT chart_id FROM chart WHERE lower(hex(sha256)) = '" + shaA + "'")),
+						"S7c ChartA assigned chart_id == 1");
+
+				v2.resetQueryCounters();
+				SongInformation infoA = v2Info.getInformation(shaA);
+				check(infoA != null && infoA.getN() == 4 && !infoA.isGraphLoaded(), "S7c infoA scalars loaded, graph unloaded");
+				check(v2.graphBlobLoadCount() == 0, "S7c graphBlobLoadCount == 0 before lazy access");
+
+				// Delete ChartA -> chart table empty -> chart_id=1 freed
+				Files.delete(fileA);
+				v2.updateSongDatas(null, roots, false, v2Info);
+				check("0".equals(querySingleString(v2Db, "SELECT COUNT(*) FROM chart")), "S7c ChartA deleted (chart count == 0)");
+
+				// Write ChartB with distinct note count & longer distribution -> SQLite reuses chart_id=1
+				Files.writeString(fileB, buildBms("ChartB", "ArtistB", 180.0, 12), StandardCharsets.UTF_8);
+				v2.updateSongDatas(null, roots, false, v2Info);
+				SongData[] hitsB = v2.getSongDatasByText("ChartB");
+				check(hitsB.length == 1, "S7c ChartB indexed");
+				String shaB = hitsB[0].getSha256();
+				check(!shaA.equals(shaB), "S7c ChartB has distinct sha256");
+				check("1".equals(querySingleString(v2Db, "SELECT chart_id FROM chart WHERE lower(hex(sha256)) = '" + shaB + "'")),
+						"S7c SQLite reused chart_id == 1 for ChartB");
+
+				SongInformation infoB = v2Info.getInformation(shaB);
+				check(infoB != null && infoB.getN() == 12, "S7c infoB has N == 12");
+				String distB = infoB.getDistribution();
+				check(distB != null && !distB.isEmpty() && infoB.getDistributionValues().length > 0,
+						"S7c infoB returns exact non-empty distribution");
+
+				// NOW trigger lazy load on stale infoA -> MUST return empty, NEVER ChartB's curve!
+				check("".equals(infoA.getDistribution()) && infoA.getDistributionValues().length == 0,
+						"S7c stale infoA distribution degrades cleanly to empty (NOT ChartB's!): " + infoA.getDistribution());
+				check("".equals(infoA.getSpeedchange()) && infoA.getSpeedchangeValues().length == 0,
+						"S7c stale infoA speedchange degrades cleanly to empty");
+				check("".equals(infoA.getLanenotes()) && infoA.getLanenotesValues().length == 0,
+						"S7c stale infoA lanenotes degrades cleanly to empty");
+			} finally {
+				v2Info.close();
+			}
+		}
+	}
+
+	/**
+	 * S7d: Overlapping / nested roots ([Songs/Kid, Songs] AND [Songs, Songs/Kid]) must behave identically
+	 * with deepest-root ownership and offline child preservation.
+	 */
+	private static void verify7d_T441_OverlappingNestedRootsOrderIndependent(Path dir) throws Exception {
+		verify7d_SingleOrder(Files.createDirectory(dir.resolve("order_kid_first")), true);
+		verify7d_SingleOrder(Files.createDirectory(dir.resolve("order_parent_first")), false);
+	}
+
+	private static void verify7d_SingleOrder(Path dir, boolean kidFirst) throws Exception {
+		Path songs = Files.createDirectory(dir.resolve("Songs"));
+		Path parentSongDir = Files.createDirectory(songs.resolve("ParentSong"));
+		Path kid = Files.createDirectory(songs.resolve("Kid"));
+		Path kidFolder = Files.createDirectory(kid.resolve("Folder"));
+
+		Path pBms = parentSongDir.resolve("p.bms");
+		Path aBms = kidFolder.resolve("a.bms");
+		Files.writeString(pBms, buildBms("ParentRootSong", "ArtistP", 130.0, 2), StandardCharsets.UTF_8);
+		Files.writeString(aBms, buildBms("KidRootSong", "ArtistK", 155.0, 3), StandardCharsets.UTF_8);
+
+		String[] roots = kidFirst
+				? new String[]{kid.toString(), songs.toString()}
+				: new String[]{songs.toString(), kid.toString()};
+		Path v2Db = dir.resolve("songlib_v2.db");
+		String label = kidFirst ? "S7d[kid,parent]" : "S7d[parent,kid]";
+
+		try (SongLibV2DatabaseAccessor v2 = new SongLibV2DatabaseAccessor(v2Db.toString(), roots)) {
+			SongLibV2InformationAccessor v2Info = v2.createInformationAccessor();
+			try {
+				v2.updateSongDatas(null, roots, false, v2Info);
+				check(v2.getSongDatasByText("ParentRootSong").length == 1, label + " initial ParentRootSong present");
+				check(v2.getSongDatasByText("KidRootSong").length == 1, label + " initial KidRootSong present");
+
+				String kidRootId = querySingleString(v2Db,
+						"SELECT root_id FROM library_root WHERE lower(abs_path) = '"
+								+ sqlEsc(kid.toAbsolutePath().normalize().toString().toLowerCase(Locale.ROOT)) + "'");
+				String aLocRootId = querySingleString(v2Db,
+						"SELECT root_id FROM chart_location WHERE lower(path) LIKE '%a.bms'");
+				check(kidRootId != null && kidRootId.equals(aLocRootId),
+						label + " a.bms owned by deepest root Songs/Kid: kidRootId=" + kidRootId + " aLocRootId=" + aLocRootId);
+
+				// Move Songs/Kid completely outside Songs -> Kid offline, Songs stays online
+				Path kidParked = dir.resolve("Kid_OFFLINE");
+				Files.move(kid, kidParked);
+				try {
+					v2.updateSongDatas(null, roots, false, v2Info);
+
+					check("1".equals(querySingleString(v2Db,
+							"SELECT offline FROM library_root WHERE lower(abs_path) = '"
+									+ sqlEsc(kid.toAbsolutePath().normalize().toString().toLowerCase(Locale.ROOT)) + "'")),
+							label + " Songs/Kid marked offline=1");
+					check("0".equals(querySingleString(v2Db,
+							"SELECT offline FROM library_root WHERE lower(abs_path) = '"
+									+ sqlEsc(songs.toAbsolutePath().normalize().toString().toLowerCase(Locale.ROOT)) + "'")),
+							label + " Songs remains online (offline=0)");
+					check("1".equals(querySingleString(v2Db,
+							"SELECT availability FROM chart_location WHERE lower(path) LIKE '%a.bms'")),
+							label + " offline Kid a.bms survives with availability=1");
+					String pAvail = querySingleString(v2Db,
+							"SELECT availability FROM chart_location WHERE lower(path) LIKE '%p.bms'");
+					check("0".equals(pAvail),
+							label + " online Parent p.bms stays availability=0 (actual=" + pAvail
+									+ ", allLocs=" + querySingleString(v2Db, "SELECT group_concat(path || ':r=' || root_id || ':a=' || availability, '; ') FROM chart_location") + ")");
+					check(v2.getSongDatasByText("KidRootSong").length == 1, label + " KidRootSong chart survives");
+					check(Integer.parseInt(querySingleString(v2Db,
+							"SELECT COUNT(*) FROM folder_entry WHERE lower(path) LIKE '%kid%'")) >= 1,
+							label + " Songs/Kid folder_entry survives");
+
+					// Deleting p.bms while Kid is offline removes p.bms cleanly while STILL preserving a.bms!
+					Files.delete(pBms);
+					v2.updateSongDatas(null, roots, false, v2Info);
+					check(v2.getSongDatasByText("ParentRootSong").length == 0, label + " deleted p.bms removed cleanly");
+					check("1".equals(querySingleString(v2Db,
+							"SELECT availability FROM chart_location WHERE lower(path) LIKE '%a.bms'")),
+							label + " offline a.bms STILL preserved after deleting p.bms");
+					check(v2.getSongDatasByText("KidRootSong").length == 1, label + " KidRootSong STILL intact");
+				} finally {
+					Files.move(kidParked, kid);
+				}
+			} finally {
+				v2Info.close();
+			}
+		}
+	}
+
+	/**
+	 * S7e: Temporarily unreadable/corrupt archive on disk must be preserved (NOT wiped),
+	 * repaired archive must refresh cleanly, and truly deleted archive must be pruned.
+	 */
+	private static void verify7e_T441_UnreadableArchivePreservedRepairedDeleted(Path dir) throws Exception {
+		Path bmsRoot = Files.createDirectory(dir.resolve("bmsroot"));
+		Path archive = bmsRoot.resolve("collection.bmsz");
+		writeZipArchive(archive, Map.of("inside/song.bms", buildBms("IntactPack", "ArtistPack", 140.0, 3)));
+		Files.setLastModifiedTime(archive, FileTime.from(Instant.ofEpochSecond(1736000000L, 100_000_000L)));
+
+		String[] roots = {bmsRoot.toString()};
+		Path v2Db = dir.resolve("songlib_v2.db");
+
+		try (SongLibV2DatabaseAccessor v2 = new SongLibV2DatabaseAccessor(
+				v2Db.toString(), roots, null, true, Config.SongArchiveExtractMode.NO_TEMPORARY_FILES)) {
+			SongLibV2InformationAccessor v2Info = v2.createInformationAccessor();
+			try {
+				// 1) Initial valid scan
+				v2.updateSongDatas(null, roots, false, v2Info);
+				check(v2.getSongDatasByText("IntactPack").length == 1, "S7e initial IntactPack indexed");
+				check("1".equals(querySingleString(v2Db, "SELECT COUNT(*) FROM chart_location")), "S7e initial chart_location == 1");
+				check(Integer.parseInt(querySingleString(v2Db,
+						"SELECT COUNT(*) FROM folder_entry WHERE lower(path) LIKE '%collection.bmsz!%'")) >= 1,
+						"S7e initial collection.bmsz! folder_entry exists");
+
+				// 2) Corrupt collection.bmsz on disk -> incremental scan MUST preserve existing rows!
+				Files.writeString(archive, "CORRUPT-TRUNCATED-NON-ZIP-GARBAGE", StandardCharsets.UTF_8);
+				v2.updateSongDatas(null, roots, false, v2Info);
+				check("1".equals(querySingleString(v2Db, "SELECT COUNT(*) FROM chart_location")),
+						"S7e corrupt archive preserved chart_location == 1 (NOT wiped)");
+				check("1".equals(querySingleString(v2Db, "SELECT COUNT(*) FROM chart")),
+						"S7e corrupt archive preserved chart == 1");
+				check(v2.getSongDatasByText("IntactPack").length == 1, "S7e IntactPack still searchable");
+				check(Integer.parseInt(querySingleString(v2Db,
+						"SELECT COUNT(*) FROM folder_entry WHERE lower(path) LIKE '%collection.bmsz!%'")) >= 1,
+						"S7e corrupt archive preserved collection.bmsz! folder_entry");
+
+				// 3) Repair collection.bmsz with valid updated archive -> incremental scan refreshes to RepairedPack!
+				writeZipArchive(archive, Map.of("inside/song.bms", buildBms("RepairedPack", "ArtistPack", 165.0, 7)));
+				Files.setLastModifiedTime(archive, FileTime.from(Instant.ofEpochSecond(1736000000L, 900_000_000L)));
+				v2.updateSongDatas(null, roots, false, v2Info);
+				check(v2.getSongDatasByText("RepairedPack").length == 1
+						&& v2.getSongDatasByText("IntactPack").length == 0,
+						"S7e repaired archive refreshed cleanly to RepairedPack");
+				check("1".equals(querySingleString(v2Db, "SELECT COUNT(*) FROM chart_location")),
+						"S7e repaired archive chart_location == 1");
+
+				// 4) Actually delete collection.bmsz -> incremental scan prunes everything!
+				Files.delete(archive);
+				v2.updateSongDatas(null, roots, false, v2Info);
+				check("0".equals(querySingleString(v2Db, "SELECT COUNT(*) FROM chart_location")),
+						"S7e deleted archive pruned chart_location == 0");
+				check("0".equals(querySingleString(v2Db, "SELECT COUNT(*) FROM chart")),
+						"S7e deleted archive pruned chart == 0");
+				check("0".equals(querySingleString(v2Db,
+						"SELECT COUNT(*) FROM folder_entry WHERE lower(path) LIKE '%collection.bmsz!%'")),
+						"S7e deleted archive pruned collection.bmsz! folder_entry");
+			} finally {
+				v2Info.close();
+			}
+		}
+	}
+
+	/**
+	 * S7f: Importer pre-flight target guards (directory, source/sidecar alias, active target -wal)
+	 * and explicit read-only CLI entry point (SongLibV2Importer.runCli).
+	 */
+	private static void verify7f_T441_ImporterTargetGuardsAndReadOnlyCli(Path dir) throws Exception {
+		Path bmsRoot = Files.createDirectory(dir.resolve("bmsroot"));
+		Path pack = Files.createDirectory(bmsRoot.resolve("pack"));
+		Files.writeString(pack.resolve("cli_song.bms"), buildBms("CliImportSong", "CliArtist", 150.0, 3), StandardCharsets.UTF_8);
+		String[] roots = {bmsRoot.toString()};
+
+		Path legacyDir = Files.createDirectory(dir.resolve("legacy"));
+		Path legacySongDb = legacyDir.resolve("songdata.db");
+		Path legacyInfoDb = legacyDir.resolve("songinfo.db");
+
+		SQLiteSongDatabaseAccessor ldb = new SQLiteSongDatabaseAccessor(legacySongDb.toString(), roots);
+		SongInformationAccessor linfo = new SongInformationAccessor(legacyInfoDb.toString());
+		try {
+			ldb.updateSongDatas(null, roots, false, linfo);
+		} finally {
+			linfo.close();
+			ldb.close();
+		}
+		for (Path p : List.of(legacySongDb, legacyInfoDb)) {
+			try (Connection c = DriverManager.getConnection("jdbc:sqlite:" + p);
+					Statement st = c.createStatement()) {
+				st.execute("PRAGMA journal_mode=DELETE");
+			}
+			Files.deleteIfExists(Path.of(p + "-wal"));
+			Files.deleteIfExists(Path.of(p + "-shm"));
+		}
+
+		String songDigest = sha256Hex(Files.readAllBytes(legacySongDb));
+		String infoDigest = sha256Hex(Files.readAllBytes(legacyInfoDb));
+
+		// 1) Reject target == existing directory
+		Path existingDir = Files.createDirectory(dir.resolve("target_is_dir"));
+		check(!SongLibV2Importer.importFromLegacy(legacySongDb, legacyInfoDb, existingDir, roots, true).success(),
+				"S7f rejects target == directory");
+
+		// 2) Reject target aliasing legacySongDataDb (exact + Windows case-variant), legacySongInfoDb, and sidecar -wal
+		check(!SongLibV2Importer.importFromLegacy(legacySongDb, legacyInfoDb, legacySongDb, roots, true).success(),
+				"S7f rejects target == legacySongDataDb even with overwrite=true");
+		if (System.getProperty("os.name", "").toLowerCase(Locale.ROOT).contains("win")) {
+			Path upperAlias = legacyDir.resolve("SONGDATA.DB");
+			check(!SongLibV2Importer.importFromLegacy(legacySongDb, legacyInfoDb, upperAlias, roots, true).success(),
+					"S7f rejects Windows case-variant alias SONGDATA.DB");
+		}
+		check(!SongLibV2Importer.importFromLegacy(legacySongDb, legacyInfoDb, legacyInfoDb, roots, true).success(),
+				"S7f rejects target == legacySongInfoDb even with overwrite=true");
+		Path sidecarAlias = Path.of(legacySongDb + "-wal");
+		check(!SongLibV2Importer.importFromLegacy(legacySongDb, legacyInfoDb, sidecarAlias, roots, true).success(),
+				"S7f rejects target == legacySongDataDb-wal sidecar alias");
+
+		// 3) Reject target having an active non-empty -wal file (BOTH overwrite=false AND overwrite=true!)
+		Path activeWalTarget = dir.resolve("active_wal_target.db");
+		try (Connection c = DriverManager.getConnection("jdbc:sqlite:" + activeWalTarget);
+				Statement st = c.createStatement()) {
+			st.execute("PRAGMA journal_mode=WAL");
+			st.execute("PRAGMA wal_autocheckpoint=0");
+			st.execute("CREATE TABLE t(x INT)");
+			st.execute("INSERT INTO t VALUES (1)");
+			Path targetWal = Path.of(activeWalTarget + "-wal");
+			check(Files.exists(targetWal) && Files.size(targetWal) > 0, "S7f precondition: active target -wal non-empty");
+
+			check(!SongLibV2Importer.importFromLegacy(legacySongDb, legacyInfoDb, activeWalTarget, roots, false).success(),
+					"S7f rejects active target -wal (overwrite=false)");
+			check(!SongLibV2Importer.importFromLegacy(legacySongDb, legacyInfoDb, activeWalTarget, roots, true).success(),
+					"S7f rejects active target -wal (overwrite=true)");
+
+			st.execute("PRAGMA wal_checkpoint(TRUNCATE)");
+			st.execute("PRAGMA journal_mode=DELETE");
+		}
+
+		// Sources byte-for-byte unchanged across all rejected calls
+		check(sha256Hex(Files.readAllBytes(legacySongDb)).equals(songDigest), "S7f legacySongDb byte-identical after rejected calls");
+		check(sha256Hex(Files.readAllBytes(legacyInfoDb)).equals(infoDigest), "S7f legacyInfoDb byte-identical after rejected calls");
+
+		// 4) Explicit read-only CLI (SongLibV2Importer.runCli)
+		ByteArrayOutputStream outBuf = new ByteArrayOutputStream();
+		ByteArrayOutputStream errBuf = new ByteArrayOutputStream();
+		PrintStream psOut = new PrintStream(outBuf, true, StandardCharsets.UTF_8);
+		PrintStream psErr = new PrintStream(errBuf, true, StandardCharsets.UTF_8);
+
+		// --help -> 0 with usage text
+		check(SongLibV2Importer.runCli(new String[]{"--help"}, psOut, psErr) == 0, "S7f CLI --help returns 0");
+		check(outBuf.toString(StandardCharsets.UTF_8).toLowerCase(Locale.ROOT).contains("usage"),
+				"S7f CLI --help prints usage text");
+
+		// missing --output or unknown flag -> 2
+		check(SongLibV2Importer.runCli(new String[]{"--songdata", legacySongDb.toString()}, psOut, psErr) == 2,
+				"S7f CLI missing --output returns 2");
+		check(SongLibV2Importer.runCli(new String[]{"--bogus"}, psOut, psErr) == 2,
+				"S7f CLI unknown flag returns 2");
+
+		// failure (target aliases source) -> 1
+		check(SongLibV2Importer.runCli(new String[]{
+				"--songdata", legacySongDb.toString(),
+				"--output", legacySongDb.toString(),
+				"--overwrite"}, psOut, psErr) == 1,
+				"S7f CLI target-alias failure returns 1");
+
+		// valid import -> 0, creates valid songlib_v2.db, leaves sources byte-for-byte untouched
+		Path cliOut = dir.resolve("cli_out_v2.db");
+		check(SongLibV2Importer.runCli(new String[]{
+				"--songdata", legacySongDb.toString(),
+				"--songinfo", legacyInfoDb.toString(),
+				"--output", cliOut.toString(),
+				"--root", bmsRoot.toString()}, psOut, psErr) == 0,
+				"S7f CLI valid import returns 0");
+		check(SongLibV2DatabaseAccessor.isValidExistingDb(cliOut), "S7f CLI produced valid songlib_v2.db");
+		try (SongLibV2DatabaseAccessor v2 = new SongLibV2DatabaseAccessor(cliOut.toString(), roots)) {
+			check(v2.getSongDatasByText("CliImportSong").length == 1, "S7f CLI imported CliImportSong cleanly");
+		}
+		// Repeat without --overwrite -> 1; repeat with --overwrite -> 0
+		check(SongLibV2Importer.runCli(new String[]{
+				"--songdata", legacySongDb.toString(),
+				"--songinfo", legacyInfoDb.toString(),
+				"--output", cliOut.toString(),
+				"--root", bmsRoot.toString()}, psOut, psErr) == 1,
+				"S7f CLI anti-clobber without --overwrite returns 1");
+		check(SongLibV2Importer.runCli(new String[]{
+				"--songdata", legacySongDb.toString(),
+				"--songinfo", legacyInfoDb.toString(),
+				"--output", cliOut.toString(),
+				"--root", bmsRoot.toString(),
+				"--overwrite"}, psOut, psErr) == 0,
+				"S7f CLI with --overwrite returns 0");
+		check(sha256Hex(Files.readAllBytes(legacySongDb)).equals(songDigest), "S7f CLI left legacySongDb byte-identical");
+		check(sha256Hex(Files.readAllBytes(legacyInfoDb)).equals(infoDigest), "S7f CLI left legacyInfoDb byte-identical");
+		checkNoTmpFiles(dir);
+	}
+
+	private static void writeZipArchive(Path archivePath, Map<String, String> entries) throws IOException {
+		try (ZipOutputStream zos = new ZipOutputStream(Files.newOutputStream(archivePath))) {
+			for (Map.Entry<String, String> e : entries.entrySet()) {
+				zos.putNextEntry(new ZipEntry(e.getKey()));
+				zos.write(e.getValue().getBytes(StandardCharsets.UTF_8));
+				zos.closeEntry();
+			}
+		}
+	}
+
+	// =============================================================================================
 	// Helpers
 	// =============================================================================================
 	private static String buildBms(String title, String artist, double bpm, int noteCount) {
@@ -1123,8 +1612,9 @@ public final class Stage3CSongLibV2Test {
 		sb.append("#RANK 2\n");
 		sb.append("#TOTAL 300\n");
 		sb.append("#WAV01 key.wav\n");
+		final int[] keyChannels = {11, 12, 13, 14, 15, 18, 19};
 		for (int i = 1; i <= noteCount; i++) {
-			sb.append(String.format("#%03d1%d:01\n", i, ((i - 1) % 7) + 1));
+			sb.append(String.format("#%03d%02d:01\n", i, keyChannels[(i - 1) % keyChannels.length]));
 		}
 		return sb.toString();
 	}

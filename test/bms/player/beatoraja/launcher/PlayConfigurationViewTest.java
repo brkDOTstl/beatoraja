@@ -27,7 +27,6 @@ public final class PlayConfigurationViewTest {
             var view = new PlayConfigurationView() {
                 @Override public void initialize(URL location, ResourceBundle resources) {
                     // This fixture only edits play settings, without loading players or checking versions online.
-                    initSecondaryScoringRules(resources);
                 }
             };
             var loader = new FXMLLoader(PlayConfigurationView.class.getResource("PlayConfigurationView.fxml"),
@@ -83,55 +82,40 @@ public final class PlayConfigurationViewTest {
 
     private static void verifySecondaryScoring(PlayConfigurationView view, FXMLLoader loader,
                                                PlayerConfig player, Locale locale) {
-        var group = (VBox) loader.getNamespace().get("secondaryScoringRules");
-        var section = (VBox) group.getParent();
+        var lr2Mode = (CheckBox) loader.getNamespace().get("lr2Mode");
+        var syncScoring = (CheckBox) loader.getNamespace().get("syncScoring");
+        var section = (VBox) loader.getNamespace().get("scoringSwitches");
         var tabContent = (VBox) section.getParent();
         var mode = (ComboBox<?>) loader.getNamespace().get("playconfig");
         var bundle = loader.getResources();
-        if (tabContent.getChildren().indexOf(section) >= tabContent.getChildren().indexOf(mode.getParent())
-                || !((Label) section.getChildren().get(0)).getText().equals(bundle.getString("PRIMARY_SCORING"))
-                || !(section.getChildren().get(1) instanceof ComboBox<?>)
-                || !group.getChildren().stream().map(javafx.scene.Node::getId).toList().equals(
-                        java.util.Arrays.stream(bms.player.beatoraja.play.SecondaryScoringRule.values())
-                                .filter(rule -> rule != bms.player.beatoraja.play.SecondaryScoringRule.BEATORAJA)
-                                .map(rule -> "secondaryScoring-" + rule.id()).toList()))
-            throw new AssertionError("Scoring settings must list the supported secondary rules: " + locale);
-        var lr2 = (CheckBox) group.getChildren().get(0);
-        if (group.getChildren().size() != 1 || !"secondaryScoring-lr2".equals(lr2.getId()))
-            throw new AssertionError("LR2 is the only additional scoring rule: " + locale);
-        view.updateSecondaryScoring(player);
-        if (group.getChildren().stream().anyMatch(node -> ((CheckBox) node).isSelected()))
-            throw new AssertionError("All secondary rules are opt-in");
-        lr2.setSelected(true);
-        view.commitSecondaryScoring(player);
-        if (!List.of(player.getSecondaryScoringRuleIds()).equals(List.of("lr2"))) throw new AssertionError("Store stable IDs");
-        view.updateSecondaryScoring(new PlayerConfig());
-        if (lr2.isSelected()) throw new AssertionError("Switching profiles must not inherit a previous selection");
-        view.updateSecondaryScoring(player);
-        if (!lr2.isSelected()) throw new AssertionError("Restore the player's selections");
-        lr2.setSelected(false);
-        view.commitSecondaryScoring(player);
-        if (player.getSecondaryScoringRuleIds().length != 0) throw new AssertionError("Unchecking turns off secondary scoring");
-        @SuppressWarnings("unchecked")
-        var primary = (ComboBox<bms.player.beatoraja.play.SecondaryScoringRule>) loader.getNamespace().get("primaryScoringRule");
-        if (!primary.getItems().equals(List.of(
-                bms.player.beatoraja.play.SecondaryScoringRule.BEATORAJA,
-                bms.player.beatoraja.play.SecondaryScoringRule.LR2)))
-            throw new AssertionError("Primary choices must be beatoraja and LR2: " + locale);
-        if (primary.getValue() != bms.player.beatoraja.play.SecondaryScoringRule.BEATORAJA
-                || group.lookup("#secondaryScoring-beatoraja") != null)
-            throw new AssertionError("beatoraja defaults to primary and has no secondary checkbox");
-        primary.setValue(bms.player.beatoraja.play.SecondaryScoringRule.LR2);
-        if (group.lookup("#secondaryScoring-lr2") != null
-                || player.getPrimaryScoringRule(bms.model.Mode.BEAT_7K) != bms.player.beatoraja.play.SecondaryScoringRule.LR2)
-            throw new AssertionError("Primary selection is persisted and excluded from additional scoring");
-        view.updateSecondaryScoring(new PlayerConfig());
-        if (primary.getValue() != bms.player.beatoraja.play.SecondaryScoringRule.BEATORAJA)
-            throw new AssertionError("New profiles default to beatoraja");
-        view.updateSecondaryScoring(player);
-        if (primary.getValue() != bms.player.beatoraja.play.SecondaryScoringRule.LR2)
-            throw new AssertionError("Restore configured primary");
-        primary.setValue(bms.player.beatoraja.play.SecondaryScoringRule.BEATORAJA);
+        if (lr2Mode == null || syncScoring == null
+                || tabContent.getChildren().indexOf(section) >= tabContent.getChildren().indexOf(mode.getParent())
+                || !lr2Mode.getText().equals(bundle.getString("SCORING_LR2_MODE"))
+                || !syncScoring.getText().equals(bundle.getString("SCORING_SYNC"))
+                || loader.getNamespace().get("primaryScoringRule") != null
+                || loader.getNamespace().get("secondaryScoringRules") != null)
+            throw new AssertionError("Global 2-switch scoring controls missing or legacy controls still present: " + locale);
+        view.updateScoringSwitches(player);
+        if (lr2Mode.isSelected() || syncScoring.isSelected())
+            throw new AssertionError("Both global scoring switches default to off");
+        lr2Mode.setSelected(true);
+        syncScoring.setSelected(true);
+        view.commitScoringSwitches(player);
+        if (!player.isLr2Mode() || !player.isSyncScoring()
+                || player.getPrimaryScoringRule(bms.model.Mode.BEAT_7K) != bms.player.beatoraja.play.SecondaryScoringRule.LR2
+                || player.getPrimaryScoringRule(bms.model.Mode.BEAT_14K) != bms.player.beatoraja.play.SecondaryScoringRule.LR2)
+            throw new AssertionError("Global switches must persist and apply across all modes");
+        view.updateScoringSwitches(new PlayerConfig());
+        if (lr2Mode.isSelected() || syncScoring.isSelected())
+            throw new AssertionError("Switching profiles must not inherit previous switches");
+        view.updateScoringSwitches(player);
+        if (!lr2Mode.isSelected() || !syncScoring.isSelected())
+            throw new AssertionError("Restore the player's global scoring switches");
+        lr2Mode.setSelected(false);
+        syncScoring.setSelected(false);
+        view.commitScoringSwitches(player);
+        if (player.isLr2Mode() || player.isSyncScoring())
+            throw new AssertionError("Unchecking turns off both global scoring switches");
         player.setSecondaryScoringRuleIds(new String[]{"lr2", "pulsus", "raindrop", "bemuse", "angolmois"});
         if (!List.of(player.getSecondaryScoringRuleIds()).equals(List.of("lr2")))
             throw new AssertionError("Legacy IDs of removed rules are dropped from additional scoring");

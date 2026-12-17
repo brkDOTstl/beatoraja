@@ -95,11 +95,14 @@ public final class PlayerResource {
 	}
 	public TimingData getScoringTiming(String rule) { return scoringTimings != null ? scoringTimings.get(rule) : null; }
 	private bms.player.beatoraja.play.PrimaryScoringSelection primaryScoringSelection;
+	private bms.player.beatoraja.play.SecondaryScoringRule requestedReplayRule;
 
 	public bms.player.beatoraja.play.PrimaryScoringSelection getPrimaryScoringSelection() {
 		return primaryScoringSelection != null ? primaryScoringSelection : bms.player.beatoraja.play.PrimaryScoringSelection.standard();
 	}
 	public void setPrimaryScoringSelection(bms.player.beatoraja.play.PrimaryScoringSelection selection) { primaryScoringSelection = selection; }
+	public bms.player.beatoraja.play.SecondaryScoringRule getRequestedReplayRule() { return requestedReplayRule; }
+	public void setRequestedReplayRule(bms.player.beatoraja.play.SecondaryScoringRule rule) { requestedReplayRule = rule; }
 	/**
 	 * ライバルスコア
 	 */
@@ -208,6 +211,7 @@ public final class PlayerResource {
 		scoringJudgeAlgorithm = null;
 		scoringConfig = null;
 		primaryScoringSelection = null;
+		requestedReplayRule = null;
 		scoringEligibility = null;
 		scoringTimings = null;
 		course = null;
@@ -233,6 +237,7 @@ public final class PlayerResource {
 	public boolean setBMSFile(final Path f, BMSPlayerMode mode) {
 		scoringTimings = null;
 		primaryScoringSelection = null;
+		requestedReplayRule = null;
 		alternateResultScores = List.of();
 		// TODO play mode, リプレイデータでの読み込み分岐をここで行う
 		this.mode = mode;

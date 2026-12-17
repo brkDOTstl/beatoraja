@@ -753,8 +753,10 @@ public final class BarManager {
 						sb.setRivalScore(rivalScore);
 					}
 					if (pda != null) {
+						var effectiveRule = scoreCache instanceof PrimaryScoreDataCache cache
+								? cache.effectiveRule(sd, lnmode) : bms.player.beatoraja.play.SecondaryScoringRule.BEATORAJA;
 						for (int i = 0; i < MusicSelector.REPLAY; i++) {
-							sb.setExistsReplay(i, pda.existsReplayData(sd.getSha256(), sd.hasUndefinedLongNote(), lnmode, i));
+							sb.setExistsReplay(i, pda.existsReplayData(sd.getSha256(), sd.hasUndefinedLongNote(), lnmode, i, effectiveRule));
 						}
 					}
 					anySongUpdated = true;
@@ -1199,8 +1201,10 @@ public final class BarManager {
 							}
 							bar.setRivalScore(rivalScore);
 						}
+						var effectiveRule = select.getScoreDataCache() instanceof PrimaryScoreDataCache cache
+								? cache.effectiveRule(sd, config.getLnmode()) : bms.player.beatoraja.play.SecondaryScoringRule.BEATORAJA;
 						for(int i = 0;i < MusicSelector.REPLAY;i++) {
-							sb.setExistsReplay(i, main.getPlayDataAccessor().existsReplayData(sd.getSha256(), sd.hasUndefinedLongNote(),config.getLnmode(), i));
+							sb.setExistsReplay(i, main.getPlayDataAccessor().existsReplayData(sd.getSha256(), sd.hasUndefinedLongNote(),config.getLnmode(), i, effectiveRule));
 						}
 					} else if (bar instanceof GradeBar gb && gb.existsAllSongs()) {
 						String[] hash = new String[gb.getSongDatas().length];

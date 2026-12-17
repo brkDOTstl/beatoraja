@@ -16,7 +16,6 @@ import bms.player.beatoraja.*;
 import bms.player.beatoraja.download.DownloaderManifest;
 import bms.player.beatoraja.input.controller.ControllerBackend;
 import bms.player.beatoraja.play.JudgeAlgorithm;
-import bms.player.beatoraja.play.SecondaryScoringRule;
 import bms.player.beatoraja.play.TargetProperty;
 import bms.player.beatoraja.song.*;
 import javafx.application.Platform;
@@ -88,10 +87,9 @@ public class PlayConfigurationView implements Initializable {
 	@FXML
 	private ComboBox<PlayMode> playconfig;
 	@FXML
-	private VBox secondaryScoringRules;
-	@FXML private ComboBox<SecondaryScoringRule> primaryScoringRule;
-	private boolean updatingPrimaryScoring;
-	private final Map<SecondaryScoringRule, CheckBox> secondaryScoringChecks = new LinkedHashMap<>();
+	private CheckBox lr2Mode;
+	@FXML
+	private CheckBox syncScoring;
 	/**
 	 * ハイスピード
 	 */
@@ -288,70 +286,17 @@ public class PlayConfigurationView implements Initializable {
 		}
 	}
 
-	void initSecondaryScoringRules(ResourceBundle resources) {
-		primaryScoringRule.setConverter(new javafx.util.StringConverter<SecondaryScoringRule>() {
-			@Override public String toString(SecondaryScoringRule rule) {
-				return rule != null ? rule.displayName() : "";
-			}
-			@Override public SecondaryScoringRule fromString(String value) { return SecondaryScoringRule.byId(value); }
-		});
-		primaryScoringRule.getItems().add(SecondaryScoringRule.BEATORAJA);
-		for (var rule : SecondaryScoringRule.values()) {
-			if (rule == SecondaryScoringRule.BEATORAJA) continue;
-			primaryScoringRule.getItems().add(rule);
-			var check = new CheckBox(rule.displayName() + " (" + resources.getString("SECONDARY_SCORING_" + rule.name()) + ")");
-			check.setId("secondaryScoring-" + rule.id());
-			secondaryScoringChecks.put(rule, check);
-			secondaryScoringRules.getChildren().add(check);
-		}
-		primaryScoringRule.setValue(SecondaryScoringRule.BEATORAJA);
-		primaryScoringRule.valueProperty().addListener((observable, previous, selected) -> {
-			if (!updatingPrimaryScoring && player != null && selected != null) {
-				var mode = playconfig.getValue() != null ? Mode.valueOf(playconfig.getValue().name()) : Mode.BEAT_7K;
-				player.setPrimaryScoringRule(mode, selected);
-			}
-			updateVisibleScoringRules();
-		});
+	void updateScoringSwitches(PlayerConfig player) {
+		lr2Mode.setSelected(player.isLr2Mode());
+		syncScoring.setSelected(player.isSyncScoring());
 	}
 
-	private void updateVisibleScoringRules() {
-		secondaryScoringRules.getChildren().setAll(secondaryScoringChecks.entrySet().stream()
-				.filter(entry -> entry.getKey() != primaryScoringRule.getValue()).map(Map.Entry::getValue).toList());
-	}
-
-	private void updatePrimaryScoring(PlayerConfig player) {
-		updatingPrimaryScoring = true;
-		try {
-			var mode = playconfig.getValue() != null ? Mode.valueOf(playconfig.getValue().name()) : Mode.BEAT_7K;
-			var rule = player.getPrimaryScoringRule(mode);
-			if (!primaryScoringRule.getItems().contains(rule)) {
-				// Older profiles could select timing-only comparisons as the primary rule.
-				// Keep their effective beatoraja rule and preserve the separate comparison choices.
-				rule = SecondaryScoringRule.BEATORAJA;
-				player.setPrimaryScoringRule(mode, rule);
-			}
-			primaryScoringRule.setValue(rule);
-			updateVisibleScoringRules();
-		} finally { updatingPrimaryScoring = false; }
-	}
-
-	void updateSecondaryScoring(PlayerConfig player) {
-		updatePrimaryScoring(player);
-		var enabled = Set.of(player.getSecondaryScoringRuleIds());
-		secondaryScoringChecks.forEach((rule, check) -> check.setSelected(enabled.contains(rule.id())));
-	}
-
-	void commitSecondaryScoring(PlayerConfig player) {
-		var rules = new LinkedHashSet<>(Arrays.asList(player.getSecondaryScoringRuleIds()));
-		secondaryScoringChecks.forEach((rule, check) -> {
-			if (check.isSelected()) rules.add(rule.id());
-			else rules.remove(rule.id());
-		});
-		player.setSecondaryScoringRuleIds(rules.toArray(String[]::new));
+	void commitScoringSwitches(PlayerConfig player) {
+		player.setLr2Mode(lr2Mode.isSelected());
+		player.setSyncScoring(syncScoring.isSelected());
 	}
 
 	public void initialize(URL arg0, ResourceBundle arg1) {
-		initSecondaryScoringRules(arg1);
 		controllerBackend.getItems().setAll(ControllerBackend.values());
 		final long t = System.currentTimeMillis();
 		lr2configuration.setHgap(25);
@@ -557,7 +502,7 @@ public class PlayConfigurationView implements Initializable {
 		player = PlayerConfig.readPlayerConfig(config.getPlayerpath(), players.getValue(), config.getControllerBackend());
 		playername.setText(player.getName());
 		independentPlaySides.setSelected(player.isIndependentPlaySides());
-		updateSecondaryScoring(player);
+		updateScoringSwitches(player);
 
 		videoController.updatePlayer(player);
 		musicselectController.updatePlayer(player);
@@ -672,7 +617,7 @@ public class PlayConfigurationView implements Initializable {
 		if(playername.getText().length() > 0) {
 			player.setName(playername.getText());
 		}
-		commitSecondaryScoring(player);
+		commitScoringSwitches(player);
 
 		videoController.commitPlayer(player);
 		musicselectController.commitPlayer();
@@ -787,7 +732,6 @@ public class PlayConfigurationView implements Initializable {
 			conf.setAnalogScratchHispeed(analogScratchHispeed.isSelected());
 		}
 		pc = playconfig.getValue();
-		updatePrimaryScoring(player);
 		PlayConfig conf = player.getPlayConfig(Mode.valueOf(pc.name())).getPlayconfig();
 		hispeed.getValueFactory().setValue((double) conf.getHispeed());
 		gvalue.getValueFactory().setValue(conf.getDuration());

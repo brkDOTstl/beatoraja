@@ -28,6 +28,8 @@ public final class PrimaryZeroJudgmentTest {
         set(fixture.resource, PlayerResource.class, "replay", new ReplayData());
         set(fixture.resource, PlayerResource.class, "model", model);
         fixture.resource.setUpdateScore(true);
+        fixture.playerConfig.setLr2Mode(true);
+        fixture.playerConfig.setSyncScoring(true);
         fixture.resource.setPrimaryScoringSelection(new PrimaryScoringSelection(SecondaryScoringRule.LR2, SecondaryScoringRule.LR2, ""));
         check(player.createScoreData() == null, "No-input behavior remains unchanged when neither rule has judgments");
         var group = SecondaryJudgingGroup.create(player, model, fixture.resource, 4_000_000);

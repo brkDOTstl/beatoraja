@@ -14,7 +14,7 @@ public final class PrimaryScoreDataCache extends ScoreDataCache {
     private static final Mode[] MODES = Mode.values();
     private final PlayDataAccessor data;
     private final PlayerConfig config;
-    private final Map<String, SecondaryScoringRule> effectiveRules = new java.util.concurrent.ConcurrentHashMap<>();
+    private final Map<String, PrimaryScoringSelection> selections = new java.util.concurrent.ConcurrentHashMap<>();
     private final Map<String, PrimaryScoringSelection.ScoringInfo> scoringInfos = new java.util.concurrent.ConcurrentHashMap<>();
     private final Map<String, Integer> scoringModes = new java.util.concurrent.ConcurrentHashMap<>();
 
@@ -39,7 +39,7 @@ public final class PrimaryScoreDataCache extends ScoreDataCache {
 
     public boolean usesStandardRule(SongData song, int lnmode) { return effectiveRule(song, lnmode) == SecondaryScoringRule.BEATORAJA; }
 
-    @Override public void clear() { super.clear(); effectiveRules.clear(); scoringInfos.clear(); scoringModes.clear(); }
+    @Override public void clear() { super.clear(); selections.clear(); scoringInfos.clear(); scoringModes.clear(); }
 
     private boolean needsPlannedMode(SongData song) { return song.hasRandomSequence() || config.getLongnoteMode() > 0; }
 
@@ -114,10 +114,9 @@ public final class PrimaryScoreDataCache extends ScoreDataCache {
     }
 
     int selectionContext() {
-        int key = Objects.hash(config.getGauge(), config.getLnmode(), keyModeConvertContext(), config.getDoubleoption(),
-                config.getLongnoteMode(), config.getLongnoteRate(), modifierContext());
-        for (var mode : MODES) key = 31 * key + config.getPrimaryScoringRule(mode).ordinal();
-        return key;
+        return Objects.hash(config.getGauge(), config.getLnmode(), keyModeConvertContext(), config.getDoubleoption(),
+                config.getLongnoteMode(), config.getLongnoteRate(), modifierContext(),
+                config.isLr2Mode(), config.isSyncScoring());
     }
 
     @Override protected String cacheKey(SongData song) {
@@ -138,33 +137,53 @@ public final class PrimaryScoreDataCache extends ScoreDataCache {
                 config.getExtranoteType(), config.getExtranoteDepth(), config.isExtranoteScratch());
     }
 
-    SecondaryScoringRule effectiveRule(SongData song, int lnmode) {
-        return effectiveRules.computeIfAbsent(cacheKey(song) + ":" + lnmode, key -> computeEffectiveRule(song, lnmode));
+    public PrimaryScoringSelection selectionFor(SongData song, int lnmode) {
+        return selections.computeIfAbsent(cacheKey(song) + ":" + lnmode, key -> computeSelection(song, lnmode));
     }
 
-    private SecondaryScoringRule computeEffectiveRule(SongData song, int lnmode) {
+    public SecondaryScoringRule effectiveRule(SongData song, int lnmode) {
+        return selectionFor(song, lnmode).effective();
+    }
+
+    /** Whether LR2 scoring is eligible for this song under the current select options (including sync gauge mapping). */
+    public boolean isLr2EligibleForSync(SongData song, int lnmode) {
+        if (config.isLr2Mode()) {
+            return selectionFor(song, lnmode).effective() == SecondaryScoringRule.LR2;
+        }
+        int mappedGauge = LunaticRave2GrooveGauge.mapBeatorajaGauge(config.getGauge());
+        return computeLr2Selection(song, lnmode, mappedGauge).effective() == SecondaryScoringRule.LR2;
+    }
+
+    private PrimaryScoringSelection computeSelection(SongData song, int lnmode) {
         var requested = config.getPrimaryScoringRule(mode(song));
-        if (requested == SecondaryScoringRule.BEATORAJA) return requested;
+        if (requested == SecondaryScoringRule.BEATORAJA) return PrimaryScoringSelection.standard();
+        return computeLr2Selection(song, lnmode, config.getGauge());
+    }
+
+    private PrimaryScoringSelection computeLr2Selection(SongData song, int lnmode, int gauge) {
         var mode = mode(song);
         if (mode != null && KeyModeConvert.Setting.of(config).target(mode) != null)
-            return SecondaryScoringRule.BEATORAJA;
+            return new PrimaryScoringSelection(SecondaryScoringRule.LR2, SecondaryScoringRule.BEATORAJA, "Converted key mode");
         // Ordinary LR2 eligibility is fully described by indexed chart features. Avoid decoding every song in a folder.
-        if (config.getLongnoteMode() == 0 && !song.hasRandomSequence() && requested == SecondaryScoringRule.LR2) {
+        if (config.getLongnoteMode() == 0 && !song.hasRandomSequence()) {
             boolean keys = mode == Mode.BEAT_5K || mode == Mode.BEAT_7K || mode == Mode.POPN_9K || mode == Mode.BEAT_10K || mode == Mode.BEAT_14K;
-            int gauge = config.getGauge();
+            if (!keys) return new PrimaryScoringSelection(SecondaryScoringRule.LR2, SecondaryScoringRule.BEATORAJA, "Unsupported key mode");
             boolean supportedGauge = gauge == AbstractGrooveGauge.NORMAL || gauge == AbstractGrooveGauge.EASY
                     || gauge == AbstractGrooveGauge.HARD || gauge == AbstractGrooveGauge.HAZARD;
-            boolean ordinaryLn = !song.hasChargeNote() && !song.hasHellChargeNote() && (!song.hasUndefinedLongNote() || lnmode == 0);
+            if (!supportedGauge) return new PrimaryScoringSelection(SecondaryScoringRule.LR2, SecondaryScoringRule.BEATORAJA, "Unsupported gauge");
             boolean bms = song.getPath() == null
                     || !song.getPath().toLowerCase(java.util.Locale.ROOT).endsWith(".bmson");
-            return keys && supportedGauge && ordinaryLn && bms ? requested : SecondaryScoringRule.BEATORAJA;
+            if (!bms) return new PrimaryScoringSelection(SecondaryScoringRule.LR2, SecondaryScoringRule.BEATORAJA, "BMSON chart");
+            boolean ordinaryLn = !song.hasChargeNote() && !song.hasHellChargeNote() && (!song.hasUndefinedLongNote() || lnmode == 0);
+            if (!ordinaryLn) return new PrimaryScoringSelection(SecondaryScoringRule.LR2, SecondaryScoringRule.BEATORAJA, "Unsupported LN format");
+            return new PrimaryScoringSelection(SecondaryScoringRule.LR2, SecondaryScoringRule.LR2, "");
         }
         try {
             BMSModel model = loadModel(song, lnmode);
-            return model != null ? PrimaryScoringSelection.preview(requested, model, config.getGauge()).effective()
-                    : SecondaryScoringRule.BEATORAJA;
+            return model != null ? PrimaryScoringSelection.preview(SecondaryScoringRule.LR2, model, gauge)
+                    : new PrimaryScoringSelection(SecondaryScoringRule.LR2, SecondaryScoringRule.BEATORAJA, "Unsupported chart");
         } catch (RuntimeException e) {
-            return SecondaryScoringRule.BEATORAJA;
+            return new PrimaryScoringSelection(SecondaryScoringRule.LR2, SecondaryScoringRule.BEATORAJA, "Unsupported chart");
         }
     }
 

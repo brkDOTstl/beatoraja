@@ -14,7 +14,7 @@ public final class PrimaryScoringQueryTest {
         Files.createDirectories(directory.resolve("test"));
         var data = new PlayDataAccessor(config);
         var a = chart(directory, "native", "19");
-        var b = chart(directory, "standard", "11");
+        var b = cnChart(directory, "standard");
         var c = chart(directory, "unplayed-native", "19");
         var songs = new SQLiteSongDatabaseAccessor(directory.resolve("song.db").toString(), new String[0]);
         songs.setSongDatas(new SongData[]{new SongData(a, false), new SongData(b, false), new SongData(c, false)});
@@ -106,6 +106,11 @@ public final class PrimaryScoringQueryTest {
     private static BMSModel chart(Path directory, String title, String lane) throws Exception {
         var file = directory.resolve(title + ".bme");
         Files.writeString(file, "#TITLE " + title + "\n#PLAYER 1\n#BPM 120\n#RANK 2\n#TOTAL 400\n#WAV01 a.wav\n#001" + lane + ":01\n#002" + lane + ":01\n");
+        return ChartDecoder.getDecoder(file).decode(new ChartInformation(file, 0, null));
+    }
+    private static BMSModel cnChart(Path directory, String title) throws Exception {
+        var file = directory.resolve(title + ".bme");
+        Files.writeString(file, "#TITLE " + title + "\n#PLAYER 1\n#BPM 120\n#RANK 2\n#TOTAL 400\n#LNMODE 2\n#WAV01 a.wav\n#00159:0101\n#00219:01\n");
         return ChartDecoder.getDecoder(file).decode(new ChartInformation(file, 0, null));
     }
     private static void writeCanonical(PlayDataAccessor data, BMSModel model, int pg, int gr, ClearType clear) {

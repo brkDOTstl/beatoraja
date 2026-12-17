@@ -105,9 +105,10 @@ public class MusicResult extends AbstractResult {
 
 	public void create() {
 		prepareScoreDisplay();
+		final var effectiveRule = resource.getPrimaryScoringSelection().effective();
 		for(int i = 0;i < REPLAY_SIZE;i++) {
 			saveReplay[i] = main.getPlayDataAccessor().existsReplayData(resource.getBMSModel(),
-					resource.getPlayerConfig().getLnmode(), i) ? ReplayStatus.EXIST : ReplayStatus.NOT_EXIST ;			
+					resource.getPlayerConfig().getLnmode(), i, effectiveRule) ? ReplayStatus.EXIST : ReplayStatus.NOT_EXIST ;
 		}
 
 		property = ResultKeyProperty.get(resource.getBMSModel().getMode());
@@ -616,7 +617,7 @@ public class MusicResult extends AbstractResult {
 			if (saveReplay[index] != ReplayStatus.SAVED && (resource.isUpdateScore() || isBattleResult())) {
 				ReplayData rd = resource.getReplayData();
 				if (main.getPlayDataAccessor().wrireReplayData(rd, resource.getBMSModel(),
-						resource.getPlayerConfig().getLnmode(), index)) {
+						resource.getPlayerConfig().getLnmode(), index, resource.getPrimaryScoringSelection().effective())) {
 					saveReplay[index] = ReplayStatus.SAVED;
 					main.obsReplaySaved();
 				}

@@ -15,14 +15,15 @@ public final class PrimaryScoringTest {
     public static void main(String[] args) throws Exception {
         var config = new PlayerConfig();
         check(config.getPrimaryScoringRule(Mode.BEAT_7K) == SecondaryScoringRule.BEATORAJA, "Old profile default");
-        config.setPrimaryScoringRule(Mode.BEAT_7K, SecondaryScoringRule.LR2);
-        config.setPrimaryScoringRule(Mode.BEAT_14K, SecondaryScoringRule.LR2);
+        config.setLr2Mode(true);
+        config.setSyncScoring(false);
         var json = new Json();
         var restored = json.fromJson(PlayerConfig.class, json.toJson(config));
         restored.validate();
-        check(restored.getPrimaryScoringRule(Mode.BEAT_7K) == SecondaryScoringRule.LR2
+        check(restored.isLr2Mode() && !restored.isSyncScoring()
+                && restored.getPrimaryScoringRule(Mode.BEAT_7K) == SecondaryScoringRule.LR2
                 && restored.getPrimaryScoringRule(Mode.BEAT_14K) == SecondaryScoringRule.LR2
-                && restored.getPrimaryScoringRule(Mode.BEAT_5K) == SecondaryScoringRule.BEATORAJA, "Mode-specific profile round trip");
+                && restored.getPrimaryScoringRule(Mode.BEAT_5K) == SecondaryScoringRule.LR2, "Global scoring switch profile round trip");
         config.setSecondaryScoringRuleIds(new String[]{"beatoraja", "lr2", "lr2"});
         check(Arrays.equals(config.getSecondaryScoringRuleIds(), new String[]{"lr2"}), "beatoraja is implicit");
         var oldNative = new ScoreData(); oldNative.setNativeScore(500); oldNative.setEpg(10);
@@ -92,6 +93,8 @@ public final class PrimaryScoringTest {
         var parameters = BMSPlayerRule.ChartParameters.fromBms(dp);
         BMSPlayerRule.validate(dp);
         var f = new KeyboardJudgeCompatibilityTest.Fixture(dp, true, BMSPlayerRule.LunaticRave2, parameters, NORMAL);
+        f.playerConfig.setLr2Mode(true);
+        f.playerConfig.setSyncScoring(true);
         f.resource.setPrimaryScoringSelection(new PrimaryScoringSelection(SecondaryScoringRule.LR2, SecondaryScoringRule.LR2, ""));
         var group = SecondaryJudgingGroup.create(f.player, dp, f.resource, 6_000_000);
         f.input.setKeyState(6, true, 2_017_000); f.input.setKeyState(15, true, 2_017_000);

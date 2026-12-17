@@ -90,6 +90,7 @@ public class MusicSelector extends MainState {
 
 	private ScoreDataCache scorecache;
 	private int scoringContext;
+	private MessageRenderer.Message scoringRuleNotice;
 	private ScoreDataCache rivalcache;
 	
 	protected RankingData currentir;
@@ -206,6 +207,78 @@ public class MusicSelector extends MainState {
 		return getSelectedBar() instanceof SongBar song && scorecache instanceof PrimaryScoreDataCache cache
 				? cache.scoringInfo(song.getSongData(), config.getLnmode()) : null;
 	}
+	/** Effective primary scoring selection (including fallback reason) for the selected song or course, or null. */
+	public bms.player.beatoraja.play.PrimaryScoringSelection getSelectedPrimaryScoringSelection() {
+		var selected = getSelectedBar();
+		if (selected instanceof SongBar song && song.existsSong()) {
+			if (scorecache instanceof PrimaryScoreDataCache cache) {
+				return cache.selectionFor(song.getSongData(), config.getLnmode());
+			}
+			return config != null && config.isLr2Mode()
+					? new bms.player.beatoraja.play.PrimaryScoringSelection(
+							bms.player.beatoraja.play.SecondaryScoringRule.LR2,
+							bms.player.beatoraja.play.SecondaryScoringRule.BEATORAJA, "")
+					: bms.player.beatoraja.play.PrimaryScoringSelection.standard();
+		}
+		if (selected instanceof GradeBar || selected instanceof RandomCourseBar) {
+			if (config != null && config.isLr2Mode()) {
+				return new bms.player.beatoraja.play.PrimaryScoringSelection(
+						bms.player.beatoraja.play.SecondaryScoringRule.LR2,
+						bms.player.beatoraja.play.SecondaryScoringRule.BEATORAJA, "Single-song play only");
+			}
+			return bms.player.beatoraja.play.PrimaryScoringSelection.standard();
+		}
+		return null;
+	}
+
+	public String getSelectedPrimaryScoringDetails() {
+		var selection = getSelectedPrimaryScoringSelection();
+		if (selection == null) return "";
+		if (selection.requested() != selection.effective()) {
+			return selection.requested().displayName() + " → " + selection.effective().displayName()
+					+ (selection.reason().isEmpty() ? "" : " (" + selection.reason() + ")");
+		}
+		return selection.effective().displayName();
+	}
+
+	public String getSelectedScoringRuleSummary() {
+		var selection = getSelectedPrimaryScoringSelection();
+		if (selection == null) return "";
+		if (selection.requested() != selection.effective()) {
+			return selection.requested().displayName() + " → " + selection.effective().displayName()
+					+ (selection.reason().isEmpty() ? "" : " (" + selection.reason() + ")");
+		}
+		boolean syncActive = false;
+		if (config != null && config.isSyncScoring()
+				&& getSelectedBar() instanceof SongBar song && song.existsSong()) {
+			if (selection.effective() == bms.player.beatoraja.play.SecondaryScoringRule.LR2) {
+				syncActive = true;
+			} else if (scorecache instanceof PrimaryScoreDataCache cache) {
+				syncActive = cache.isLr2EligibleForSync(song.getSongData(), config.getLnmode());
+			}
+		}
+		return syncActive ? selection.effective().displayName() + " (+ Sync)" : selection.effective().displayName();
+	}
+
+	private void clearScoringRuleNotice() {
+		if (scoringRuleNotice != null) {
+			scoringRuleNotice.stop();
+			scoringRuleNotice = null;
+		}
+	}
+
+	void updateScoringRuleNotice() {
+		clearScoringRuleNotice();
+		if (main == null || config == null || !config.isLr2Mode()) return;
+		var renderer = main.getMessageRenderer();
+		if (renderer == null) return;
+		var selection = getSelectedPrimaryScoringSelection();
+		if (selection != null && selection.requested() != selection.effective()) {
+			String text = "LR2 → beatoraja" + (selection.reason().isEmpty() ? "" : ": " + selection.reason());
+			scoringRuleNotice = renderer.addMessage(text, Color.CYAN, 1);
+		}
+	}
+
 	/** Courses use beatoraja; non-playable selections have no scoring rule. */
 	public bms.player.beatoraja.play.SecondaryScoringRule getSelectedPrimaryScoringRule(boolean configured) {
 		var selected = getSelectedBar();
@@ -276,6 +349,7 @@ public class MusicSelector extends MainState {
 			loadSkin(SkinType.MUSIC_SELECT);
 			timing.outcome(getSkin() != null ? StartupDiagnostics.Outcome.OK : StartupDiagnostics.Outcome.FAILED);
 		}
+		updateScoringRuleNotice();
 	}
 
 	public void prepare() {
@@ -283,11 +357,14 @@ public class MusicSelector extends MainState {
 	}
 
 	public void render() {
-		int context = ((PrimaryScoreDataCache) scorecache).selectionContext();
-		if (context != scoringContext) {
-			scoringContext = context;
-			manager.markStructureDirty();
-			manager.updateBar();
+		if (scorecache instanceof PrimaryScoreDataCache cache) {
+			int context = cache.selectionContext();
+			if (context != scoringContext) {
+				scoringContext = context;
+				manager.markStructureDirty();
+				manager.updateBar();
+				updateScoringRuleNotice();
+			}
 		}
 		manager.updateIRTables();
 		final Bar current = manager.getSelected();
@@ -418,6 +495,7 @@ public class MusicSelector extends MainState {
 	}
 
 	public void shutdown() {
+		clearScoringRuleNotice();
 		preview.stop();
 		banners.disposeOld();
 		stagefiles.disposeOld();
@@ -501,20 +579,37 @@ public class MusicSelector extends MainState {
 			resource.setRankingData(currentir);
 			ScoreData rival = current.getRivalScore();
 			resource.setRivalScoreData(rival);
+			final var effectiveRule = scorecache instanceof PrimaryScoreDataCache cache
+					? cache.effectiveRule(song, config.getLnmode())
+					: bms.player.beatoraja.play.PrimaryScoringSelection.preview(config, resource.getBMSModel()).effective();
 			if (play.mode == BMSPlayerMode.Mode.REPLAY) {
-				// Existing replays recorded with a removed scoring rule, or existing replays that are
-				// empty/corrupt, are rejected before DECIDE so they never fall through into PLAY or write scores.
-				final var loaded = main.getPlayDataAccessor().inspectReplayData(resource.getBMSModel(), config.getLnmode(), play.id);
+				resource.setRequestedReplayRule(effectiveRule);
+				// Missing, removed-rule, or corrupt/empty replays are rejected before DECIDE so they never
+				// fall through into PLAY or write scores.
+				final var loaded = main.getPlayDataAccessor().inspectReplayData(
+						resource.getBMSModel(), config.getLnmode(), play.id, effectiveRule);
 				if (loaded.status() == PlayDataAccessor.ReplayLoadStatus.UNSUPPORTED_RULE) {
 					final String message = bms.player.beatoraja.play.PrimaryScoringSelection.unsupportedReplayMessage(loaded.unsupportedRule());
 					Logger.getGlobal().warning(message + " : " + song.getPath());
-					main.getMessageRenderer().addMessage(message, 3000, Color.ORANGE, 1);
+					if (main.getMessageRenderer() != null) {
+						main.getMessageRenderer().addMessage(message, 3000, Color.ORANGE, 1);
+					}
 					return;
 				}
 				if (loaded.status() == PlayDataAccessor.ReplayLoadStatus.INVALID) {
 					final String message = bms.player.beatoraja.play.PrimaryScoringSelection.invalidReplayMessage();
 					Logger.getGlobal().warning(message + " : " + song.getPath());
-					main.getMessageRenderer().addMessage(message, 3000, Color.ORANGE, 1);
+					if (main.getMessageRenderer() != null) {
+						main.getMessageRenderer().addMessage(message, 3000, Color.ORANGE, 1);
+					}
+					return;
+				}
+				if (loaded.status() == PlayDataAccessor.ReplayLoadStatus.MISSING) {
+					final String message = bms.player.beatoraja.play.PrimaryScoringSelection.missingReplayMessage();
+					Logger.getGlobal().warning(message + " : " + song.getPath());
+					if (main.getMessageRenderer() != null) {
+						main.getMessageRenderer().addMessage(message, 3000, Color.ORANGE, 1);
+					}
 					return;
 				}
 			}
@@ -543,7 +638,7 @@ public class MusicSelector extends MainState {
 					}
 				}
 				case REPLAYCHART -> {
-					replay = main.getPlayDataAccessor().readReplayData(resource.getBMSModel(), config.getLnmode(), play.id);
+					replay = main.getPlayDataAccessor().readReplayData(resource.getBMSModel(), config.getLnmode(), play.id, effectiveRule);
 					if (replay != null) {
 						chartOption = new ReplayData();
 						chartOption.randomoption = replay.randomoption;
@@ -556,7 +651,7 @@ public class MusicSelector extends MainState {
 					}
 				}
 				case REPLAYOPTION -> {
-					replay = main.getPlayDataAccessor().readReplayData(resource.getBMSModel(), config.getLnmode(), play.id);
+					replay = main.getPlayDataAccessor().readReplayData(resource.getBMSModel(), config.getLnmode(), play.id, effectiveRule);
 					if (replay != null) {
 						chartOption = new ReplayData();
 						chartOption.randomoption = replay.randomoption;
@@ -569,6 +664,7 @@ public class MusicSelector extends MainState {
 			resource.setChartOption(chartOption);
 			
 			playedsong = song;
+			clearScoringRuleNotice();
 			main.changeState(MainStateType.DECIDE);
 		} else {
 			main.getMessageRenderer().addMessage("Failed to loading BMS : Song not found, or Song has error", 1200, Color.RED, 1);
@@ -634,13 +730,25 @@ public class MusicSelector extends MainState {
 				if (loaded.status() == PlayDataAccessor.ReplayLoadStatus.UNSUPPORTED_RULE) {
 					final String message = bms.player.beatoraja.play.PrimaryScoringSelection.unsupportedReplayMessage(loaded.unsupportedRule());
 					Logger.getGlobal().warning(message + " : course " + gradeBar.getTitle());
-					main.getMessageRenderer().addMessage(message, 3000, Color.ORANGE, 1);
+					if (main.getMessageRenderer() != null) {
+						main.getMessageRenderer().addMessage(message, 3000, Color.ORANGE, 1);
+					}
 					return CourseLoadStatus.REJECTED_REPLAY;
 				}
 				if (loaded.status() == PlayDataAccessor.ReplayLoadStatus.INVALID) {
 					final String message = bms.player.beatoraja.play.PrimaryScoringSelection.invalidReplayMessage();
 					Logger.getGlobal().warning(message + " : course " + gradeBar.getTitle());
-					main.getMessageRenderer().addMessage(message, 3000, Color.ORANGE, 1);
+					if (main.getMessageRenderer() != null) {
+						main.getMessageRenderer().addMessage(message, 3000, Color.ORANGE, 1);
+					}
+					return CourseLoadStatus.REJECTED_REPLAY;
+				}
+				if (loaded.status() == PlayDataAccessor.ReplayLoadStatus.MISSING) {
+					final String message = bms.player.beatoraja.play.PrimaryScoringSelection.missingReplayMessage();
+					Logger.getGlobal().warning(message + " : course " + gradeBar.getTitle());
+					if (main.getMessageRenderer() != null) {
+						main.getMessageRenderer().addMessage(message, 3000, Color.ORANGE, 1);
+					}
 					return CourseLoadStatus.REJECTED_REPLAY;
 				}
 			}
@@ -696,6 +804,7 @@ public class MusicSelector extends MainState {
 			resource.setRivalScoreData(null);
 			resource.setChartOption(null);
 
+			clearScoringRuleNotice();
 			main.changeState(MainStateType.DECIDE);
 			return CourseLoadStatus.STARTED;
 		}
@@ -712,6 +821,7 @@ public class MusicSelector extends MainState {
 	}
 
 	public void dispose() {
+		clearScoringRuleNotice();
 		manager.dispose();
 		super.dispose();
 		bar.dispose();
@@ -839,6 +949,7 @@ public class MusicSelector extends MainState {
 	public void selectedBarMoved() {
 		execute(MusicSelectCommand.RESET_REPLAY);
 		loadSelectedSongImages();
+		updateScoringRuleNotice();
 
 		timer.setTimerOn(TIMER_SONGBAR_CHANGE);
 		if(preview.getSongData() != null && (!(manager.getSelected() instanceof SongBar) ||

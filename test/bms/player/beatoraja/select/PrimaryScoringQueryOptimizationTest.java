@@ -803,8 +803,7 @@ public final class PrimaryScoringQueryOptimizationTest {
             PlayDataAccessor data = new PlayDataAccessor(config);
             PlayerConfig player = new PlayerConfig();
             player.setGauge(AbstractGrooveGauge.NORMAL);
-            player.setPrimaryScoringRule(Mode.BEAT_7K, SecondaryScoringRule.LR2);
-            player.setPrimaryScoringRule(Mode.BEAT_5K, SecondaryScoringRule.BEATORAJA);
+            player.setLr2Mode(true);
             PrimaryScoreDataCache cache = new PrimaryScoreDataCache(data, player);
 
             SongData s7 = new SongData();
@@ -813,8 +812,8 @@ public final class PrimaryScoringQueryOptimizationTest {
             s7.setMode(Mode.BEAT_7K.id);
             SongData s5 = new SongData();
             s5.setSha256("2".repeat(64));
-            s5.setTitle("Custom 5K");
-            s5.setMode(Mode.BEAT_5K.id);
+            s5.setTitle("Custom 24K Fallback");
+            s5.setMode(Mode.KEYBOARD_24K.id);
             SongData[] allSongs = new SongData[]{s7, s5};
 
             AtomicInteger getAllCalls = new AtomicInteger();

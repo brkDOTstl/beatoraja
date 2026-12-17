@@ -3,8 +3,10 @@ package bms.player.beatoraja.play;
 import bms.model.BMSModel;
 import bms.model.Mode;
 import bms.player.beatoraja.BMSPlayerMode;
+import bms.player.beatoraja.PlayerConfig;
 import bms.player.beatoraja.PlayerResource;
 import bms.player.beatoraja.ReplayData;
+import bms.player.beatoraja.pattern.KeyModeConvert;
 
 /** Frozen before play. The effective rule owns note consumption, sound, gauges and closure for the whole song. */
 public record PrimaryScoringSelection(SecondaryScoringRule requested, SecondaryScoringRule effective, String reason) {
@@ -47,6 +49,11 @@ public record PrimaryScoringSelection(SecondaryScoringRule requested, SecondaryS
         return "Replay data is invalid or could not be loaded";
     }
 
+    /** User-facing message when an explicit replay slot has no replay for the active scoring rule. */
+    public static String missingReplayMessage() {
+        return "Replay data was not found for the active scoring rule";
+    }
+
     static PrimaryScoringSelection resolveReplay(ReplayData replay, BMSModel model, PlayerResource resource) {
         String unsupported = unsupportedReplayRule(replay);
         // Callers reject unsupported replays before play; never report this as a plain beatoraja replay.
@@ -73,6 +80,17 @@ public record PrimaryScoringSelection(SecondaryScoringRule requested, SecondaryS
         return resolve(requested, model, model.getMode(), BMSPlayerMode.PLAY, false, gauge,
                 model.getPath() != null && model.getPath().toLowerCase(java.util.Locale.ROOT).endsWith(".bmson")
                         ? null : BMSPlayerRule.ChartParameters.fromBms(model));
+    }
+
+    /** Selection preview using the player's current global scoring switch, gauge, and key-mode conversion. */
+    public static PrimaryScoringSelection preview(PlayerConfig config, BMSModel model) {
+        if (config == null || model == null) return standard();
+        var requested = config.getPrimaryScoringRule(model.getMode());
+        if (requested == SecondaryScoringRule.BEATORAJA) return standard();
+        if (KeyModeConvert.Setting.of(config).target(model.getMode()) != null) {
+            return fallback(requested, "Converted key mode");
+        }
+        return preview(requested, model, config.getGauge());
     }
 
     private static PrimaryScoringSelection resolve(SecondaryScoringRule requested, BMSModel model, Mode originalMode,

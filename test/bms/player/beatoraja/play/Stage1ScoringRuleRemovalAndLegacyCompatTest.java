@@ -163,10 +163,11 @@ public final class Stage1ScoringRuleRemovalAndLegacyCompatTest {
     private static void assertLegacyConfigPruned(PlayerConfig config, String label) throws Exception {
         check(Arrays.equals(config.getSecondaryScoringRuleIds(), new String[]{"lr2"}),
                 label + ": secondary ids must be only lr2: " + Arrays.toString(config.getSecondaryScoringRuleIds()));
+        check(config.isLr2Mode() && config.isSyncScoring(), label + ": legacy BEAT_14K=lr2 migrates to global lr2Mode=true, syncScoring=true");
         check(config.getPrimaryScoringRule(Mode.BEAT_14K) == SecondaryScoringRule.LR2, label + ": BEAT_14K keeps lr2");
         for (Mode mode : List.of(Mode.BEAT_7K, Mode.POPN_9K, Mode.BEAT_5K, Mode.BEAT_10K)) {
-            check(config.getPrimaryScoringRule(mode) == SecondaryScoringRule.BEATORAJA,
-                    label + ": removed rule for " + mode + " falls back to BEATORAJA");
+            check(config.getPrimaryScoringRule(mode) == SecondaryScoringRule.LR2,
+                    label + ": global lr2Mode applies to " + mode);
         }
         var field = PlayerConfig.class.getDeclaredField("primaryScoringRuleIds");
         field.setAccessible(true);
@@ -431,6 +432,9 @@ public final class Stage1ScoringRuleRemovalAndLegacyCompatTest {
             var rd = replay(supported);
             rd.sha256 = model.getSHA256();
             check(playdata.wrireReplayData(rd, model, 0, 0), "supported replay written: '" + supported + "'");
+            boolean isLr2 = "lr2".equals(supported);
+            pconfig.setLr2Mode(isLr2);
+            pconfig.setGauge(isLr2 ? AbstractGrooveGauge.NORMAL : AbstractGrooveGauge.ASSISTEASY);
             messages.clear();
             select.selectSong(BMSPlayerMode.REPLAY_1);
             try {
@@ -441,6 +445,8 @@ public final class Stage1ScoringRuleRemovalAndLegacyCompatTest {
             }
             check(messages.messages.isEmpty(), "no warning for supported replay '" + supported + "'");
         }
+        pconfig.setLr2Mode(false);
+        pconfig.setGauge(AbstractGrooveGauge.ASSISTEASY);
 
         // ChartReplicationMode: REPLAYCHART / REPLAYOPTION are not selectable from the config string, and the
         // only replay data they read (random options and key mode conversion) does not crash on a removed rule.

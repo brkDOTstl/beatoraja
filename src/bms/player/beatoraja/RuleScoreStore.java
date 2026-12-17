@@ -6,6 +6,7 @@ import java.sql.Connection;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.util.ArrayList;
+import java.util.List;
 
 import org.apache.commons.dbutils.QueryRunner;
 import org.apache.commons.dbutils.handlers.ScalarHandler;
@@ -77,6 +78,14 @@ final class RuleScoreStore implements AutoCloseable {
 
 	void write(ScoreAttempt attempt, boolean allowed) throws SQLException {
 		inTransaction(null, connection -> save(connection, attempt, allowed, System.currentTimeMillis() / 1000));
+	}
+
+	void addKeyPressCounts(List<ScoreDatabaseAccessor.KeyPressCount> counts) {
+		scores.addKeyPressCounts(ScoreDatabaseAccessor.today(), counts);
+	}
+
+	List<ScoreDatabaseAccessor.KeyPressCount> readKeyPressCounts(boolean todayOnly) {
+		return scores.getKeyPressCounts(todayOnly ? ScoreDatabaseAccessor.today() : -1);
 	}
 
 	/** Releases the pooled connections of all three rule-specific files. */

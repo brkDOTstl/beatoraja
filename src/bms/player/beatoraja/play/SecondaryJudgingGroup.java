@@ -72,28 +72,24 @@ final class SecondaryJudgingGroup {
 	}
 
 	static SecondaryJudgingGroup create(BMSPlayer player, BMSModel model, PlayerResource resource, long endUs, int beatorajaGauge) {
-		var ids = resource.getPlayerConfig().getSecondaryScoringRuleIds();
-		var selected = new java.util.LinkedHashSet<String>(java.util.Arrays.asList(ids));
-		var primary = resource.getPrimaryScoringSelection();
-		selected.remove(primary.requested().id());
-		selected.remove(primary.effective().id());
-		if (!primary.isStandard()) selected.add(SecondaryScoringRule.BEATORAJA.id());
-		if (selected.isEmpty()) return null;
-		var entries = new ArrayList<Entry>(ids.length);
-		for (String id : selected) {
-			var rule = SecondaryScoringRule.byId(id);
-			if (rule == null) continue;
-			try {
-				Run run = switch (rule) {
-					case BEATORAJA -> SecondaryJudging.createBeatoraja(player, model, resource, endUs, beatorajaGauge);
-					case LR2 -> SecondaryJudging.create(player, model, resource, endUs);
-				};
-				if (run != null) entries.add(new Entry(rule, run));
-			} catch (RuntimeException e) {
-				logFailure(rule, "initialization", e);
-			}
+		if (!resource.getPlayerConfig().isSyncScoring()) {
+			return null;
 		}
-		return entries.isEmpty() ? null : new SecondaryJudgingGroup(entries);
+		var primary = resource.getPrimaryScoringSelection();
+		var secondaryRule = primary.isStandard() ? SecondaryScoringRule.LR2 : SecondaryScoringRule.BEATORAJA;
+		if (secondaryRule == primary.requested() || secondaryRule == primary.effective()) {
+			return null;
+		}
+		try {
+			Run run = switch (secondaryRule) {
+				case BEATORAJA -> SecondaryJudging.createBeatoraja(player, model, resource, endUs, beatorajaGauge);
+				case LR2 -> SecondaryJudging.create(player, model, resource, endUs);
+			};
+			return run != null ? new SecondaryJudgingGroup(List.of(new Entry(secondaryRule, run))) : null;
+		} catch (RuntimeException e) {
+			logFailure(secondaryRule, "initialization", e);
+			return null;
+		}
 	}
 
 	boolean isRunning() {

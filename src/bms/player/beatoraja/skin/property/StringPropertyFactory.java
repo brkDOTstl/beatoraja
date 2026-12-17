@@ -253,8 +253,10 @@ public class StringPropertyFactory {
 		display_scoring_rule(STRING_DISPLAY_SCORING_RULE, state -> state instanceof MusicResult result
 				? result.getDisplayScoringRuleName() : scoringRuleName(state, false)),
 		configured_primary_scoring_rule(STRING_CONFIGURED_PRIMARY_SCORING_RULE, state -> scoringRuleName(state, true)),
-		scoring_rule(STRING_SCORING_RULE, state -> state instanceof MusicResult result ? result.getDisplayScoringSummary() : ""),
-		primary_scoring_details(STRING_PRIMARY_SCORING_DETAILS, state -> state instanceof MusicResult result ? result.getPrimaryScoringDetails() : ""),
+		scoring_rule(STRING_SCORING_RULE, state -> state instanceof MusicResult result ? result.getDisplayScoringSummary()
+				: state instanceof MusicSelector selector ? selector.getSelectedScoringRuleSummary() : ""),
+		primary_scoring_details(STRING_PRIMARY_SCORING_DETAILS, state -> state instanceof MusicResult result ? result.getPrimaryScoringDetails()
+				: state instanceof MusicSelector selector ? selector.getSelectedPrimaryScoringDetails() : ""),
 		
 		rival(1, (state) -> {
 			if (state instanceof MusicSelector selector) {

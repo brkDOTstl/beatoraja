@@ -23,6 +23,7 @@ public final class KeyPressStats {
 	private final Map<Long, Long> savedToday = new HashMap<>();
 	private PlayDataAccessor data;
 	private boolean counting;
+	private SecondaryScoringRule writeTarget = SecondaryScoringRule.BEATORAJA;
 
 	// 打鍵ログのレーン構成ごとに、保存済みの押下数を覚える / presses already saved, per lane of the log's current layout
 	private KeyPressLog trackedLog;
@@ -42,8 +43,21 @@ public final class KeyPressStats {
 	 * @param counting このプレイの押下を数えるか / whether this play's presses count
 	 */
 	public void load(PlayDataAccessor data, boolean counting) {
+		load(data, counting, SecondaryScoringRule.BEATORAJA);
+	}
+
+	/**
+	 * 保存済みの打鍵数を読む。プレイ開始前に描画スレッドから呼ぶ。
+	 * Reads the saved counts. Call it from the render thread before the play starts.
+	 *
+	 * @param data スコアデータの読み書き先。null なら保存しない / where scores are kept; null saves nothing
+	 * @param counting このプレイの押下を数えるか / whether this play's presses count
+	 * @param writeTarget 打鍵数の保存先ルール / target scoring rule store for saving this play's key presses
+	 */
+	public void load(PlayDataAccessor data, boolean counting, SecondaryScoringRule writeTarget) {
 		this.data = data;
 		this.counting = counting;
+		this.writeTarget = writeTarget != null ? writeTarget : SecondaryScoringRule.BEATORAJA;
 		savedTotal.clear();
 		savedToday.clear();
 		if (data == null) {
@@ -106,7 +120,7 @@ public final class KeyPressStats {
 			savedFromLog[lane] += delta;
 		}
 		if (data != null && !counts.isEmpty()) {
-			data.addKeyPressCounts(counts);
+			data.addKeyPressCounts(writeTarget, counts);
 		}
 	}
 

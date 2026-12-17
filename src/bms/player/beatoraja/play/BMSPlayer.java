@@ -188,11 +188,7 @@ public class BMSPlayer extends MainState {
 						}
 						case UNSUPPORTED_RULE -> rejectUnsupportedReplayRule(loaded.unsupportedRule());
 						case INVALID -> rejectInvalidReplay();
-						case MISSING -> {
-							Logger.getGlobal().info("リプレイデータを読み込めなかったため、通常プレイモードに移行");
-							autoplay = BMSPlayerMode.PLAY;
-							resource.setPlayMode(autoplay);
-						}
+						case MISSING -> rejectMissingReplay();
 					}
 				} else {
 					// 2曲目以降の処理
@@ -215,10 +211,14 @@ public class BMSPlayer extends MainState {
 				}
 			} else {
 				// 1曲モードのリプレイ読み込み
-				var loaded = main.getPlayDataAccessor().inspectReplayData(model, config.getLnmode(), autoplay.id);
+				var replayRule = resource.getRequestedReplayRule() != null
+						? resource.getRequestedReplayRule()
+						: PrimaryScoringSelection.preview(config, model).effective();
+				var loaded = main.getPlayDataAccessor().inspectReplayData(model, config.getLnmode(), autoplay.id, replayRule);
 				switch (loaded.status()) {
 					case UNSUPPORTED_RULE -> rejectUnsupportedReplayRule(loaded.unsupportedRule());
 					case INVALID -> rejectInvalidReplay();
+					case MISSING -> rejectMissingReplay();
 					case OK -> {
 						replay = loaded.data();
 						boolean isReplayPatternPlay = false;
@@ -248,11 +248,6 @@ public class BMSPlayer extends MainState {
 							autoplay = BMSPlayerMode.PLAY;
 							resource.setPlayMode(autoplay);
 						}
-					}
-					case MISSING -> {
-						Logger.getGlobal().info("リプレイデータを読み込めなかったため、通常プレイモードに移行");
-						autoplay = BMSPlayerMode.PLAY;
-						resource.setPlayMode(autoplay);
 					}
 				}
 			}
@@ -469,6 +464,17 @@ public class BMSPlayer extends MainState {
 		}
 	}
 
+	private void rejectMissingReplay() {
+		if (rejectedReplayReason == null) {
+			final String message = PrimaryScoringSelection.missingReplayMessage();
+			rejectedReplayReason = message;
+			Logger.getGlobal().warning(message);
+			if (main.getMessageRenderer() != null) {
+				main.getMessageRenderer().addMessage(message, 3000, com.badlogic.gdx.graphics.Color.ORANGE, 1);
+			}
+		}
+	}
+
 	private boolean isReplayRejected() {
 		return unsupportedReplayRule != null || rejectedReplayReason != null;
 	}
@@ -648,8 +654,13 @@ public class BMSPlayer extends MainState {
 		
 		players[0] = new PlayerProperty(lanerender, judge, gauge, gaugelog);
 		// 手で入力するプレイだけ打鍵数を数える / only plays input by hand count key presses
+		// LR2-only runs record key presses exclusively in score_lr2.db so score.db sees zero writes.
+		final SecondaryScoringRule keyPressTarget = resource.getPrimaryScoringSelection().effective() == SecondaryScoringRule.LR2
+				&& !config.isSyncScoring()
+				? SecondaryScoringRule.LR2 : SecondaryScoringRule.BEATORAJA;
 		players[0].keyPressStats.load(main.getPlayDataAccessor(),
-				autoplay.mode == BMSPlayerMode.Mode.PLAY || autoplay.mode == BMSPlayerMode.Mode.PRACTICE);
+				autoplay.mode == BMSPlayerMode.Mode.PLAY || autoplay.mode == BMSPlayerMode.Mode.PRACTICE,
+				keyPressTarget);
 
 		judge.init(model, resource);
 		// BATTLE は 1P/2P を分けて数えるので、全レーンを 1 人分として数える副判定は行わない

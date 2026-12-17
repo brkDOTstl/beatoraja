@@ -15,7 +15,7 @@ public final class LunaticRave2GrooveGauge extends AbstractGrooveGauge {
 		super(type, createGauges(model, resource));
 	}
 
-	static int mapBeatorajaGauge(int type) {
+	public static int mapBeatorajaGauge(int type) {
 		return switch (type) {
 			case ASSISTEASY -> EASY;
 			case EXHARD -> HARD;

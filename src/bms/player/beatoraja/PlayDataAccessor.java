@@ -3,9 +3,12 @@ package bms.player.beatoraja;
 import java.nio.charset.StandardCharsets;
 
 import java.io.*;
+import java.nio.file.AtomicMoveNotSupportedException;
+import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.nio.file.StandardCopyOption;
 import java.security.MessageDigest;
 import java.sql.SQLException;
 import java.util.*;
@@ -234,16 +237,68 @@ public final class PlayDataAccessor implements AutoCloseable {
 	}
 
 	/**
-	 * レーン毎の打鍵数を読む。 Reads the presses per lane.
+	 * レーン毎の打鍵数を読む。 Reads the presses per lane, aggregating canonical and existing LR2 stores
+	 * without creating {@code score_lr2.db} on read.
 	 *
 	 * @param todayOnly 今日の分だけ(0時区切り) / today only (midnight boundary)
 	 */
 	public List<ScoreDatabaseAccessor.KeyPressCount> readKeyPressCounts(boolean todayOnly) {
-		return scoredb != null ? scoredb.getKeyPressCounts(todayOnly ? ScoreDatabaseAccessor.today() : -1) : List.of();
+		List<ScoreDatabaseAccessor.KeyPressCount> base = scoredb != null
+				? scoredb.getKeyPressCounts(todayOnly ? ScoreDatabaseAccessor.today() : -1) : List.of();
+		List<ScoreDatabaseAccessor.KeyPressCount> lr2Counts = List.of();
+		boolean lr2Exists = false;
+		if (playerpath != null && player != null) {
+			Path lr2ScorePath = Path.of(playerpath, player, "score" + SecondaryScoringRule.LR2.databaseSuffix() + ".db");
+			synchronized (this) {
+				lr2Exists = ruleScores.containsKey(SecondaryScoringRule.LR2) || Files.exists(lr2ScorePath);
+			}
+		}
+		if (lr2Exists) {
+			try {
+				var store = getRuleScores(SecondaryScoringRule.LR2, false);
+				if (store != null) {
+					lr2Counts = store.readKeyPressCounts(todayOnly);
+				}
+			} catch (SQLException | ClassNotFoundException e) {
+				Logger.getGlobal().log(Level.WARNING, "Could not read LR2 key press counts", e);
+			}
+		}
+		if (lr2Counts.isEmpty()) {
+			return base;
+		}
+		if (base.isEmpty()) {
+			return lr2Counts;
+		}
+		Map<Long, ScoreDatabaseAccessor.KeyPressCount> merged = new LinkedHashMap<>();
+		for (var c : base) {
+			long k = ((long) c.side() << 32) | (c.offset() & 0xffffffffL);
+			merged.merge(k, c, (a, b) -> new ScoreDatabaseAccessor.KeyPressCount(a.side(), a.offset(), a.count() + b.count()));
+		}
+		for (var c : lr2Counts) {
+			long k = ((long) c.side() << 32) | (c.offset() & 0xffffffffL);
+			merged.merge(k, c, (a, b) -> new ScoreDatabaseAccessor.KeyPressCount(a.side(), a.offset(), a.count() + b.count()));
+		}
+		return new ArrayList<>(merged.values());
 	}
 
 	/** 今日の打鍵数に加算する / Adds presses to today's counts */
 	public void addKeyPressCounts(List<ScoreDatabaseAccessor.KeyPressCount> counts) {
+		addKeyPressCounts(SecondaryScoringRule.BEATORAJA, counts);
+	}
+
+	/** 今日の打鍵数を指定ルールのストアへ加算する / Adds presses to today's counts in the target rule store */
+	public void addKeyPressCounts(SecondaryScoringRule targetRule, List<ScoreDatabaseAccessor.KeyPressCount> counts) {
+		if (bms.player.beatoraja.preview.PreviewGuard.blocks("score write") || counts == null || counts.isEmpty()) {
+			return;
+		}
+		if (targetRule == SecondaryScoringRule.LR2) {
+			try {
+				getRuleScores(SecondaryScoringRule.LR2, true).addKeyPressCounts(counts);
+			} catch (SQLException | ClassNotFoundException e) {
+				Logger.getGlobal().log(Level.WARNING, "Could not save LR2 key press counts", e);
+			}
+			return;
+		}
 		if (scoredb != null) {
 			scoredb.addKeyPressCounts(ScoreDatabaseAccessor.today(), counts);
 		}
@@ -599,12 +654,31 @@ public final class PlayDataAccessor implements AutoCloseable {
 	}
 
 	public boolean existsReplayData(BMSModel model, int lnmode, int index) {
-		boolean ln = model.containsUndefinedLongNote();
-		return Files.exists(Paths.get(this.getReplayDataFilePath(model.getSHA256(), ln, lnmode, index) + ".brd"));
+		return existsReplayData(model, lnmode, index, SecondaryScoringRule.BEATORAJA);
+	}
+
+	public boolean existsReplayData(BMSModel model, int lnmode, int index, SecondaryScoringRule rule) {
+		return existsReplayData(model.getSHA256(), model.containsUndefinedLongNote(), lnmode, index, rule);
 	}
 
 	public boolean existsReplayData(String hash, boolean ln, int lnmode, int index) {
-		return Files.exists(Paths.get(this.getReplayDataFilePath(hash, ln, lnmode, index) + ".brd"));
+		return existsReplayData(hash, ln, lnmode, index, SecondaryScoringRule.BEATORAJA);
+	}
+
+	public boolean existsReplayData(String hash, boolean ln, int lnmode, int index, SecondaryScoringRule rule) {
+		SecondaryScoringRule effective = rule != null ? rule : SecondaryScoringRule.BEATORAJA;
+		Path legacyPath = getReplayDataPath(hash, ln, lnmode, index, SecondaryScoringRule.BEATORAJA);
+		if (effective == SecondaryScoringRule.LR2) {
+			Path lr2Path = getReplayDataPath(hash, ln, lnmode, index, SecondaryScoringRule.LR2);
+			if (Files.exists(lr2Path)) {
+				return true;
+			}
+			return isLegacyLr2Stamped(legacyPath);
+		}
+		if (!Files.exists(legacyPath)) {
+			return false;
+		}
+		return !isLegacyLr2Stamped(legacyPath);
 	}
 
 	public boolean existsReplayData(BMSModel[] models, int lnmode, int index,
@@ -655,15 +729,48 @@ public final class PlayDataAccessor implements AutoCloseable {
 	}
 
 	/**
-	 * Inspects a single-song replay slot, checking {@code primaryScoringRuleId} before {@code ReplayData.validate()}
-	 * so an empty-keylog replay recorded with a removed scoring rule is still flagged as {@code UNSUPPORTED_RULE}.
+	 * Inspects a single-song replay slot for the standard beatoraja rule.
 	 */
 	public ReplayLoadResult<ReplayData> inspectReplayData(BMSModel model, int lnmode, int index) {
-		if (!existsReplayData(model, lnmode, index)) {
-			return ReplayLoadResult.missing();
+		return inspectReplayData(model, lnmode, index, SecondaryScoringRule.BEATORAJA);
+	}
+
+	/**
+	 * Inspects a single-song replay slot for {@code rule}, routing {@code LR2} to {@code replay_lr2/} (with
+	 * read-only fallback to legacy {@code "lr2"}-stamped files in {@code replay/}) and keeping {@code BEATORAJA}
+	 * strictly isolated from {@code "lr2"}-stamped legacy files. Checks {@code primaryScoringRuleId} before
+	 * {@code ReplayData.validate()} so removed-rule replays are still reported as {@code UNSUPPORTED_RULE}.
+	 */
+	public ReplayLoadResult<ReplayData> inspectReplayData(BMSModel model, int lnmode, int index, SecondaryScoringRule rule) {
+		SecondaryScoringRule effective = rule != null ? rule : SecondaryScoringRule.BEATORAJA;
+		Path legacyPath = getReplayDataPath(model, lnmode, index, SecondaryScoringRule.BEATORAJA);
+		Path replayPath;
+		ReplayData result;
+		if (effective == SecondaryScoringRule.LR2) {
+			Path lr2Path = getReplayDataPath(model, lnmode, index, SecondaryScoringRule.LR2);
+			if (Files.exists(lr2Path)) {
+				replayPath = lr2Path;
+				result = readReplayFile(replayPath, ReplayData.class);
+			} else if (Files.exists(legacyPath)) {
+				ReplayData rawLegacy = readReplayFile(legacyPath, ReplayData.class);
+				if (rawLegacy == null || !SecondaryScoringRule.LR2.id().equals(rawLegacy.primaryScoringRuleId)) {
+					return ReplayLoadResult.missing();
+				}
+				replayPath = legacyPath;
+				result = rawLegacy;
+			} else {
+				return ReplayLoadResult.missing();
+			}
+		} else {
+			if (!Files.exists(legacyPath)) {
+				return ReplayLoadResult.missing();
+			}
+			replayPath = legacyPath;
+			result = readReplayFile(replayPath, ReplayData.class);
+			if (result != null && SecondaryScoringRule.LR2.id().equals(result.primaryScoringRuleId)) {
+				return ReplayLoadResult.missing();
+			}
 		}
-		Path replayPath = Paths.get(this.getReplayDataFilePath(model, lnmode, index) + ".brd");
-		ReplayData result = readReplayFile(replayPath, ReplayData.class);
 		if (result == null) {
 			return ReplayLoadResult.invalid();
 		}
@@ -729,15 +836,12 @@ public final class PlayDataAccessor implements AutoCloseable {
 	 * @return リプレイデータ
 	 */
 	public ReplayData readReplayData(BMSModel model, int lnmode, int index) {
-		if (existsReplayData(model, lnmode, index)) {
-			String path = this.getReplayDataFilePath(model, lnmode, index);
-			Path replayPath = Paths.get(path + ".brd");
-			ReplayData result = readReplayFile(replayPath, ReplayData.class);
-			if(isValidReplay(result, replayPath)) {
-				return result;
-			}
-		}
-		return null;
+		return readReplayData(model, lnmode, index, SecondaryScoringRule.BEATORAJA);
+	}
+
+	public ReplayData readReplayData(BMSModel model, int lnmode, int index, SecondaryScoringRule rule) {
+		var loaded = inspectReplayData(model, lnmode, index, rule);
+		return loaded.status() == ReplayLoadStatus.OK ? loaded.data() : null;
 	}
 
 	/**
@@ -778,26 +882,28 @@ public final class PlayDataAccessor implements AutoCloseable {
 	 *            LNモード
 	 */
 	public boolean wrireReplayData(ReplayData rd, BMSModel model, int lnmode, int index) {
+		return wrireReplayData(rd, model, lnmode, index, SecondaryScoringRule.BEATORAJA);
+	}
+
+	public boolean wrireReplayData(ReplayData rd, BMSModel model, int lnmode, int index, SecondaryScoringRule rule) {
 		if (bms.player.beatoraja.preview.PreviewGuard.blocks("replay write")) return false;
-		File replaydir = new File(this.getReplayDataFolder());
-		if (!replaydir.exists()) {
-			replaydir.mkdirs();
-		}
+		SecondaryScoringRule effective = rule != null ? rule : SecondaryScoringRule.BEATORAJA;
+		String fileName = getReplayDataFileName(model.getSHA256(), model.containsUndefinedLongNote(), lnmode, index);
+		Path targetPath = getReplayDataPath(model, lnmode, index, effective);
 		Json json = new Json();
 		json.setOutputType(OutputType.json);
 		try {
-			String path = this.getReplayDataFilePath(model, lnmode, index) + ".brd";
-			rd.shrink();
-			try (var writer = new OutputStreamWriter(
-					new BufferedOutputStream(new GZIPOutputStream(new FileOutputStream(path))), StandardCharsets.UTF_8)) {
-				writer.write(json.prettyPrint(rd));
+			if (effective == SecondaryScoringRule.BEATORAJA) {
+				Path lr2Path = getReplayDataPath(model, lnmode, index, SecondaryScoringRule.LR2);
+				preserveLegacyLr2BeforeOverwrite(targetPath, lr2Path, fileName);
 			}
+			rd.shrink();
+			writeReplayAtomically(targetPath, json.prettyPrint(rd));
 			return true;
 		} catch (IOException e) {
 			e.printStackTrace();
 			return false;
 		}
-
 	}
 
 	public ReplayData[] readReplayData(BMSModel[] models, int lnmode, int index,
@@ -867,13 +973,10 @@ public final class PlayDataAccessor implements AutoCloseable {
 		Json json = new Json();
 		json.setOutputType(OutputType.json);
 		try {
-			String path = this.getReplayDataFilePath(hash, ln, lnmode, index, constraint) + ".brd";
+			Path targetPath = Paths.get(this.getReplayDataFilePath(hash, ln, lnmode, index, constraint) + ".brd");
 			Stream.of(rd).forEach(ReplayData::shrink);
-			try (var writer = new OutputStreamWriter(
-					new BufferedOutputStream(new GZIPOutputStream(new FileOutputStream(path))), StandardCharsets.UTF_8)) {
-				writer.write(json.prettyPrint(rd));
-			}
-			Logger.getGlobal().info("コースリプレイを保存:" + path);
+			writeReplayAtomically(targetPath, json.prettyPrint(rd));
+			Logger.getGlobal().info("コースリプレイを保存:" + targetPath);
 			return true;
 		} catch (IOException e) {
 			e.printStackTrace();
@@ -882,14 +985,133 @@ public final class PlayDataAccessor implements AutoCloseable {
 	}
 
 	public void deleteReplayData(BMSModel model, int lnmode, int index) {
+		deleteReplayData(model, lnmode, index, SecondaryScoringRule.BEATORAJA);
+	}
+
+	public void deleteReplayData(BMSModel model, int lnmode, int index, SecondaryScoringRule rule) {
 		if (bms.player.beatoraja.preview.PreviewGuard.blocks("replay write")) return;
-		if (existsReplayData(model, lnmode, index)) {
+		SecondaryScoringRule effective = rule != null ? rule : SecondaryScoringRule.BEATORAJA;
+		String fileName = getReplayDataFileName(model.getSHA256(), model.containsUndefinedLongNote(), lnmode, index);
+		Path legacyPath = getReplayDataPath(model, lnmode, index, SecondaryScoringRule.BEATORAJA);
+		try {
+			if (effective == SecondaryScoringRule.LR2) {
+				Path lr2Path = getReplayDataPath(model, lnmode, index, SecondaryScoringRule.LR2);
+				boolean hasLr2 = Files.exists(lr2Path);
+				boolean hasLegacyLr2 = isLegacyLr2Stamped(legacyPath);
+				if (hasLr2 && hasLegacyLr2) {
+					if (Files.mismatch(legacyPath, lr2Path) == -1L) {
+						Files.deleteIfExists(lr2Path);
+						Files.deleteIfExists(legacyPath);
+					} else {
+						// Archive shadowed legacy copy BEFORE deleting the visible replay_lr2 file.
+						// If archiving throws IOException, abort leaving both files untouched.
+						archiveLegacyLr2Backup(legacyPath, fileName);
+						Files.deleteIfExists(lr2Path);
+					}
+				} else if (hasLr2) {
+					Files.deleteIfExists(lr2Path);
+				} else if (hasLegacyLr2) {
+					Files.deleteIfExists(legacyPath);
+				}
+			} else {
+				if (Files.exists(legacyPath) && !isLegacyLr2Stamped(legacyPath)) {
+					Files.deleteIfExists(legacyPath);
+				}
+			}
+		} catch (IOException e) {
+			Logger.getGlobal().log(Level.WARNING, "リプレイデータ削除失敗 : " + fileName, e);
+		}
+	}
+
+	private static boolean isLegacyLr2Stamped(Path path) {
+		if (!Files.exists(path)) {
+			return false;
+		}
+		ReplayData raw = readReplayFile(path, ReplayData.class);
+		return raw != null && SecondaryScoringRule.LR2.id().equals(raw.primaryScoringRuleId);
+	}
+
+	private void preserveLegacyLr2BeforeOverwrite(Path legacyPath, Path lr2Path, String fileName) throws IOException {
+		if (!isLegacyLr2Stamped(legacyPath)) {
+			return;
+		}
+		Path lr2Dir = lr2Path.getParent();
+		if (lr2Dir != null) {
+			Files.createDirectories(lr2Dir);
+		}
+		if (!Files.exists(lr2Path)) {
 			try {
-				Files.deleteIfExists(Paths.get(this.getReplayDataFilePath(model, lnmode, index) + ".brd"));
-			} catch (IOException e) {
-				e.printStackTrace();
+				Files.move(legacyPath, lr2Path);
+				return;
+			} catch (FileAlreadyExistsException ignored) {
+				// Fall through to conflict check below.
 			}
 		}
+		if (Files.mismatch(legacyPath, lr2Path) != -1L) {
+			archiveLegacyLr2Backup(legacyPath, fileName);
+		}
+	}
+
+	private Path archiveLegacyLr2Backup(Path legacyPath, String fileName) throws IOException {
+		Path lr2Dir = Paths.get(getReplayDataFolder(SecondaryScoringRule.LR2));
+		Files.createDirectories(lr2Dir);
+		String baseName = fileName.endsWith(".brd") ? fileName.substring(0, fileName.length() - 4) : fileName;
+		for (int suffix = 0; ; suffix++) {
+			String backupName = suffix == 0
+					? baseName + ".legacy-lr2-backup.brd"
+					: baseName + ".legacy-lr2-backup." + suffix + ".brd";
+			Path backupPath = lr2Dir.resolve(backupName);
+			if (Files.exists(backupPath)) {
+				continue;
+			}
+			try {
+				Files.move(legacyPath, backupPath);
+				Logger.getGlobal().warning("Preserved legacy LR2 replay conflict at " + backupPath);
+				return backupPath;
+			} catch (FileAlreadyExistsException ignored) {
+				// Retry with next suffix.
+			}
+		}
+	}
+
+	private static void writeReplayAtomically(Path target, String jsonPayload) throws IOException {
+		Path targetDir = target.getParent();
+		if (targetDir != null) {
+			Files.createDirectories(targetDir);
+		}
+		Path tmp = Files.createTempFile(targetDir, ".replay-", ".tmp");
+		try {
+			try (var writer = new OutputStreamWriter(
+					new BufferedOutputStream(new GZIPOutputStream(Files.newOutputStream(tmp))),
+					StandardCharsets.UTF_8)) {
+				writer.write(jsonPayload);
+				writer.flush();
+			}
+			try {
+				Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+			} catch (AtomicMoveNotSupportedException e) {
+				Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING);
+			}
+		} catch (IOException | RuntimeException e) {
+			try {
+				Files.deleteIfExists(tmp);
+			} catch (IOException suppressed) {
+				e.addSuppressed(suppressed);
+			}
+			throw e;
+		}
+	}
+
+	private String getReplayDataFileName(String hash, boolean ln, int lnmode, int index) {
+		return (ln ? replay[lnmode] : "") + hash + (index > 0 ? "_" + index : "") + ".brd";
+	}
+
+	private Path getReplayDataPath(BMSModel model, int lnmode, int index, SecondaryScoringRule rule) {
+		return getReplayDataPath(model.getSHA256(), model.containsUndefinedLongNote(), lnmode, index, rule);
+	}
+
+	private Path getReplayDataPath(String hash, boolean ln, int lnmode, int index, SecondaryScoringRule rule) {
+		return Paths.get(getReplayDataFolder(rule), getReplayDataFileName(hash, ln, lnmode, index));
 	}
 
 	private String getReplayDataFilePath(BMSModel model, int lnmode, int index) {
@@ -897,7 +1119,7 @@ public final class PlayDataAccessor implements AutoCloseable {
 	}
 
 	private String getReplayDataFilePath(String hash, boolean ln, int lnmode, int index) {
-		return this.getReplayDataFolder() + File.separatorChar
+		return this.getReplayDataFolder(SecondaryScoringRule.BEATORAJA) + File.separatorChar
 				+ (ln ? replay[lnmode] : "") + hash + (index > 0 ? "_" + index : "");
 	}
 
@@ -918,12 +1140,13 @@ public final class PlayDataAccessor implements AutoCloseable {
 				}
 			}
 		}
-		return this.getReplayDataFolder() + File.separatorChar
+		return this.getReplayDataFolder(SecondaryScoringRule.BEATORAJA) + File.separatorChar
 				+ (ln ? replay[lnmode] : "") + hash + (sb.length() > 0 ? "_" + sb.toString() : "")
 				+ (index > 0 ? "_" + index : "");
 	}
 
-	private String getReplayDataFolder() {
-		return playerpath + File.separatorChar + player + File.separatorChar + "replay";
+	private String getReplayDataFolder(SecondaryScoringRule rule) {
+		return playerpath + File.separatorChar + player + File.separatorChar
+				+ (rule == SecondaryScoringRule.LR2 ? "replay_lr2" : "replay");
 	}
 }

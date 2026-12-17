@@ -62,6 +62,8 @@ public final class PlayerConfig {
 	static final Path configpath = Paths.get("config_player.json");	
 
 	private String id;
+	private Boolean lr2Mode;
+	private Boolean syncScoring;
 	private String[] secondaryScoringRuleIds = new String[0];
 	private HashMap<String, String> primaryScoringRuleIds = new HashMap<>();
 	// Keep the existing JSON field and unmodified key codes for older profiles.
@@ -1120,28 +1122,112 @@ public final class PlayerConfig {
 		}
 	}
 
+	/**
+	 * Whether LR2 mode is globally enabled. When unset on a legacy profile, derives deterministically from
+	 * {@link #primaryScoringRuleIds}: {@code BEAT_7K} wins if it holds a valid rule id, otherwise any valid
+	 * {@code "lr2"} entry enables LR2 mode.
+	 */
+	public boolean isLr2Mode() {
+		return lr2Mode != null ? lr2Mode : deriveLegacyLr2Mode();
+	}
+
+	/**
+	 * Whether simultaneous dual-rule scoring is globally enabled. When unset on a legacy profile, derives
+	 * {@code true} if {@link #secondaryScoringRuleIds} contains {@code "lr2"} or legacy LR2 mode is active
+	 * (upstream 0.9.0 always ran independent beatoraja alongside LR2 primary).
+	 */
+	public boolean isSyncScoring() {
+		return syncScoring != null ? syncScoring : deriveLegacySyncScoring();
+	}
+
+	public void setLr2Mode(boolean enabled) {
+		if (this.syncScoring == null) {
+			this.syncScoring = isSyncScoring();
+		}
+		this.lr2Mode = enabled;
+	}
+
+	public void setSyncScoring(boolean enabled) {
+		if (this.lr2Mode == null) {
+			this.lr2Mode = isLr2Mode();
+		}
+		this.syncScoring = enabled;
+	}
+
+	/**
+	 * Materializes {@link #lr2Mode} and {@link #syncScoring} from legacy maps once so explicit booleans are
+	 * persisted and legacy maps are never re-imported on future restarts, while keeping legacy maps untouched
+	 * for downgrade safety.
+	 */
+	public void resolveScoringSwitches() {
+		boolean resolvedLr2 = this.lr2Mode != null ? this.lr2Mode : deriveLegacyLr2Mode();
+		boolean resolvedSync = this.syncScoring != null ? this.syncScoring : deriveLegacySyncScoring();
+		this.lr2Mode = resolvedLr2;
+		this.syncScoring = resolvedSync;
+	}
+
+	private boolean deriveLegacyLr2Mode() {
+		if (primaryScoringRuleIds == null || primaryScoringRuleIds.isEmpty()) {
+			return false;
+		}
+		String beat7k = primaryScoringRuleIds.get(Mode.BEAT_7K.name());
+		if (SecondaryScoringRule.byId(beat7k) != null) {
+			return SecondaryScoringRule.LR2.id().equals(beat7k);
+		}
+		for (String value : primaryScoringRuleIds.values()) {
+			if (SecondaryScoringRule.LR2.id().equals(value)) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	private boolean deriveLegacySyncScoring() {
+		if (lr2Mode == null && deriveLegacyLr2Mode()) {
+			return true;
+		}
+		if (secondaryScoringRuleIds != null) {
+			for (String id : secondaryScoringRuleIds) {
+				if (SecondaryScoringRule.LR2.id().equals(id)) {
+					return true;
+				}
+			}
+		}
+		return false;
+	}
+
+	private void pruneSecondaryScoringRuleIds() {
+		var rules = new LinkedHashSet<String>();
+		if (secondaryScoringRuleIds != null) for (String id : secondaryScoringRuleIds) {
+			var rule = SecondaryScoringRule.byId(id);
+			if (rule != null && rule != SecondaryScoringRule.BEATORAJA) rules.add(rule.id());
+		}
+		secondaryScoringRuleIds = rules.toArray(String[]::new);
+	}
+
 	public String[] getSecondaryScoringRuleIds() {
 		return secondaryScoringRuleIds.clone();
 	}
 
 	public SecondaryScoringRule getPrimaryScoringRule(Mode mode) {
-		var rule = primaryScoringRuleIds != null && mode != null ? SecondaryScoringRule.byId(primaryScoringRuleIds.get(mode.name())) : null;
-		return rule != null ? rule : SecondaryScoringRule.BEATORAJA;
+		return isLr2Mode() ? SecondaryScoringRule.LR2 : SecondaryScoringRule.BEATORAJA;
 	}
 
 	public void setPrimaryScoringRule(Mode mode, SecondaryScoringRule rule) {
-		if (mode == null) return;
-		if (primaryScoringRuleIds == null) primaryScoringRuleIds = new HashMap<>();
-		primaryScoringRuleIds.put(mode.name(), (rule != null ? rule : SecondaryScoringRule.BEATORAJA).id());
+		setLr2Mode(rule == SecondaryScoringRule.LR2);
 	}
 
 	public void setSecondaryScoringRuleIds(String[] ids) {
-		var rules = new LinkedHashSet<String>();
-		if (ids != null) for (String id : ids) {
-			var rule = SecondaryScoringRule.byId(id);
-			if (rule != null && rule != SecondaryScoringRule.BEATORAJA) rules.add(rule.id());
+		secondaryScoringRuleIds = ids != null ? ids.clone() : new String[0];
+		pruneSecondaryScoringRuleIds();
+		boolean hasLr2 = false;
+		for (String id : secondaryScoringRuleIds) {
+			if (SecondaryScoringRule.LR2.id().equals(id)) {
+				hasLr2 = true;
+				break;
+			}
 		}
-		secondaryScoringRuleIds = rules.toArray(String[]::new);
+		setSyncScoring(hasLr2);
 	}
 
 	/**
@@ -1171,7 +1257,7 @@ public final class PlayerConfig {
 	}
 
 	public void validate() {
-		setSecondaryScoringRuleIds(secondaryScoringRuleIds);
+		pruneSecondaryScoringRuleIds();
 		// Rules removed from this build (or otherwise unknown) fall back to beatoraja.
 		if (primaryScoringRuleIds == null) primaryScoringRuleIds = new HashMap<>();
 		primaryScoringRuleIds.entrySet().removeIf(e -> e.getKey() == null || SecondaryScoringRule.byId(e.getValue()) == null);
@@ -1527,6 +1613,7 @@ public final class PlayerConfig {
 		player.setId(playerid);
 		player.selectControllerBackend(backend);
 		player.validate();
+		player.resolveScoringSwitches();
 		return player;
 	}
 
@@ -1544,6 +1631,7 @@ public final class PlayerConfig {
 			return false;
 		}
 		player.validate();
+		player.resolveScoringSwitches();
 		try (Writer writer = Files.newBufferedWriter(directory.resolve(configpath), StandardCharsets.UTF_8)) {
 			Json json = new Json();
 			json.setOutputType(JsonWriter.OutputType.json);

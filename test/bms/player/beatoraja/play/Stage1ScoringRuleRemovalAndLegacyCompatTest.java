@@ -1,6 +1,8 @@
 package bms.player.beatoraja.play;
 
+import java.io.BufferedOutputStream;
 import java.io.IOException;
+import java.io.OutputStreamWriter;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
@@ -19,9 +21,11 @@ import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.regex.Pattern;
+import java.util.zip.GZIPOutputStream;
 
 import com.badlogic.gdx.graphics.Color;
 import com.badlogic.gdx.utils.Json;
+import com.badlogic.gdx.utils.JsonWriter.OutputType;
 
 import bms.model.BMSModel;
 import bms.model.Mode;
@@ -262,13 +266,16 @@ public final class Stage1ScoringRuleRemovalAndLegacyCompatTest {
         readChart.setAccessible(true);
 
         // Removed-rule replays: blocked before changeState(DECIDE), warning shown, .brd untouched, zero scores.
+        Path legacyReplayDir = players.resolve("p1").resolve("replay");
+        Path singleLegacyBrd = legacyReplayDir.resolve(model.getSHA256() + ".brd");
         for (String removed : REMOVED_IDS) {
             clearTestBrds(players);
             var rd = replay(removed);
             rd.sha256 = model.getSHA256();
             rd.randomoption = 3;
             rd.randomoptionseed = 1234;
-            check(playdata.wrireReplayData(rd, model, 0, 0), "removed-rule replay written: " + removed);
+            writeLegacyBrdFixture(singleLegacyBrd, rd);
+            playdata.getReplayStore().refreshIndex();
             Path brd = singleBrd(players);
             byte[] before = Files.readAllBytes(brd);
             String digest = sha256(before);
@@ -298,7 +305,8 @@ public final class Stage1ScoringRuleRemovalAndLegacyCompatTest {
             emptyRemoved.primaryScoringRuleId = removed;
             emptyRemoved.sha256 = model.getSHA256();
             emptyRemoved.keylog = new KeyInputLog[0];
-            check(playdata.wrireReplayData(emptyRemoved, model, 0, 0), "empty-keylog removed replay written: " + removed);
+            writeLegacyBrdFixture(singleLegacyBrd, emptyRemoved);
+            playdata.getReplayStore().refreshIndex();
             Path brd = singleBrd(players);
             String digest = sha256(Files.readAllBytes(brd));
             check(playdata.readReplayData(model, 0, 0) == null, "legacy readReplayData returns null on empty keylog");
@@ -324,7 +332,8 @@ public final class Stage1ScoringRuleRemovalAndLegacyCompatTest {
         emptyStd.primaryScoringRuleId = "beatoraja";
         emptyStd.sha256 = model.getSHA256();
         emptyStd.keylog = new KeyInputLog[0];
-        check(playdata.wrireReplayData(emptyStd, model, 0, 0), "empty-keylog standard replay written");
+        writeLegacyBrdFixture(singleLegacyBrd, emptyStd);
+        playdata.getReplayStore().refreshIndex();
         Path emptyStdBrd = singleBrd(players);
         String emptyStdDigest = sha256(Files.readAllBytes(emptyStdBrd));
         check(playdata.inspectReplayData(model, 0, 0).status() == PlayDataAccessor.ReplayLoadStatus.INVALID,
@@ -338,6 +347,7 @@ public final class Stage1ScoringRuleRemovalAndLegacyCompatTest {
         check(sha256(Files.readAllBytes(emptyStdBrd)).equals(emptyStdDigest), "empty-keylog standard .brd untouched");
 
         Files.writeString(emptyStdBrd, "not-valid-gzip-bytes", StandardCharsets.UTF_8);
+        playdata.getReplayStore().refreshIndex();
         String corruptDigest = sha256(Files.readAllBytes(emptyStdBrd));
         check(playdata.inspectReplayData(model, 0, 0).status() == PlayDataAccessor.ReplayLoadStatus.INVALID,
                 "corrupt .brd is INVALID");
@@ -349,6 +359,7 @@ public final class Stage1ScoringRuleRemovalAndLegacyCompatTest {
                 "corrupt .brd warning: " + messages.messages);
         check(sha256(Files.readAllBytes(emptyStdBrd)).equals(corruptDigest), "corrupt .brd untouched");
         Files.deleteIfExists(emptyStdBrd);
+        playdata.getReplayStore().refreshIndex();
 
         // Course replay e2e (#leads #233 & #234): 2-song course with empty-keylog pulsus on stage 2 + lengths 0/1/3 vs 2.
         Path chart2 = songs.resolve("gate2.bms");
@@ -371,13 +382,15 @@ public final class Stage1ScoringRuleRemovalAndLegacyCompatTest {
         readCourse.setAccessible(true);
 
         // (i) 2-song course where stage 2 has removed rule "pulsus" AND empty keylog -> REJECTED_REPLAY + rule warning.
+        Path legacyCourseBrd = legacyReplayDir.resolve(
+                model.getSHA256().substring(0, 10) + model2.getSHA256().substring(0, 10) + ".brd");
         clearTestBrds(players);
         var courseEmptyPulsus = new ReplayData();
         courseEmptyPulsus.primaryScoringRuleId = "pulsus";
         courseEmptyPulsus.sha256 = model2.getSHA256();
         courseEmptyPulsus.keylog = new KeyInputLog[0];
-        check(playdata.wrireReplayData(new ReplayData[]{withId(replay("beatoraja"), model), courseEmptyPulsus},
-                courseModels, 0, 0, courseData.getConstraint()), "course empty-keylog pulsus replay written");
+        writeLegacyCourseBrdFixture(legacyCourseBrd, new ReplayData[]{withId(replay("beatoraja"), model), courseEmptyPulsus});
+        playdata.getReplayStore().refreshIndex();
         Path courseBrd = singleBrd(players);
         String courseDigest = sha256(Files.readAllBytes(courseBrd));
         var courseInspect = playdata.inspectReplayData(courseModels, 0, 0, courseData.getConstraint());
@@ -399,8 +412,8 @@ public final class Stage1ScoringRuleRemovalAndLegacyCompatTest {
             for (int i = 0; i < len; i++) {
                 arr[i] = withId(replay("beatoraja"), i == 0 ? model : model2);
             }
-            check(playdata.wrireReplayData(arr, courseModels, 0, 0, courseData.getConstraint()),
-                    "course length-" + len + " replay written");
+            writeLegacyCourseBrdFixture(legacyCourseBrd, arr);
+            playdata.getReplayStore().refreshIndex();
             String lenDigest = sha256(Files.readAllBytes(courseBrd));
             var lenInspect = playdata.inspectReplayData(courseModels, 0, 0, courseData.getConstraint());
             check(lenInspect.status() == PlayDataAccessor.ReplayLoadStatus.INVALID,
@@ -416,9 +429,9 @@ public final class Stage1ScoringRuleRemovalAndLegacyCompatTest {
         }
 
         // (iii) 2-song course with exact length 2 valid beatoraja replays -> OK & reaches changeState(DECIDE) with 0 warnings.
-        check(playdata.wrireReplayData(
-                new ReplayData[]{withId(replay("beatoraja"), model), withId(replay("beatoraja"), model2)},
-                courseModels, 0, 0, courseData.getConstraint()), "course length-2 replay written");
+        writeLegacyCourseBrdFixture(legacyCourseBrd,
+                new ReplayData[]{withId(replay("beatoraja"), model), withId(replay("beatoraja"), model2)});
+        playdata.getReplayStore().refreshIndex();
         check(playdata.inspectReplayData(courseModels, 0, 0, courseData.getConstraint()).status()
                 == PlayDataAccessor.ReplayLoadStatus.OK, "course length 2 must be OK");
         messages.clear();
@@ -430,6 +443,7 @@ public final class Stage1ScoringRuleRemovalAndLegacyCompatTest {
         }
         check(messages.messages.isEmpty(), "no warning for valid length-2 course replay");
         Files.deleteIfExists(courseBrd);
+        playdata.getReplayStore().refreshIndex();
 
         // Supported replays proceed to changeState(DECIDE). The real MainController has no state here, so
         // reaching it is observable as a failure inside MainController.changeState.
@@ -437,7 +451,8 @@ public final class Stage1ScoringRuleRemovalAndLegacyCompatTest {
             clearTestBrds(players);
             var rd = replay(supported);
             rd.sha256 = model.getSHA256();
-            check(playdata.wrireReplayData(rd, model, 0, 0), "supported replay written: '" + supported + "'");
+            writeLegacyBrdFixture(singleLegacyBrd, rd);
+            playdata.getReplayStore().refreshIndex();
             boolean isLr2 = "lr2".equals(supported);
             pconfig.setLr2Mode(isLr2);
             pconfig.setGauge(isLr2 ? AbstractGrooveGauge.NORMAL : AbstractGrooveGauge.ASSISTEASY);
@@ -467,7 +482,8 @@ public final class Stage1ScoringRuleRemovalAndLegacyCompatTest {
             check(target.randomoption == 0 || target.randomoption == 5, "chart replication copy tolerates " + removed);
         }
         // A PLAY-mode selection with a removed-rule replay on disk and rival/none replication never reads or rejects it.
-        playdata.wrireReplayData(withId(replay("pulsus"), model), model, 0, 0);
+        writeLegacyBrdFixture(singleLegacyBrd, withId(replay("pulsus"), model));
+        playdata.getReplayStore().refreshIndex();
         messages.clear();
         select.selectSong(BMSPlayerMode.PLAY);
         try {
@@ -491,6 +507,33 @@ public final class Stage1ScoringRuleRemovalAndLegacyCompatTest {
             }
         }
         return false;
+    }
+
+    private static void writeLegacyBrdFixture(Path target, ReplayData replay) throws IOException {
+        replay.shrink();
+        writeGzipJsonFixture(target, replay);
+    }
+
+    private static void writeLegacyCourseBrdFixture(Path target, ReplayData[] replays) throws IOException {
+        for (ReplayData rd : replays) {
+            if (rd != null) rd.shrink();
+        }
+        writeGzipJsonFixture(target, replays);
+    }
+
+    private static void writeGzipJsonFixture(Path target, Object payload) throws IOException {
+        Path parent = target.getParent();
+        if (parent != null) {
+            Files.createDirectories(parent);
+        }
+        Json json = new Json();
+        json.setOutputType(OutputType.json);
+        try (var writer = new OutputStreamWriter(
+                new BufferedOutputStream(new GZIPOutputStream(Files.newOutputStream(target))),
+                StandardCharsets.UTF_8)) {
+            writer.write(json.prettyPrint(payload));
+            writer.flush();
+        }
     }
 
     private static void clearTestBrds(Path players) throws IOException {

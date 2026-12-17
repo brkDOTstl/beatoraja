@@ -1,6 +1,8 @@
 package bms.player.beatoraja.play;
 
+import java.io.BufferedOutputStream;
 import java.io.IOException;
+import java.io.OutputStreamWriter;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.InvocationTargetException;
@@ -16,6 +18,7 @@ import java.util.Comparator;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
+import java.util.zip.GZIPOutputStream;
 
 import com.badlogic.gdx.graphics.Color;
 import com.badlogic.gdx.utils.FloatArray;
@@ -659,10 +662,11 @@ public final class Stage2DualSwitchAndReplaySplitTest {
 				pda.deleteReplayData(model1, 0, slot, SecondaryScoringRule.LR2);
 			}
 
-			// 3b. Legacy "lr2"-stamped .brd sitting in replay/ (when replay_lr2/ absent)
+			// 3b. Legacy "lr2"-stamped .brd sitting in replay/ (zero-touch fallback when replay_lr2.db has no entry)
 			Path stdSlot0 = replayDir.resolve(model1.getSHA256() + ".brd");
 			Path lr2Slot0 = lr2ReplayDir.resolve(model1.getSHA256() + ".brd");
 			writeLegacyFileInReplayDir(pda, makeReplay("lr2", model1, 501), model1, 0, stdSlot0);
+			pda.getReplayStore().refreshIndex();
 			check(!Files.exists(lr2Slot0) && Files.exists(stdSlot0), "Legacy lr2 placed in replay/ only");
 			check(pda.existsReplayData(model1, 0, 0, SecondaryScoringRule.LR2), "Legacy lr2 in replay/ visible to LR2");
 			var legacyLr2Inspect = pda.inspectReplayData(model1, 0, 0, SecondaryScoringRule.LR2);
@@ -674,7 +678,7 @@ public final class Stage2DualSwitchAndReplaySplitTest {
 					== PlayDataAccessor.ReplayLoadStatus.MISSING,
 					"BEATORAJA inspect on legacy lr2 returns MISSING");
 
-			// Stage 1 invariant preserved: removed-rule ("pulsus" non-empty & empty keylog) & corrupt .brd STILL UNSUPPORTED_RULE / INVALID
+			// Stage 1 invariant preserved: removed-rule ("pulsus" non-empty & empty keylog) in DB & corrupt legacy .brd STILL UNSUPPORTED_RULE / INVALID
 			Path stdSlot1 = replayDir.resolve(model1.getSHA256() + "_1.brd");
 			check(pda.wrireReplayData(makeReplay("pulsus", model1, 601), model1, 0, 1, SecondaryScoringRule.BEATORAJA),
 					"write pulsus replay");
@@ -689,128 +693,103 @@ public final class Stage2DualSwitchAndReplaySplitTest {
 			var emptyPulsusRes = pda.inspectReplayData(model1, 0, 1, SecondaryScoringRule.BEATORAJA);
 			check(emptyPulsusRes.status() == PlayDataAccessor.ReplayLoadStatus.UNSUPPORTED_RULE
 					&& "pulsus".equals(emptyPulsusRes.unsupportedRule()), "Stage 1 empty-keylog pulsus still UNSUPPORTED_RULE");
-			Files.writeString(stdSlot1, "corrupt-bytes", StandardCharsets.UTF_8);
-			check(pda.inspectReplayData(model1, 0, 1, SecondaryScoringRule.BEATORAJA).status()
+			// Corrupt legacy .brd on an empty DB slot (slot 2) still returns INVALID
+			Path stdSlot2Corrupt = replayDir.resolve(model1.getSHA256() + "_2.brd");
+			Files.writeString(stdSlot2Corrupt, "corrupt-bytes", StandardCharsets.UTF_8);
+			pda.getReplayStore().refreshIndex();
+			check(pda.inspectReplayData(model1, 0, 2, SecondaryScoringRule.BEATORAJA).status()
 					== PlayDataAccessor.ReplayLoadStatus.INVALID, "Stage 1 corrupt .brd still INVALID");
+			Files.deleteIfExists(stdSlot2Corrupt);
 			Files.deleteIfExists(stdSlot1);
+			pda.getReplayStore().refreshIndex();
 
-			// 3c. wrireReplayData(..., BEATORAJA) over legacy "lr2" in replay/:
-			// Case A: replay_lr2/ slot absent -> migrates legacy "lr2" losslessly into replay_lr2/
+			// 3c. Stage 3B zero-touch legacy .brd preservation on wrireReplayData(..., BEATORAJA) over legacy "lr2" in replay/:
+			//     replay.db stores BEATORAJA independently, legacy replay/<slot>.brd stays 100% byte-for-byte untouched,
+			//     and LR2 transparently continues reading legacy "lr2" until LR2 itself writes/deletes!
 			byte[] legacyBytesA = Files.readAllBytes(stdSlot0);
 			String legacyHashA = sha256(legacyBytesA);
 			check(pda.wrireReplayData(makeReplay("beatoraja", model1, 701), model1, 0, 0, SecondaryScoringRule.BEATORAJA),
-					"write BEATORAJA over legacy lr2 (absent replay_lr2/)");
-			check(Files.exists(lr2Slot0) && sha256(Files.readAllBytes(lr2Slot0)).equals(legacyHashA),
-					"Case A: legacy lr2 migrated losslessly with exact bytes into replay_lr2/");
+					"write BEATORAJA into replay.db while legacy lr2 sits in replay/");
+			check(Files.exists(stdSlot0) && sha256(Files.readAllBytes(stdSlot0)).equals(legacyHashA),
+					"Zero-touch: legacy lr2 .brd in replay/ stays 100% byte-for-byte untouched on disk");
+			check(!Files.exists(lr2Slot0), "Zero-touch: no loose .brd moved into replay_lr2/");
 			check(pda.readReplayData(model1, 0, 0, SecondaryScoringRule.BEATORAJA).randomoptionseed == 701
 					&& pda.readReplayData(model1, 0, 0, SecondaryScoringRule.LR2).randomoptionseed == 501,
-					"Case A: both BEATORAJA and migrated LR2 readable independently");
-			check(countBackups(lr2ReplayDir) == 0, "Case A: zero conflict backups created");
+					"Both DB BEATORAJA (701) and untouched legacy LR2 (501) readable independently");
+			check(countBackups(lr2ReplayDir) == 0, "Zero conflict backup files created");
 
-			// Case B: replay_lr2/ exists with IDENTICAL bytes -> replaces replay/ cleanly with ZERO redundant backup
-			Files.copy(lr2Slot0, stdSlot0, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
-			check(Files.mismatch(stdSlot0, lr2Slot0) == -1L, "Case B setup: identical bytes");
+			// Writing a new LR2 replay into replay_lr2.db shadows legacy lr2 .brd while leaving disk bytes untouched
+			check(pda.wrireReplayData(makeReplay("lr2", model1, 502), model1, 0, 0, SecondaryScoringRule.LR2),
+					"write LR2 into replay_lr2.db");
+			check(Files.exists(stdSlot0) && sha256(Files.readAllBytes(stdSlot0)).equals(legacyHashA),
+					"Zero-touch: legacy lr2 .brd remains 100% untouched after LR2 DB write");
+			check(pda.readReplayData(model1, 0, 0, SecondaryScoringRule.LR2).randomoptionseed == 502
+					&& pda.readReplayData(model1, 0, 0, SecondaryScoringRule.BEATORAJA).randomoptionseed == 701,
+					"DB LR2 (502) shadows legacy LR2 while DB BEATORAJA (701) stays isolated");
+
+			// Overwriting BEATORAJA again updates replay.db directly without touching legacy .brd
 			check(pda.wrireReplayData(makeReplay("beatoraja", model1, 702), model1, 0, 0, SecondaryScoringRule.BEATORAJA),
-					"Case B: write BEATORAJA over identical legacy lr2");
+					"second BEATORAJA DB write");
+			check(Files.exists(stdSlot0) && sha256(Files.readAllBytes(stdSlot0)).equals(legacyHashA),
+					"Zero-touch: legacy .brd untouched across repeated BEATORAJA writes");
 			check(pda.readReplayData(model1, 0, 0, SecondaryScoringRule.BEATORAJA).randomoptionseed == 702
-					&& pda.readReplayData(model1, 0, 0, SecondaryScoringRule.LR2).randomoptionseed == 501,
-					"Case B: new BEATORAJA written, LR2 kept");
-			check(countBackups(lr2ReplayDir) == 0, "Case B: identical bytes must NOT create redundant backup");
+					&& pda.readReplayData(model1, 0, 0, SecondaryScoringRule.LR2).randomoptionseed == 502,
+					"Both rules retain their exact independent DB replays");
 
-			// Case C: replay_lr2/ exists with DIFFERENT bytes -> archives legacy into .legacy-lr2-backup.brd (and .1.brd on 2nd conflict!)
-			writeLegacyFileInReplayDir(pda, makeReplay("lr2", model1, 801), model1, 0, stdSlot0);
-			String conflictHash1 = sha256(Files.readAllBytes(stdSlot0));
-			check(Files.mismatch(stdSlot0, lr2Slot0) != -1L, "Case C1 setup: differing bytes");
-			check(pda.wrireReplayData(makeReplay("beatoraja", model1, 703), model1, 0, 0, SecondaryScoringRule.BEATORAJA),
-					"Case C1: write BEATORAJA over differing legacy lr2");
-			Path backup0 = lr2ReplayDir.resolve(model1.getSHA256() + ".legacy-lr2-backup.brd");
-			check(Files.exists(backup0) && sha256(Files.readAllBytes(backup0)).equals(conflictHash1),
-					"Case C1: legacy lr2 archived with exact bytes at " + backup0);
-			check(pda.readReplayData(model1, 0, 0, SecondaryScoringRule.LR2).randomoptionseed == 501
-					&& pda.readReplayData(model1, 0, 0, SecondaryScoringRule.BEATORAJA).randomoptionseed == 703,
-					"Case C1: replay_lr2/ untouched and new BEATORAJA written");
-
-			// Second conflict on the same slot -> .legacy-lr2-backup.1.brd
-			writeLegacyFileInReplayDir(pda, makeReplay("lr2", model1, 802), model1, 0, stdSlot0);
-			String conflictHash2 = sha256(Files.readAllBytes(stdSlot0));
-			check(pda.wrireReplayData(makeReplay("beatoraja", model1, 704), model1, 0, 0, SecondaryScoringRule.BEATORAJA),
-					"Case C2: second differing legacy lr2 conflict");
-			Path backup1 = lr2ReplayDir.resolve(model1.getSHA256() + ".legacy-lr2-backup.1.brd");
-			check(Files.exists(backup1) && sha256(Files.readAllBytes(backup1)).equals(conflictHash2)
-					&& sha256(Files.readAllBytes(backup0)).equals(conflictHash1),
-					"Case C2: second conflict uses non-colliding .1.brd and preserves first backup");
-			Files.deleteIfExists(backup0);
-			Files.deleteIfExists(backup1);
-
-			// 3d. deleteReplayData(..., LR2) & deleteReplayData(..., BEATORAJA) (D2 #241 / #253)
-			// (i) Only replay_lr2/ present (with BEATORAJA in replay/): deletes replay_lr2/, leaves BEATORAJA untouched!
-			String stdDigestBeforeDel = sha256(Files.readAllBytes(stdSlot0));
+			// 3d. deleteReplayData(..., LR2) & deleteReplayData(..., BEATORAJA) with DB tombstones + zero-touch legacy .brd
+			// (i) Delete LR2 when both replay_lr2.db AND legacy lr2 .brd exist -> tombstone suppresses resurrection,
+			//     BEATORAJA DB replay stays intact, and legacy .brd stays 100% byte-for-byte untouched!
 			pda.deleteReplayData(model1, 0, 0, SecondaryScoringRule.LR2);
-			check(!Files.exists(lr2Slot0) && !pda.existsReplayData(model1, 0, 0, SecondaryScoringRule.LR2),
-					"Delete (i): replay_lr2/ removed");
-			check(Files.exists(stdSlot0) && sha256(Files.readAllBytes(stdSlot0)).equals(stdDigestBeforeDel),
-					"Delete (i): BEATORAJA replay in replay/ completely untouched");
+			check(!pda.existsReplayData(model1, 0, 0, SecondaryScoringRule.LR2)
+					&& pda.inspectReplayData(model1, 0, 0, SecondaryScoringRule.LR2).status()
+							== PlayDataAccessor.ReplayLoadStatus.MISSING,
+					"Delete (i): LR2 tombstoned (NO resurrection of legacy lr2 .brd)");
+			check(pda.readReplayData(model1, 0, 0, SecondaryScoringRule.BEATORAJA).randomoptionseed == 702,
+					"Delete (i): BEATORAJA DB replay completely untouched");
+			check(Files.exists(stdSlot0) && sha256(Files.readAllBytes(stdSlot0)).equals(legacyHashA),
+					"Delete (i): legacy .brd completely untouched on disk");
 
-			// (ii) Only legacy "lr2" in replay/ present: deleteReplayData(..., BEATORAJA) does NOT delete it;
-			//      deleteReplayData(..., LR2) deletes it!
-			writeLegacyFileInReplayDir(pda, makeReplay("lr2", model1, 901), model1, 0, stdSlot0);
-			String legacy901Hash = sha256(Files.readAllBytes(stdSlot0));
-			pda.deleteReplayData(model1, 0, 0, SecondaryScoringRule.BEATORAJA);
-			check(Files.exists(stdSlot0) && sha256(Files.readAllBytes(stdSlot0)).equals(legacy901Hash),
-					"Delete (ii): deleteReplayData(BEATORAJA) NEVER deletes legacy lr2 file in replay/");
-			pda.deleteReplayData(model1, 0, 0, SecondaryScoringRule.LR2);
-			check(!Files.exists(stdSlot0) && !pda.existsReplayData(model1, 0, 0, SecondaryScoringRule.LR2),
-					"Delete (ii): deleteReplayData(LR2) deletes sole visible legacy lr2 file");
+			// (ii) Fresh slot (slot 3) with ONLY legacy "lr2" in replay/:
+			//      deleteReplayData(BEATORAJA) does NOT delete or tombstone it;
+			//      deleteReplayData(LR2) tombstones it (exists==false) while leaving legacy .brd untouched!
+			Path stdSlot3 = replayDir.resolve(model1.getSHA256() + "_3.brd");
+			writeLegacyFileInReplayDir(pda, makeReplay("lr2", model1, 901), model1, 3, stdSlot3);
+			pda.getReplayStore().refreshIndex();
+			String legacy901Hash = sha256(Files.readAllBytes(stdSlot3));
+			pda.deleteReplayData(model1, 0, 3, SecondaryScoringRule.BEATORAJA);
+			check(pda.existsReplayData(model1, 0, 3, SecondaryScoringRule.LR2)
+					&& Files.exists(stdSlot3) && sha256(Files.readAllBytes(stdSlot3)).equals(legacy901Hash),
+					"Delete (ii): deleteReplayData(BEATORAJA) NEVER deletes/tombstones legacy lr2");
+			pda.deleteReplayData(model1, 0, 3, SecondaryScoringRule.LR2);
+			check(!pda.existsReplayData(model1, 0, 3, SecondaryScoringRule.LR2)
+					&& pda.inspectReplayData(model1, 0, 3, SecondaryScoringRule.LR2).status()
+							== PlayDataAccessor.ReplayLoadStatus.MISSING,
+					"Delete (ii): deleteReplayData(LR2) tombstones sole legacy lr2 slot");
+			check(Files.exists(stdSlot3) && sha256(Files.readAllBytes(stdSlot3)).equals(legacy901Hash),
+					"Delete (ii): zero-touch legacy lr2 .brd stays untouched on disk");
 
-			// (iii) Both replay_lr2/ AND legacy "lr2" in replay/ with IDENTICAL bytes -> deletes both, zero backups
-			check(pda.wrireReplayData(makeReplay("lr2", model1, 902), model1, 0, 0, SecondaryScoringRule.LR2),
-					"Delete (iii) write lr2");
-			Files.copy(lr2Slot0, stdSlot0, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
-			pda.deleteReplayData(model1, 0, 0, SecondaryScoringRule.LR2);
-			check(!Files.exists(lr2Slot0) && !Files.exists(stdSlot0)
-					&& !pda.existsReplayData(model1, 0, 0, SecondaryScoringRule.LR2),
-					"Delete (iii): identical pair deletes both cleanly");
-			check(countBackups(lr2ReplayDir) == 0, "Delete (iii): identical pair creates zero backups");
-
-			// (iv) Both replay_lr2/ AND legacy "lr2" in replay/ with DIFFERENT bytes (#253):
-			//      archives shadowed legacy into .legacy-lr2-backup.brd AND deletes visible replay_lr2/;
-			//      afterward existsReplayData(..., LR2) == false (NO resurrection!)
-			check(pda.wrireReplayData(makeReplay("lr2", model1, 903), model1, 0, 0, SecondaryScoringRule.LR2),
-					"Delete (iv) write visible lr2");
-			writeLegacyFileInReplayDir(pda, makeReplay("lr2", model1, 904), model1, 0, stdSlot0);
-			String shadowedHash = sha256(Files.readAllBytes(stdSlot0));
-			pda.deleteReplayData(model1, 0, 0, SecondaryScoringRule.LR2);
-			check(!Files.exists(lr2Slot0) && !Files.exists(stdSlot0),
-					"Delete (iv): visible lr2 deleted and shadowed legacy moved out of replay/");
-			check(!pda.existsReplayData(model1, 0, 0, SecondaryScoringRule.LR2),
-					"Delete (iv): NO resurrection of shadowed legacy replay");
-			check(Files.exists(backup0) && sha256(Files.readAllBytes(backup0)).equals(shadowedHash),
-					"Delete (iv): shadowed legacy archived with exact bytes at " + backup0);
-			Files.deleteIfExists(backup0);
-
-			// (v) Delete abort-on-IOException when archiving shadowed legacy fails: both files MUST remain untouched
-			check(pda.wrireReplayData(makeReplay("lr2", model1, 905), model1, 0, 0, SecondaryScoringRule.LR2),
-					"Delete (v) write visible lr2");
-			writeLegacyFileInReplayDir(pda, makeReplay("lr2", model1, 906), model1, 0, stdSlot0);
-			String visible905Hash = sha256(Files.readAllBytes(lr2Slot0));
-			String shadowed906Hash = sha256(Files.readAllBytes(stdSlot0));
-			try (java.io.RandomAccessFile locked = new java.io.RandomAccessFile(stdSlot0.toFile(), "r")) {
-				// On Windows, RandomAccessFile holds a handle without FILE_SHARE_DELETE so Files.move throws IOException.
-				pda.deleteReplayData(model1, 0, 0, SecondaryScoringRule.LR2);
-			}
-			boolean isWindows = System.getProperty("os.name", "").toLowerCase(java.util.Locale.ROOT).contains("win");
-			if (isWindows) {
-				check(Files.exists(lr2Slot0) && sha256(Files.readAllBytes(lr2Slot0)).equals(visible905Hash),
-						"Delete (v): archive failure MUST abort and leave visible replay_lr2 untouched");
-				check(Files.exists(stdSlot0) && sha256(Files.readAllBytes(stdSlot0)).equals(shadowed906Hash),
-						"Delete (v): archive failure MUST abort and leave shadowed legacy replay untouched");
-				check(countBackups(lr2ReplayDir) == 0, "Delete (v): failed archive creates no stray backup");
-			}
-			Files.deleteIfExists(lr2Slot0);
-			Files.deleteIfExists(stdSlot0);
-			Files.deleteIfExists(backup0);
+			// (iii) Dual legacy .brd (both replay_lr2/ and replay/ lr2-stamped on model2 slot 0):
+			//       deleteReplayData(LR2) writes tombstone -> NO resurrection of shadowed legacy replay, BOTH files untouched!
+			Path m2Std0 = replayDir.resolve(model2.getSHA256() + ".brd");
+			Path m2Lr20 = lr2ReplayDir.resolve(model2.getSHA256() + ".brd");
+			writeLegacyFileInReplayDir(pda, makeReplay("lr2", model2, 903), model2, 0, m2Lr20);
+			writeLegacyFileInReplayDir(pda, makeReplay("lr2", model2, 904), model2, 0, m2Std0);
+			pda.getReplayStore().refreshIndex();
+			String m2Lr2Hash = sha256(Files.readAllBytes(m2Lr20));
+			String m2StdHash = sha256(Files.readAllBytes(m2Std0));
+			check(pda.readReplayData(model2, 0, 0, SecondaryScoringRule.LR2).randomoptionseed == 903,
+					"Delete (iii): replay_lr2/ takes precedence over replay/ before delete");
+			pda.deleteReplayData(model2, 0, 0, SecondaryScoringRule.LR2);
+			check(!pda.existsReplayData(model2, 0, 0, SecondaryScoringRule.LR2)
+					&& pda.inspectReplayData(model2, 0, 0, SecondaryScoringRule.LR2).status()
+							== PlayDataAccessor.ReplayLoadStatus.MISSING,
+					"Delete (iii): tombstone prevents resurrection of shadowed legacy replay");
+			check(Files.exists(m2Lr20) && sha256(Files.readAllBytes(m2Lr20)).equals(m2Lr2Hash)
+					&& Files.exists(m2Std0) && sha256(Files.readAllBytes(m2Std0)).equals(m2StdHash),
+					"Delete (iii): zero-touch leaves BOTH legacy .brd files untouched on disk");
 			checkNoTmpFiles(replayDir);
 			checkNoTmpFiles(lr2ReplayDir);
+			checkNoTmpFiles(profile);
 		}
 
 		// 3e. MusicResult primary-only replay ownership across (LR2=ON, Sync=ON), (LR2=ON, Sync=OFF), (LR2=OFF, Sync=ON)
@@ -858,16 +837,20 @@ public final class Stage2DualSwitchAndReplaySplitTest {
 
 				Path replayDir = profile.resolve("replay");
 				Path lr2Dir = profile.resolve("replay_lr2");
+				Path replayDb = profile.resolve("replay.db");
+				Path lr2ReplayDb = profile.resolve("replay_lr2.db");
 				if (lr2Mode) {
-					check(pda.existsReplayData(model, 0, 0, SecondaryScoringRule.LR2),
-							"MusicResult (" + lr2Mode + "," + sync + ") saves into replay_lr2/");
-					check(!Files.exists(replayDir) && !pda.existsReplayData(model, 0, 0, SecondaryScoringRule.BEATORAJA),
-							"MusicResult (" + lr2Mode + "," + sync + ") NEVER touches replay/");
+					check(pda.existsReplayData(model, 0, 0, SecondaryScoringRule.LR2) && Files.exists(lr2ReplayDb),
+							"MusicResult (" + lr2Mode + "," + sync + ") saves into replay_lr2.db");
+					check(!Files.exists(replayDb) && !Files.exists(replayDir)
+									&& !pda.existsReplayData(model, 0, 0, SecondaryScoringRule.BEATORAJA),
+							"MusicResult (" + lr2Mode + "," + sync + ") NEVER touches replay.db or replay/");
 				} else {
-					check(pda.existsReplayData(model, 0, 0, SecondaryScoringRule.BEATORAJA),
-							"MusicResult (F,T) saves into replay/");
-					check(!Files.exists(lr2Dir) && !pda.existsReplayData(model, 0, 0, SecondaryScoringRule.LR2),
-							"MusicResult (F,T) NEVER touches replay_lr2/");
+					check(pda.existsReplayData(model, 0, 0, SecondaryScoringRule.BEATORAJA) && Files.exists(replayDb),
+							"MusicResult (F,T) saves into replay.db");
+					check(!Files.exists(lr2ReplayDb) && !Files.exists(lr2Dir)
+									&& !pda.existsReplayData(model, 0, 0, SecondaryScoringRule.LR2),
+							"MusicResult (F,T) NEVER touches replay_lr2.db or replay_lr2/");
 				}
 			}
 		}
@@ -1337,42 +1320,44 @@ public final class Stage2DualSwitchAndReplaySplitTest {
 			Path stdSlot0 = replayDir.resolve(model.getSHA256() + ".brd");
 			Path lr2Slot0 = lr2Dir.resolve(model.getSHA256() + ".brd");
 
-			// (1a) Unsupported "pulsus" in replay/ -> inspect returns UNSUPPORTED_RULE; delete(BEATORAJA) does NOT delete it;
-			//      wrireReplayData(BEATORAJA) archives original pulsus bytes to .preserved-unsupported-pulsus.brd!
+			// (1a) Legacy unsupported "pulsus" in replay/ -> inspect returns UNSUPPORTED_RULE; delete(BEATORAJA) does NOT
+			//      delete or tombstone it; wrireReplayData(BEATORAJA) writes into replay.db leaving legacy .brd 100% untouched;
+			//      overwriting an unsupported DB row archives it verbatim into replay_preserved!
 			writeLegacyFileInReplayDir(pda, makeReplay("pulsus", model, 701), model, 0, stdSlot0);
+			pda.getReplayStore().refreshIndex();
 			byte[] pulsusBytes = Files.readAllBytes(stdSlot0);
 			String pulsusHash = sha256(pulsusBytes);
 			check(pda.inspectReplayData(model, 0, 0, SecondaryScoringRule.BEATORAJA).status()
 					== PlayDataAccessor.ReplayLoadStatus.UNSUPPORTED_RULE,
-					"T390-1a: pulsus replay reports UNSUPPORTED_RULE");
+					"T390-1a: legacy pulsus replay reports UNSUPPORTED_RULE");
 			pda.deleteReplayData(model, 0, 0, SecondaryScoringRule.BEATORAJA);
-			check(Files.exists(stdSlot0) && sha256(Files.readAllBytes(stdSlot0)).equals(pulsusHash),
-					"T390-1a: deleteReplayData(BEATORAJA) must NOT delete unsupported pulsus file");
-
-			// Locked pulsus file -> archive fails with IOException -> wrireReplayData returns false & preserves original untouched
-			boolean isWindows = System.getProperty("os.name", "").toLowerCase(java.util.Locale.ROOT).contains("win");
-			if (isWindows) {
-				boolean wroteLocked;
-				try (java.io.RandomAccessFile locked = new java.io.RandomAccessFile(stdSlot0.toFile(), "r")) {
-					wroteLocked = pda.wrireReplayData(makeReplay("beatoraja", model, 702), model, 0, 0, SecondaryScoringRule.BEATORAJA);
-				}
-				check(!wroteLocked, "T390-1a: locked pulsus archive failure must return false");
-				check(sha256(Files.readAllBytes(stdSlot0)).equals(pulsusHash),
-						"T390-1a: locked pulsus bytes remain untouched after failed overwrite");
-			}
+			check(Files.exists(stdSlot0) && sha256(Files.readAllBytes(stdSlot0)).equals(pulsusHash)
+					&& pda.inspectReplayData(model, 0, 0, SecondaryScoringRule.BEATORAJA).status()
+							== PlayDataAccessor.ReplayLoadStatus.UNSUPPORTED_RULE,
+					"T390-1a: deleteReplayData(BEATORAJA) must NOT delete or tombstone unsupported legacy pulsus file");
 
 			check(pda.wrireReplayData(makeReplay("beatoraja", model, 703), model, 0, 0, SecondaryScoringRule.BEATORAJA),
-					"T390-1a: BEATORAJA overwrite succeeds while archiving pulsus");
-			Path preservedPulsus = replayDir.resolve(model.getSHA256() + ".preserved-unsupported-pulsus.brd");
-			check(Files.exists(preservedPulsus) && sha256(Files.readAllBytes(preservedPulsus)).equals(pulsusHash),
-					"T390-1a: original pulsus bytes preserved verbatim at " + preservedPulsus);
+					"T390-1a: BEATORAJA DB write succeeds without touching legacy pulsus .brd");
+			check(Files.exists(stdSlot0) && sha256(Files.readAllBytes(stdSlot0)).equals(pulsusHash),
+					"T390-1a: legacy pulsus .brd stays 100% byte-for-byte untouched on disk");
 			check(pda.readReplayData(model, 0, 0, SecondaryScoringRule.BEATORAJA).randomoptionseed == 703,
-					"T390-1a: new BEATORAJA replay readable in slot 0");
+					"T390-1a: new BEATORAJA DB replay readable in slot 0");
+			// Overwriting an unsupported DB row archives it into replay_preserved
+			check(pda.wrireReplayData(makeReplay("pulsus", model, 704), model, 0, 3, SecondaryScoringRule.BEATORAJA),
+					"T390-1a: seed unsupported DB row on slot 3");
+			check(pda.getReplayStore().preservedRowCount(SecondaryScoringRule.BEATORAJA) == 0,
+					"T390-1a: no preserved rows before overwriting unsupported DB row");
+			check(pda.wrireReplayData(makeReplay("beatoraja", model, 705), model, 0, 3, SecondaryScoringRule.BEATORAJA),
+					"T390-1a: overwrite unsupported DB row with valid BEATORAJA");
+			check(pda.getReplayStore().preservedRowCount(SecondaryScoringRule.BEATORAJA) == 1,
+					"T390-1a: unsupported DB row archived into replay_preserved");
 
-			// (1b) Misplaced BEATORAJA (and blank-id) replay placed in replay_lr2/:
+			// (1b) Misplaced BEATORAJA (and blank-id) legacy .brd placed in replay_lr2/:
 			//      existsReplayData(LR2)==false (no false lamp!), inspectReplayData(LR2)==INVALID (never OK!),
-			//      deleteReplayData(LR2) leaves it untouched, and wrireReplayData(LR2) archives it to .preserved-foreign-beatoraja.brd!
+			//      deleteReplayData(LR2) leaves it untouched, and wrireReplayData(LR2) writes into replay_lr2.db
+			//      leaving the legacy misplaced file 100% untouched on disk!
 			writeLegacyFileInReplayDir(pda, makeReplay("beatoraja", model, 704), model, 0, lr2Slot0);
+			pda.getReplayStore().refreshIndex();
 			String misplacedHash = sha256(Files.readAllBytes(lr2Slot0));
 			check(!pda.existsReplayData(model, 0, 0, SecondaryScoringRule.LR2),
 					"T390-1b: misplaced beatoraja file in replay_lr2/ must NOT light LR2 lamp");
@@ -1380,20 +1365,24 @@ public final class Stage2DualSwitchAndReplaySplitTest {
 					== PlayDataAccessor.ReplayLoadStatus.INVALID,
 					"T390-1b: inspectReplayData(LR2) on misplaced beatoraja file in replay_lr2/ must return INVALID, not OK");
 			pda.deleteReplayData(model, 0, 0, SecondaryScoringRule.LR2);
-			check(Files.exists(lr2Slot0) && sha256(Files.readAllBytes(lr2Slot0)).equals(misplacedHash),
-					"T390-1b: deleteReplayData(LR2) must NOT silently delete misplaced foreign file");
+			check(Files.exists(lr2Slot0) && sha256(Files.readAllBytes(lr2Slot0)).equals(misplacedHash)
+					&& pda.inspectReplayData(model, 0, 0, SecondaryScoringRule.LR2).status()
+							== PlayDataAccessor.ReplayLoadStatus.INVALID,
+					"T390-1b: deleteReplayData(LR2) must NOT silently delete or tombstone misplaced foreign file");
 			check(pda.wrireReplayData(makeReplay("lr2", model, 705), model, 0, 0, SecondaryScoringRule.LR2),
-					"T390-1b: writing LR2 replay archives misplaced foreign beatoraja file");
-			Path preservedForeign = lr2Dir.resolve(model.getSHA256() + ".preserved-foreign-beatoraja.brd");
-			check(Files.exists(preservedForeign) && sha256(Files.readAllBytes(preservedForeign)).equals(misplacedHash),
-					"T390-1b: misplaced beatoraja bytes preserved at " + preservedForeign);
+					"T390-1b: writing LR2 replay into replay_lr2.db succeeds");
+			check(Files.exists(lr2Slot0) && sha256(Files.readAllBytes(lr2Slot0)).equals(misplacedHash),
+					"T390-1b: legacy misplaced beatoraja .brd stays 100% byte-for-byte untouched on disk");
+			check(pda.readReplayData(model, 0, 0, SecondaryScoringRule.LR2).randomoptionseed == 705,
+					"T390-1b: LR2 DB replay readable in slot 0");
 
-			// Also verify blank primaryScoringRuleId placed in replay_lr2/ is rejected as INVALID & lamp=false
-			pda.deleteReplayData(model, 0, 0, SecondaryScoringRule.LR2);
-			writeLegacyFileInReplayDir(pda, makeReplay(null, model, 706), model, 0, lr2Slot0);
-			check(!pda.existsReplayData(model, 0, 0, SecondaryScoringRule.LR2),
+			// Also verify blank primaryScoringRuleId placed in replay_lr2/ (slot 2) is rejected as INVALID & lamp=false
+			Path lr2Slot2 = lr2Dir.resolve(model.getSHA256() + "_2.brd");
+			writeLegacyFileInReplayDir(pda, makeReplay(null, model, 706), model, 2, lr2Slot2);
+			pda.getReplayStore().refreshIndex();
+			check(!pda.existsReplayData(model, 0, 2, SecondaryScoringRule.LR2),
 					"T390-1b: unstamped legacy file in replay_lr2/ must NOT light LR2 lamp");
-			check(pda.inspectReplayData(model, 0, 0, SecondaryScoringRule.LR2).status()
+			check(pda.inspectReplayData(model, 0, 2, SecondaryScoringRule.LR2).status()
 					== PlayDataAccessor.ReplayLoadStatus.INVALID,
 					"T390-1b: unstamped legacy file in replay_lr2/ must return INVALID");
 
@@ -1403,6 +1392,7 @@ public final class Stage2DualSwitchAndReplaySplitTest {
 			byte[] corruptBytes = "NOT_A_GZIP_HEADER_CORRUPT_PAYLOAD".getBytes(StandardCharsets.UTF_8);
 			String corruptHash = sha256(corruptBytes);
 			Files.write(corruptSlot1, corruptBytes);
+			pda.getReplayStore().refreshIndex();
 			for (int i = 0; i < 6; i++) {
 				check(pda.existsReplayData(model, 0, 1, SecondaryScoringRule.BEATORAJA),
 						"T390-2: corrupt slot1 exists under BEATORAJA");
@@ -1420,7 +1410,7 @@ public final class Stage2DualSwitchAndReplaySplitTest {
 			} catch (java.nio.file.AtomicMoveNotSupportedException e) {
 				Files.move(tmpReplace, corruptSlot1, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
 			}
-			// Re-inspect corruptSlot1 repeatedly, then overwrite via wrireReplayData(BEATORAJA) -> archives corrupt bytes & writes cleanly!
+			// Re-inspect corruptSlot1 repeatedly, then write valid replay to replay.db (leaving corrupt legacy .brd untouched!)
 			for (int i = 0; i < 4; i++) {
 				check(pda.inspectReplayData(model, 0, 1, SecondaryScoringRule.BEATORAJA).status()
 						== PlayDataAccessor.ReplayLoadStatus.INVALID,
@@ -1428,11 +1418,10 @@ public final class Stage2DualSwitchAndReplaySplitTest {
 			}
 			check(pda.wrireReplayData(makeReplay("beatoraja", model, 707), model, 0, 1, SecondaryScoringRule.BEATORAJA),
 					"T390-2: wrireReplayData after corrupt inspects succeeds immediately without GC");
-			Path preservedCorrupt = replayDir.resolve(model.getSHA256() + "_1.preserved-unreadable.brd");
-			check(Files.exists(preservedCorrupt) && sha256(Files.readAllBytes(preservedCorrupt)).equals(corruptHash),
-					"T390-2: corrupt bytes archived verbatim at " + preservedCorrupt);
+			check(Files.exists(corruptSlot1) && sha256(Files.readAllBytes(corruptSlot1)).equals(corruptHash),
+					"T390-2: corrupt legacy .brd remains 100% untouched on disk");
 			check(pda.readReplayData(model, 0, 1, SecondaryScoringRule.BEATORAJA).randomoptionseed == 707,
-					"T390-2: new replay readable after archiving corrupt slot1");
+					"T390-2: new DB replay readable after corrupt legacy slot1");
 			checkNoTmpFiles(replayDir);
 			checkNoTmpFiles(lr2Dir);
 		}
@@ -1519,11 +1508,11 @@ public final class Stage2DualSwitchAndReplaySplitTest {
 					"T390-4: after cache.clear() deleted chart is re-evaluated as ineligible, got " + afterClear);
 		}
 
-		// (5) T396 INVALID-replay overwrite preservation symmetry (#leads #250):
-		//     All 5 INVALID cases (raja empty keylog, LR2 empty keylog, 2-song course with 1 valid,
-		//     2-song course with stage-2 empty keylog, 2-song course with 3 valid) preserve original bytes
-		//     into .preserved-invalid[.N].brd before overwrite, while normal valid same-rule slots overwrite
-		//     directly with ZERO extra backups.
+		// (5) T396 INVALID-replay DB overwrite preservation symmetry (#leads #250 + Stage 3B replay_preserved):
+		//     All 5 INVALID DB cases (raja empty keylog, LR2 empty keylog, 2-song course with 1 valid,
+		//     2-song course with stage-2 empty keylog, 2-song course with 3 valid) archive original payload into
+		//     replay_preserved before DB overwrite, while normal valid same-rule DB slots overwrite directly with
+		//     ZERO extra replay_preserved rows (and zero mutation of any legacy .brd on disk).
 		Path chart2Path = songs.resolve("eligible2.bme");
 		Files.writeString(chart2Path, ELIGIBLE_7K_BMS_2, StandardCharsets.UTF_8);
 		BMSModel model2 = ChartDecoder.getDecoder(chart2Path).decode(new ChartInformation(chart2Path, 0, null));
@@ -1535,48 +1524,50 @@ public final class Stage2DualSwitchAndReplaySplitTest {
 		Path rDir4 = Files.createDirectories(profile4.resolve("replay"));
 		Path lr2Dir4 = Files.createDirectories(profile4.resolve("replay_lr2"));
 		try (PlayDataAccessor pda = new PlayDataAccessor(playerConfig(p4Dir, "p1"))) {
-			// (5a) Single-song BEATORAJA empty keylog -> preserved-invalid.brd; subsequent valid overwrite creates NO extra backup
-			Path stdSlot2 = rDir4.resolve(model.getSHA256() + "_2.brd");
+			// (5a) Single-song BEATORAJA empty keylog in replay.db -> archived into replay_preserved;
+			//      subsequent valid overwrite creates NO extra preserved row!
 			ReplayData emptyRaja = new ReplayData();
 			emptyRaja.primaryScoringRuleId = "beatoraja";
 			emptyRaja.sha256 = model.getSHA256();
 			emptyRaja.keylog = new KeyInputLog[0];
-			writeLegacyFileInReplayDir(pda, emptyRaja, model, 2, stdSlot2);
-			String emptyRajaHash = sha256(Files.readAllBytes(stdSlot2));
+			check(pda.wrireReplayData(emptyRaja, model, 0, 2, SecondaryScoringRule.BEATORAJA),
+					"T396-5a: seed empty raja in replay.db");
 			check(pda.inspectReplayData(model, 0, 2, SecondaryScoringRule.BEATORAJA).status()
 					== PlayDataAccessor.ReplayLoadStatus.INVALID, "T396-5a: empty raja is INVALID");
+			check(pda.getReplayStore().preservedRowCount(SecondaryScoringRule.BEATORAJA) == 0,
+					"T396-5a: 0 preserved rows before overwrite");
 			check(pda.wrireReplayData(makeReplay("beatoraja", model, 801), model, 0, 2, SecondaryScoringRule.BEATORAJA),
 					"T396-5a: valid raja overwrite succeeds");
-			Path stdPreserved = rDir4.resolve(model.getSHA256() + "_2.preserved-invalid.brd");
-			check(Files.exists(stdPreserved) && sha256(Files.readAllBytes(stdPreserved)).equals(emptyRajaHash),
-					"T396-5a: empty raja bytes preserved verbatim at " + stdPreserved);
-			// Normal valid overwrite must NOT create a second backup
+			check(pda.getReplayStore().preservedRowCount(SecondaryScoringRule.BEATORAJA) == 1,
+					"T396-5a: empty raja DB row archived into replay_preserved");
+			// Normal valid overwrite must NOT create a second preserved row
 			check(pda.wrireReplayData(makeReplay("beatoraja", model, 802), model, 0, 2, SecondaryScoringRule.BEATORAJA),
 					"T396-5a: second valid raja overwrite succeeds");
-			check(!Files.exists(rDir4.resolve(model.getSHA256() + "_2.preserved-invalid.1.brd")),
-					"T396-5a: valid same-rule overwrite must NOT create extra backup");
+			check(pda.getReplayStore().preservedRowCount(SecondaryScoringRule.BEATORAJA) == 1,
+					"T396-5a: valid same-rule overwrite must NOT create extra replay_preserved row");
 
-			// (5b) Single-song LR2 empty keylog -> preserved-invalid.brd; subsequent valid LR2 overwrite creates NO extra backup
-			Path lr2Slot2 = lr2Dir4.resolve(model.getSHA256() + "_2.brd");
+			// (5b) Single-song LR2 empty keylog in replay_lr2.db -> archived into replay_preserved;
+			//      subsequent valid LR2 overwrite creates NO extra preserved row!
 			ReplayData emptyLr2 = new ReplayData();
 			emptyLr2.primaryScoringRuleId = "lr2";
 			emptyLr2.sha256 = model.getSHA256();
 			emptyLr2.keylog = new KeyInputLog[0];
-			writeLegacyFileInReplayDir(pda, emptyLr2, model, 2, lr2Slot2);
-			String emptyLr2Hash = sha256(Files.readAllBytes(lr2Slot2));
+			check(pda.wrireReplayData(emptyLr2, model, 0, 2, SecondaryScoringRule.LR2),
+					"T396-5b: seed empty LR2 in replay_lr2.db");
 			check(pda.inspectReplayData(model, 0, 2, SecondaryScoringRule.LR2).status()
 					== PlayDataAccessor.ReplayLoadStatus.INVALID, "T396-5b: empty LR2 is INVALID");
+			check(pda.getReplayStore().preservedRowCount(SecondaryScoringRule.LR2) == 0,
+					"T396-5b: 0 LR2 preserved rows before overwrite");
 			check(pda.wrireReplayData(makeReplay("lr2", model, 803), model, 0, 2, SecondaryScoringRule.LR2),
 					"T396-5b: valid LR2 overwrite succeeds");
-			Path lr2Preserved = lr2Dir4.resolve(model.getSHA256() + "_2.preserved-invalid.brd");
-			check(Files.exists(lr2Preserved) && sha256(Files.readAllBytes(lr2Preserved)).equals(emptyLr2Hash),
-					"T396-5b: empty LR2 bytes preserved verbatim at " + lr2Preserved);
+			check(pda.getReplayStore().preservedRowCount(SecondaryScoringRule.LR2) == 1,
+					"T396-5b: empty LR2 DB row archived into replay_preserved");
 			check(pda.wrireReplayData(makeReplay("lr2", model, 804), model, 0, 2, SecondaryScoringRule.LR2),
 					"T396-5b: second valid LR2 overwrite succeeds");
-			check(!Files.exists(lr2Dir4.resolve(model.getSHA256() + "_2.preserved-invalid.1.brd")),
-					"T396-5b: valid LR2 overwrite must NOT create extra backup");
+			check(pda.getReplayStore().preservedRowCount(SecondaryScoringRule.LR2) == 1,
+					"T396-5b: valid LR2 overwrite must NOT create extra replay_preserved row");
 
-			// (5c) 2-song course INVALID cases: (i) 1 valid entry, (ii) 2 entries with stage-2 empty keylog, (iii) 3 valid entries
+			// (5c) 2-song course INVALID DB cases: (i) 1 valid entry, (ii) 2 entries with stage-2 empty keylog, (iii) 3 valid entries
 			ReplayData emptyStage2 = new ReplayData();
 			emptyStage2.primaryScoringRuleId = "beatoraja";
 			emptyStage2.sha256 = model2.getSHA256();
@@ -1586,36 +1577,32 @@ public final class Stage2DualSwitchAndReplaySplitTest {
 					new ReplayData[]{makeReplay("beatoraja", model, 812), emptyStage2},
 					new ReplayData[]{makeReplay("beatoraja", model, 813), makeReplay("beatoraja", model2, 814), makeReplay("beatoraja", model, 815)}
 			};
-			String courseBase = model.getSHA256().substring(0, 10) + model2.getSHA256().substring(0, 10);
-			Path courseSlot = rDir4.resolve(courseBase + ".brd");
+			int preservedBeforeCourse = pda.getReplayStore().preservedRowCount(SecondaryScoringRule.BEATORAJA);
 			for (int c = 0; c < invalidCourseCases.length; c++) {
-				// Seed invalid course fixture directly (without triggering archiver on clean slot)
-				Files.deleteIfExists(courseSlot);
+				pda.deleteReplayData(course2, 0, 0, noConstraints);
 				check(pda.wrireReplayData(invalidCourseCases[c], course2, 0, 0, noConstraints),
-						"T396-5c(" + c + "): seed invalid course");
-				String origHash = sha256(Files.readAllBytes(courseSlot));
+						"T396-5c(" + c + "): seed invalid course in replay.db");
 				check(pda.inspectReplayData(course2, 0, 0, noConstraints).status()
 						== PlayDataAccessor.ReplayLoadStatus.INVALID,
 						"T396-5c(" + c + "): invalid course inspect must return INVALID");
-				// Overwrite with valid 2-stage course replay -> MUST preserve original bytes!
+				// Overwrite with valid 2-stage course replay -> MUST archive invalid DB row into replay_preserved!
 				check(pda.wrireReplayData(new ReplayData[]{makeReplay("beatoraja", model, 820 + c), makeReplay("beatoraja", model2, 830 + c)},
 						course2, 0, 0, noConstraints), "T396-5c(" + c + "): valid course overwrite succeeds");
-				Path expectedBackup = c == 0
-						? rDir4.resolve(courseBase + ".preserved-invalid.brd")
-						: rDir4.resolve(courseBase + ".preserved-invalid." + c + ".brd");
-				check(Files.exists(expectedBackup) && sha256(Files.readAllBytes(expectedBackup)).equals(origHash),
-						"T396-5c(" + c + "): invalid course bytes preserved verbatim at " + expectedBackup);
+				check(pda.getReplayStore().preservedRowCount(SecondaryScoringRule.BEATORAJA) == preservedBeforeCourse + c + 1,
+						"T396-5c(" + c + "): invalid course DB row archived into replay_preserved");
 				check(pda.inspectReplayData(course2, 0, 0, noConstraints).status()
 						== PlayDataAccessor.ReplayLoadStatus.OK,
 						"T396-5c(" + c + "): new valid course replay is OK");
 			}
-			// Overwriting an already-valid 2-stage course with another valid 2-stage course creates NO extra backup!
+			// Overwriting an already-valid 2-stage course with another valid 2-stage course creates NO extra preserved row!
+			int preservedAfterInvalid = pda.getReplayStore().preservedRowCount(SecondaryScoringRule.BEATORAJA);
 			check(pda.wrireReplayData(new ReplayData[]{makeReplay("beatoraja", model, 840), makeReplay("beatoraja", model2, 841)},
 					course2, 0, 0, noConstraints), "T396-5c: valid-over-valid course overwrite succeeds");
-			check(!Files.exists(rDir4.resolve(courseBase + ".preserved-invalid.3.brd")),
-					"T396-5c: valid-over-valid course overwrite must NOT create extra backup");
+			check(pda.getReplayStore().preservedRowCount(SecondaryScoringRule.BEATORAJA) == preservedAfterInvalid,
+					"T396-5c: valid-over-valid course overwrite must NOT create extra replay_preserved row");
 			checkNoTmpFiles(rDir4);
 			checkNoTmpFiles(lr2Dir4);
+			checkNoTmpFiles(profile4);
 		}
 	}
 
@@ -1683,17 +1670,22 @@ public final class Stage2DualSwitchAndReplaySplitTest {
 		return rd;
 	}
 
-	/** Writes a legacy "lr2"-stamped replay directly into replay/<slot>.brd without migrating. */
-	private static void writeLegacyFileInReplayDir(PlayDataAccessor pda, ReplayData lr2Replay, BMSModel model,
+	/** Writes a legacy gzip-JSON {@code .brd} replay directly to {@code targetReplayPath}. */
+	private static void writeLegacyFileInReplayDir(PlayDataAccessor pda, ReplayData replay, BMSModel model,
 			int slot, Path targetReplayPath) throws Exception {
-		Path tempCopy = targetReplayPath.resolveSibling(targetReplayPath.getFileName() + ".seed");
-		Method writeAtomic = PlayDataAccessor.class.getDeclaredMethod("writeReplayAtomically", Path.class, String.class);
-		writeAtomic.setAccessible(true);
+		Path parent = targetReplayPath.getParent();
+		if (parent != null) {
+			Files.createDirectories(parent);
+		}
 		Json json = new Json();
 		json.setOutputType(com.badlogic.gdx.utils.JsonWriter.OutputType.json);
-		lr2Replay.shrink();
-		writeAtomic.invoke(null, tempCopy, json.prettyPrint(lr2Replay));
-		Files.move(tempCopy, targetReplayPath, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+		replay.shrink();
+		try (var writer = new OutputStreamWriter(
+				new BufferedOutputStream(new GZIPOutputStream(Files.newOutputStream(targetReplayPath))),
+				StandardCharsets.UTF_8)) {
+			writer.write(json.prettyPrint(replay));
+			writer.flush();
+		}
 	}
 
 	private static void checkNoTmpFiles(Path dir) throws IOException {

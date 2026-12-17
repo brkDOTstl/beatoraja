@@ -1,40 +1,26 @@
 package bms.player.beatoraja;
 
-import java.nio.charset.StandardCharsets;
-
 import java.io.*;
-import java.nio.file.AtomicMoveNotSupportedException;
-import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.Paths;
-import java.nio.file.StandardCopyOption;
 import java.security.MessageDigest;
 import java.sql.SQLException;
 import java.util.*;
 import java.util.logging.Level;
 import java.util.logging.Logger;
-import java.util.stream.Stream;
-import java.util.zip.GZIPInputStream;
-import java.util.zip.GZIPOutputStream;
 
 import bms.model.BMSModel;
 import bms.model.Mode;
 import bms.model.TimeLine;
 import static bms.player.beatoraja.ClearType.*;
-import static bms.player.beatoraja.CourseData.CourseDataConstraint.*;
 
 import bms.player.beatoraja.CourseData.CourseDataConstraint;
 import bms.player.beatoraja.ScoreData.SongTrophy;
 import bms.player.beatoraja.ScoreDatabaseAccessor.ScoreDataCollector;
 import bms.player.beatoraja.ScoreLogDatabaseAccessor.ScoreLog;
 import bms.player.beatoraja.play.BMSPlayerRule;
-import bms.player.beatoraja.play.PrimaryScoringSelection;
 import bms.player.beatoraja.play.SecondaryScoringRule;
 import bms.player.beatoraja.song.SongData;
-
-import com.badlogic.gdx.utils.Json;
-import com.badlogic.gdx.utils.JsonWriter.OutputType;
 
 /**
  * プレイデータアクセス用クラス
@@ -67,6 +53,7 @@ public final class PlayDataAccessor implements AutoCloseable {
 	 */
 	private ScoreDataLogDatabaseAccessor scoredatalogdb;
 	private final Map<SecondaryScoringRule, RuleScoreStore> ruleScores = new EnumMap<>(SecondaryScoringRule.class);
+	private ReplayStore replayStore;
 
 	/** Zero-SQL rollback-header snapshot across {@code score.db}, {@code score_lr2.db}, and legacy {@code score-lunaticrave2.db}. */
 	public record ScoreHeaderPair(String scoreHeader, String lr2Header, String legacyLr2Header) {}
@@ -80,9 +67,6 @@ public final class PlayDataAccessor implements AutoCloseable {
 	private ScoreHeaderPair writeChainStart;
 	private ScoreHeaderPair writeChainEnd;
 	private boolean writeChainBroken;
-
-
-	private static final String[] replay = { "", "C", "H" };
 
 	public PlayDataAccessor(Config config) {
 		this.player = config.getPlayername();
@@ -188,14 +172,31 @@ public final class PlayDataAccessor implements AutoCloseable {
 		}
 	}
 
-	/** Releases every pooled SQLite connection so the profile files can be moved or deleted (Windows). Idempotent. */
+	/** Releases every pooled SQLite connection and replay watcher so profile files can be moved or deleted (Windows). Idempotent. */
 	@Override
 	public synchronized void close() {
-		if (scoredb != null) scoredb.close();
-		if (scorelogdb != null) scorelogdb.close();
-		if (scoredatalogdb != null) scoredatalogdb.close();
-		for (var store : ruleScores.values()) store.close();
-		ruleScores.clear();
+		try {
+			if (replayStore != null) {
+				replayStore.close();
+				replayStore = null;
+			}
+		} finally {
+			if (scoredb != null) scoredb.close();
+			if (scorelogdb != null) scorelogdb.close();
+			if (scoredatalogdb != null) scoredatalogdb.close();
+			if (ruleScores != null) {
+				for (var store : ruleScores.values()) store.close();
+				ruleScores.clear();
+			}
+		}
+	}
+
+	/** Lazily returns the profile's {@link ReplayStore}, or {@code null} when player directory is unset. */
+	public synchronized ReplayStore getReplayStore() {
+		if (replayStore == null && playerpath != null && player != null) {
+			replayStore = new ReplayStore(Path.of(playerpath, player));
+		}
+		return replayStore;
 	}
 
 	private synchronized RuleScoreStore getRuleScores(SecondaryScoringRule rule, boolean create) throws SQLException, ClassNotFoundException {
@@ -1110,23 +1111,18 @@ public final class PlayDataAccessor implements AutoCloseable {
 	}
 
 	public boolean existsReplayData(String hash, boolean ln, int lnmode, int index, SecondaryScoringRule rule) {
-		SecondaryScoringRule effective = rule != null ? rule : SecondaryScoringRule.BEATORAJA;
-		Path legacyPath = getReplayDataPath(hash, ln, lnmode, index, SecondaryScoringRule.BEATORAJA);
-		if (effective == SecondaryScoringRule.LR2) {
-			Path lr2Path = getReplayDataPath(hash, ln, lnmode, index, SecondaryScoringRule.LR2);
-			if (Files.exists(lr2Path)) {
-				return isLr2Stamped(lr2Path);
-			}
-			return isLr2Stamped(legacyPath);
-		}
-		if (!Files.exists(legacyPath)) {
+		ReplayStore store = getReplayStore();
+		if (store == null || hash == null || hash.isEmpty()) {
 			return false;
 		}
-		return !isLr2Stamped(legacyPath);
+		return store.existsSingle(ReplayStore.singleSlotKey(hash, ln, lnmode, index), rule);
 	}
 
 	public boolean existsReplayData(BMSModel[] models, int lnmode, int index,
 			CourseData.CourseDataConstraint[] constraint) {
+		if (models == null || models.length == 0) {
+			return false;
+		}
 		String[] hash = new String[models.length];
 		boolean ln = false;
 		for (int i = 0; i < models.length; i++) {
@@ -1134,12 +1130,16 @@ public final class PlayDataAccessor implements AutoCloseable {
 			hash[i] = model.getSHA256();
 			ln |= model.containsUndefinedLongNote();
 		}
-		return Files.exists(Paths.get(this.getReplayDataFilePath(hash, ln, lnmode, index, constraint) + ".brd"));
+		return existsReplayData(hash, ln, lnmode, index, constraint);
 	}
 
 	public boolean existsReplayData(String[] hash, boolean ln, int lnmode, int index,
 			CourseData.CourseDataConstraint[] constraint) {
-		return Files.exists(Paths.get(this.getReplayDataFilePath(hash, ln, lnmode, index, constraint) + ".brd"));
+		ReplayStore store = getReplayStore();
+		if (store == null || hash == null || hash.length == 0) {
+			return false;
+		}
+		return store.existsCourse(ReplayStore.courseSlotKey(hash, ln, lnmode, index, constraint));
 	}
 
 	public enum ReplayLoadStatus {
@@ -1150,9 +1150,9 @@ public final class PlayDataAccessor implements AutoCloseable {
 	}
 
 	/**
-	 * Outcome of reading an explicit replay slot. Distinguishes an absent file from an existing file whose
+	 * Outcome of reading an explicit replay slot. Distinguishes an absent slot from an existing replay whose
 	 * scoring rule was removed or whose payload failed parsing/validation (or course stage count checks),
-	 * without modifying the underlying {@code .brd} file.
+	 * without modifying the underlying DB or legacy {@code .brd} file.
 	 */
 	public record ReplayLoadResult<T>(ReplayLoadStatus status, T data, String unsupportedRule) {
 		static <T> ReplayLoadResult<T> ok(T data) {
@@ -1180,57 +1180,18 @@ public final class PlayDataAccessor implements AutoCloseable {
 	}
 
 	/**
-	 * Inspects a single-song replay slot for {@code rule}, routing {@code LR2} to {@code replay_lr2/} (with
-	 * read-only fallback to legacy {@code "lr2"}-stamped files in {@code replay/}) and keeping {@code BEATORAJA}
-	 * strictly isolated from {@code "lr2"}-stamped legacy files. Checks {@code primaryScoringRuleId} before
-	 * {@code ReplayData.validate()} so removed-rule replays are still reported as {@code UNSUPPORTED_RULE}.
+	 * Inspects a single-song replay slot for {@code rule}, checking the rule's SQLite replay DB first
+	 * ({@code replay.db} / {@code replay_lr2.db}) and falling back read-only to legacy {@code .brd} files.
+	 * Checks {@code primaryScoringRuleId} before {@code ReplayData.validate()} so removed-rule replays are
+	 * always reported as {@code UNSUPPORTED_RULE}.
 	 */
 	public ReplayLoadResult<ReplayData> inspectReplayData(BMSModel model, int lnmode, int index, SecondaryScoringRule rule) {
-		SecondaryScoringRule effective = rule != null ? rule : SecondaryScoringRule.BEATORAJA;
-		Path legacyPath = getReplayDataPath(model, lnmode, index, SecondaryScoringRule.BEATORAJA);
-		Path replayPath;
-		ReplayData result;
-		if (effective == SecondaryScoringRule.LR2) {
-			Path lr2Path = getReplayDataPath(model, lnmode, index, SecondaryScoringRule.LR2);
-			if (Files.exists(lr2Path)) {
-				replayPath = lr2Path;
-				result = readReplayFile(replayPath, ReplayData.class);
-			} else if (Files.exists(legacyPath)) {
-				ReplayData rawLegacy = readReplayFile(legacyPath, ReplayData.class);
-				if (!isLr2Owned(rawLegacy)) {
-					return ReplayLoadResult.missing();
-				}
-				replayPath = legacyPath;
-				result = rawLegacy;
-			} else {
-				return ReplayLoadResult.missing();
-			}
-		} else {
-			if (!Files.exists(legacyPath)) {
-				return ReplayLoadResult.missing();
-			}
-			replayPath = legacyPath;
-			result = readReplayFile(replayPath, ReplayData.class);
-			if (isLr2Owned(result)) {
-				return ReplayLoadResult.missing();
-			}
+		ReplayStore store = getReplayStore();
+		if (store == null || model == null || model.getSHA256() == null) {
+			return ReplayLoadResult.missing();
 		}
-		if (result == null) {
-			return ReplayLoadResult.invalid();
-		}
-		String unsupported = PrimaryScoringSelection.unsupportedReplayRule(result);
-		if (unsupported != null) {
-			return ReplayLoadResult.unsupportedRule(unsupported);
-		}
-		if (effective == SecondaryScoringRule.LR2 && !isLr2Owned(result)) {
-			Logger.getGlobal().warning("replay_lr2 内のリプレイが lr2 以外のルールに属しています : " + replayPath
-					+ " (primaryScoringRuleId=" + result.primaryScoringRuleId + ")");
-			return ReplayLoadResult.invalid();
-		}
-		if (!isValidReplay(result, replayPath)) {
-			return ReplayLoadResult.invalid();
-		}
-		return ReplayLoadResult.ok(result);
+		String slotKey = ReplayStore.singleSlotKey(model.getSHA256(), model.containsUndefinedLongNote(), lnmode, index);
+		return store.inspectSingle(slotKey, model.getSHA256(), rule);
 	}
 
 	/**
@@ -1242,37 +1203,17 @@ public final class PlayDataAccessor implements AutoCloseable {
 		if (models == null || models.length == 0) {
 			return ReplayLoadResult.invalid();
 		}
+		ReplayStore store = getReplayStore();
+		if (store == null) {
+			return ReplayLoadResult.missing();
+		}
 		String[] hashes = new String[models.length];
 		boolean ln = false;
 		for (int i = 0; i < models.length; i++) {
 			hashes[i] = models[i].getSHA256();
 			ln |= models[i].containsUndefinedLongNote();
 		}
-		if (!existsReplayData(hashes, ln, lnmode, index, constraint)) {
-			return ReplayLoadResult.missing();
-		}
-		Path replayPath = Paths.get(this.getReplayDataFilePath(hashes, ln, lnmode, index, constraint) + ".brd");
-		ReplayData[] result = readReplayFile(replayPath, ReplayData[].class);
-		if (result == null) {
-			return ReplayLoadResult.invalid();
-		}
-		for (ReplayData rd : result) {
-			String unsupported = PrimaryScoringSelection.unsupportedReplayRule(rd);
-			if (unsupported != null) {
-				return ReplayLoadResult.unsupportedRule(unsupported);
-			}
-		}
-		if (result.length != models.length) {
-			Logger.getGlobal().warning("コースリプレイの曲数が一致しません : " + replayPath
-					+ " (expected=" + models.length + ", actual=" + result.length + ")");
-			return ReplayLoadResult.invalid();
-		}
-		for (ReplayData rd : result) {
-			if (!isValidReplay(rd, replayPath)) {
-				return ReplayLoadResult.invalid();
-			}
-		}
-		return ReplayLoadResult.ok(result);
+		return store.inspectCourse(ReplayStore.courseSlotKey(hashes, ln, lnmode, index, constraint));
 	}
 
 	/**
@@ -1298,28 +1239,7 @@ public final class PlayDataAccessor implements AutoCloseable {
 	 * interrupt selection or play startup.
 	 */
 	static <T> T readReplayFile(Path path, Class<T> type) {
-		Json json = new Json();
-		json.setIgnoreUnknownFields(true);
-		try (InputStream raw = Files.newInputStream(path);
-			 InputStream gzip = new GZIPInputStream(raw);
-			 InputStream input = new BufferedInputStream(gzip)) {
-			return json.fromJson(type, input);
-		} catch (IOException | RuntimeException e) {
-			Logger.getGlobal().warning("リプレイデータ読み込み失敗 : " + path + " : " + e.getMessage());
-			return null;
-		}
-	}
-
-	private static boolean isValidReplay(ReplayData replay, Path path) {
-		if (replay == null) {
-			return false;
-		}
-		try {
-			return replay.validate();
-		} catch (RuntimeException e) {
-			Logger.getGlobal().warning("リプレイデータ検証失敗 : " + path + " : " + e.getMessage());
-			return false;
-		}
+		return ReplayStore.readReplayFile(path, type);
 	}
 
 	/**
@@ -1338,25 +1258,19 @@ public final class PlayDataAccessor implements AutoCloseable {
 
 	public boolean wrireReplayData(ReplayData rd, BMSModel model, int lnmode, int index, SecondaryScoringRule rule) {
 		if (bms.player.beatoraja.preview.PreviewGuard.blocks("replay write")) return false;
-		SecondaryScoringRule effective = rule != null ? rule : SecondaryScoringRule.BEATORAJA;
-		String fileName = getReplayDataFileName(model.getSHA256(), model.containsUndefinedLongNote(), lnmode, index);
-		Path targetPath = getReplayDataPath(model, lnmode, index, effective);
-		Json json = new Json();
-		json.setOutputType(OutputType.json);
-		try {
-			Path lr2Path = getReplayDataPath(model, lnmode, index, SecondaryScoringRule.LR2);
-			preserveExistingReplayBeforeOverwrite(targetPath, lr2Path, fileName, effective);
-			rd.shrink();
-			writeReplayAtomically(targetPath, json.prettyPrint(rd));
-			return true;
-		} catch (IOException e) {
-			e.printStackTrace();
+		ReplayStore store = getReplayStore();
+		if (store == null || rd == null || model == null || model.getSHA256() == null) {
 			return false;
 		}
+		String slotKey = ReplayStore.singleSlotKey(model.getSHA256(), model.containsUndefinedLongNote(), lnmode, index);
+		return store.writeSingle(rd, slotKey, model.getSHA256(), index, rule);
 	}
 
 	public ReplayData[] readReplayData(BMSModel[] models, int lnmode, int index,
 			CourseData.CourseDataConstraint[] constraint) {
+		if (models == null || models.length == 0) {
+			return null;
+		}
 		String[] hashes = new String[models.length];
 		boolean ln = false;
 		for (int i = 0; i < models.length; i++) {
@@ -1377,25 +1291,19 @@ public final class PlayDataAccessor implements AutoCloseable {
 	 */
 	public ReplayData[] readReplayData(String[] hash, boolean ln, int lnmode, int index,
 			CourseData.CourseDataConstraint[] constraint) {
-		if (existsReplayData(hash, ln, lnmode, index, constraint)) {
-			String path = this.getReplayDataFilePath(hash, ln, lnmode, index, constraint);
-			Path replayPath = Paths.get(path + ".brd");
-			ReplayData[] result = readReplayFile(replayPath, ReplayData[].class);
-			if(result != null) {
-				for(ReplayData rd : result) {
-					if(!isValidReplay(rd, replayPath)) {
-						return null;
-					}
-				}
-				return result;
-			}
+		ReplayStore store = getReplayStore();
+		if (store == null || hash == null || hash.length == 0) {
+			return null;
 		}
-		return null;
+		return store.readCourse(ReplayStore.courseSlotKey(hash, ln, lnmode, index, constraint));
 	}
 
 	public boolean wrireReplayData(ReplayData[] rd, BMSModel[] models, int lnmode, int index,
 			CourseData.CourseDataConstraint[] constraint) {
 		if (bms.player.beatoraja.preview.PreviewGuard.blocks("replay write")) return false;
+		if (models == null || models.length == 0) {
+			return false;
+		}
 		String[] hashes = new String[models.length];
 		boolean ln = false;
 		for (int i = 0; i < models.length; i++) {
@@ -1403,7 +1311,6 @@ public final class PlayDataAccessor implements AutoCloseable {
 			ln |= models[i].containsUndefinedLongNote();
 		}
 		return this.wrireReplayData(rd, hashes, ln, lnmode, index, constraint);
-
 	}
 
 	/**
@@ -1419,19 +1326,11 @@ public final class PlayDataAccessor implements AutoCloseable {
 	public boolean wrireReplayData(ReplayData[] rd, String[] hash, boolean ln, int lnmode, int index,
 			CourseData.CourseDataConstraint[] constraint) {
 		if (bms.player.beatoraja.preview.PreviewGuard.blocks("replay write")) return false;
-		Json json = new Json();
-		json.setOutputType(OutputType.json);
-		try {
-			Path targetPath = Paths.get(this.getReplayDataFilePath(hash, ln, lnmode, index, constraint) + ".brd");
-			preserveExistingCourseReplayBeforeOverwrite(targetPath, hash != null ? hash.length : 0);
-			Stream.of(rd).forEach(ReplayData::shrink);
-			writeReplayAtomically(targetPath, json.prettyPrint(rd));
-			Logger.getGlobal().info("コースリプレイを保存:" + targetPath);
-			return true;
-		} catch (IOException e) {
-			e.printStackTrace();
+		ReplayStore store = getReplayStore();
+		if (store == null || rd == null || hash == null || hash.length == 0) {
 			return false;
 		}
+		return store.writeCourse(rd, ReplayStore.courseSlotKey(hash, ln, lnmode, index, constraint));
 	}
 
 	public void deleteReplayData(BMSModel model, int lnmode, int index) {
@@ -1440,285 +1339,88 @@ public final class PlayDataAccessor implements AutoCloseable {
 
 	public void deleteReplayData(BMSModel model, int lnmode, int index, SecondaryScoringRule rule) {
 		if (bms.player.beatoraja.preview.PreviewGuard.blocks("replay write")) return;
-		SecondaryScoringRule effective = rule != null ? rule : SecondaryScoringRule.BEATORAJA;
-		String fileName = getReplayDataFileName(model.getSHA256(), model.containsUndefinedLongNote(), lnmode, index);
-		Path legacyPath = getReplayDataPath(model, lnmode, index, SecondaryScoringRule.BEATORAJA);
-		try {
-			if (effective == SecondaryScoringRule.LR2) {
-				Path lr2Path = getReplayDataPath(model, lnmode, index, SecondaryScoringRule.LR2);
-				boolean lr2FileExists = Files.exists(lr2Path);
-				if (lr2FileExists && !isLr2Stamped(lr2Path)) {
-					// Never silently delete a foreign, unsupported, or unreadable file placed in replay_lr2/.
-					return;
-				}
-				boolean hasLr2 = lr2FileExists;
-				boolean hasLegacyLr2 = isLr2Stamped(legacyPath);
-				if (hasLr2 && hasLegacyLr2) {
-					if (Files.mismatch(legacyPath, lr2Path) == -1L) {
-						Files.deleteIfExists(lr2Path);
-						Files.deleteIfExists(legacyPath);
-					} else {
-						// Archive shadowed legacy copy BEFORE deleting the visible replay_lr2 file.
-						// If archiving throws IOException, abort leaving both files untouched.
-						archiveLegacyLr2Backup(legacyPath, fileName);
-						Files.deleteIfExists(lr2Path);
-					}
-				} else if (hasLr2) {
-					Files.deleteIfExists(lr2Path);
-				} else if (hasLegacyLr2) {
-					Files.deleteIfExists(legacyPath);
-				}
-			} else {
-				if (Files.exists(legacyPath) && isBeatorajaOwned(readReplayFile(legacyPath, ReplayData.class))) {
-					Files.deleteIfExists(legacyPath);
-				}
-			}
-		} catch (IOException e) {
-			Logger.getGlobal().log(Level.WARNING, "リプレイデータ削除失敗 : " + fileName, e);
+		ReplayStore store = getReplayStore();
+		if (store == null || model == null || model.getSHA256() == null) {
+			return;
 		}
+		String slotKey = ReplayStore.singleSlotKey(model.getSHA256(), model.containsUndefinedLongNote(), lnmode, index);
+		store.deleteSingle(slotKey, index, rule);
 	}
 
-	private static boolean isLr2Owned(ReplayData raw) {
-		return raw != null && SecondaryScoringRule.LR2.id().equals(raw.primaryScoringRuleId);
+	public void deleteReplayData(BMSModel[] models, int lnmode, int index,
+			CourseData.CourseDataConstraint[] constraint) {
+		if (bms.player.beatoraja.preview.PreviewGuard.blocks("replay write")) return;
+		if (models == null || models.length == 0) {
+			return;
+		}
+		String[] hashes = new String[models.length];
+		boolean ln = false;
+		for (int i = 0; i < models.length; i++) {
+			hashes[i] = models[i].getSHA256();
+			ln |= models[i].containsUndefinedLongNote();
+		}
+		deleteReplayData(hashes, ln, lnmode, index, constraint);
 	}
 
-	private static boolean isBeatorajaOwned(ReplayData raw) {
-		if (raw == null) {
-			return false;
+	public void deleteReplayData(String[] hashes, boolean ln, int lnmode, int index,
+			CourseData.CourseDataConstraint[] constraint) {
+		if (bms.player.beatoraja.preview.PreviewGuard.blocks("replay write")) return;
+		ReplayStore store = getReplayStore();
+		if (store == null || hashes == null || hashes.length == 0) {
+			return;
 		}
-		String id = raw.primaryScoringRuleId;
-		return id == null || id.isBlank() || SecondaryScoringRule.BEATORAJA.id().equals(id);
-	}
-
-	private static boolean isLr2Stamped(Path path) {
-		if (!Files.exists(path)) {
-			return false;
-		}
-		return isLr2Owned(readReplayFile(path, ReplayData.class));
+		store.deleteCourse(ReplayStore.courseSlotKey(hashes, ln, lnmode, index, constraint));
 	}
 
 	/**
-	 * Preserves any existing replay at {@code targetPath} that does not belong to {@code effective}
-	 * (legacy LR2, removed/unknown scoring rule, foreign rule, unreadable/corrupt bytes) OR is an
-	 * {@code INVALID} same-rule replay (for example empty keylog) before {@code targetPath} is
-	 * overwritten. Normal valid same-rule slots overwrite directly without extra backups. If archiving
-	 * fails, throws {@link IOException} so the original file remains untouched.
+	 * Exports a single-song replay to {@code outputPath} as a standard gzip-JSON {@code .brd} file without
+	 * clobbering an existing file ({@code overwrite=false}). Strictly read-only on replay DBs.
 	 */
-	private void preserveExistingReplayBeforeOverwrite(Path targetPath, Path lr2Path, String fileName,
-			SecondaryScoringRule effective) throws IOException {
-		if (!Files.exists(targetPath)) {
-			return;
-		}
-		ReplayData raw = readReplayFile(targetPath, ReplayData.class);
-		if (effective == SecondaryScoringRule.BEATORAJA) {
-			if (isBeatorajaOwned(raw)) {
-				if (!isValidReplay(raw, targetPath)) {
-					archivePreservedReplay(targetPath, "invalid");
-				}
-				return;
-			}
-			if (isLr2Owned(raw)) {
-				preserveLegacyLr2BeforeOverwrite(targetPath, lr2Path, fileName);
-				return;
-			}
-			String unsupported = PrimaryScoringSelection.unsupportedReplayRule(raw);
-			String tag = unsupported != null ? "unsupported-" + sanitizeArchiveTag(unsupported) : "unreadable";
-			archivePreservedReplay(targetPath, tag);
-			return;
-		}
-		// effective == LR2
-		if (isLr2Owned(raw)) {
-			if (!isValidReplay(raw, targetPath)) {
-				archivePreservedReplay(targetPath, "invalid");
-			}
-			return;
-		}
-		if (raw == null) {
-			archivePreservedReplay(targetPath, "unreadable");
-			return;
-		}
-		String unsupported = PrimaryScoringSelection.unsupportedReplayRule(raw);
-		if (unsupported != null) {
-			archivePreservedReplay(targetPath, "unsupported-" + sanitizeArchiveTag(unsupported));
-			return;
-		}
-		archivePreservedReplay(targetPath, "foreign-beatoraja");
+	public boolean exportReplayData(BMSModel model, int lnmode, int index, SecondaryScoringRule rule, Path outputPath) {
+		return exportReplayData(model, lnmode, index, rule, outputPath, false);
 	}
 
-	private static void preserveExistingCourseReplayBeforeOverwrite(Path targetPath, int expectedStages) throws IOException {
-		if (!Files.exists(targetPath)) {
-			return;
+	public boolean exportReplayData(BMSModel model, int lnmode, int index, SecondaryScoringRule rule,
+			Path outputPath, boolean overwrite) {
+		ReplayStore store = getReplayStore();
+		if (store == null || model == null || model.getSHA256() == null) {
+			return false;
 		}
-		ReplayData[] raw = readReplayFile(targetPath, ReplayData[].class);
-		if (raw == null) {
-			archivePreservedReplay(targetPath, "unreadable");
-			return;
-		}
-		for (ReplayData rd : raw) {
-			String unsupported = PrimaryScoringSelection.unsupportedReplayRule(rd);
-			if (unsupported != null) {
-				archivePreservedReplay(targetPath, "unsupported-" + sanitizeArchiveTag(unsupported));
-				return;
-			}
-		}
-		if (expectedStages <= 0 || raw.length != expectedStages) {
-			archivePreservedReplay(targetPath, "invalid");
-			return;
-		}
-		for (ReplayData rd : raw) {
-			if (!isValidReplay(rd, targetPath)) {
-				archivePreservedReplay(targetPath, "invalid");
-				return;
-			}
-		}
+		String slotKey = ReplayStore.singleSlotKey(model.getSHA256(), model.containsUndefinedLongNote(), lnmode, index);
+		return store.exportSingle(slotKey, model.getSHA256(), rule, outputPath, overwrite);
 	}
 
-	private static String sanitizeArchiveTag(String value) {
-		if (value == null || value.isBlank()) {
-			return "unknown";
-		}
-		String cleaned = value.replaceAll("[^A-Za-z0-9._-]", "_");
-		return cleaned.length() > 32 ? cleaned.substring(0, 32) : cleaned;
+	/**
+	 * Exports a course replay to {@code outputPath} as a standard gzip-JSON {@code .brd} file without
+	 * clobbering an existing file ({@code overwrite=false}). Strictly read-only on replay DBs.
+	 */
+	public boolean exportReplayData(BMSModel[] models, int lnmode, int index,
+			CourseData.CourseDataConstraint[] constraint, Path outputPath) {
+		return exportReplayData(models, lnmode, index, constraint, outputPath, false);
 	}
 
-	private static Path archivePreservedReplay(Path sourcePath, String tag) throws IOException {
-		Path dir = sourcePath.getParent();
-		if (dir != null) {
-			Files.createDirectories(dir);
+	public boolean exportReplayData(BMSModel[] models, int lnmode, int index,
+			CourseData.CourseDataConstraint[] constraint, Path outputPath, boolean overwrite) {
+		ReplayStore store = getReplayStore();
+		if (store == null || models == null || models.length == 0) {
+			return false;
 		}
-		String fileName = sourcePath.getFileName().toString();
-		String baseName = fileName.endsWith(".brd") ? fileName.substring(0, fileName.length() - 4) : fileName;
-		for (int suffix = 0; ; suffix++) {
-			String backupName = suffix == 0
-					? baseName + ".preserved-" + tag + ".brd"
-					: baseName + ".preserved-" + tag + "." + suffix + ".brd";
-			Path backupPath = dir != null ? dir.resolve(backupName) : Paths.get(backupName);
-			if (Files.exists(backupPath)) {
-				continue;
-			}
-			try {
-				Files.move(sourcePath, backupPath);
-				Logger.getGlobal().warning("Preserved non-target replay before overwrite at " + backupPath);
-				return backupPath;
-			} catch (FileAlreadyExistsException ignored) {
-				// Retry with next suffix.
-			}
+		String[] hashes = new String[models.length];
+		boolean ln = false;
+		for (int i = 0; i < models.length; i++) {
+			hashes[i] = models[i].getSHA256();
+			ln |= models[i].containsUndefinedLongNote();
 		}
+		return store.exportCourse(ReplayStore.courseSlotKey(hashes, ln, lnmode, index, constraint),
+				outputPath, overwrite);
 	}
 
-	private void preserveLegacyLr2BeforeOverwrite(Path legacyPath, Path lr2Path, String fileName) throws IOException {
-		Path lr2Dir = lr2Path.getParent();
-		if (lr2Dir != null) {
-			Files.createDirectories(lr2Dir);
+	/** Non-destructively imports valid legacy {@code .brd} replays into {@code replay.db} / {@code replay_lr2.db}. */
+	public ReplayStore.ImportReport importLegacyReplays(SecondaryScoringRule rule) {
+		if (bms.player.beatoraja.preview.PreviewGuard.blocks("replay write")) {
+			return new ReplayStore.ImportReport(0, 0, 0, 0);
 		}
-		if (!Files.exists(lr2Path)) {
-			try {
-				Files.move(legacyPath, lr2Path);
-				return;
-			} catch (FileAlreadyExistsException ignored) {
-				// Fall through to conflict check below.
-			}
-		}
-		if (Files.mismatch(legacyPath, lr2Path) != -1L) {
-			archiveLegacyLr2Backup(legacyPath, fileName);
-		}
-	}
-
-	private Path archiveLegacyLr2Backup(Path legacyPath, String fileName) throws IOException {
-		Path lr2Dir = Paths.get(getReplayDataFolder(SecondaryScoringRule.LR2));
-		Files.createDirectories(lr2Dir);
-		String baseName = fileName.endsWith(".brd") ? fileName.substring(0, fileName.length() - 4) : fileName;
-		for (int suffix = 0; ; suffix++) {
-			String backupName = suffix == 0
-					? baseName + ".legacy-lr2-backup.brd"
-					: baseName + ".legacy-lr2-backup." + suffix + ".brd";
-			Path backupPath = lr2Dir.resolve(backupName);
-			if (Files.exists(backupPath)) {
-				continue;
-			}
-			try {
-				Files.move(legacyPath, backupPath);
-				Logger.getGlobal().warning("Preserved legacy LR2 replay conflict at " + backupPath);
-				return backupPath;
-			} catch (FileAlreadyExistsException ignored) {
-				// Retry with next suffix.
-			}
-		}
-	}
-
-	private static void writeReplayAtomically(Path target, String jsonPayload) throws IOException {
-		Path targetDir = target.getParent();
-		if (targetDir != null) {
-			Files.createDirectories(targetDir);
-		}
-		Path tmp = Files.createTempFile(targetDir, ".replay-", ".tmp");
-		try {
-			try (var writer = new OutputStreamWriter(
-					new BufferedOutputStream(new GZIPOutputStream(Files.newOutputStream(tmp))),
-					StandardCharsets.UTF_8)) {
-				writer.write(jsonPayload);
-				writer.flush();
-			}
-			try {
-				Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
-			} catch (AtomicMoveNotSupportedException e) {
-				Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING);
-			}
-		} catch (IOException | RuntimeException e) {
-			try {
-				Files.deleteIfExists(tmp);
-			} catch (IOException suppressed) {
-				e.addSuppressed(suppressed);
-			}
-			throw e;
-		}
-	}
-
-	private String getReplayDataFileName(String hash, boolean ln, int lnmode, int index) {
-		return (ln ? replay[lnmode] : "") + hash + (index > 0 ? "_" + index : "") + ".brd";
-	}
-
-	private Path getReplayDataPath(BMSModel model, int lnmode, int index, SecondaryScoringRule rule) {
-		return getReplayDataPath(model.getSHA256(), model.containsUndefinedLongNote(), lnmode, index, rule);
-	}
-
-	private Path getReplayDataPath(String hash, boolean ln, int lnmode, int index, SecondaryScoringRule rule) {
-		return Paths.get(getReplayDataFolder(rule), getReplayDataFileName(hash, ln, lnmode, index));
-	}
-
-	private String getReplayDataFilePath(BMSModel model, int lnmode, int index) {
-		return getReplayDataFilePath(model.getSHA256(), model.containsUndefinedLongNote(), lnmode, index);
-	}
-
-	private String getReplayDataFilePath(String hash, boolean ln, int lnmode, int index) {
-		return this.getReplayDataFolder(SecondaryScoringRule.BEATORAJA) + File.separatorChar
-				+ (ln ? replay[lnmode] : "") + hash + (index > 0 ? "_" + index : "");
-	}
-
-	private String getReplayDataFilePath(String[] hashes, boolean ln, int lnmode, int index,
-			CourseData.CourseDataConstraint[] constraint) {
-		StringBuilder hash = new StringBuilder();
-		for (String s : hashes) {
-			hash.append(s.substring(0, 10));
-		}
-		StringBuilder sb = new StringBuilder();
-		for (CourseData.CourseDataConstraint c : constraint) {
-			if (c != CLASS && c != MIRROR && c != RANDOM) {
-				for(int i = 0;i < CourseDataConstraint.values().length;i++) {
-					if(c == CourseDataConstraint.values()[i]) {
-						sb.append(String.format("%02d", i + 1));
-						break;
-					}
-				}
-			}
-		}
-		return this.getReplayDataFolder(SecondaryScoringRule.BEATORAJA) + File.separatorChar
-				+ (ln ? replay[lnmode] : "") + hash + (sb.length() > 0 ? "_" + sb.toString() : "")
-				+ (index > 0 ? "_" + index : "");
-	}
-
-	private String getReplayDataFolder(SecondaryScoringRule rule) {
-		return playerpath + File.separatorChar + player + File.separatorChar
-				+ (rule == SecondaryScoringRule.LR2 ? "replay_lr2" : "replay");
+		ReplayStore store = getReplayStore();
+		return store != null ? store.importLegacyReplays(rule) : new ReplayStore.ImportReport(0, 0, 0, 0);
 	}
 }

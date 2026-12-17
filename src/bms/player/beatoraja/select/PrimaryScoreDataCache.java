@@ -17,6 +17,7 @@ public final class PrimaryScoreDataCache extends ScoreDataCache {
     private final Map<String, PrimaryScoringSelection> selections = new java.util.concurrent.ConcurrentHashMap<>();
     private final Map<String, PrimaryScoringSelection.ScoringInfo> scoringInfos = new java.util.concurrent.ConcurrentHashMap<>();
     private final Map<String, Integer> scoringModes = new java.util.concurrent.ConcurrentHashMap<>();
+    private final Map<String, Boolean> lr2SyncEligibility = new java.util.concurrent.ConcurrentHashMap<>();
 
     /** One effective score/log view preserves global SQL ordering, limits and per-song fallback. */
     public SongData[] querySongs(SongDatabaseAccessor database, String sql, String info) {
@@ -39,7 +40,7 @@ public final class PrimaryScoreDataCache extends ScoreDataCache {
 
     public boolean usesStandardRule(SongData song, int lnmode) { return effectiveRule(song, lnmode) == SecondaryScoringRule.BEATORAJA; }
 
-    @Override public void clear() { super.clear(); selections.clear(); scoringInfos.clear(); scoringModes.clear(); }
+    @Override public void clear() { super.clear(); selections.clear(); scoringInfos.clear(); scoringModes.clear(); lr2SyncEligibility.clear(); }
 
     private boolean needsPlannedMode(SongData song) { return song.hasRandomSequence() || config.getLongnoteMode() > 0; }
 
@@ -150,8 +151,10 @@ public final class PrimaryScoreDataCache extends ScoreDataCache {
         if (config.isLr2Mode()) {
             return selectionFor(song, lnmode).effective() == SecondaryScoringRule.LR2;
         }
-        int mappedGauge = LunaticRave2GrooveGauge.mapBeatorajaGauge(config.getGauge());
-        return computeLr2Selection(song, lnmode, mappedGauge).effective() == SecondaryScoringRule.LR2;
+        return lr2SyncEligibility.computeIfAbsent(cacheKey(song) + ":" + lnmode, key -> {
+            int mappedGauge = LunaticRave2GrooveGauge.mapBeatorajaGauge(config.getGauge());
+            return computeLr2Selection(song, lnmode, mappedGauge).effective() == SecondaryScoringRule.LR2;
+        });
     }
 
     private PrimaryScoringSelection computeSelection(SongData song, int lnmode) {

@@ -246,21 +246,16 @@ public final class PlayDataAccessor implements AutoCloseable {
 		List<ScoreDatabaseAccessor.KeyPressCount> base = scoredb != null
 				? scoredb.getKeyPressCounts(todayOnly ? ScoreDatabaseAccessor.today() : -1) : List.of();
 		List<ScoreDatabaseAccessor.KeyPressCount> lr2Counts = List.of();
-		boolean lr2Exists = false;
-		if (playerpath != null && player != null) {
-			Path lr2ScorePath = Path.of(playerpath, player, "score" + SecondaryScoringRule.LR2.databaseSuffix() + ".db");
-			synchronized (this) {
-				lr2Exists = ruleScores.containsKey(SecondaryScoringRule.LR2) || Files.exists(lr2ScorePath);
-			}
+		RuleScoreStore openLr2;
+		synchronized (this) {
+			openLr2 = ruleScores != null ? ruleScores.get(SecondaryScoringRule.LR2) : null;
 		}
-		if (lr2Exists) {
-			try {
-				var store = getRuleScores(SecondaryScoringRule.LR2, false);
-				if (store != null) {
-					lr2Counts = store.readKeyPressCounts(todayOnly);
-				}
-			} catch (SQLException | ClassNotFoundException e) {
-				Logger.getGlobal().log(Level.WARNING, "Could not read LR2 key press counts", e);
+		if (openLr2 != null) {
+			lr2Counts = openLr2.readKeyPressCounts(todayOnly);
+		} else if (playerpath != null && player != null) {
+			Path lr2ScorePath = Path.of(playerpath, player, "score" + SecondaryScoringRule.LR2.databaseSuffix() + ".db");
+			if (Files.isRegularFile(lr2ScorePath)) {
+				lr2Counts = readKeyPressCountsReadOnly(lr2ScorePath, todayOnly);
 			}
 		}
 		if (lr2Counts.isEmpty()) {
@@ -279,6 +274,44 @@ public final class PlayDataAccessor implements AutoCloseable {
 			merged.merge(k, c, (a, b) -> new ScoreDatabaseAccessor.KeyPressCount(a.side(), a.offset(), a.count() + b.count()));
 		}
 		return new ArrayList<>(merged.values());
+	}
+
+	/**
+	 * Reads {@code keypress} rows directly via a read-only SQLite connection so querying key presses on a
+	 * profile that contains only {@code score_lr2.db} never instantiates {@link RuleScoreStore}, never creates
+	 * {@code scorelog_lr2.db}/{@code scoredatalog_lr2.db}, and never triggers legacy migration.
+	 */
+	private static List<ScoreDatabaseAccessor.KeyPressCount> readKeyPressCountsReadOnly(Path dbPath, boolean todayOnly) {
+		var sqliteConfig = new org.sqlite.SQLiteConfig();
+		sqliteConfig.setReadOnly(true);
+		sqliteConfig.setBusyTimeout(1_000);
+		String url = "jdbc:sqlite:" + dbPath.toAbsolutePath();
+		try (var conn = sqliteConfig.createConnection(url)) {
+			try (var check = conn.prepareStatement("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'keypress'");
+				 var exists = check.executeQuery()) {
+				if (!exists.next()) {
+					return List.of();
+				}
+			}
+			String sql = todayOnly
+					? "SELECT side, skin_offset, SUM([count]) FROM keypress WHERE date = ? GROUP BY side, skin_offset"
+					: "SELECT side, skin_offset, SUM([count]) FROM keypress GROUP BY side, skin_offset";
+			try (var stmt = conn.prepareStatement(sql)) {
+				if (todayOnly) {
+					stmt.setLong(1, ScoreDatabaseAccessor.today());
+				}
+				try (var rs = stmt.executeQuery()) {
+					List<ScoreDatabaseAccessor.KeyPressCount> result = new ArrayList<>();
+					while (rs.next()) {
+						result.add(new ScoreDatabaseAccessor.KeyPressCount(rs.getInt(1), rs.getInt(2), rs.getLong(3)));
+					}
+					return result;
+				}
+			}
+		} catch (SQLException e) {
+			Logger.getGlobal().log(Level.WARNING, "Could not read LR2 key press counts from " + dbPath, e);
+			return List.of();
+		}
 	}
 
 	/** 今日の打鍵数に加算する / Adds presses to today's counts */
@@ -671,14 +704,14 @@ public final class PlayDataAccessor implements AutoCloseable {
 		if (effective == SecondaryScoringRule.LR2) {
 			Path lr2Path = getReplayDataPath(hash, ln, lnmode, index, SecondaryScoringRule.LR2);
 			if (Files.exists(lr2Path)) {
-				return true;
+				return isLr2Stamped(lr2Path);
 			}
-			return isLegacyLr2Stamped(legacyPath);
+			return isLr2Stamped(legacyPath);
 		}
 		if (!Files.exists(legacyPath)) {
 			return false;
 		}
-		return !isLegacyLr2Stamped(legacyPath);
+		return !isLr2Stamped(legacyPath);
 	}
 
 	public boolean existsReplayData(BMSModel[] models, int lnmode, int index,
@@ -753,7 +786,7 @@ public final class PlayDataAccessor implements AutoCloseable {
 				result = readReplayFile(replayPath, ReplayData.class);
 			} else if (Files.exists(legacyPath)) {
 				ReplayData rawLegacy = readReplayFile(legacyPath, ReplayData.class);
-				if (rawLegacy == null || !SecondaryScoringRule.LR2.id().equals(rawLegacy.primaryScoringRuleId)) {
+				if (!isLr2Owned(rawLegacy)) {
 					return ReplayLoadResult.missing();
 				}
 				replayPath = legacyPath;
@@ -767,7 +800,7 @@ public final class PlayDataAccessor implements AutoCloseable {
 			}
 			replayPath = legacyPath;
 			result = readReplayFile(replayPath, ReplayData.class);
-			if (result != null && SecondaryScoringRule.LR2.id().equals(result.primaryScoringRuleId)) {
+			if (isLr2Owned(result)) {
 				return ReplayLoadResult.missing();
 			}
 		}
@@ -777,6 +810,11 @@ public final class PlayDataAccessor implements AutoCloseable {
 		String unsupported = PrimaryScoringSelection.unsupportedReplayRule(result);
 		if (unsupported != null) {
 			return ReplayLoadResult.unsupportedRule(unsupported);
+		}
+		if (effective == SecondaryScoringRule.LR2 && !isLr2Owned(result)) {
+			Logger.getGlobal().warning("replay_lr2 内のリプレイが lr2 以外のルールに属しています : " + replayPath
+					+ " (primaryScoringRuleId=" + result.primaryScoringRuleId + ")");
+			return ReplayLoadResult.invalid();
 		}
 		if (!isValidReplay(result, replayPath)) {
 			return ReplayLoadResult.invalid();
@@ -851,7 +889,9 @@ public final class PlayDataAccessor implements AutoCloseable {
 	static <T> T readReplayFile(Path path, Class<T> type) {
 		Json json = new Json();
 		json.setIgnoreUnknownFields(true);
-		try (InputStream input = new BufferedInputStream(new GZIPInputStream(Files.newInputStream(path)))) {
+		try (InputStream raw = Files.newInputStream(path);
+			 InputStream gzip = new GZIPInputStream(raw);
+			 InputStream input = new BufferedInputStream(gzip)) {
 			return json.fromJson(type, input);
 		} catch (IOException | RuntimeException e) {
 			Logger.getGlobal().warning("リプレイデータ読み込み失敗 : " + path + " : " + e.getMessage());
@@ -893,10 +933,8 @@ public final class PlayDataAccessor implements AutoCloseable {
 		Json json = new Json();
 		json.setOutputType(OutputType.json);
 		try {
-			if (effective == SecondaryScoringRule.BEATORAJA) {
-				Path lr2Path = getReplayDataPath(model, lnmode, index, SecondaryScoringRule.LR2);
-				preserveLegacyLr2BeforeOverwrite(targetPath, lr2Path, fileName);
-			}
+			Path lr2Path = getReplayDataPath(model, lnmode, index, SecondaryScoringRule.LR2);
+			preserveExistingReplayBeforeOverwrite(targetPath, lr2Path, fileName, effective);
 			rd.shrink();
 			writeReplayAtomically(targetPath, json.prettyPrint(rd));
 			return true;
@@ -974,6 +1012,7 @@ public final class PlayDataAccessor implements AutoCloseable {
 		json.setOutputType(OutputType.json);
 		try {
 			Path targetPath = Paths.get(this.getReplayDataFilePath(hash, ln, lnmode, index, constraint) + ".brd");
+			preserveExistingCourseReplayBeforeOverwrite(targetPath);
 			Stream.of(rd).forEach(ReplayData::shrink);
 			writeReplayAtomically(targetPath, json.prettyPrint(rd));
 			Logger.getGlobal().info("コースリプレイを保存:" + targetPath);
@@ -996,8 +1035,13 @@ public final class PlayDataAccessor implements AutoCloseable {
 		try {
 			if (effective == SecondaryScoringRule.LR2) {
 				Path lr2Path = getReplayDataPath(model, lnmode, index, SecondaryScoringRule.LR2);
-				boolean hasLr2 = Files.exists(lr2Path);
-				boolean hasLegacyLr2 = isLegacyLr2Stamped(legacyPath);
+				boolean lr2FileExists = Files.exists(lr2Path);
+				if (lr2FileExists && !isLr2Stamped(lr2Path)) {
+					// Never silently delete a foreign, unsupported, or unreadable file placed in replay_lr2/.
+					return;
+				}
+				boolean hasLr2 = lr2FileExists;
+				boolean hasLegacyLr2 = isLr2Stamped(legacyPath);
 				if (hasLr2 && hasLegacyLr2) {
 					if (Files.mismatch(legacyPath, lr2Path) == -1L) {
 						Files.deleteIfExists(lr2Path);
@@ -1014,7 +1058,7 @@ public final class PlayDataAccessor implements AutoCloseable {
 					Files.deleteIfExists(legacyPath);
 				}
 			} else {
-				if (Files.exists(legacyPath) && !isLegacyLr2Stamped(legacyPath)) {
+				if (Files.exists(legacyPath) && isBeatorajaOwned(readReplayFile(legacyPath, ReplayData.class))) {
 					Files.deleteIfExists(legacyPath);
 				}
 			}
@@ -1023,18 +1067,118 @@ public final class PlayDataAccessor implements AutoCloseable {
 		}
 	}
 
-	private static boolean isLegacyLr2Stamped(Path path) {
-		if (!Files.exists(path)) {
-			return false;
-		}
-		ReplayData raw = readReplayFile(path, ReplayData.class);
+	private static boolean isLr2Owned(ReplayData raw) {
 		return raw != null && SecondaryScoringRule.LR2.id().equals(raw.primaryScoringRuleId);
 	}
 
-	private void preserveLegacyLr2BeforeOverwrite(Path legacyPath, Path lr2Path, String fileName) throws IOException {
-		if (!isLegacyLr2Stamped(legacyPath)) {
+	private static boolean isBeatorajaOwned(ReplayData raw) {
+		if (raw == null) {
+			return false;
+		}
+		String id = raw.primaryScoringRuleId;
+		return id == null || id.isBlank() || SecondaryScoringRule.BEATORAJA.id().equals(id);
+	}
+
+	private static boolean isLr2Stamped(Path path) {
+		if (!Files.exists(path)) {
+			return false;
+		}
+		return isLr2Owned(readReplayFile(path, ReplayData.class));
+	}
+
+	/**
+	 * Preserves any existing replay at {@code targetPath} that does not belong to {@code effective}
+	 * (legacy LR2, removed/unknown scoring rule, foreign rule, or unreadable/corrupt bytes) before
+	 * {@code targetPath} is overwritten. If archiving fails, throws {@link IOException} so the original
+	 * file remains untouched.
+	 */
+	private void preserveExistingReplayBeforeOverwrite(Path targetPath, Path lr2Path, String fileName,
+			SecondaryScoringRule effective) throws IOException {
+		if (!Files.exists(targetPath)) {
 			return;
 		}
+		ReplayData raw = readReplayFile(targetPath, ReplayData.class);
+		if (effective == SecondaryScoringRule.BEATORAJA) {
+			if (isBeatorajaOwned(raw)) {
+				return;
+			}
+			if (isLr2Owned(raw)) {
+				preserveLegacyLr2BeforeOverwrite(targetPath, lr2Path, fileName);
+				return;
+			}
+			String unsupported = PrimaryScoringSelection.unsupportedReplayRule(raw);
+			String tag = unsupported != null ? "unsupported-" + sanitizeArchiveTag(unsupported) : "unreadable";
+			archivePreservedReplay(targetPath, tag);
+			return;
+		}
+		// effective == LR2
+		if (isLr2Owned(raw)) {
+			return;
+		}
+		if (raw == null) {
+			archivePreservedReplay(targetPath, "unreadable");
+			return;
+		}
+		String unsupported = PrimaryScoringSelection.unsupportedReplayRule(raw);
+		if (unsupported != null) {
+			archivePreservedReplay(targetPath, "unsupported-" + sanitizeArchiveTag(unsupported));
+			return;
+		}
+		archivePreservedReplay(targetPath, "foreign-beatoraja");
+	}
+
+	private static void preserveExistingCourseReplayBeforeOverwrite(Path targetPath) throws IOException {
+		if (!Files.exists(targetPath)) {
+			return;
+		}
+		ReplayData[] raw = readReplayFile(targetPath, ReplayData[].class);
+		if (raw == null) {
+			archivePreservedReplay(targetPath, "unreadable");
+			return;
+		}
+		for (ReplayData rd : raw) {
+			String unsupported = PrimaryScoringSelection.unsupportedReplayRule(rd);
+			if (unsupported != null) {
+				archivePreservedReplay(targetPath, "unsupported-" + sanitizeArchiveTag(unsupported));
+				return;
+			}
+		}
+	}
+
+	private static String sanitizeArchiveTag(String value) {
+		if (value == null || value.isBlank()) {
+			return "unknown";
+		}
+		String cleaned = value.replaceAll("[^A-Za-z0-9._-]", "_");
+		return cleaned.length() > 32 ? cleaned.substring(0, 32) : cleaned;
+	}
+
+	private static Path archivePreservedReplay(Path sourcePath, String tag) throws IOException {
+		Path dir = sourcePath.getParent();
+		if (dir != null) {
+			Files.createDirectories(dir);
+		}
+		String fileName = sourcePath.getFileName().toString();
+		String baseName = fileName.endsWith(".brd") ? fileName.substring(0, fileName.length() - 4) : fileName;
+		for (int suffix = 0; ; suffix++) {
+			String backupName = suffix == 0
+					? baseName + ".preserved-" + tag + ".brd"
+					: baseName + ".preserved-" + tag + "." + suffix + ".brd";
+			Path backupPath = dir != null ? dir.resolve(backupName) : Paths.get(backupName);
+			if (Files.exists(backupPath)) {
+				continue;
+			}
+			try {
+				Files.move(sourcePath, backupPath);
+				Logger.getGlobal().warning("Preserved non-target replay before overwrite at " + backupPath);
+				return backupPath;
+			} catch (FileAlreadyExistsException ignored) {
+				// Retry with next suffix.
+			}
+		}
+	}
+
+	private void preserveLegacyLr2BeforeOverwrite(Path legacyPath, Path lr2Path, String fileName) throws IOException {
 		Path lr2Dir = lr2Path.getParent();
 		if (lr2Dir != null) {
 			Files.createDirectories(lr2Dir);

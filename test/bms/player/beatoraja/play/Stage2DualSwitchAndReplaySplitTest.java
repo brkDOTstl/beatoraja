@@ -158,6 +158,7 @@ public final class Stage2DualSwitchAndReplaySplitTest {
 			runtimeMatrix2x2AndZeroScoreDbWrites(Files.createDirectory(root.resolve("matrix")));
 			replaySplitLegacyProtectionDeleteAndMissingGuard(Files.createDirectory(root.resolve("replay")));
 			selectScreenEffectiveRuleFallbackIndicatorAndBarLamps(Files.createDirectory(root.resolve("select")));
+			verifyT390AuditFixes(Files.createDirectory(root.resolve("t390")));
 		} finally {
 			closeTracked();
 			deleteTree(root);
@@ -1314,6 +1315,208 @@ public final class Stage2DualSwitchAndReplaySplitTest {
 			boolean refreshed = barManager.refreshAfterResult(eligibleSong, null);
 			check(refreshed && !eligibleBar.existsReplay(0) && eligibleBar.existsReplay(2) && eligibleBar.existsReplay(3),
 					"BarManager.refreshAfterResult updates replay lamps for active LR2 rule (0=F, 2=T, 3=T)");
+		}
+	}
+
+	// =============================================================================================
+	// 5. D2 T390 Audit Fixes (#leads #245 / #247)
+	// =============================================================================================
+	private static void verifyT390AuditFixes(Path dir) throws Exception {
+		Path songs = Files.createDirectory(dir.resolve("songs"));
+		Path chartPath = songs.resolve("eligible.bme");
+		Files.writeString(chartPath, ELIGIBLE_7K_BMS, StandardCharsets.UTF_8);
+		BMSModel model = ChartDecoder.getDecoder(chartPath).decode(new ChartInformation(chartPath, 0, null));
+
+		// (1) Legacy unsupported ("pulsus") and corrupt files in replay/ are archived verbatim BEFORE BEATORAJA overwrite,
+		//     and abort-on-IOException keeps the original untouched; deleteReplayData never silently deletes them.
+		Path p1Dir = Files.createDirectory(dir.resolve("players_preserve"));
+		Path profile1 = Files.createDirectories(p1Dir.resolve("p1"));
+		Path replayDir = Files.createDirectories(profile1.resolve("replay"));
+		Path lr2Dir = Files.createDirectories(profile1.resolve("replay_lr2"));
+		try (PlayDataAccessor pda = new PlayDataAccessor(playerConfig(p1Dir, "p1"))) {
+			Path stdSlot0 = replayDir.resolve(model.getSHA256() + ".brd");
+			Path lr2Slot0 = lr2Dir.resolve(model.getSHA256() + ".brd");
+
+			// (1a) Unsupported "pulsus" in replay/ -> inspect returns UNSUPPORTED_RULE; delete(BEATORAJA) does NOT delete it;
+			//      wrireReplayData(BEATORAJA) archives original pulsus bytes to .preserved-unsupported-pulsus.brd!
+			writeLegacyFileInReplayDir(pda, makeReplay("pulsus", model, 701), model, 0, stdSlot0);
+			byte[] pulsusBytes = Files.readAllBytes(stdSlot0);
+			String pulsusHash = sha256(pulsusBytes);
+			check(pda.inspectReplayData(model, 0, 0, SecondaryScoringRule.BEATORAJA).status()
+					== PlayDataAccessor.ReplayLoadStatus.UNSUPPORTED_RULE,
+					"T390-1a: pulsus replay reports UNSUPPORTED_RULE");
+			pda.deleteReplayData(model, 0, 0, SecondaryScoringRule.BEATORAJA);
+			check(Files.exists(stdSlot0) && sha256(Files.readAllBytes(stdSlot0)).equals(pulsusHash),
+					"T390-1a: deleteReplayData(BEATORAJA) must NOT delete unsupported pulsus file");
+
+			// Locked pulsus file -> archive fails with IOException -> wrireReplayData returns false & preserves original untouched
+			boolean isWindows = System.getProperty("os.name", "").toLowerCase(java.util.Locale.ROOT).contains("win");
+			if (isWindows) {
+				boolean wroteLocked;
+				try (java.io.RandomAccessFile locked = new java.io.RandomAccessFile(stdSlot0.toFile(), "r")) {
+					wroteLocked = pda.wrireReplayData(makeReplay("beatoraja", model, 702), model, 0, 0, SecondaryScoringRule.BEATORAJA);
+				}
+				check(!wroteLocked, "T390-1a: locked pulsus archive failure must return false");
+				check(sha256(Files.readAllBytes(stdSlot0)).equals(pulsusHash),
+						"T390-1a: locked pulsus bytes remain untouched after failed overwrite");
+			}
+
+			check(pda.wrireReplayData(makeReplay("beatoraja", model, 703), model, 0, 0, SecondaryScoringRule.BEATORAJA),
+					"T390-1a: BEATORAJA overwrite succeeds while archiving pulsus");
+			Path preservedPulsus = replayDir.resolve(model.getSHA256() + ".preserved-unsupported-pulsus.brd");
+			check(Files.exists(preservedPulsus) && sha256(Files.readAllBytes(preservedPulsus)).equals(pulsusHash),
+					"T390-1a: original pulsus bytes preserved verbatim at " + preservedPulsus);
+			check(pda.readReplayData(model, 0, 0, SecondaryScoringRule.BEATORAJA).randomoptionseed == 703,
+					"T390-1a: new BEATORAJA replay readable in slot 0");
+
+			// (1b) Misplaced BEATORAJA (and blank-id) replay placed in replay_lr2/:
+			//      existsReplayData(LR2)==false (no false lamp!), inspectReplayData(LR2)==INVALID (never OK!),
+			//      deleteReplayData(LR2) leaves it untouched, and wrireReplayData(LR2) archives it to .preserved-foreign-beatoraja.brd!
+			writeLegacyFileInReplayDir(pda, makeReplay("beatoraja", model, 704), model, 0, lr2Slot0);
+			String misplacedHash = sha256(Files.readAllBytes(lr2Slot0));
+			check(!pda.existsReplayData(model, 0, 0, SecondaryScoringRule.LR2),
+					"T390-1b: misplaced beatoraja file in replay_lr2/ must NOT light LR2 lamp");
+			check(pda.inspectReplayData(model, 0, 0, SecondaryScoringRule.LR2).status()
+					== PlayDataAccessor.ReplayLoadStatus.INVALID,
+					"T390-1b: inspectReplayData(LR2) on misplaced beatoraja file in replay_lr2/ must return INVALID, not OK");
+			pda.deleteReplayData(model, 0, 0, SecondaryScoringRule.LR2);
+			check(Files.exists(lr2Slot0) && sha256(Files.readAllBytes(lr2Slot0)).equals(misplacedHash),
+					"T390-1b: deleteReplayData(LR2) must NOT silently delete misplaced foreign file");
+			check(pda.wrireReplayData(makeReplay("lr2", model, 705), model, 0, 0, SecondaryScoringRule.LR2),
+					"T390-1b: writing LR2 replay archives misplaced foreign beatoraja file");
+			Path preservedForeign = lr2Dir.resolve(model.getSHA256() + ".preserved-foreign-beatoraja.brd");
+			check(Files.exists(preservedForeign) && sha256(Files.readAllBytes(preservedForeign)).equals(misplacedHash),
+					"T390-1b: misplaced beatoraja bytes preserved at " + preservedForeign);
+
+			// Also verify blank primaryScoringRuleId placed in replay_lr2/ is rejected as INVALID & lamp=false
+			pda.deleteReplayData(model, 0, 0, SecondaryScoringRule.LR2);
+			writeLegacyFileInReplayDir(pda, makeReplay(null, model, 706), model, 0, lr2Slot0);
+			check(!pda.existsReplayData(model, 0, 0, SecondaryScoringRule.LR2),
+					"T390-1b: unstamped legacy file in replay_lr2/ must NOT light LR2 lamp");
+			check(pda.inspectReplayData(model, 0, 0, SecondaryScoringRule.LR2).status()
+					== PlayDataAccessor.ReplayLoadStatus.INVALID,
+					"T390-1b: unstamped legacy file in replay_lr2/ must return INVALID");
+
+			// (2) Corrupt non-gzip file repeated exists/inspect MUST NOT leak Windows file handle:
+			//     immediate Files.move(tmp, target, REPLACE_EXISTING, ATOMIC_MOVE) AND wrireReplayData succeed WITHOUT GC!
+			Path corruptSlot1 = replayDir.resolve(model.getSHA256() + "_1.brd");
+			byte[] corruptBytes = "NOT_A_GZIP_HEADER_CORRUPT_PAYLOAD".getBytes(StandardCharsets.UTF_8);
+			String corruptHash = sha256(corruptBytes);
+			Files.write(corruptSlot1, corruptBytes);
+			for (int i = 0; i < 6; i++) {
+				check(pda.existsReplayData(model, 0, 1, SecondaryScoringRule.BEATORAJA),
+						"T390-2: corrupt slot1 exists under BEATORAJA");
+				check(pda.inspectReplayData(model, 0, 1, SecondaryScoringRule.BEATORAJA).status()
+						== PlayDataAccessor.ReplayLoadStatus.INVALID,
+						"T390-2: corrupt slot1 inspect returns INVALID on repeat " + i);
+			}
+			// Exact D2 Windows repro: atomic overwrite of existing corrupt target WITHOUT System.gc()!
+			Path tmpReplace = replayDir.resolve("atomic-replace-test.tmp");
+			Files.write(tmpReplace, corruptBytes);
+			try {
+				Files.move(tmpReplace, corruptSlot1,
+						java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+						java.nio.file.StandardCopyOption.ATOMIC_MOVE);
+			} catch (java.nio.file.AtomicMoveNotSupportedException e) {
+				Files.move(tmpReplace, corruptSlot1, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+			}
+			// Re-inspect corruptSlot1 repeatedly, then overwrite via wrireReplayData(BEATORAJA) -> archives corrupt bytes & writes cleanly!
+			for (int i = 0; i < 4; i++) {
+				check(pda.inspectReplayData(model, 0, 1, SecondaryScoringRule.BEATORAJA).status()
+						== PlayDataAccessor.ReplayLoadStatus.INVALID,
+						"T390-2: re-inspect corrupt slot1 returns INVALID");
+			}
+			check(pda.wrireReplayData(makeReplay("beatoraja", model, 707), model, 0, 1, SecondaryScoringRule.BEATORAJA),
+					"T390-2: wrireReplayData after corrupt inspects succeeds immediately without GC");
+			Path preservedCorrupt = replayDir.resolve(model.getSHA256() + "_1.preserved-unreadable.brd");
+			check(Files.exists(preservedCorrupt) && sha256(Files.readAllBytes(preservedCorrupt)).equals(corruptHash),
+					"T390-2: corrupt bytes archived verbatim at " + preservedCorrupt);
+			check(pda.readReplayData(model, 0, 1, SecondaryScoringRule.BEATORAJA).randomoptionseed == 707,
+					"T390-2: new replay readable after archiving corrupt slot1");
+			checkNoTmpFiles(replayDir);
+			checkNoTmpFiles(lr2Dir);
+		}
+
+		// (3) Partial profile with ONLY score_lr2.db (and keypress rows) + legacy score-lunaticrave2.db:
+		//     readKeyPressCounts(false/true) MUST return counts WITHOUT creating scorelog_lr2.db or scoredatalog_lr2.db!
+		Path p2Dir = Files.createDirectory(dir.resolve("players_partial_lr2db"));
+		Path profile2 = Files.createDirectories(p2Dir.resolve("p1"));
+		Path partialLr2Db = profile2.resolve("score_lr2.db");
+		try (var conn = DriverManager.getConnection("jdbc:sqlite:" + partialLr2Db);
+				var stmt = conn.createStatement()) {
+			stmt.executeUpdate("CREATE TABLE keypress (date INTEGER NOT NULL, side INTEGER NOT NULL, skin_offset INTEGER NOT NULL, [count] INTEGER NOT NULL, PRIMARY KEY (date, side, skin_offset))");
+			long today = bms.player.beatoraja.ScoreDatabaseAccessor.today();
+			stmt.executeUpdate("INSERT INTO keypress VALUES (" + today + ", 0, 1, 17)");
+			stmt.executeUpdate("INSERT INTO keypress VALUES (" + (today - 86400) + ", 0, 1, 25)");
+		}
+		Path scorelogLr2 = profile2.resolve("scorelog_lr2.db");
+		Path scoredatalogLr2 = profile2.resolve("scoredatalog_lr2.db");
+		check(!Files.exists(scorelogLr2) && !Files.exists(scoredatalogLr2),
+				"T390-3: precondition log DBs absent");
+		try (PlayDataAccessor pda = new PlayDataAccessor(playerConfig(p2Dir, "p1"))) {
+			List<KeyPressCount> total = pda.readKeyPressCounts(false);
+			List<KeyPressCount> today = pda.readKeyPressCounts(true);
+			check(keyCount(total, 0, 1) == 42L, "T390-3: readKeyPressCounts(false) reads 42 from partial score_lr2.db, got " + total);
+			check(keyCount(today, 0, 1) == 17L, "T390-3: readKeyPressCounts(true) reads 17 from partial score_lr2.db, got " + today);
+			check(!Files.exists(scorelogLr2), "T390-3: readKeyPressCounts MUST NOT create scorelog_lr2.db");
+			check(!Files.exists(scoredatalogLr2), "T390-3: readKeyPressCounts MUST NOT create scoredatalog_lr2.db");
+		}
+
+		// (4) PrimaryScoreDataCache.isLr2EligibleForSync caches #RANDOM chart (0 disk reads after warmup across 12 summary calls!)
+		Path randomFile = songs.resolve("random_sync.bme");
+		Files.writeString(randomFile, """
+				#PLAYER 1
+				#TITLE Random Sync Cache Test
+				#ARTIST Stage2
+				#BPM 120
+				#RANK 2
+				#PLAYLEVEL 1
+				#TOTAL 400
+				#WAV01 tap.wav
+				#RANDOM 2
+				#IF 1
+				#00111:01
+				#ENDIF
+				#IF 2
+				#00112:01
+				#ENDIF
+				#00213:01
+				""", StandardCharsets.UTF_8);
+		BMSModel randomModel = ChartDecoder.getDecoder(randomFile).decode(new ChartInformation(randomFile, 0, null));
+		SongData randomSong = new SongData(randomModel, false);
+		randomSong.setPath(randomFile.toString());
+		check(randomSong.hasRandomSequence(), "T390-4: precondition hasRandomSequence == true");
+
+		Path p3Dir = Files.createDirectory(dir.resolve("players_sync_cache"));
+		Files.createDirectories(p3Dir.resolve("p1"));
+		Config c3 = playerConfig(p3Dir, "p1");
+		PlayerConfig pc3 = new PlayerConfig();
+		pc3.setLr2Mode(false);
+		pc3.setSyncScoring(true);
+		pc3.setGauge(AbstractGrooveGauge.NORMAL);
+		try (PlayDataAccessor pda = new PlayDataAccessor(c3)) {
+			PrimaryScoreDataCache cache = new PrimaryScoreDataCache(pda, pc3);
+			MusicSelector selector = allocate(MusicSelector.class);
+			BarManager bm = new BarManager(selector);
+			set(selector, MusicSelector.class, "config", pc3);
+			set(selector, MusicSelector.class, "scorecache", cache);
+			set(selector, MusicSelector.class, "manager", bm);
+			selectBar(bm, new SongBar(randomSong));
+
+			String warmup = selector.getSelectedScoringRuleSummary();
+			check("beatoraja (+ Sync)".equals(warmup), "T390-4: warmup summary must be 'beatoraja (+ Sync)', got " + warmup);
+			// Delete chart file from disk after warmup: 12 repeated summary calls MUST hit cache with ZERO disk reads!
+			Files.delete(randomFile);
+			for (int i = 0; i < 12; i++) {
+				String repeated = selector.getSelectedScoringRuleSummary();
+				check("beatoraja (+ Sync)".equals(repeated),
+						"T390-4: cached summary call #" + i + " must not re-read deleted chart file, got " + repeated);
+			}
+			// After cache.clear() (or context change), cache invalidates properly
+			cache.clear();
+			String afterClear = selector.getSelectedScoringRuleSummary();
+			check("beatoraja".equals(afterClear),
+					"T390-4: after cache.clear() deleted chart is re-evaluated as ineligible, got " + afterClear);
 		}
 	}
 

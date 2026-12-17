@@ -263,6 +263,7 @@ public final class Stage1ScoringRuleRemovalAndLegacyCompatTest {
 
         // Removed-rule replays: blocked before changeState(DECIDE), warning shown, .brd untouched, zero scores.
         for (String removed : REMOVED_IDS) {
+            clearTestBrds(players);
             var rd = replay(removed);
             rd.sha256 = model.getSHA256();
             rd.randomoption = 3;
@@ -292,6 +293,7 @@ public final class Stage1ScoringRuleRemovalAndLegacyCompatTest {
         // Empty-keylog removed-rule replays (#leads #233): inspectReplayData catches primaryScoringRuleId BEFORE
         // ReplayData.validate() drops the empty keylog, so readChart still blocks before DECIDE with exact rule notice.
         for (String removed : new String[]{"pulsus", "angolmois"}) {
+            clearTestBrds(players);
             var emptyRemoved = new ReplayData();
             emptyRemoved.primaryScoringRuleId = removed;
             emptyRemoved.sha256 = model.getSHA256();
@@ -317,6 +319,7 @@ public final class Stage1ScoringRuleRemovalAndLegacyCompatTest {
         }
 
         // Empty-keylog standard replay & corrupt .brd bytes (#leads #233): rejected before DECIDE with invalid warning.
+        clearTestBrds(players);
         var emptyStd = new ReplayData();
         emptyStd.primaryScoringRuleId = "beatoraja";
         emptyStd.sha256 = model.getSHA256();
@@ -368,6 +371,7 @@ public final class Stage1ScoringRuleRemovalAndLegacyCompatTest {
         readCourse.setAccessible(true);
 
         // (i) 2-song course where stage 2 has removed rule "pulsus" AND empty keylog -> REJECTED_REPLAY + rule warning.
+        clearTestBrds(players);
         var courseEmptyPulsus = new ReplayData();
         courseEmptyPulsus.primaryScoringRuleId = "pulsus";
         courseEmptyPulsus.sha256 = model2.getSHA256();
@@ -390,6 +394,7 @@ public final class Stage1ScoringRuleRemovalAndLegacyCompatTest {
 
         // (ii) 2-song course with mismatched replay array lengths 0, 1, 3 (all valid beatoraja entries) -> REJECTED_REPLAY.
         for (int len : new int[]{0, 1, 3}) {
+            clearTestBrds(players);
             ReplayData[] arr = new ReplayData[len];
             for (int i = 0; i < len; i++) {
                 arr[i] = withId(replay("beatoraja"), i == 0 ? model : model2);
@@ -429,6 +434,7 @@ public final class Stage1ScoringRuleRemovalAndLegacyCompatTest {
         // Supported replays proceed to changeState(DECIDE). The real MainController has no state here, so
         // reaching it is observable as a failure inside MainController.changeState.
         for (String supported : new String[]{null, "", "  ", "beatoraja", "lr2"}) {
+            clearTestBrds(players);
             var rd = replay(supported);
             rd.sha256 = model.getSHA256();
             check(playdata.wrireReplayData(rd, model, 0, 0), "supported replay written: '" + supported + "'");
@@ -485,6 +491,14 @@ public final class Stage1ScoringRuleRemovalAndLegacyCompatTest {
             }
         }
         return false;
+    }
+
+    private static void clearTestBrds(Path players) throws IOException {
+        try (var paths = Files.walk(players)) {
+            for (Path p : paths.filter(p -> p.toString().endsWith(".brd")).toList()) {
+                Files.deleteIfExists(p);
+            }
+        }
     }
 
     private static Path singleBrd(Path players) throws IOException {

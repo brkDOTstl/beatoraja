@@ -110,9 +110,13 @@ public class SongLibV2DatabaseAccessor implements SongDatabaseAccessor, AutoClos
 	private final boolean scanSongArchives;
 	private final SongArchiveExtractMode songArchiveExtractMode;
 
+	private static final int WRITE_BATCH_SIZE = 100;
+	private static final int WRITE_BUSY_RETRIES = 10;
+
 	private Map<String, SongReview> songReviewCache = Collections.emptyMap();
 	private boolean songReviewCacheLoaded;
 	private final AtomicLong songMetadataRevision = new AtomicLong();
+	private final AtomicLong lastScanEpoch = new AtomicLong();
 	private final AtomicBoolean closed = new AtomicBoolean();
 
 	private final AtomicLong ftsQueryCount = new AtomicLong();
@@ -1392,31 +1396,44 @@ public class SongLibV2DatabaseAccessor implements SongDatabaseAccessor, AutoClos
 			}
 			results.put(pathname, check);
 		}
-		if (!waitWhileHeld(held)) {
-			return 0;
-		}
-		try (Connection conn = ds.getConnection()) {
-			conn.setAutoCommit(false);
-			try (PreparedStatement updateFlags = conn.prepareStatement(
-					"UPDATE chart_location SET content_flags = (content_flags & ?) | ? WHERE path = ?")) {
-				for (var entry : results.entrySet()) {
-					writeResourceCheckByPath(conn, entry.getKey(), entry.getValue(), now);
-					updateFlags.setInt(1, ~SQLiteSongDatabaseAccessor.RESOURCE_CONTENT_MASK);
-					updateFlags.setInt(2, entry.getValue().applyContent(0));
-					updateFlags.setString(3, entry.getKey());
-					updateFlags.addBatch();
-				}
-				updateFlags.executeBatch();
-				conn.commit();
-			} catch (SQLException e) {
-				conn.rollback();
-				throw e;
+		while (true) {
+			if (!waitWhileHeld(held)) {
+				return 0;
 			}
-		} catch (SQLException e) {
-			Logger.getGlobal().warning("songlib_v2 checkUncheckedResources failed: " + e.getMessage());
-			return 0;
+			try (Connection conn = ds.getConnection()) {
+				conn.setAutoCommit(false);
+				try (PreparedStatement updateFlags = conn.prepareStatement(
+						"UPDATE chart_location SET content_flags = (content_flags & ?) | ? WHERE path = ?")) {
+					if (held != null && held.getAsBoolean()) {
+						conn.rollback();
+						continue;
+					}
+					for (var entry : results.entrySet()) {
+						writeResourceCheckByPath(conn, entry.getKey(), entry.getValue(), now);
+						updateFlags.setInt(1, ~SQLiteSongDatabaseAccessor.RESOURCE_CONTENT_MASK);
+						updateFlags.setInt(2, entry.getValue().applyContent(0));
+						updateFlags.setString(3, entry.getKey());
+						updateFlags.addBatch();
+					}
+					updateFlags.executeBatch();
+					if (held != null && held.getAsBoolean()) {
+						conn.rollback();
+						continue;
+					}
+					conn.commit();
+					break;
+				} catch (SQLException e) {
+					rollbackQuietly(conn);
+					throw e;
+				}
+			} catch (SQLException e) {
+				Logger.getGlobal().warning("songlib_v2 checkUncheckedResources failed: " + e.getMessage());
+				return 0;
+			}
 		}
-		checkpointWal();
+		if (held == null || !held.getAsBoolean()) {
+			checkpointWal();
+		}
 		return results.size();
 	}
 
@@ -1528,6 +1545,78 @@ public class SongLibV2DatabaseAccessor implements SongDatabaseAccessor, AutoClos
 				updateAll ? SongUpdateTask.newRebuildTime() : SongUpdateTask.DIFFERENTIAL, () -> false), info);
 	}
 
+	@FunctionalInterface
+	private interface SqlWriteAction {
+		void run(Connection conn) throws SQLException;
+	}
+
+	private static boolean isSqliteBusy(SQLException e) {
+		int code = e.getErrorCode() & 0xff;
+		return code == org.sqlite.SQLiteErrorCode.SQLITE_BUSY.code
+				|| code == org.sqlite.SQLiteErrorCode.SQLITE_LOCKED.code;
+	}
+
+	private static void rollbackQuietly(Connection conn) {
+		if (conn != null) {
+			try {
+				conn.rollback();
+			} catch (SQLException ignored) {
+			}
+		}
+	}
+
+	/**
+	 * Runs a short SQLite write transaction guarded by {@link SongUpdateTask#awaitWritable()} and
+	 * {@link SongUpdateTask#checkCancelled()}. Never sleeps while holding an open connection or
+	 * transaction: if PLAY write-hold engages mid-unit, rolls back immediately, closes the
+	 * connection to release the write lock, and loops back to {@code awaitWritable()}.
+	 */
+	private void runWriteUnit(SongUpdateTask task, SqlWriteAction action) throws SQLException {
+		int busyRetries = 0;
+		while (true) {
+			task.checkCancelled();
+			task.awaitWritable();
+			task.checkCancelled();
+			try (Connection conn = ds.getConnection()) {
+				conn.setAutoCommit(false);
+				try {
+					if (task.isWriteHeld()) {
+						conn.rollback();
+						continue;
+					}
+					action.run(conn);
+					task.checkCancelled();
+					if (task.isWriteHeld()) {
+						conn.rollback();
+						continue;
+					}
+					conn.commit();
+					return;
+				} catch (CancellationException e) {
+					rollbackQuietly(conn);
+					throw e;
+				} catch (SQLException e) {
+					rollbackQuietly(conn);
+					if (isSqliteBusy(e) && busyRetries++ < WRITE_BUSY_RETRIES) {
+						Logger.getGlobal().fine("songlib_v2 write unit busy, retrying: " + e.getMessage());
+					} else {
+						throw e;
+					}
+				} catch (Throwable t) {
+					rollbackQuietly(conn);
+					throw t;
+				}
+			}
+			try {
+				Thread.sleep(25L);
+			} catch (InterruptedException ie) {
+				Thread.currentThread().interrupt();
+				task.cancel();
+				task.checkCancelled();
+			}
+		}
+	}
+
 	@Override
 	public boolean updateSongDatas(SongUpdateTask task, SongInformationAccessor info) {
 		if (task == null) {
@@ -1536,11 +1625,10 @@ public class SongLibV2DatabaseAccessor implements SongDatabaseAccessor, AutoClos
 		final String updatepath = task.path();
 		final String[] bmsroot = task.bmsroot();
 		final boolean updateAll = task.isRebuild();
-		boolean infoStarted = false;
-		boolean committed = false;
 		boolean inlineV2Info = info instanceof SongLibV2InformationAccessor v2Info && v2Info.sharesDatabaseWith(this);
 		long startTime = System.currentTimeMillis();
 		AtomicInteger updatedCount = new AtomicInteger();
+		boolean committedAny = false;
 
 		try {
 			if (PreviewGuard.blocks("songdb write") || isClosed()) {
@@ -1621,115 +1709,114 @@ public class SongLibV2DatabaseAccessor implements SongDatabaseAccessor, AutoClos
 			}
 			task.total(totalCharts);
 			task.phase(SongUpdateTask.Phase.UPDATING);
-
-			// Hold BEFORE opening any SQLite write transaction when writes are held (e.g., during PLAY).
-			task.awaitWritable();
 			task.checkCancelled();
 
-			if (info != null && !inlineV2Info) {
-				infoStarted = info.startUpdate();
-			}
-
-			try (Connection conn = ds.getConnection()) {
-				conn.setAutoCommit(false);
-				try (V2WriteStatements writers = new V2WriteStatements(conn)) {
-					// 2. Register roots & mark offline/online roots shallow-to-deep with deepest-root ownership.
-					Map<String, Long> rootIds = new LinkedHashMap<>();
-					List<ConfiguredRoot> configuredRoots = new ArrayList<>(pendingRoots.size());
-					for (PendingRoot pr : pendingRoots) {
-						long rootId = ensureLibraryRoot(conn, pr.absRoot(), !pr.online(), pr.online() ? nowSec : 0L);
-						rootIds.put(pr.absRoot(), rootId);
-						configuredRoots.add(new ConfiguredRoot(pr.rawRoot(), pr.absRoot(), pr.relRoot(), pr.path(), pr.online(), rootId));
+			// 2. Read-only snapshot: compute strictly monotonic scanEpoch (so same-second consecutive
+			// updateAll rebuilds always have distinct epochs) and preserve review tags/favorites.
+			long maxDbSeenEpoch = 0L;
+			Map<String, String> tags = new HashMap<>();
+			Map<String, Integer> favorites = new HashMap<>();
+			try (Connection roConn = ds.getConnection()) {
+				try (Statement st = roConn.createStatement();
+					 ResultSet rs = st.executeQuery("SELECT COALESCE(MAX(last_seen_epoch), 0) FROM chart_location")) {
+					if (rs.next()) {
+						maxDbSeenEpoch = rs.getLong(1);
 					}
-
-					List<String> offlinePrefixes = new ArrayList<>();
-					List<String> onlineRootPrefixes = new ArrayList<>();
-					for (ConfiguredRoot r : configuredRoots) {
-						List<ConfiguredRoot> deeperRoots = new ArrayList<>();
-						for (ConfiguredRoot candidate : configuredRoots) {
-							if (candidate != r && isStrictDescendantPath(candidate.absRoot(), r.absRoot())) {
-								deeperRoots.add(candidate);
-							}
-						}
-						markLocationsForRoot(conn, r, deeperRoots);
-						if (!r.online()) {
-							addUniquePrefix(offlinePrefixes, r.rawRoot());
-							addUniquePrefix(offlinePrefixes, r.absRoot());
-							addUniquePrefix(offlinePrefixes, r.relRoot());
-						} else {
-							addUniquePrefix(onlineRootPrefixes, r.rawRoot());
-							addUniquePrefix(onlineRootPrefixes, r.absRoot());
-							addUniquePrefix(onlineRootPrefixes, r.relRoot());
+				}
+				if (reviewdb != null) {
+					for (var entry : getSongReviews().entrySet()) {
+						SongReview r = entry.getValue();
+						if (r.getTag() != null && !r.getTag().isEmpty()) {
+							tags.put(entry.getKey(), r.getTag());
 						}
 					}
-
-					// Preserve review tags/favorites.
-					Map<String, String> tags = new HashMap<>();
-					Map<String, Integer> favorites = new HashMap<>();
-					if (reviewdb != null) {
-						for (var entry : getSongReviews().entrySet()) {
-							SongReview r = entry.getValue();
-							if (r.getTag() != null && !r.getTag().isEmpty()) {
-								tags.put(entry.getKey(), r.getTag());
+				} else {
+					try (PreparedStatement ps = roConn.prepareStatement(
+							"SELECT c.sha256, l.tag, l.favorite FROM chart_location l JOIN chart c ON c.chart_id = l.chart_id");
+						 ResultSet rs = ps.executeQuery()) {
+						while (rs.next()) {
+							String sha = SongLibV2Schema.readHashNonNull(rs, 1);
+							String tag = rs.getString(2);
+							int fav = rs.getInt(3);
+							if (tag != null && !tag.isEmpty()) {
+								tags.put(sha, tag);
 							}
-						}
-					} else {
-						try (PreparedStatement ps = conn.prepareStatement(
-								"SELECT c.sha256, l.tag, l.favorite FROM chart_location l JOIN chart c ON c.chart_id = l.chart_id");
-							 ResultSet rs = ps.executeQuery()) {
-							while (rs.next()) {
-								String sha = SongLibV2Schema.readHashNonNull(rs, 1);
-								String tag = rs.getString(2);
-								int fav = rs.getInt(3);
-								if (tag != null && !tag.isEmpty()) {
-									tags.put(sha, tag);
-								}
-								if (fav > 0) {
-									favorites.put(sha, fav);
-								}
+							if (fav > 0) {
+								favorites.put(sha, fav);
 							}
 						}
 					}
-
-					V2UpdateContext ctx = new V2UpdateContext(conn, writers, bmsroot, rootIds, tags, favorites,
-							offlinePrefixes, onlineRootPrefixes, unreadablePrefixes, nowSec, info, inlineV2Info, updatedCount, task);
-
-					// 3. Clean up online rows when updateAll or outside configured roots
-					// (NEVER deleting offline roots, unreadable archives/dirs, or their ancestor folders).
-					if (updatepath == null) {
-						if (updateAll) {
-							deleteOnlineFolders(conn, ctx);
-							StringBuilder locDel = new StringBuilder("DELETE FROM chart_location WHERE availability = 0");
-							List<Object> locParams = new ArrayList<>();
-							appendEffectiveProtectedExclusions(locDel, locParams, ctx);
-							try (PreparedStatement ps = conn.prepareStatement(locDel.toString())) {
-								bindParams(ps, locParams);
-								ps.executeUpdate();
-							}
-						} else {
-							deleteOutOfRootEntries(conn, configuredRoots);
-						}
-					}
-
-					for (V2ScanResult scanned : scannedTrees) {
-						processDirectory(scanned.rootFolder(), ctx);
-					}
-
-					task.phase(SongUpdateTask.Phase.FINISHING);
-					task.checkCancelled();
-					// 4. Prune charts whose LAST location was removed (preserving offline & multi-location charts).
-					pruneOrphanCharts(conn);
-					conn.commit();
-					committed = true;
-				} catch (Throwable t) {
-					try {
-						conn.rollback();
-					} catch (SQLException rollbackError) {
-						t.addSuppressed(rollbackError);
-					}
-					throw t;
 				}
 			}
+			final long dbEpochFloor = maxDbSeenEpoch;
+			final long scanEpoch = lastScanEpoch.updateAndGet(
+					prev -> Math.max(Math.max(nowSec, dbEpochFloor + 1L), prev + 1L));
+
+			// 3. Register roots & mark offline/online roots in ONE short write unit (respects write-hold).
+			Map<String, Long> rootIds = new LinkedHashMap<>();
+			List<ConfiguredRoot> configuredRoots = new ArrayList<>(pendingRoots.size());
+			List<String> offlinePrefixes = new ArrayList<>();
+			List<String> onlineRootPrefixes = new ArrayList<>();
+			runWriteUnit(task, conn -> {
+				rootIds.clear();
+				configuredRoots.clear();
+				offlinePrefixes.clear();
+				onlineRootPrefixes.clear();
+				for (PendingRoot pr : pendingRoots) {
+					long rootId = ensureLibraryRoot(conn, pr.absRoot(), !pr.online(), pr.online() ? nowSec : 0L);
+					rootIds.put(pr.absRoot(), rootId);
+					configuredRoots.add(new ConfiguredRoot(
+							pr.rawRoot(), pr.absRoot(), pr.relRoot(), pr.path(), pr.online(), rootId));
+				}
+				for (ConfiguredRoot r : configuredRoots) {
+					List<ConfiguredRoot> deeperRoots = new ArrayList<>();
+					for (ConfiguredRoot candidate : configuredRoots) {
+						if (candidate != r && isStrictDescendantPath(candidate.absRoot(), r.absRoot())) {
+							deeperRoots.add(candidate);
+						}
+					}
+					markLocationsForRoot(conn, r, deeperRoots);
+					if (!r.online()) {
+						addUniquePrefix(offlinePrefixes, r.rawRoot());
+						addUniquePrefix(offlinePrefixes, r.absRoot());
+						addUniquePrefix(offlinePrefixes, r.relRoot());
+					} else {
+						addUniquePrefix(onlineRootPrefixes, r.rawRoot());
+						addUniquePrefix(onlineRootPrefixes, r.absRoot());
+						addUniquePrefix(onlineRootPrefixes, r.relRoot());
+					}
+				}
+			});
+			committedAny = true;
+
+			V2UpdateContext ctx = new V2UpdateContext(updatepath, updateAll, bmsroot, rootIds, tags, favorites,
+					offlinePrefixes, onlineRootPrefixes, unreadablePrefixes, nowSec, scanEpoch,
+					info, inlineV2Info, updatedCount, task);
+			ctx.committedAny = true;
+
+			// 4. Process scanned folders: read & decode OUTSIDE write transactions, commit per-folder
+			// (or per <= WRITE_BATCH_SIZE chunk) in short write units. updateAll never pre-deletes rows,
+			// so mid-update pause or cancellation preserves all existing library data intact.
+			for (V2ScanResult scanned : scannedTrees) {
+				processDirectory(scanned.rootFolder(), ctx);
+			}
+			committedAny = ctx.committedAny;
+
+			// 5. FINISHING: apply deferred updateAll / out-of-root cleanup & prune orphan charts atomically.
+			task.phase(SongUpdateTask.Phase.FINISHING);
+			task.checkCancelled();
+			runWriteUnit(task, conn -> {
+				if (updatepath == null) {
+					if (updateAll) {
+						deleteStaleOnlineLocations(conn, ctx);
+						deleteUntouchedOnlineFolders(conn, ctx);
+					} else {
+						deleteOutOfRootEntries(conn, configuredRoots);
+					}
+				}
+				pruneOrphanCharts(conn);
+			});
+			committedAny = true;
 
 			long elapsed = System.currentTimeMillis() - startTime;
 			Logger.getGlobal().info("songlib_v2 更新完了 : Time - " + elapsed + "ms / Charts - " + updatedCount.get());
@@ -1741,11 +1828,10 @@ public class SongLibV2DatabaseAccessor implements SongDatabaseAccessor, AutoClos
 			Logger.getGlobal().severe("songlib_v2 updateSongDatas failed: " + e.getMessage());
 			return false;
 		} finally {
-			if (info != null && !inlineV2Info && infoStarted) {
-				info.endUpdate();
-			}
-			if (committed) {
-				checkpointWal();
+			if (committedAny) {
+				if (!task.isWriteHeld()) {
+					checkpointWal();
+				}
 				songMetadataRevision.incrementAndGet();
 			}
 			task.phase(SongUpdateTask.Phase.ENDED);
@@ -2049,18 +2135,27 @@ public class SongLibV2DatabaseAccessor implements SongDatabaseAccessor, AutoClos
 		}
 	}
 
-	private static void deleteOnlineFolders(Connection conn, V2UpdateContext ctx) throws SQLException {
-		if (ctx.offlinePrefixes.isEmpty() && ctx.unreadablePrefixes.isEmpty()) {
-			try (Statement stmt = conn.createStatement()) {
-				stmt.executeUpdate("DELETE FROM folder_entry");
-			}
-			return;
+	private static void deleteStaleOnlineLocations(Connection conn, V2UpdateContext ctx) throws SQLException {
+		StringBuilder locDel = new StringBuilder(
+				"DELETE FROM chart_location WHERE availability = 0 AND COALESCE(last_seen_epoch, 0) < ?");
+		List<Object> locParams = new ArrayList<>();
+		locParams.add(ctx.scanEpoch);
+		appendEffectiveProtectedExclusions(locDel, locParams, ctx);
+		try (PreparedStatement ps = conn.prepareStatement(locDel.toString())) {
+			bindParams(ps, locParams);
+			ps.executeUpdate();
 		}
+	}
+
+	private static void deleteUntouchedOnlineFolders(Connection conn, V2UpdateContext ctx) throws SQLException {
 		List<String> toDelete = new ArrayList<>();
 		try (Statement stmt = conn.createStatement();
 			 ResultSet rs = stmt.executeQuery("SELECT path FROM folder_entry")) {
 			while (rs.next()) {
 				String candidate = rs.getString(1);
+				if (ctx.touchedFolderPaths.contains(normalizeSlashComparable(candidate))) {
+					continue;
+				}
 				if (!isProtectedPath(candidate, ctx) && !isAncestorOfProtectedPath(candidate, ctx)) {
 					toDelete.add(candidate);
 				}
@@ -2325,49 +2420,49 @@ public class SongLibV2DatabaseAccessor implements SongDatabaseAccessor, AutoClos
 		return !folder.bmsfiles.isEmpty() || !folder.dirs.isEmpty();
 	}
 
-	private void processDirectory(V2Folder folder, V2UpdateContext ctx) throws SQLException {
-		ctx.task.checkCancelled();
-		Path archive = SongArchives.archivePath(folder.path);
-		boolean isMultiSongPack = archive != null && SongArchives.isMultiSongPack(archive);
-		String folderCrc = SongUtils.crc32(folder.path.toString(), ctx.bmsroot, root.toString());
-		String currentDirPath = relativePath(folder.path) + File.separatorChar;
-
+	private List<ExistingLoc> loadExistingLocations(Path archive, boolean isMultiSongPack,
+			String folderCrc, String currentDirPath) throws SQLException {
 		List<ExistingLoc> existingLocs = new ArrayList<>();
-		if (archive != null && !isMultiSongPack) {
-			String archiveName = relativePath(archive);
-			try (PreparedStatement ps = ctx.conn.prepareStatement(
-					"SELECT loc_id, path, date, COALESCE(preview, ''), content_flags, file_size, mtime_ns FROM chart_location "
-							+ "WHERE path >= ? AND path < ? AND availability = 0")) {
-				ps.setString(1, archiveName + "!");
-				ps.setString(2, archiveName + "\"");
-				try (ResultSet rs = ps.executeQuery()) {
-					while (rs.next()) {
-						existingLocs.add(new ExistingLoc(rs.getLong(1), rs.getString(2), rs.getInt(3),
-								rs.getString(4), rs.getInt(5), rs.getLong(6), rs.getLong(7)));
+		try (Connection conn = ds.getConnection()) {
+			if (archive != null && !isMultiSongPack) {
+				String archiveName = relativePath(archive);
+				try (PreparedStatement ps = conn.prepareStatement(
+						"SELECT loc_id, path, date, COALESCE(preview, ''), content_flags, file_size, mtime_ns FROM chart_location "
+								+ "WHERE path >= ? AND path < ? AND availability = 0")) {
+					ps.setString(1, archiveName + "!");
+					ps.setString(2, archiveName + "\"");
+					try (ResultSet rs = ps.executeQuery()) {
+						while (rs.next()) {
+							existingLocs.add(new ExistingLoc(rs.getLong(1), rs.getString(2), rs.getInt(3),
+									rs.getString(4), rs.getInt(5), rs.getLong(6), rs.getLong(7)));
+						}
 					}
 				}
-			}
-		} else {
-			try (PreparedStatement ps = ctx.conn.prepareStatement(
-					"SELECT loc_id, path, date, COALESCE(preview, ''), content_flags, file_size, mtime_ns FROM chart_location "
-							+ "WHERE folder = ? AND availability = 0")) {
-				ps.setString(1, folderCrc);
-				try (ResultSet rs = ps.executeQuery()) {
-					while (rs.next()) {
-						String locPath = rs.getString(2);
-						if (!isStrictDescendantPath(locPath, currentDirPath)) {
-							continue;
+			} else {
+				try (PreparedStatement ps = conn.prepareStatement(
+						"SELECT loc_id, path, date, COALESCE(preview, ''), content_flags, file_size, mtime_ns FROM chart_location "
+								+ "WHERE folder = ? AND availability = 0")) {
+					ps.setString(1, folderCrc);
+					try (ResultSet rs = ps.executeQuery()) {
+						while (rs.next()) {
+							String locPath = rs.getString(2);
+							if (!isStrictDescendantPath(locPath, currentDirPath)) {
+								continue;
+							}
+							existingLocs.add(new ExistingLoc(rs.getLong(1), locPath, rs.getInt(3),
+									rs.getString(4), rs.getInt(5), rs.getLong(6), rs.getLong(7)));
 						}
-						existingLocs.add(new ExistingLoc(rs.getLong(1), locPath, rs.getInt(3),
-								rs.getString(4), rs.getInt(5), rs.getLong(6), rs.getLong(7)));
 					}
 				}
 			}
 		}
+		return existingLocs;
+	}
 
+	private List<ExistingFolder> loadExistingFolders(String folderCrc, String currentDirPath) throws SQLException {
 		List<ExistingFolder> existingFolders = new ArrayList<>();
-		try (PreparedStatement ps = ctx.conn.prepareStatement(
-				"SELECT path, date FROM folder_entry WHERE parent = ?")) {
+		try (Connection conn = ds.getConnection();
+			 PreparedStatement ps = conn.prepareStatement("SELECT path, date FROM folder_entry WHERE parent = ?")) {
 			ps.setString(1, folderCrc);
 			try (ResultSet rs = ps.executeQuery()) {
 				while (rs.next()) {
@@ -2381,53 +2476,27 @@ public class SongLibV2DatabaseAccessor implements SongDatabaseAccessor, AutoClos
 				}
 			}
 		}
+		return existingFolders;
+	}
 
-		boolean containsBMS = !folder.bmsfiles.isEmpty();
-		int folderUpdated = processBMSFolder(folder, existingLocs, ctx);
-		ctx.updatedCount.addAndGet(folderUpdated);
-		ctx.task.addUpdated(folderUpdated);
-		ctx.task.addProcessed(folder.bmsfiles.size());
-
-		for (V2Folder child : folder.dirs) {
-			String childPath = relativePath(child.path) + File.separatorChar;
-			for (int i = 0; i < existingFolders.size(); i++) {
-				ExistingFolder ef = existingFolders.get(i);
-				if (ef != null && ef.path().equals(childPath)) {
-					existingFolders.set(i, null);
-					if (ef.date() == child.lastModifiedTime) {
-						child.updateFolder = false;
-					}
-					break;
-				}
-			}
+	private FolderData buildFolderData(V2Folder folder, String currentDirPath, V2UpdateContext ctx) {
+		Path parentPath = folder.path.getParent();
+		if (parentPath == null) {
+			parentPath = folder.path.toAbsolutePath().getParent();
 		}
+		FolderData fd = new FolderData();
+		fd.setTitle(folder.title);
+		fd.setPath(currentDirPath);
+		fd.setParent(parentPath != null ? SongUtils.crc32(parentPath.toString(), ctx.bmsroot, root.toString()) : "");
+		fd.setDate((int) folder.lastModifiedTime);
+		fd.setAdddate((int) ctx.updatetime);
+		return fd;
+	}
 
-		if (!containsBMS || isMultiSongPack) {
-			for (V2Folder child : folder.dirs) {
-				processDirectory(child, ctx);
-			}
-		}
-
-		if (folder.updateFolder) {
-			String s = relativePath(folder.path) + File.separatorChar;
-			Path parentPath = folder.path.getParent();
-			if (parentPath == null) {
-				parentPath = folder.path.toAbsolutePath().getParent();
-			}
-			FolderData fd = new FolderData();
-			fd.setTitle(folder.title);
-			fd.setPath(s);
-			fd.setParent(parentPath != null ? SongUtils.crc32(parentPath.toString(), ctx.bmsroot, root.toString()) : "");
-			fd.setDate((int) folder.lastModifiedTime);
-			fd.setAdddate((int) ctx.updatetime);
-			ctx.writers.upsertFolder(fd);
-		}
-
-		for (ExistingFolder stale : existingFolders) {
-			if (stale == null) {
-				continue;
-			}
-			if (isProtectedPath(stale.path(), ctx)) {
+	private static void deleteStaleChildFolders(Connection conn, List<ExistingFolder> staleFolders,
+			V2UpdateContext ctx) throws SQLException {
+		for (ExistingFolder stale : staleFolders) {
+			if (stale == null || isProtectedPath(stale.path(), ctx)) {
 				continue;
 			}
 			if (!isAncestorOfProtectedPath(stale.path(), ctx)) {
@@ -2435,7 +2504,7 @@ public class SongLibV2DatabaseAccessor implements SongDatabaseAccessor, AutoClos
 				List<Object> folderParams = new ArrayList<>();
 				appendPathPrefixPredicate(folderDel, folderParams, "path", stale.path(), false);
 				appendEffectiveProtectedExclusions(folderDel, folderParams, ctx);
-				try (PreparedStatement delFolder = ctx.conn.prepareStatement(folderDel.toString())) {
+				try (PreparedStatement delFolder = conn.prepareStatement(folderDel.toString())) {
 					bindParams(delFolder, folderParams);
 					delFolder.executeUpdate();
 				}
@@ -2446,7 +2515,7 @@ public class SongLibV2DatabaseAccessor implements SongDatabaseAccessor, AutoClos
 				List<Object> selParams = new ArrayList<>();
 				appendPathPrefixPredicate(folderSel, selParams, "path", stale.path(), false);
 				List<String> toDelete = new ArrayList<>();
-				try (PreparedStatement psSel = ctx.conn.prepareStatement(folderSel.toString())) {
+				try (PreparedStatement psSel = conn.prepareStatement(folderSel.toString())) {
 					bindParams(psSel, selParams);
 					try (ResultSet rs = psSel.executeQuery()) {
 						while (rs.next()) {
@@ -2458,7 +2527,7 @@ public class SongLibV2DatabaseAccessor implements SongDatabaseAccessor, AutoClos
 					}
 				}
 				if (!toDelete.isEmpty()) {
-					try (PreparedStatement delOne = ctx.conn.prepareStatement(
+					try (PreparedStatement delOne = conn.prepareStatement(
 							"DELETE FROM folder_entry WHERE path = ?")) {
 						for (String delPath : toDelete) {
 							delOne.setString(1, delPath);
@@ -2473,22 +2542,128 @@ public class SongLibV2DatabaseAccessor implements SongDatabaseAccessor, AutoClos
 			List<Object> locParams = new ArrayList<>();
 			appendPathPrefixPredicate(locDel, locParams, "path", stale.path(), false);
 			appendEffectiveProtectedExclusions(locDel, locParams, ctx);
-			try (PreparedStatement delLoc = ctx.conn.prepareStatement(locDel.toString())) {
+			try (PreparedStatement delLoc = conn.prepareStatement(locDel.toString())) {
 				bindParams(delLoc, locParams);
 				delLoc.executeUpdate();
 			}
 		}
 	}
 
-	private int processBMSFolder(V2Folder folder, List<ExistingLoc> records, V2UpdateContext ctx)
-			throws SQLException {
-		record UpdateTarget(Path path, String pathname, long lastModifiedTime, long mtimeNs, long fileSize, int previousContent) {}
-		record DecodedSong(UpdateTarget target, BMSModel model, SongData song, ResourceCheck check) {}
+	private void processDirectory(V2Folder folder, V2UpdateContext ctx) throws SQLException {
+		ctx.task.checkCancelled();
+		ctx.task.awaitWritable();
+		ctx.task.checkCancelled();
 
+		Path archive = SongArchives.archivePath(folder.path);
+		boolean isMultiSongPack = archive != null && SongArchives.isMultiSongPack(archive);
+		String folderCrc = SongUtils.crc32(folder.path.toString(), ctx.bmsroot, root.toString());
+		String currentDirPath = relativePath(folder.path) + File.separatorChar;
+
+		List<ExistingLoc> existingLocs = loadExistingLocations(archive, isMultiSongPack, folderCrc, currentDirPath);
+		List<ExistingFolder> existingFolders = loadExistingFolders(folderCrc, currentDirPath);
+
+		boolean containsBMS = !folder.bmsfiles.isEmpty();
+		boolean recurseChildren = (!containsBMS || isMultiSongPack) && !folder.dirs.isEmpty();
+
+		for (V2Folder child : folder.dirs) {
+			String childPath = relativePath(child.path) + File.separatorChar;
+			for (int i = 0; i < existingFolders.size(); i++) {
+				ExistingFolder ef = existingFolders.get(i);
+				if (ef != null && ef.path().equals(childPath)) {
+					existingFolders.set(i, null);
+					if (!ctx.updateAll && ef.date() == child.lastModifiedTime) {
+						child.updateFolder = false;
+					}
+					break;
+				}
+			}
+		}
+
+		List<ExistingFolder> staleChildFolders = Collections.emptyList();
+		if (!ctx.updateAll || ctx.updatepath != null) {
+			List<ExistingFolder> stale = new ArrayList<>();
+			for (ExistingFolder ef : existingFolders) {
+				if (ef != null) {
+					stale.add(ef);
+				}
+			}
+			staleChildFolders = stale;
+		}
+		FolderData folderRow = folder.updateFolder ? buildFolderData(folder, currentDirPath, ctx) : null;
+
+		if (!recurseChildren) {
+			processBMSFolder(folder, existingLocs, ctx, folderRow, staleChildFolders);
+			ctx.touchedFolderPaths.add(normalizeSlashComparable(currentDirPath));
+			return;
+		}
+
+		processBMSFolder(folder, existingLocs, ctx, null, Collections.emptyList());
+		for (V2Folder child : folder.dirs) {
+			processDirectory(child, ctx);
+		}
+		if (folderRow != null || !staleChildFolders.isEmpty()) {
+			final List<ExistingFolder> staleToDelete = staleChildFolders;
+			runWriteUnit(ctx.task, conn -> {
+				if (folderRow != null) {
+					try (V2WriteStatements writers = new V2WriteStatements(conn)) {
+						writers.upsertFolder(folderRow);
+					}
+				}
+				if (!staleToDelete.isEmpty()) {
+					deleteStaleChildFolders(conn, staleToDelete, ctx);
+				}
+			});
+			ctx.committedAny = true;
+		}
+		ctx.touchedFolderPaths.add(normalizeSlashComparable(currentDirPath));
+	}
+
+	private static SongInformation createSongInformationQuietly(BMSModel model) {
+		if (model == null || !SongInformation.isAnalyzable(model)) {
+			return null;
+		}
+		try {
+			return new SongInformation(model);
+		} catch (RuntimeException e) {
+			Logger.getGlobal().warning("songlib_v2 SongInformation build skipped: " + model.getPath() + " : " + e.getMessage());
+			return null;
+		}
+	}
+
+	private record UpdateTarget(Path path, String pathname, long lastModifiedTime, long mtimeNs,
+			long fileSize, int previousContent) {}
+
+	private record DecodedSong(UpdateTarget target, BMSModel model, SongData song, ResourceCheck check) {}
+
+	private record PreparedChart(SongData song, Long rootId, String relPath, String entryPath,
+			long fileSize, long mtimeNs, int previousContent, ResourceCheck check, SongInformation songInfo) {}
+
+	private record PreviewUpdate(long locId, String preview) {}
+
+	private record RecheckResult(String pathname, ResourceCheck check, int previousContent) {}
+
+	private static DecodedSong decodeSingleTarget(UpdateTarget target, boolean hasTxt, FolderLookup[] sharedLookup) {
+		BMSModel model = SQLiteSongDatabaseAccessor.decodeChart(target.path(), target.pathname());
+		if (model == null) {
+			return new DecodedSong(target, null, null, null);
+		}
+		try {
+			return new DecodedSong(target, model, new SongData(model, hasTxt, false),
+					checkResources(model, target.path(), sharedLookup, target.pathname()));
+		} catch (RuntimeException e) {
+			Logger.getGlobal().warning("Error while reading chart metadata at " + target.pathname() + ": " + e.getMessage());
+			return new DecodedSong(target, model, null, null);
+		}
+	}
+
+	private void processBMSFolder(V2Folder folder, List<ExistingLoc> records, V2UpdateContext ctx,
+			FolderData trailingFolderRow, List<ExistingFolder> trailingStaleFolders) throws SQLException {
 		FolderLookup[] sharedLookup = new FolderLookup[1];
 		List<UpdateTarget> targets = new ArrayList<>();
 		List<UpdateTarget> fullRechecks = new ArrayList<>();
 		List<UpdateTarget> storedRechecks = new ArrayList<>();
+		List<PreviewUpdate> previewUpdates = new ArrayList<>();
+		int unchangedCount = 0;
 
 		for (ChartFile chart : folder.bmsfiles) {
 			Path chartPath = chart.path();
@@ -2503,27 +2678,26 @@ public class SongLibV2DatabaseAccessor implements SongDatabaseAccessor, AutoClos
 				if (rec != null && rec.path().equals(pathname)) {
 					records.set(i, null);
 					previousContent = rec.contentFlags();
-					boolean hasRecordedStamp = !(rec.fileSize() == 0L && rec.mtimeNs() == 0L);
-					boolean hasScannedStamp = !(chart.fileSize() == 0L && mtimeNs == 0L);
-					boolean unchangedFile = hasRecordedStamp && hasScannedStamp
-							&& rec.fileSize() == chart.fileSize()
-							&& rec.mtimeNs() == mtimeNs;
-					if (unchangedFile) {
-						needsUpdate = false;
-						UpdateTarget unchanged = new UpdateTarget(chartPath, pathname, mtime, mtimeNs, chart.fileSize(), previousContent);
-						if (folder.updateFolder) {
-							fullRechecks.add(unchanged);
-						} else if ((rec.contentFlags() & (SongData.CONTENT_MISSING_RESOURCE | SongData.CONTENT_MISSING_IMAGE)) != 0) {
-							storedRechecks.add(unchanged);
-						}
-						String oldpp = rec.preview();
-						String newpp = folder.resolvePreview(chartPath, oldpp);
-						if (!oldpp.equals(newpp)) {
-							try (PreparedStatement ps = ctx.conn.prepareStatement(
-									"UPDATE chart_location SET preview = ? WHERE loc_id = ?")) {
-								ps.setString(1, newpp);
-								ps.setLong(2, rec.locId());
-								ps.executeUpdate();
+					if (!ctx.updateAll) {
+						boolean hasRecordedStamp = !(rec.fileSize() == 0L && rec.mtimeNs() == 0L);
+						boolean hasScannedStamp = !(chart.fileSize() == 0L && mtimeNs == 0L);
+						boolean unchangedFile = hasRecordedStamp && hasScannedStamp
+								&& rec.fileSize() == chart.fileSize()
+								&& rec.mtimeNs() == mtimeNs;
+						if (unchangedFile) {
+							needsUpdate = false;
+							unchangedCount++;
+							UpdateTarget unchanged = new UpdateTarget(
+									chartPath, pathname, mtime, mtimeNs, chart.fileSize(), previousContent);
+							if (folder.updateFolder) {
+								fullRechecks.add(unchanged);
+							} else if ((rec.contentFlags() & (SongData.CONTENT_MISSING_RESOURCE | SongData.CONTENT_MISSING_IMAGE)) != 0) {
+								storedRechecks.add(unchanged);
+							}
+							String oldpp = rec.preview();
+							String newpp = folder.resolvePreview(chartPath, oldpp);
+							if (!oldpp.equals(newpp)) {
+								previewUpdates.add(new PreviewUpdate(rec.locId(), newpp));
 							}
 						}
 					}
@@ -2535,120 +2709,262 @@ public class SongLibV2DatabaseAccessor implements SongDatabaseAccessor, AutoClos
 			}
 		}
 
-		List<DecodedSong> decodedSongs = targets.parallelStream().map(target -> {
-			BMSModel model = SQLiteSongDatabaseAccessor.decodeChart(target.path(), target.pathname());
-			if (model == null) {
-				return new DecodedSong(target, null, null, null);
-			}
-			try {
-				return new DecodedSong(target, model, new SongData(model, folder.txt, false),
-						checkResources(model, target.path(), sharedLookup, target.pathname()));
-			} catch (RuntimeException e) {
-				Logger.getGlobal().warning("Error while reading chart metadata at " + target.pathname() + ": " + e.getMessage());
-				return new DecodedSong(target, model, null, null);
-			}
-		}).collect(Collectors.toList());
-
-		int count = 0;
-		for (DecodedSong decoded : decodedSongs) {
-			BMSModel model = decoded.model();
-			SongData sd = decoded.song();
-			if (model == null || sd == null) {
-				continue;
-			}
-			if (sd.getNotes() != 0 || model.getWavList().length != 0) {
-				assignDifficultyIfUnset(sd);
-				sd.setPreview(folder.resolvePreview(decoded.target().path(), sd.getPreview()));
-				for (var plugin : plugins) {
-					plugin.update(model, sd);
+		// Collect stale locations only for incremental or single-folder updates (full updateAll defers
+		// deletion to FINISHING via scanEpoch so mid-update cancellation never wipes existing rows).
+		List<Long> staleLocIds = new ArrayList<>();
+		if (!ctx.updateAll || ctx.updatepath != null) {
+			for (ExistingLoc stale : records) {
+				if (stale != null && !isProtectedPath(stale.path(), ctx)) {
+					staleLocIds.add(stale.locId());
 				}
-				String tag = ctx.tags.get(sd.getSha256());
-				Integer fav = ctx.favorites.get(sd.getSha256());
-				sd.setTag(tag != null ? tag : "");
-				sd.setPath(decoded.target().pathname());
-				Path parentDir = decoded.target().path().getParent();
-				Path grandParent = parentDir != null ? parentDir.getParent() : null;
-				sd.setFolder(parentDir != null ? SongUtils.crc32(parentDir.toString(), ctx.bmsroot, root.toString()) : "");
-				sd.setParent(grandParent != null ? SongUtils.crc32(grandParent.toString(), ctx.bmsroot, root.toString()) : "");
-				sd.setDate((int) decoded.target().lastModifiedTime());
-				sd.setFavorite(fav != null ? fav : 0);
-				sd.setAdddate((int) ctx.updatetime);
+			}
+		}
 
-				ResourceCheck check = decoded.check();
-				if (check != null) {
-					sd.setContent(check.applyContent(sd.getContent()));
-				}
-
-				long chartId = ctx.writers.upsertChart(sd, ctx.updatetime);
-				Long rootId = resolveRootId(decoded.target().path(), ctx.rootIds);
-				String relPath = computeRelPath(decoded.target().path(), rootId, ctx.rootIds, decoded.target().pathname());
-				String entryPath = SongArchives.entryName(decoded.target().path());
-				long locId = ctx.writers.upsertLocation(chartId, rootId, null, sd, relPath, entryPath,
-						decoded.target().fileSize(), decoded.target().mtimeNs(), 0, ctx.updatetime);
-
-				if (check != null && locId > 0L) {
-					boolean hadRow = decoded.target().previousContent() >= 0
-							&& (decoded.target().previousContent() & (SongData.CONTENT_MISSING_RESOURCE | SongData.CONTENT_MISSING_IMAGE)) != 0;
-					if (!check.isComplete() || hadRow) {
-						writeResourceCheckByLocId(ctx.conn, locId, check, ctx.updatetime);
+		// Compute resource rechecks for unchanged charts OUTSIDE any write transaction.
+		List<RecheckResult> recheckResults = new ArrayList<>();
+		if (!storedRechecks.isEmpty() || !fullRechecks.isEmpty()) {
+			ctx.task.checkCancelled();
+			ctx.task.awaitWritable();
+			ctx.task.checkCancelled();
+			List<UpdateTarget> full = new ArrayList<>(fullRechecks);
+			if (!storedRechecks.isEmpty()) {
+				try (Connection roConn = ds.getConnection()) {
+					for (UpdateTarget target : storedRechecks) {
+						ctx.task.checkCancelled();
+						try {
+							ResourceCheck stored = getResourceCheck(roConn, target.pathname());
+							if (stored == null) {
+								full.add(target);
+								continue;
+							}
+							ResourceCheck updated = stored.recheck(resourceLookup(target.path(), sharedLookup));
+							recheckResults.add(new RecheckResult(target.pathname(), updated, target.previousContent()));
+						} catch (SQLException | IOException | RuntimeException e) {
+							Logger.getGlobal().warning("songlib_v2 resource recheck failed: " + target.pathname() + " : " + e.getMessage());
+						}
 					}
 				}
-				if (ctx.info != null) {
-					if (ctx.inlineV2Info) {
-						((SongLibV2InformationAccessor) ctx.info).updateOnConnection(ctx.conn, model);
-					} else {
-						ctx.info.update(model);
-					}
+			}
+			if (!full.isEmpty()) {
+				List<RecheckResult> checked = (full.size() <= 1 || ctx.task.isWriteHeld())
+						? full.stream().map(target -> {
+							ctx.task.checkCancelled();
+							BMSModel m = SQLiteSongDatabaseAccessor.decodeChart(target.path(), target.pathname());
+							ResourceCheck c = m == null ? null : checkResources(m, target.path(), sharedLookup, target.pathname());
+							return c == null ? null : new RecheckResult(target.pathname(), c, target.previousContent());
+						}).filter(Objects::nonNull).collect(Collectors.toList())
+						: full.parallelStream().map(target -> {
+							if (ctx.task.isCancelled()) {
+								return null;
+							}
+							BMSModel m = SQLiteSongDatabaseAccessor.decodeChart(target.path(), target.pathname());
+							ResourceCheck c = m == null ? null : checkResources(m, target.path(), sharedLookup, target.pathname());
+							return c == null ? null : new RecheckResult(target.pathname(), c, target.previousContent());
+						}).filter(Objects::nonNull).collect(Collectors.toList());
+				ctx.task.checkCancelled();
+				recheckResults.addAll(checked);
+			}
+		}
+
+		boolean hasTrailingWork = !previewUpdates.isEmpty() || !recheckResults.isEmpty()
+				|| !staleLocIds.isEmpty() || trailingFolderRow != null || !trailingStaleFolders.isEmpty();
+
+		if (targets.isEmpty()) {
+			if (hasTrailingWork) {
+				runWriteUnit(ctx.task, conn -> applyTrailingFolderWrites(
+						conn, previewUpdates, recheckResults, staleLocIds, trailingFolderRow, trailingStaleFolders, ctx));
+				ctx.committedAny = true;
+			}
+			if (unchangedCount > 0) {
+				ctx.task.addProcessed(unchangedCount);
+			}
+			return;
+		}
+
+		// Decode & commit targets in short chunks (1 short write unit for normal song folders).
+		for (int start = 0; start < targets.size(); start += WRITE_BATCH_SIZE) {
+			ctx.task.checkCancelled();
+			ctx.task.awaitWritable();
+			ctx.task.checkCancelled();
+
+			int end = Math.min(targets.size(), start + WRITE_BATCH_SIZE);
+			boolean isLastChunk = (end == targets.size());
+			List<UpdateTarget> chunk = targets.subList(start, end);
+
+			List<DecodedSong> decodedSongs;
+			if (chunk.size() <= 1 || ctx.task.isWriteHeld()) {
+				decodedSongs = new ArrayList<>(chunk.size());
+				for (UpdateTarget target : chunk) {
+					ctx.task.checkCancelled();
+					decodedSongs.add(decodeSingleTarget(target, folder.txt, sharedLookup));
 				}
-				count++;
 			} else {
-				try (PreparedStatement del = ctx.conn.prepareStatement(
-						"DELETE FROM chart_location WHERE path = ? AND availability = 0")) {
-					del.setString(1, decoded.target().pathname());
-					del.executeUpdate();
-				}
+				decodedSongs = chunk.parallelStream().map(target -> {
+					if (ctx.task.isCancelled()) {
+						return null;
+					}
+					return decodeSingleTarget(target, folder.txt, sharedLookup);
+				}).collect(Collectors.toList());
+				ctx.task.checkCancelled();
 			}
-		}
 
-		// Remove deleted files in this online folder (skipping any offline/unreadable protected paths).
-		for (ExistingLoc stale : records) {
-			if (stale == null || isProtectedPath(stale.path(), ctx)) {
-				continue;
-			}
-			try (PreparedStatement del = ctx.conn.prepareStatement(
-					"DELETE FROM chart_location WHERE loc_id = ? AND availability = 0")) {
-				del.setLong(1, stale.locId());
-				del.executeUpdate();
-			}
-		}
+			List<PreparedChart> preparedCharts = new ArrayList<>(decodedSongs.size());
+			List<SongInformation> externalInfos = (ctx.info != null && !ctx.inlineV2Info)
+					? new ArrayList<>(decodedSongs.size()) : Collections.emptyList();
+			List<String> emptyPathsToDelete = new ArrayList<>();
 
-		// Recheck resources for unchanged charts if folder changed or had missing files.
-		List<UpdateTarget> full = new ArrayList<>(fullRechecks);
-		for (UpdateTarget target : storedRechecks) {
-			try {
-				ResourceCheck stored = getResourceCheck(ctx.conn, target.pathname());
-				if (stored == null) {
-					full.add(target);
+			for (DecodedSong decoded : decodedSongs) {
+				if (decoded == null || decoded.model() == null || decoded.song() == null) {
 					continue;
 				}
-				ResourceCheck updated = stored.recheck(resourceLookup(target.path(), sharedLookup));
-				applyResourceRecheck(ctx.conn, target.pathname(), updated, target.previousContent(), ctx.updatetime);
-			} catch (SQLException | IOException | RuntimeException e) {
-				Logger.getGlobal().warning("songlib_v2 resource recheck failed: " + target.pathname() + " : " + e.getMessage());
-			}
-		}
-		if (!full.isEmpty()) {
-			record Recheck(UpdateTarget target, ResourceCheck check) {}
-			List<Recheck> checked = full.parallelStream().map(target -> {
-				BMSModel m = SQLiteSongDatabaseAccessor.decodeChart(target.path(), target.pathname());
-				return m == null ? null : new Recheck(target, checkResources(m, target.path(), sharedLookup, target.pathname()));
-			}).filter(r -> r != null && r.check() != null).collect(Collectors.toList());
-			for (Recheck r : checked) {
-				applyResourceRecheck(ctx.conn, r.target().pathname(), r.check(), r.target().previousContent(), ctx.updatetime);
-			}
-		}
+				BMSModel model = decoded.model();
+				SongData sd = decoded.song();
+				if (sd.getNotes() != 0 || model.getWavList().length != 0) {
+					assignDifficultyIfUnset(sd);
+					sd.setPreview(folder.resolvePreview(decoded.target().path(), sd.getPreview()));
+					for (var plugin : plugins) {
+						plugin.update(model, sd);
+					}
+					String tag = ctx.tags.get(sd.getSha256());
+					Integer fav = ctx.favorites.get(sd.getSha256());
+					sd.setTag(tag != null ? tag : "");
+					sd.setPath(decoded.target().pathname());
+					Path parentDir = decoded.target().path().getParent();
+					Path grandParent = parentDir != null ? parentDir.getParent() : null;
+					sd.setFolder(parentDir != null ? SongUtils.crc32(parentDir.toString(), ctx.bmsroot, root.toString()) : "");
+					sd.setParent(grandParent != null ? SongUtils.crc32(grandParent.toString(), ctx.bmsroot, root.toString()) : "");
+					sd.setDate((int) decoded.target().lastModifiedTime());
+					sd.setFavorite(fav != null ? fav : 0);
+					sd.setAdddate((int) ctx.updatetime);
 
-		return count;
+					ResourceCheck check = decoded.check();
+					if (check != null) {
+						sd.setContent(check.applyContent(sd.getContent()));
+					}
+
+					Long rootId = resolveRootId(decoded.target().path(), ctx.rootIds);
+					String relPath = computeRelPath(decoded.target().path(), rootId, ctx.rootIds, decoded.target().pathname());
+					String entryPath = SongArchives.entryName(decoded.target().path());
+					SongInformation songInfo = ctx.info != null ? createSongInformationQuietly(model) : null;
+					if (songInfo != null && !ctx.inlineV2Info) {
+						externalInfos.add(songInfo);
+					}
+					preparedCharts.add(new PreparedChart(sd, rootId, relPath, entryPath,
+							decoded.target().fileSize(), decoded.target().mtimeNs(),
+							decoded.target().previousContent(), check, songInfo));
+				} else {
+					emptyPathsToDelete.add(decoded.target().pathname());
+				}
+			}
+
+			boolean applyTrailingHere = isLastChunk && hasTrailingWork;
+			boolean hasDbWrites = !preparedCharts.isEmpty() || !emptyPathsToDelete.isEmpty() || applyTrailingHere;
+			if (hasDbWrites) {
+				runWriteUnit(ctx.task, conn -> {
+					try (V2WriteStatements writers = new V2WriteStatements(conn)) {
+						for (PreparedChart pc : preparedCharts) {
+							long chartId = writers.upsertChart(pc.song(), ctx.updatetime);
+							long locId = writers.upsertLocation(chartId, pc.rootId(), null, pc.song(),
+									pc.relPath(), pc.entryPath(), pc.fileSize(), pc.mtimeNs(), 0, ctx.scanEpoch);
+							if (pc.check() != null && locId > 0L) {
+								boolean hadRow = pc.previousContent() >= 0
+										&& (pc.previousContent() & (SongData.CONTENT_MISSING_RESOURCE | SongData.CONTENT_MISSING_IMAGE)) != 0;
+								if (!pc.check().isComplete() || hadRow) {
+									writeResourceCheckByLocId(conn, locId, pc.check(), ctx.updatetime);
+								}
+							}
+							if (ctx.inlineV2Info && pc.songInfo() != null) {
+								SongLibV2InformationAccessor.upsertInformationOnConnection(conn, pc.songInfo());
+							}
+						}
+						if (!emptyPathsToDelete.isEmpty()) {
+							try (PreparedStatement del = conn.prepareStatement(
+									"DELETE FROM chart_location WHERE path = ? AND availability = 0")) {
+								for (String emptyPath : emptyPathsToDelete) {
+									del.setString(1, emptyPath);
+									del.addBatch();
+								}
+								del.executeBatch();
+							}
+						}
+						if (applyTrailingHere) {
+							applyTrailingFolderWrites(conn, writers, previewUpdates, recheckResults,
+									staleLocIds, trailingFolderRow, trailingStaleFolders, ctx);
+						}
+					}
+					if (!externalInfos.isEmpty()) {
+						ctx.task.checkCancelled();
+						if (ctx.task.isWriteHeld()) {
+							// Let runWriteUnit rollback and wait before touching external songinfo.db.
+							return;
+						}
+						if (ctx.info.startUpdate()) {
+							try {
+								for (SongInformation si : externalInfos) {
+									ctx.info.update(si);
+								}
+							} finally {
+								ctx.info.endUpdate();
+							}
+						}
+					}
+				});
+				ctx.committedAny = true;
+			}
+
+			int chunkUpdated = preparedCharts.size();
+			if (chunkUpdated > 0) {
+				ctx.updatedCount.addAndGet(chunkUpdated);
+				ctx.task.addUpdated(chunkUpdated);
+			}
+			ctx.task.addProcessed(chunk.size() + (isLastChunk ? unchangedCount : 0));
+		}
+	}
+
+	private static void applyTrailingFolderWrites(Connection conn,
+			List<PreviewUpdate> previewUpdates, List<RecheckResult> recheckResults, List<Long> staleLocIds,
+			FolderData trailingFolderRow, List<ExistingFolder> trailingStaleFolders,
+			V2UpdateContext ctx) throws SQLException {
+		try (V2WriteStatements writers = new V2WriteStatements(conn)) {
+			applyTrailingFolderWrites(conn, writers, previewUpdates, recheckResults,
+					staleLocIds, trailingFolderRow, trailingStaleFolders, ctx);
+		}
+	}
+
+	private static void applyTrailingFolderWrites(Connection conn, V2WriteStatements writers,
+			List<PreviewUpdate> previewUpdates, List<RecheckResult> recheckResults, List<Long> staleLocIds,
+			FolderData trailingFolderRow, List<ExistingFolder> trailingStaleFolders,
+			V2UpdateContext ctx) throws SQLException {
+		if (!previewUpdates.isEmpty()) {
+			try (PreparedStatement ps = conn.prepareStatement(
+					"UPDATE chart_location SET preview = ? WHERE loc_id = ?")) {
+				for (PreviewUpdate pu : previewUpdates) {
+					ps.setString(1, pu.preview());
+					ps.setLong(2, pu.locId());
+					ps.addBatch();
+				}
+				ps.executeBatch();
+			}
+		}
+		if (!staleLocIds.isEmpty()) {
+			try (PreparedStatement del = conn.prepareStatement(
+					"DELETE FROM chart_location WHERE loc_id = ? AND availability = 0")) {
+				for (Long locId : staleLocIds) {
+					del.setLong(1, locId);
+					del.addBatch();
+				}
+				del.executeBatch();
+			}
+		}
+		for (RecheckResult r : recheckResults) {
+			applyResourceRecheck(conn, r.pathname(), r.check(), r.previousContent(), ctx.updatetime);
+		}
+		if (trailingFolderRow != null) {
+			writers.upsertFolder(trailingFolderRow);
+		}
+		if (!trailingStaleFolders.isEmpty()) {
+			deleteStaleChildFolders(conn, trailingStaleFolders, ctx);
+		}
 	}
 
 	private static void applyResourceRecheck(Connection conn, String pathname, ResourceCheck check,
@@ -2751,8 +3067,8 @@ public class SongLibV2DatabaseAccessor implements SongDatabaseAccessor, AutoClos
 	private record ExistingFolder(String path, int date) {}
 
 	private static final class V2UpdateContext {
-		final Connection conn;
-		final V2WriteStatements writers;
+		final String updatepath;
+		final boolean updateAll;
 		final String[] bmsroot;
 		final Map<String, Long> rootIds;
 		final Map<String, String> tags;
@@ -2761,18 +3077,21 @@ public class SongLibV2DatabaseAccessor implements SongDatabaseAccessor, AutoClos
 		final List<String> onlineRootPrefixes;
 		final List<String> unreadablePrefixes;
 		final long updatetime;
+		final long scanEpoch;
+		final Set<String> touchedFolderPaths = new HashSet<>();
 		final SongInformationAccessor info;
 		final boolean inlineV2Info;
 		final AtomicInteger updatedCount;
 		final SongUpdateTask task;
+		boolean committedAny;
 
-		V2UpdateContext(Connection conn, V2WriteStatements writers, String[] bmsroot, Map<String, Long> rootIds,
+		V2UpdateContext(String updatepath, boolean updateAll, String[] bmsroot, Map<String, Long> rootIds,
 				Map<String, String> tags, Map<String, Integer> favorites,
 				List<String> offlinePrefixes, List<String> onlineRootPrefixes, List<String> unreadablePrefixes,
-				long updatetime, SongInformationAccessor info, boolean inlineV2Info, AtomicInteger updatedCount,
-				SongUpdateTask task) {
-			this.conn = conn;
-			this.writers = writers;
+				long updatetime, long scanEpoch, SongInformationAccessor info, boolean inlineV2Info,
+				AtomicInteger updatedCount, SongUpdateTask task) {
+			this.updatepath = updatepath;
+			this.updateAll = updateAll;
 			this.bmsroot = bmsroot;
 			this.rootIds = rootIds;
 			this.tags = tags;
@@ -2781,6 +3100,7 @@ public class SongLibV2DatabaseAccessor implements SongDatabaseAccessor, AutoClos
 			this.onlineRootPrefixes = onlineRootPrefixes;
 			this.unreadablePrefixes = unreadablePrefixes;
 			this.updatetime = updatetime;
+			this.scanEpoch = scanEpoch;
 			this.info = info;
 			this.inlineV2Info = inlineV2Info;
 			this.updatedCount = updatedCount;
@@ -2871,13 +3191,21 @@ public class SongLibV2DatabaseAccessor implements SongDatabaseAccessor, AutoClos
 	}
 
 	private static final class V2WriteStatements implements AutoCloseable {
-		private final PreparedStatement upsertChartStmt;
-		private final PreparedStatement selectChartIdStmt;
-		private final PreparedStatement upsertLocStmt;
-		private final PreparedStatement selectLocIdStmt;
-		private final PreparedStatement upsertFolderStmt;
+		private final Connection conn;
+		private PreparedStatement upsertChartStmt;
+		private PreparedStatement selectChartIdStmt;
+		private PreparedStatement upsertLocStmt;
+		private PreparedStatement selectLocIdStmt;
+		private PreparedStatement upsertFolderStmt;
 
-		V2WriteStatements(Connection conn) throws SQLException {
+		V2WriteStatements(Connection conn) {
+			this.conn = conn;
+		}
+
+		private void ensureChartStatements() throws SQLException {
+			if (upsertChartStmt != null) {
+				return;
+			}
 			this.upsertChartStmt = conn.prepareStatement("""
 					INSERT INTO chart (
 					    sha256, md5, charthash, title, subtitle, genre, artist, subartist, search_text,
@@ -2904,6 +3232,12 @@ public class SongLibV2DatabaseAccessor implements SongDatabaseAccessor, AutoClos
 					    first_added_epoch = CASE WHEN chart.first_added_epoch > 0 THEN chart.first_added_epoch ELSE excluded.first_added_epoch END
 					""");
 			this.selectChartIdStmt = conn.prepareStatement("SELECT chart_id FROM chart WHERE sha256 = ?");
+		}
+
+		private void ensureLocationStatements() throws SQLException {
+			if (upsertLocStmt != null) {
+				return;
+			}
 			this.upsertLocStmt = conn.prepareStatement("""
 					INSERT INTO chart_location (
 					    chart_id, root_id, container_id, path, folder, parent, rel_path, entry_path,
@@ -2933,6 +3267,12 @@ public class SongLibV2DatabaseAccessor implements SongDatabaseAccessor, AutoClos
 					    last_seen_epoch = excluded.last_seen_epoch
 					""");
 			this.selectLocIdStmt = conn.prepareStatement("SELECT loc_id FROM chart_location WHERE path = ?");
+		}
+
+		private void ensureFolderStatement() throws SQLException {
+			if (upsertFolderStmt != null) {
+				return;
+			}
 			this.upsertFolderStmt = conn.prepareStatement("""
 					INSERT OR REPLACE INTO folder_entry (
 					    path, title, subtitle, command, type, banner, parent, date, adddate, max
@@ -2941,6 +3281,7 @@ public class SongLibV2DatabaseAccessor implements SongDatabaseAccessor, AutoClos
 		}
 
 		long upsertChart(SongData sd, long nowEpoch) throws SQLException {
+			ensureChartStatements();
 			String sha = sd.getSha256();
 			String title = nonNull(sd.getTitle());
 			String subtitle = nonNull(sd.getSubtitle());
@@ -2982,6 +3323,7 @@ public class SongLibV2DatabaseAccessor implements SongDatabaseAccessor, AutoClos
 		long upsertLocation(long chartId, Long rootId, Long containerId, SongData sd,
 				String relPath, String entryPath, long fileSize, long mtimeNs, int availability, long nowEpoch)
 				throws SQLException {
+			ensureLocationStatements();
 			upsertLocStmt.setLong(1, chartId);
 			if (rootId != null) upsertLocStmt.setLong(2, rootId);
 			else upsertLocStmt.setNull(2, Types.INTEGER);
@@ -3015,6 +3357,7 @@ public class SongLibV2DatabaseAccessor implements SongDatabaseAccessor, AutoClos
 		}
 
 		void upsertFolder(FolderData fd) throws SQLException {
+			ensureFolderStatement();
 			upsertFolderStmt.setString(1, fd.getPath());
 			upsertFolderStmt.setString(2, fd.getTitle());
 			upsertFolderStmt.setString(3, fd.getSubtitle());

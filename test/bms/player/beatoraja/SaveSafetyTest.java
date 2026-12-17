@@ -74,17 +74,17 @@ public final class SaveSafetyTest {
 		model.setSHA256(HASH);
 		var course = new BMSModel[] { model, model };
 		var none = new CourseData.CourseDataConstraint[0];
-		check(data.writeScoreData(score(1000, ClearType.Max), model, 0, true), "Saves a score");
-		check(data.writeScoreData(score(1000, ClearType.Max), course, 0, 0, none, true), "Saves a course score");
+		check(data.tryWriteScoreData(score(1000, ClearType.Max), model, 0, true), "Saves a score");
+		check(data.tryWriteScoreData(score(1000, ClearType.Max), course, 0, 0, none, true), "Saves a course score");
 		check(data.findScoreData(course, 0, 0, none).getEpg() == 1000, "Finds the course score under the same mode");
 		long plays = data.readPlayerData().getPlaycount();
 
 		// The lock is released between the failed read and the write: the write itself would succeed.
 		whileLocked(db, () ->
-				check(!data.writeScoreData(score(10, ClearType.Failed), model, 0, true), "Reports that the score was not saved"));
+				check(!data.tryWriteScoreData(score(10, ClearType.Failed), model, 0, true), "Reports that the score was not saved"));
 		checkBest(data.readScoreData(model, 0), "A best score that could not be read is not replaced");
 		whileLocked(db, () ->
-				check(!data.writeScoreData(score(10, ClearType.Failed), course, 0, 0, none, true), "Reports an unsaved course"));
+				check(!data.tryWriteScoreData(score(10, ClearType.Failed), course, 0, 0, none, true), "Reports an unsaved course"));
 		checkBest(data.readScoreData(course, 0, 0, none), "Nor is a course best");
 		whileLocked(db, () -> {
 			try {
@@ -105,7 +105,7 @@ public final class SaveSafetyTest {
 		whileLocked(db, () -> data.updatePlayerData(score(10, ClearType.Failed), 1));
 		check(data.readPlayerData().getPlaycount() == plays, "Unreadable totals are neither reset nor a crash");
 
-		check(data.writeScoreData(score(10, ClearType.Failed), model, 0, true), "Saves again once unlocked");
+		check(data.tryWriteScoreData(score(10, ClearType.Failed), model, 0, true), "Saves again once unlocked");
 		checkBest(data.readScoreData(model, 0), "A lower score keeps the best");
 		check(data.readScoreData(model, 0).getPlaycount() == 2, "And counts the play");
 

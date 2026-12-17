@@ -639,8 +639,12 @@ public final class PlayDataAccessor implements AutoCloseable {
 		writeRuleAttempt(SecondaryScoringRule.LR2, attempt, scoreAllowed);
 	}
 
+	public void writeRuleAttempt(SecondaryScoringRule rule, ScoreAttempt attempt, boolean scoreAllowed) {
+		tryWriteRuleAttempt(rule, attempt, scoreAllowed);
+	}
+
 	/** @return 保存に失敗したら false / false if saving failed */
-	public boolean writeRuleAttempt(SecondaryScoringRule rule, ScoreAttempt attempt, boolean scoreAllowed) {
+	public boolean tryWriteRuleAttempt(SecondaryScoringRule rule, ScoreAttempt attempt, boolean scoreAllowed) {
 		if (bms.player.beatoraja.preview.PreviewGuard.blocks("score write")) return true;
 		final boolean[] saved = { false };
 		runTrackedDbWrite(() -> {
@@ -887,9 +891,25 @@ public final class PlayDataAccessor implements AutoCloseable {
 	 *            LNモード
 	 * @param updateScore
 	 *            プレイ回数のみ反映する場合はfalse
+	 */
+	public void writeScoreData(ScoreData newscore, BMSModel model, int lnmode, boolean updateScore) {
+		tryWriteScoreData(newscore, model, lnmode, updateScore);
+	}
+
+	/**
+	 * スコアデータを書き込む
+	 *
+	 * @param newscore
+	 *            スコアデータ
+	 * @param model
+	 *            対象のモデル
+	 * @param lnmode
+	 *            LNモード
+	 * @param updateScore
+	 *            プレイ回数のみ反映する場合はfalse
 	 * @return 保存に失敗したらfalse
 	 */
-	public boolean writeScoreData(ScoreData newscore, BMSModel model, int lnmode, boolean updateScore) {
+	public boolean tryWriteScoreData(ScoreData newscore, BMSModel model, int lnmode, boolean updateScore) {
 		if (bms.player.beatoraja.preview.PreviewGuard.blocks("score write")) return true;
 		String hash = model.getSHA256();
 		if (newscore == null) {
@@ -926,7 +946,7 @@ public final class PlayDataAccessor implements AutoCloseable {
 			score.setPlaycount(score.getPlaycount() + 1);
 			score.setDate(Calendar.getInstance(TimeZone.getDefault()).getTimeInMillis() / 1000L);
 			score.setScorehash(getScoreHash(score));
-			saved[0] = scoredb.setScoreData(score);
+			saved[0] = scoredb.trySetScoreData(score);
 			if (log.getSha256() != null && scorelogdb != null) {
 				log.setMode(score.getMode());
 				log.setDate(score.getDate());
@@ -1021,9 +1041,17 @@ public final class PlayDataAccessor implements AutoCloseable {
 
 	/**
 	 * コーススコアデータを書き込む
+	 */
+	public void writeScoreData(ScoreData newscore, BMSModel[] models, int lnmode, int option,
+			CourseData.CourseDataConstraint[] constraint, boolean updateScore) {
+		tryWriteScoreData(newscore, models, lnmode, option, constraint, updateScore);
+	}
+
+	/**
+	 * コーススコアデータを書き込む
 	 * @return 保存に失敗したらfalse
 	 */
-	public boolean writeScoreData(ScoreData newscore, BMSModel[] models, int lnmode, int option,
+	public boolean tryWriteScoreData(ScoreData newscore, BMSModel[] models, int lnmode, int option,
 			CourseData.CourseDataConstraint[] constraint, boolean updateScore) {
 		if (bms.player.beatoraja.preview.PreviewGuard.blocks("score write")) return true;
 		if (newscore == null) {
@@ -1064,7 +1092,7 @@ public final class PlayDataAccessor implements AutoCloseable {
 			score.setPlaycount(score.getPlaycount() + 1);
 			score.setDate(Calendar.getInstance(TimeZone.getDefault()).getTimeInMillis() / 1000L);
 			score.setScorehash(getScoreHash(score));
-			saved[0] = scoredb.setScoreData(score);
+			saved[0] = scoredb.trySetScoreData(score);
 			if (log.getSha256() != null && scorelogdb != null) {
 				log.setMode(score.getMode());
 				log.setDate(score.getDate());

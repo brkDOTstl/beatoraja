@@ -79,7 +79,7 @@ public class ScoreDataImporter {
             }
         }
         
-        if (!scoredb.setScoreData(result.toArray(new ScoreData[result.size()]))) {
+        if (!scoredb.trySetScoreData(result.toArray(new ScoreData[result.size()]))) {
             throw new SQLException("Could not save imported scores");
         }
 		Logger.getGlobal().info("スコアインポート完了 - インポート数 : " + result.size());

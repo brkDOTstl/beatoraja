@@ -29,6 +29,7 @@ import java.util.Set;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
@@ -71,6 +72,7 @@ public final class Stage3CSongLibV2Test {
 			runSection(failures, "S7e", () -> verify7e_T441_UnreadableArchivePreservedRepairedDeleted(Files.createDirectory(root.resolve("s7e"))));
 			runSection(failures, "S7f", () -> verify7f_T441_ImporterTargetGuardsAndReadOnlyCli(Files.createDirectory(root.resolve("s7f"))));
 			runSection(failures, "S7g", () -> verify7g_UpstreamSongUpdateTaskAndV2InfoUpdate(Files.createDirectory(root.resolve("s7g"))));
+			runSection(failures, "S7h", () -> verify7h_MidUpdateWriteHoldCancelAndSameSecondRebuild(Files.createDirectory(root.resolve("s7h"))));
 		} finally {
 			deleteTree(root);
 		}
@@ -88,7 +90,8 @@ public final class Stage3CSongLibV2Test {
 				+ "S5 multi-location online-preference & sibling-root isolation & zero-ATTACH CommandBar/ScoringSource/Review/PreviewGuard, "
 				+ "S6 GameLauncher false->true->false toggle & fail-closed corrupt V2 DB, "
 				+ "S7a-S7f D2 T441 v4 exact repros, "
-				+ "S7g upstream SongUpdateTask cancel/write-hold/failure/ENDED & V2 update(SongInformation))");
+				+ "S7g upstream SongUpdateTask cancel/write-hold/failure/ENDED & V2 update(SongInformation), "
+				+ "S7h 36-folder mid-update PLAY write-hold/lock-release/cancel preservation & same-second updateAll rebuild)");
 	}
 
 	// =============================================================================================
@@ -1725,6 +1728,246 @@ public final class Stage3CSongLibV2Test {
 			SongUpdateTask closedTask = new SongUpdateTask(null, roots, SongUpdateTask.DIFFERENTIAL, () -> false);
 			check(!closedV2.updateSongDatas(closedTask, null), "S7g closed V2 accessor must return false");
 			check(closedTask.progress().phase() == SongUpdateTask.Phase.ENDED, "S7g closed V2 task must end in ENDED");
+		}
+	}
+
+	// =============================================================================================
+	// S7h. D2 #leads #391/#393: 36-Folder Mid-Update PLAY Write-Hold, Lock Release, Cancel & Same-Second Rebuild
+	// =============================================================================================
+	private static void verify7h_MidUpdateWriteHoldCancelAndSameSecondRebuild(Path dir) throws Exception {
+		// 1. 36-folder mid-update pause -> lock release -> resume (both incremental and rebuild)
+		verify7h_MidUpdatePauseAndResume(Files.createDirectory(dir.resolve("pause_inc")), false);
+		verify7h_MidUpdatePauseAndResume(Files.createDirectory(dir.resolve("pause_rebuild")), true);
+
+		// 2. 36-folder pre-seeded DB: mid-update hold + cancel preserves ALL 36 existing charts (both incremental and rebuild)
+		verify7h_MidUpdateCancelPreservesExisting(Files.createDirectory(dir.resolve("cancel_inc")), false);
+		verify7h_MidUpdateCancelPreservesExisting(Files.createDirectory(dir.resolve("cancel_rebuild")), true);
+
+		// 3. Same-second consecutive updateAll=true rebuilds (same instance & reopened instance)
+		verify7h_SameSecondConsecutiveRebuild(Files.createDirectory(dir.resolve("same_sec_rebuild")));
+	}
+
+	private static void verify7h_MidUpdatePauseAndResume(Path dir, boolean updateAll) throws Exception {
+		String label = updateAll ? "S7h-resume[updateAll=true]" : "S7h-resume[updateAll=false]";
+		final int folderCount = 36;
+		Path bmsRoot = Files.createDirectory(dir.resolve("songs"));
+		for (int i = 1; i <= folderCount; i++) {
+			Path f = Files.createDirectory(bmsRoot.resolve(String.format("track_%02d", i)));
+			Files.writeString(f.resolve("chart.bms"),
+					buildBms(String.format("MidHoldChart_%02d", i), "ArtistHold", 140 + i, 12 + i),
+					StandardCharsets.UTF_8);
+		}
+		String[] roots = { bmsRoot.toString() };
+		Path v2Path = dir.resolve("songlib_v2.db");
+
+		try (SongLibV2DatabaseAccessor v2 = new SongLibV2DatabaseAccessor(v2Path.toString(), roots);
+				SongLibV2InformationAccessor v2Info = v2.createInformationAccessor()) {
+			AtomicBoolean holdActive = new AtomicBoolean(false);
+			AtomicBoolean autoTrip = new AtomicBoolean(true);
+			AtomicInteger writeHeldChecks = new AtomicInteger();
+			AtomicReference<SongUpdateTask> taskRef = new AtomicReference<>();
+
+			SongUpdateTask task = new SongUpdateTask(null, roots,
+					updateAll ? SongUpdateTask.newRebuildTime() : SongUpdateTask.DIFFERENTIAL,
+					() -> {
+						writeHeldChecks.incrementAndGet();
+						SongUpdateTask cur = taskRef.get();
+						if (autoTrip.get() && cur != null && cur.progress().processed() >= 1) {
+							holdActive.set(true);
+						}
+						return holdActive.get();
+					});
+			taskRef.set(task);
+
+			AtomicReference<Boolean> result = new AtomicReference<>();
+			Thread worker = new Thread(() -> result.set(v2.updateSongDatas(task, v2Info)), "v2-midhold-resume");
+			worker.start();
+
+			long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+			while (task.progress().phase() != SongUpdateTask.Phase.WAITING && System.nanoTime() < deadline) {
+				Thread.sleep(5);
+			}
+			check(task.progress().phase() == SongUpdateTask.Phase.WAITING,
+					label + " must pause in WAITING mid-update (got " + task.progress().phase()
+							+ ", processed=" + task.progress().processed() + ")");
+			check(writeHeldChecks.get() > 1, label + " must check writeHeld repeatedly (got " + writeHeldChecks.get() + ")");
+
+			int pausedProcessed = task.progress().processed();
+			int pausedDbCount = v2.getAllSongDatas().length;
+			check(pausedProcessed >= 1 && pausedProcessed < folderCount,
+					label + " must pause well before all 36 folders (processed=" + pausedProcessed + ")");
+			check(pausedDbCount >= 1 && pausedDbCount < folderCount,
+					label + " DB count must freeze mid-update (dbCount=" + pausedDbCount + ")");
+
+			// Verify SQLite write lock is fully released while parked in WAITING.
+			assertImmediateWriteLockAvailable(v2Path, label + " while WAITING");
+
+			// Stay held for 300ms and prove zero additional folders commit while held.
+			Thread.sleep(300);
+			check(task.progress().phase() == SongUpdateTask.Phase.WAITING, label + " must stay in WAITING while held");
+			check(task.progress().processed() == pausedProcessed,
+					label + " processed must stay frozen while held: expected=" + pausedProcessed
+							+ " actual=" + task.progress().processed());
+			check(v2.getAllSongDatas().length == pausedDbCount,
+					label + " DB count must stay frozen while held: expected=" + pausedDbCount
+							+ " actual=" + v2.getAllSongDatas().length);
+
+			// Release hold and verify clean completion to 36/36.
+			autoTrip.set(false);
+			holdActive.set(false);
+			worker.join(15_000);
+			check(!worker.isAlive(), label + " worker must terminate after release");
+			check(Boolean.TRUE.equals(result.get()), label + " must return true after resuming");
+			check(task.progress().phase() == SongUpdateTask.Phase.ENDED, label + " must end in ENDED");
+			check(task.progress().total() == folderCount && task.progress().processed() == folderCount,
+					label + " progress must reach 36/36 (got " + task.progress().processed() + "/" + task.progress().total() + ")");
+			check(v2.getAllSongDatas().length == folderCount,
+					label + " must persist all 36 charts (got " + v2.getAllSongDatas().length + ")");
+		}
+	}
+
+	private static void verify7h_MidUpdateCancelPreservesExisting(Path dir, boolean updateAll) throws Exception {
+		String label = updateAll ? "S7h-cancel[updateAll=true]" : "S7h-cancel[updateAll=false]";
+		final int folderCount = 36;
+		Path bmsRoot = Files.createDirectory(dir.resolve("songs"));
+		List<Path> chartFiles = new ArrayList<>(folderCount);
+		FileTime t1 = FileTime.from(Instant.ofEpochSecond(1736001000L, 100_000_000L));
+		for (int i = 1; i <= folderCount; i++) {
+			Path f = Files.createDirectory(bmsRoot.resolve(String.format("track_%02d", i)));
+			Path chart = f.resolve("chart.bms");
+			Files.writeString(chart, buildBms(String.format("BeforeCancel_%02d", i), "ArtistBefore", 130 + i, 10),
+					StandardCharsets.UTF_8);
+			Files.setLastModifiedTime(chart, t1);
+			chartFiles.add(chart);
+		}
+		String[] roots = { bmsRoot.toString() };
+		Path v2Path = dir.resolve("songlib_v2.db");
+
+		try (SongLibV2DatabaseAccessor v2 = new SongLibV2DatabaseAccessor(v2Path.toString(), roots);
+				SongLibV2InformationAccessor v2Info = v2.createInformationAccessor()) {
+			check(v2.updateSongDatas(new SongUpdateTask(null, roots, SongUpdateTask.DIFFERENTIAL, () -> false), v2Info),
+					label + " initial seed scan must succeed");
+			check(v2.getAllSongDatas().length == folderCount, label + " initial seed must have 36 charts");
+
+			// Modify all 36 charts on disk with distinct titles and newer mtime.
+			FileTime t2 = FileTime.from(Instant.ofEpochSecond(1736001005L, 500_000_000L));
+			for (int i = 0; i < folderCount; i++) {
+				Files.writeString(chartFiles.get(i),
+						buildBms(String.format("AfterCancel_%02d", i + 1), "ArtistAfter", 160 + i, 18),
+						StandardCharsets.UTF_8);
+				Files.setLastModifiedTime(chartFiles.get(i), t2);
+			}
+
+			AtomicBoolean holdActive = new AtomicBoolean(false);
+			AtomicReference<SongUpdateTask> taskRef = new AtomicReference<>();
+			SongUpdateTask task = new SongUpdateTask(null, roots,
+					updateAll ? SongUpdateTask.newRebuildTime() : SongUpdateTask.DIFFERENTIAL,
+					() -> {
+						SongUpdateTask cur = taskRef.get();
+						if (cur != null && cur.progress().processed() >= 1) {
+							holdActive.set(true);
+						}
+						return holdActive.get();
+					});
+			taskRef.set(task);
+
+			AtomicReference<Boolean> result = new AtomicReference<>();
+			Thread worker = new Thread(() -> result.set(v2.updateSongDatas(task, v2Info)), "v2-midhold-cancel");
+			worker.start();
+
+			long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+			while (task.progress().phase() != SongUpdateTask.Phase.WAITING && System.nanoTime() < deadline) {
+				Thread.sleep(5);
+			}
+			check(task.progress().phase() == SongUpdateTask.Phase.WAITING,
+					label + " must pause in WAITING before cancel (got " + task.progress().phase() + ")");
+			int pausedProcessed = task.progress().processed();
+			check(pausedProcessed >= 1 && pausedProcessed < folderCount,
+					label + " must pause before 36 (processed=" + pausedProcessed + ")");
+			assertImmediateWriteLockAvailable(v2Path, label + " before cancel");
+
+			task.cancel();
+			worker.join(10_000);
+			check(!worker.isAlive(), label + " cancelled worker must exit promptly");
+			check(Boolean.FALSE.equals(result.get()), label + " cancelled update must return false");
+			check(task.progress().phase() == SongUpdateTask.Phase.ENDED, label + " cancelled task must end in ENDED");
+
+			SongData[] allAfterCancel = v2.getAllSongDatas();
+			check(allAfterCancel.length == folderCount,
+					label + " cancelling mid-update must preserve ALL 36 charts (got " + allAfterCancel.length + ")");
+			int afterTitles = 0;
+			int beforeTitles = 0;
+			for (SongData sd : allAfterCancel) {
+				if (sd.getTitle().startsWith("AfterCancel_")) afterTitles++;
+				else if (sd.getTitle().startsWith("BeforeCancel_")) beforeTitles++;
+			}
+			check(afterTitles >= 1 && beforeTitles >= 1 && afterTitles + beforeTitles == folderCount,
+					label + " must retain committed updates + untouched pre-existing charts (after=" + afterTitles
+							+ ", before=" + beforeTitles + ")");
+		}
+	}
+
+	private static void verify7h_SameSecondConsecutiveRebuild(Path dir) throws Exception {
+		Path bmsRoot = Files.createDirectory(dir.resolve("songs"));
+		Path keepDir = Files.createDirectory(bmsRoot.resolve("keep_song"));
+		Path dropDir = Files.createDirectory(bmsRoot.resolve("drop_song"));
+		Files.writeString(keepDir.resolve("keep.bms"), buildBms("KeepSameSec", "ArtistKeep", 150, 12), StandardCharsets.UTF_8);
+		Files.writeString(dropDir.resolve("drop.bms"), buildBms("DropSameSec", "ArtistDrop", 155, 14), StandardCharsets.UTF_8);
+		String[] roots = { bmsRoot.toString() };
+		Path v2Path = dir.resolve("songlib_v2.db");
+
+		long epoch1;
+		long epoch2;
+		try (SongLibV2DatabaseAccessor v2 = new SongLibV2DatabaseAccessor(v2Path.toString(), roots);
+				SongLibV2InformationAccessor v2Info = v2.createInformationAccessor()) {
+			check(v2.updateSongDatas(new SongUpdateTask(null, roots, SongUpdateTask.newRebuildTime(), () -> false), v2Info),
+					"S7h-sameSec first rebuild must succeed");
+			check(v2.getAllSongDatas().length == 2, "S7h-sameSec initial rebuild must have 2 charts");
+			epoch1 = Long.parseLong(querySingleString(v2Path, "SELECT COALESCE(MAX(last_seen_epoch), 0) FROM chart_location"));
+
+			// Delete drop_song and immediately run a second updateAll=true within the same wall-clock second.
+			deleteTree(dropDir);
+			check(v2.updateSongDatas(new SongUpdateTask(null, roots, SongUpdateTask.newRebuildTime(), () -> false), v2Info),
+					"S7h-sameSec second same-second rebuild must succeed");
+			epoch2 = Long.parseLong(querySingleString(v2Path, "SELECT COALESCE(MAX(last_seen_epoch), 0) FROM chart_location"));
+			check(epoch2 > epoch1, "S7h-sameSec scanEpoch must strictly increase: epoch1=" + epoch1 + " epoch2=" + epoch2);
+			check(v2.getAllSongDatas().length == 1, "S7h-sameSec deleted chart must be removed on same-second rebuild");
+			check(v2.getSongDatasByText("KeepSameSec").length == 1 && v2.getSongDatasByText("DropSameSec").length == 0,
+					"S7h-sameSec KeepSameSec preserved and DropSameSec pruned");
+			check("0".equals(querySingleString(v2Path, "SELECT COUNT(*) FROM folder_entry WHERE lower(path) LIKE '%drop_song%'")),
+					"S7h-sameSec deleted folder_entry pruned");
+
+			// Seed another chart, then close and REOPEN accessor in the same second and rebuild after deleting it.
+			Path dropDir2 = Files.createDirectory(bmsRoot.resolve("drop_song_2"));
+			Files.writeString(dropDir2.resolve("drop2.bms"), buildBms("DropSameSec2", "ArtistDrop2", 160, 16), StandardCharsets.UTF_8);
+			check(v2.updateSongDatas(new SongUpdateTask(null, roots, SongUpdateTask.newRebuildTime(), () -> false), v2Info),
+					"S7h-sameSec third rebuild seeding drop_song_2 must succeed");
+			check(v2.getAllSongDatas().length == 2, "S7h-sameSec must have 2 charts before reopen");
+			deleteTree(dropDir2);
+		}
+
+		long epochBeforeReopen = Long.parseLong(querySingleString(v2Path, "SELECT COALESCE(MAX(last_seen_epoch), 0) FROM chart_location"));
+		try (SongLibV2DatabaseAccessor v2Reopened = new SongLibV2DatabaseAccessor(v2Path.toString(), roots);
+				SongLibV2InformationAccessor v2InfoReopened = v2Reopened.createInformationAccessor()) {
+			check(v2Reopened.updateSongDatas(new SongUpdateTask(null, roots, SongUpdateTask.newRebuildTime(), () -> false), v2InfoReopened),
+					"S7h-sameSec reopened same-second rebuild must succeed");
+			long epochAfterReopen = Long.parseLong(querySingleString(v2Path, "SELECT COALESCE(MAX(last_seen_epoch), 0) FROM chart_location"));
+			check(epochAfterReopen > epochBeforeReopen,
+					"S7h-sameSec reopened accessor scanEpoch must strictly exceed DB max: before="
+							+ epochBeforeReopen + " after=" + epochAfterReopen);
+			check(v2Reopened.getAllSongDatas().length == 1, "S7h-sameSec reopened rebuild must prune DropSameSec2");
+			check(v2Reopened.getSongDatasByText("DropSameSec2").length == 0, "S7h-sameSec DropSameSec2 removed");
+		}
+	}
+
+	private static void assertImmediateWriteLockAvailable(Path dbPath, String label) throws Exception {
+		try (Connection probe = DriverManager.getConnection("jdbc:sqlite:" + dbPath);
+				Statement st = probe.createStatement()) {
+			st.execute("PRAGMA busy_timeout=100");
+			st.execute("BEGIN IMMEDIATE");
+			st.execute("ROLLBACK");
+		} catch (Exception e) {
+			throw new AssertionError(label + ": SQLite write lock was STILL held by song update: " + e.getMessage(), e);
 		}
 	}
 

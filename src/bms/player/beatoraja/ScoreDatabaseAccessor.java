@@ -311,13 +311,21 @@ public class ScoreDatabaseAccessor extends SQLiteDatabaseAccessor implements Aut
 
 	}
 
-	/** @return 保存できたら true / true if saved */
-	public boolean setScoreData(ScoreData score) {
-		return setScoreData(new ScoreData[] { score });
+	public void setScoreData(ScoreData score) {
+		trySetScoreData(score);
 	}
 
 	/** @return 保存できたら true / true if saved */
-	public boolean setScoreData(ScoreData[] scores) {
+	public boolean trySetScoreData(ScoreData score) {
+		return trySetScoreData(new ScoreData[] { score });
+	}
+
+	public void setScoreData(ScoreData[] scores) {
+		trySetScoreData(scores);
+	}
+
+	/** @return 保存できたら true / true if saved */
+	public boolean trySetScoreData(ScoreData[] scores) {
 		try (Connection con = qr.getDataSource().getConnection()) {
 			con.setAutoCommit(false);
 			for (ScoreData score : scores) {

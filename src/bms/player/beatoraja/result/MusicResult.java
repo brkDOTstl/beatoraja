@@ -663,7 +663,7 @@ public class MusicResult extends AbstractResult {
 				newscore.setTrophy(ScoreTrophies.merge(null, resource.isUpdateScore() ? ScoreTrophies.forAttempt(newscore) : Set.of()));
 				var counts = new ArrayList<Integer>(12);
 				for (int i = 0; i < 6; i++) { counts.add(newscore.getJudgeCount(i, true)); counts.add(newscore.getJudgeCount(i, false)); }
-				boolean saved = data.writeRuleAttempt(rule, new PlayDataAccessor.ScoreAttempt(model.getSHA256(), mode,
+				boolean saved = data.tryWriteRuleAttempt(rule, new PlayDataAccessor.ScoreAttempt(model.getSHA256(), mode,
 						newscore.getClear() == Failed.id ? PlayDataAccessor.ScoreOutcome.FAILED : PlayDataAccessor.ScoreOutcome.FINISHED,
 						newscore.getNotes(), newscore.getPassnotes(), newscore.getCombo(), newscore.getMinbp(),
 						ClearType.getClearTypeByID(newscore.getClear()), newscore.getGauge(),
@@ -682,7 +682,7 @@ public class MusicResult extends AbstractResult {
 						if (alternate.score().getClear() != Failed.id && eligibility.assist() > 0) {
 							alternate.score().setClear(eligibility.assist() == 1 ? LightAssistEasy.id : AssistEasy.id);
 						}
-						saved &= data.writeScoreData(alternate.score(), model, resource.getPlayerConfig().getLnmode(), eligibility.updateScore());
+						saved &= data.tryWriteScoreData(alternate.score(), model, resource.getPlayerConfig().getLnmode(), eligibility.updateScore());
 					}
 				}
 				if (!saved) noticeScoreNotSaved();
@@ -803,7 +803,7 @@ public class MusicResult extends AbstractResult {
 			Logger.getGlobal().info("BATTLE のため、スコア登録はされません");
 		} else if (resource.getPlayMode().mode == BMSPlayerMode.Mode.PLAY
 				&& newscore.getRule() != BMSPlayerRule.LunaticRave2) {
-			if (!main.getPlayDataAccessor().writeScoreData(resource.getScoreData(), resource.getBMSModel(),
+			if (!main.getPlayDataAccessor().tryWriteScoreData(resource.getScoreData(), resource.getBMSModel(),
 					resource.getPlayerConfig().getLnmode(), resource.isUpdateScore())) {
 				noticeScoreNotSaved();
 			}

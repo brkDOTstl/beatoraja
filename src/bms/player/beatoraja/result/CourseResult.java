@@ -293,7 +293,7 @@ public class CourseResult extends AbstractResult {
 		getScoreDataProperty().update(newscore);
 		updateCourseTarget();
 
-		if (!main.getPlayDataAccessor().writeScoreData(newscore, models, config.getLnmode(),
+		if (!main.getPlayDataAccessor().tryWriteScoreData(newscore, models, config.getLnmode(),
 				random, resource.getConstraint(), resource.isUpdateCourseScore())) {
 			noticeScoreNotSaved();
 		}

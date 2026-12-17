@@ -187,9 +187,7 @@ public final class MainController {
 		}
 		try {
 			Class.forName("org.sqlite.JDBC");
-			if(config.isUseSongInfo()) {
-				infodb = new SongInformationAccessor(config.getSonginfopath());
-			}
+			infodb = GameLauncher.openSongInformationAccessor(config, songdb);
 		} catch (ClassNotFoundException e) {
 			e.printStackTrace();
 		}

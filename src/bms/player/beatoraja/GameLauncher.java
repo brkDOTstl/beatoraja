@@ -40,6 +40,8 @@ import bms.player.beatoraja.ir.IRConnectionManager;
 import bms.player.beatoraja.song.SQLiteSongDatabaseAccessor;
 import bms.player.beatoraja.song.SongData;
 import bms.player.beatoraja.song.SongDatabaseAccessor;
+import bms.player.beatoraja.song.SongInformationAccessor;
+import bms.player.beatoraja.song.SongLibV2DatabaseAccessor;
 import bms.player.beatoraja.song.SongUtils;
 
 /**
@@ -431,6 +433,22 @@ public final class GameLauncher {
 		}
 	}
 
+	/**
+	 * Opens the appropriate {@link SongInformationAccessor} for {@code config} and {@code songdb}.
+	 * When {@code songdb} is a {@link SongLibV2DatabaseAccessor}, returns a V2 accessor sharing its
+	 * connection pool so {@code songinfo.db} is never opened or created.
+	 */
+	public static SongInformationAccessor openSongInformationAccessor(Config config, SongDatabaseAccessor songdb)
+			throws ClassNotFoundException {
+		if (config == null || !config.isUseSongInfo()) {
+			return null;
+		}
+		if (songdb instanceof SongLibV2DatabaseAccessor v2) {
+			return v2.createInformationAccessor();
+		}
+		return new SongInformationAccessor(config.getSonginfopath());
+	}
+
 	static class SongDatabaseAccessorProvider {
 
 		private SongDatabaseAccessor songdb;
@@ -443,6 +461,12 @@ public final class GameLauncher {
 
 		private Config.SongArchiveExtractMode songArchiveExtractMode;
 
+		private boolean useSongLibV2;
+
+		private String songlibv2path;
+
+		private boolean activeSongLibV2;
+
 		public synchronized SongDatabaseAccessor get(Config config) throws ClassNotFoundException {
 			return get(config, config.getPlayername());
 		}
@@ -450,18 +474,49 @@ public final class GameLauncher {
 		public synchronized SongDatabaseAccessor get(Config config, String playername) throws ClassNotFoundException {
 			String nextSongpath = config.getSongpath();
 			String nextReviewpath = getSongReviewPath(config, playername);
+			boolean nextUseV2 = config.isUseSongLibV2();
+			String nextV2Path = config.getSonglibv2path();
+			boolean nextV2Valid = nextUseV2 && SongLibV2DatabaseAccessor.isValidExistingDb(nextV2Path);
 			if (songdb == null || !nextSongpath.equals(songpath) || !nextReviewpath.equals(reviewpath)
 					|| config.isScanSongArchives() != scanSongArchives
-					|| config.getSongArchiveExtractMode() != songArchiveExtractMode) {
+					|| config.getSongArchiveExtractMode() != songArchiveExtractMode
+					|| nextUseV2 != useSongLibV2
+					|| !java.util.Objects.equals(nextV2Path, songlibv2path)
+					|| nextV2Valid != activeSongLibV2) {
 				Class.forName("org.sqlite.JDBC");
 				SongDatabaseAccessor previous = songdb;
-				SongDatabaseAccessor created = new SQLiteSongDatabaseAccessor(nextSongpath, config.getBmsroot(), nextReviewpath,
-						SONG_UPDATER_TYPE, config.isScanSongArchives(), config.getSongArchiveExtractMode());
+				SongDatabaseAccessor created;
+				if (nextV2Valid) {
+					created = new SongLibV2DatabaseAccessor(nextV2Path, config.getBmsroot(), nextReviewpath,
+							config.isScanSongArchives(), config.getSongArchiveExtractMode());
+				} else {
+					if (nextUseV2 && nextV2Path != null && !nextV2Path.isBlank()) {
+						Path candidate = null;
+						try {
+							candidate = Paths.get(nextV2Path);
+						} catch (java.nio.file.InvalidPathException ignored) {
+						}
+						if (candidate != null && Files.exists(candidate)) {
+							Logger.getGlobal().severe(
+									"Configured songlib_v2.db is invalid or corrupt (preserving untouched; falling back to legacy songdata.db): "
+											+ nextV2Path);
+						} else {
+							Logger.getGlobal().info(
+									"Configured songlib_v2.db does not exist yet; falling back to legacy songdata.db: "
+											+ nextV2Path);
+						}
+					}
+					created = new SQLiteSongDatabaseAccessor(nextSongpath, config.getBmsroot(), nextReviewpath,
+							SONG_UPDATER_TYPE, config.isScanSongArchives(), config.getSongArchiveExtractMode());
+				}
 				songdb = created;
 				songpath = nextSongpath;
 				reviewpath = nextReviewpath;
 				scanSongArchives = config.isScanSongArchives();
 				songArchiveExtractMode = config.getSongArchiveExtractMode();
+				useSongLibV2 = nextUseV2;
+				songlibv2path = nextV2Path;
+				activeSongLibV2 = nextV2Valid;
 				closeSongDatabaseQuietly(previous);
 			}
 			return songdb;
@@ -472,6 +527,9 @@ public final class GameLauncher {
 			songdb = null;
 			songpath = null;
 			reviewpath = null;
+			useSongLibV2 = false;
+			songlibv2path = null;
+			activeSongLibV2 = false;
 			closeSongDatabaseQuietly(previous);
 		}
 

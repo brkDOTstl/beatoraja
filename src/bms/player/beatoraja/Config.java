@@ -180,6 +180,11 @@ public class Config implements Validatable {
 	private String songinfopath = SONGINFOPATH_DEFAULT;
 	public static final String SONGINFOPATH_DEFAULT = "songinfo.db";
 
+	private boolean useSongLibV2 = false;
+
+	private String songlibv2path = SONGLIBV2PATH_DEFAULT;
+	public static final String SONGLIBV2PATH_DEFAULT = "songlib_v2.db";
+
 	private String tablepath = TABLEPATH_DEFAULT;
 	public static final String TABLEPATH_DEFAULT = "table";
 
@@ -660,6 +665,22 @@ public class Config implements Validatable {
 		this.songinfopath = songinfopath;
 	}
 
+	public boolean isUseSongLibV2() {
+		return useSongLibV2;
+	}
+
+	public void setUseSongLibV2(boolean useSongLibV2) {
+		this.useSongLibV2 = useSongLibV2;
+	}
+
+	public String getSonglibv2path() {
+		return songlibv2path;
+	}
+
+	public void setSonglibv2path(String songlibv2path) {
+		this.songlibv2path = songlibv2path;
+	}
+
 	public String getTablepath() {
 		return tablepath;
 	}
@@ -760,6 +781,7 @@ public class Config implements Validatable {
 
 		songpath = sanitizePath(songpath, SONGPATH_DEFAULT);
 		songinfopath = sanitizePath(songinfopath, SONGINFOPATH_DEFAULT);
+		songlibv2path = sanitizePath(songlibv2path, SONGLIBV2PATH_DEFAULT);
 		tablepath = sanitizePath(tablepath, TABLEPATH_DEFAULT);
 		playerpath = sanitizePath(playerpath, PLAYERPATH_DEFAULT);
 		skinpath = sanitizePath(skinpath, SKINPATH_DEFAULT);

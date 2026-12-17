@@ -1,0 +1,1292 @@
+package bms.player.beatoraja.song;
+
+import java.io.IOException;
+import java.lang.reflect.Constructor;
+import java.lang.reflect.Method;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.security.MessageDigest;
+import java.sql.Connection;
+import java.sql.DriverManager;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.Statement;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Comparator;
+import java.util.HashSet;
+import java.util.HexFormat;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
+
+import bms.player.beatoraja.Config;
+import bms.player.beatoraja.GameLauncher;
+import bms.player.beatoraja.preview.PreviewGuard;
+import bms.player.beatoraja.preview.PreviewSandbox;
+
+/**
+ * Exhaustive, deterministic, self-contained Stage 3C ({@code songlib_v2.db}, Track 2 Phase 2B)
+ * regression suite covering RFC Rev 2, #leads #222, and D2 #leads #303 invariants:
+ * 1) ChartGraphCodec strictly lossless L2 + zlib-6 parity across all valid & malformed edge cases;
+ * 2) SongLibV2Importer zero-touch read-only migration, non-empty WAL fail-closed, PreviewGuard & anti-clobber;
+ * 3) Single-column external-content FTS5 trigram vs legacy LIKE search parity (incl. surrogate pairs) & live scan sync;
+ * 4) Lazy SongInformation graph loading, 600-song batching (>500 chunks), concurrent first-read race, setter override,
+ *    closed-accessor & corrupt-BLOB resilience;
+ * 5) Multi-location charts, offline root preservation, sibling-root prefix isolation & end-to-end facades;
+ * 6) GameLauncher entrypoint factory, same-process false -> true -> false toggle & fail-closed corrupt V2 DB.
+ */
+public final class Stage3CSongLibV2Test {
+
+	private Stage3CSongLibV2Test() {
+	}
+
+	public static void main(String[] args) throws Exception {
+		Path root = Files.createTempDirectory("stage3c-songlib-v2-").toAbsolutePath().normalize();
+		List<Throwable> failures = new ArrayList<>();
+		try {
+			runSection(failures, "S1", Stage3CSongLibV2Test::verify1_ChartGraphCodecLosslessParity);
+			runSection(failures, "S2", () -> verify2_ImporterZeroTouchWalFailClosedAndAntiClobber(Files.createDirectory(root.resolve("s2"))));
+			runSection(failures, "S3", () -> verify3_Fts5SearchParityAndLiveScanSync(Files.createDirectory(root.resolve("s3"))));
+			runSection(failures, "S4", () -> verify4_LazyGraphLoadingAndDefensiveGuards(Files.createDirectory(root.resolve("s4"))));
+			runSection(failures, "S5", () -> verify5_MultiLocationOfflineSiblingRootsAndFacades(Files.createDirectory(root.resolve("s5"))));
+			runSection(failures, "S6", () -> verify6_GameLauncherFactoryToggleAndFailClosed(Files.createDirectory(root.resolve("s6"))));
+		} finally {
+			deleteTree(root);
+		}
+		if (!failures.isEmpty()) {
+			for (Throwable t : failures) {
+				t.printStackTrace(System.err);
+			}
+			AssertionError err = new AssertionError(failures.size() + " Stage3C section(s) failed: " + failures.get(0).getMessage(), failures.get(0));
+			throw err;
+		}
+		System.out.println("Stage3CSongLibV2Test passed (S1 ChartGraphCodec L2 lossless parity & 5-col [0,2,3,5,6] & -0.0/large-BPM/malformed, "
+				+ "S2 SongLibV2Importer zero-touch RO & non-empty WAL fail-closed & PreviewGuard & anti-clobber, "
+				+ "S3 FTS5 trigram vs legacy 0-mismatch parity incl. surrogate pairs & live add/same-sec-modify/delete sync, "
+				+ "S4 600-song 0-BLOB lazy info & 8-thread race & setter override & closed/corrupt guards, "
+				+ "S5 multi-location online-preference & sibling-root isolation & zero-ATTACH CommandBar/ScoringSource/Review/PreviewGuard, "
+				+ "S6 GameLauncher false->true->false toggle & fail-closed corrupt V2 DB)");
+	}
+
+	// =============================================================================================
+	// S1. ChartGraphCodec Strictly Lossless L2 + zlib-6 Parity
+	// =============================================================================================
+	private static void verify1_ChartGraphCodecLosslessParity() {
+		// (a) Realistic 200-second canonical '#'-prefixed 7-col lowercase base-36 distribution
+		StringBuilder dist200 = new StringBuilder("#");
+		for (int sec = 0; sec < 200; sec++) {
+			for (int col = 0; col < 7; col++) {
+				int val = (sec * 3 + col * 11) % 350;
+				dist200.append(toBase36Pair(val));
+			}
+		}
+		String dist7Canon = dist200.toString();
+		String speedInt = "120.0,0.0,128.75,1500.0,133.33333333333334,4500.0,57683712.125,9000.0,140.0,12000.0";
+		String lane7k = "120,15,2,95,0,0,110,8,1,88,20,0,102,4,3,99,12,0,105,6,0,64,2,1";
+		byte[] blob200 = ChartGraphCodec.encode(dist7Canon, speedInt, lane7k);
+		check(ChartGraphCodec.hasMagicHeader(blob200), "S1a magic header present");
+		int rawUtf8Len = dist7Canon.length() + speedInt.length() + lane7k.length();
+		check(blob200.length < rawUtf8Len / 2,
+				"S1a realistic 200s chart achieves >2x compression: blob=" + blob200.length + " raw=" + rawUtf8Len);
+		assertCodecParity("S1a canonical 200s 7-col + int64 speed + 7K lane", dist7Canon, speedInt, lane7k);
+
+		// (b) Legacy 5-col lowercase base-36 distribution -> EXPLICITLY maps to [0, 2, 3, 5, 6] (cols 1 and 4 stay 0!)
+		String dist5Canon = "0102030405" + "0a0b0c0d0e" + "1z2y3x4w5v";
+		ChartGraphCodec.DecodedGraph dec5 = ChartGraphCodec.decode(ChartGraphCodec.encode(dist5Canon, "", ""));
+		check(dist5Canon.equals(dec5.distribution()), "S1b 5-col string round-trips verbatim");
+		int[][] vals5 = dec5.distributionValues();
+		check(vals5.length == 3, "S1b 5-col row count == 3");
+		check(vals5[0][0] == 1 && vals5[0][1] == 0 && vals5[0][2] == 2 && vals5[0][3] == 3
+				&& vals5[0][4] == 0 && vals5[0][5] == 4 && vals5[0][6] == 5,
+				"S1b row 0 maps strictly to [0,2,3,5,6] with cols 1 & 4 == 0: " + Arrays.toString(vals5[0]));
+		check(vals5[1][0] == 10 && vals5[1][1] == 0 && vals5[1][2] == 11 && vals5[1][3] == 12
+				&& vals5[1][4] == 0 && vals5[1][5] == 13 && vals5[1][6] == 14,
+				"S1b row 1 maps strictly to [0,2,3,5,6]: " + Arrays.toString(vals5[1]));
+		assertCodecParity("S1b legacy 5-col", dist5Canon, "", "");
+
+		// (c) Uppercase base-36 'A'-'Z' (7-col & 5-col), malformed '0/' negative-bucket (Desout's 49 rows!), odd/bad length, "", null
+		String[] edgeDists = {
+				"#0A0B0C0D0E0F0G",
+				"0A0B0C0D0E",
+				"#010/0304050607",
+				"010/030405",
+				"#010203",
+				"01020304",
+				"not-a-dist",
+				"",
+				null
+		};
+		for (int i = 0; i < edgeDists.length; i++) {
+			assertCodecParity("S1c edgeDist[" + i + "]", edgeDists[i], "", "");
+		}
+
+		// (d) speedchange: fractional BPM, large BPM (57683712.125), fractional t (123.5), negative zero -0.0,
+		//     NaN / Infinity / >2^53 (RAW_DOUBLE), non-canonical "120.00,0.00", odd/malformed "120,bad", "", null
+		String negZeroSpeed = "120.0,-0.0,150.0,1000.0";
+		ChartGraphCodec.DecodedGraph decNegZero = ChartGraphCodec.decode(ChartGraphCodec.encode("", negZeroSpeed, ""));
+		check(negZeroSpeed.equals(decNegZero.speedchange()), "S1d -0.0 string verbatim");
+		check(Double.doubleToRawLongBits(decNegZero.speedchangeValues()[0][1]) == Double.doubleToRawLongBits(-0.0d),
+				"S1d -0.0 raw IEEE-754 sign bit preserved");
+
+		String[] edgeSpeeds = {
+				"120.0,0.0,128.75,123.5,57683712.125,9999.25",
+				negZeroSpeed,
+				"120.0,0.0,NaN,100.0,Infinity,200.0,-Infinity,300.0",
+				"120.0,9007199254740994.0,150.0,-9007199254740994.0",
+				"120.00,0.00,150.000,1000.00",
+				"120,bad",
+				"120.0,0.0,150.0",
+				"120.0,-9223372036854775808.0,120.0,9223372036854775807.0",
+				"",
+				null
+		};
+		for (int i = 0; i < edgeSpeeds.length; i++) {
+			assertCodecParity("S1d edgeSpeed[" + i + "]", "", edgeSpeeds[i], "");
+		}
+
+		// (e) lanenotes: 7K/14K triples, negative values, non-canonical/malformed, "", null
+		String[] edgeLanes = {
+				lane7k,
+				"10,20,30,40,50,60,70,80,90,100,110,120,130,140,150,160,170,180,190,200,210,220,230,240,"
+						+ "250,260,270,280,290,300,310,320,330,340,350,360,370,380,390,400,410,420,430,440,450,460,470,480",
+				"-1,-5,0,12,-3,4",
+				"01,02,03",
+				"1,2,bad,4,5,6",
+				"1,2",
+				"",
+				null
+		};
+		for (int i = 0; i < edgeLanes.length; i++) {
+			assertCodecParity("S1e edgeLane[" + i + "]", "", "", edgeLanes[i]);
+		}
+
+		// (f) Corrupt BLOBs throw IllegalArgumentException cleanly
+		byte[] validBlob = ChartGraphCodec.encode(dist7Canon, speedInt, lane7k);
+		byte[] wrongMagic = validBlob.clone();
+		wrongMagic[0] = 'X';
+		byte[] wrongVer = validBlob.clone();
+		wrongVer[2] = 99;
+		byte[] truncated = Arrays.copyOf(validBlob, Math.max(4, validBlob.length / 2));
+		byte[] trailingBytes = Arrays.copyOf(validBlob, validBlob.length + 3);
+		trailingBytes[trailingBytes.length - 1] = 0x55;
+		byte[][] badBlobs = {null, new byte[0], new byte[]{'C', 'G', 2}, wrongMagic, wrongVer, truncated, trailingBytes};
+		for (int i = 0; i < badBlobs.length; i++) {
+			boolean threw = false;
+			try {
+				ChartGraphCodec.decode(badBlobs[i]);
+			} catch (IllegalArgumentException expected) {
+				threw = true;
+			}
+			check(threw, "S1f corrupt blob[" + i + "] must throw IllegalArgumentException");
+		}
+	}
+
+	private static void assertCodecParity(String label, String dist, String speed, String lane) {
+		SongInformation ref = new SongInformation();
+		ref.setDistribution(dist);
+		ref.setSpeedchange(speed);
+		ref.setLanenotes(lane);
+
+		byte[] blob = ChartGraphCodec.encode(dist, speed, lane);
+		ChartGraphCodec.DecodedGraph dec = ChartGraphCodec.decode(blob);
+
+		check(java.util.Objects.equals(dist, dec.distribution()),
+				label + " dist exact string round-trip mismatch: in=" + dist + " dec=" + dec.distribution());
+		if (dist != null) {
+			check(java.util.Objects.equals(ref.getDistribution(), dec.distribution()),
+					label + " dist ref string mismatch: ref=" + ref.getDistribution() + " dec=" + dec.distribution());
+		}
+		check(Arrays.deepEquals(ref.getDistributionValues(), dec.distributionValues()),
+				label + " dist int[][] mismatch");
+		check(java.util.Objects.equals(speed, dec.speedchange()),
+				label + " speed exact string round-trip mismatch: in=" + speed + " dec=" + dec.speedchange());
+		if (speed != null) {
+			check(java.util.Objects.equals(ref.getSpeedchange(), dec.speedchange()),
+					label + " speed ref string mismatch: ref=" + ref.getSpeedchange() + " dec=" + dec.speedchange());
+		}
+		assertDoubleMatrixRawBitsEqual(label + " speed double[][]", ref.getSpeedchangeValues(), dec.speedchangeValues());
+		check(java.util.Objects.equals(lane, dec.lanenotes()),
+				label + " lane exact string round-trip mismatch: in=" + lane + " dec=" + dec.lanenotes());
+		if (lane != null) {
+			check(java.util.Objects.equals(ref.getLanenotes(), dec.lanenotes()),
+					label + " lane ref string mismatch: ref=" + ref.getLanenotes() + " dec=" + dec.lanenotes());
+		}
+		check(Arrays.deepEquals(ref.getLanenotesValues(), dec.lanenotesValues()),
+				label + " lane int[][] mismatch");
+	}
+
+	// =============================================================================================
+	// S2. SongLibV2Importer Zero-Touch Read-Only Migration + Non-Empty WAL Fail-Closed + Anti-Clobber
+	// =============================================================================================
+	private static void verify2_ImporterZeroTouchWalFailClosedAndAntiClobber(Path dir) throws Exception {
+		Path legacyDir = Files.createDirectory(dir.resolve("legacy"));
+		Path targetDir = Files.createDirectory(dir.resolve("target"));
+		Path offlineRoot = dir.resolve("root_offline_missing"); // intentionally does NOT exist on disk
+		Path onlineRoot = Files.createDirectory(dir.resolve("root_online"));
+		Path onlineSub = Files.createDirectory(onlineRoot.resolve("pack_1"));
+		String[] bmsRoots = {offlineRoot.toString(), onlineRoot.toString()};
+
+		Path legacySongDb = legacyDir.resolve("songdata.db");
+		Path legacyInfoDb = legacyDir.resolve("songinfo.db");
+
+		String shaDup = hex64(2001);
+		String shaOnly = hex64(2002);
+		String shaNoInfo = hex64(2003);
+		String shaOrphan = hex64(2099);
+
+		// Create legacy songdata.db via SQLiteSongDatabaseAccessor so schema matches production 100%, then populate
+		SQLiteSongDatabaseAccessor legacyAcc = new SQLiteSongDatabaseAccessor(legacySongDb.toString(), bmsRoots);
+		legacyAcc.close();
+		SongInformationAccessor legacyInfoAcc = new SongInformationAccessor(legacyInfoDb.toString());
+		legacyInfoAcc.close();
+
+		try (Connection c = DriverManager.getConnection("jdbc:sqlite:" + legacySongDb)) {
+			try (Statement st = c.createStatement()) {
+				st.execute("PRAGMA journal_mode=DELETE");
+			}
+			try (PreparedStatement pf = c.prepareStatement(
+					"INSERT INTO folder (title, subtitle, command, path, banner, parent, type, date, adddate, max) "
+							+ "VALUES (?, '', '', ?, '', ?, 0, 1000, 1000, 0)")) {
+				pf.setString(1, "Offline Pack");
+				pf.setString(2, offlineRoot.resolve("pack_off").toString() + java.io.File.separator);
+				pf.setString(3, "e2977170");
+				pf.executeUpdate();
+				pf.setString(1, "Online Pack");
+				pf.setString(2, onlineSub.toString() + java.io.File.separator);
+				pf.setString(3, "e2977170");
+				pf.executeUpdate();
+			}
+			try (PreparedStatement ps = c.prepareStatement(
+					"INSERT INTO song (md5, sha256, title, subtitle, genre, artist, subartist, tag, path, folder, "
+							+ "stagefile, banner, backbmp, preview, parent, level, difficulty, maxbpm, minbpm, length, "
+							+ "mode, judge, feature, content, date, favorite, adddate, notes, charthash) "
+							+ "VALUES (?, ?, ?, ?, ?, ?, ?, '', ?, ?, '', '', '', '', ?, 12, 3, 180, 120, 120000, "
+							+ "7, 2, 0, 0, ?, 0, ?, 1500, ?)")) {
+				// Duplicate sha256 #1: in OFFLINE root with LATER adddate=5000
+				ps.setString(1, hex32(2001).toUpperCase(Locale.ROOT)); // non-canonical uppercase md5
+				ps.setString(2, shaDup);
+				ps.setString(3, "Dup Chart [Special %_\"']");
+				ps.setString(4, "[ANOTHER]");
+				ps.setString(5, "TECHNO");
+				ps.setString(6, "Artist A");
+				ps.setString(7, "obj.X");
+				ps.setString(8, offlineRoot.resolve("pack_off").resolve("dup.bms").toString());
+				ps.setString(9, "fold_off");
+				ps.setString(10, "e2977170");
+				ps.setInt(11, 2000);
+				ps.setInt(12, 5000);
+				ps.setString(13, ""); // empty charthash
+				ps.executeUpdate();
+
+				// Duplicate sha256 #2: in ONLINE root with EARLIER adddate=3000 -> chart.first_added_epoch MUST be 3000!
+				ps.setString(1, hex32(2001));
+				ps.setString(2, shaDup);
+				ps.setString(3, "Dup Chart [Special %_\"']");
+				ps.setString(4, "[ANOTHER]");
+				ps.setString(5, "TECHNO");
+				ps.setString(6, "Artist A");
+				ps.setString(7, "obj.X");
+				ps.setString(8, onlineSub.resolve("dup.bms").toString());
+				ps.setString(9, "fold_on");
+				ps.setString(10, "e2977170");
+				ps.setInt(11, 2001);
+				ps.setInt(12, 3000);
+				ps.setString(13, hex64(9001).toUpperCase(Locale.ROOT));
+				ps.executeUpdate();
+
+				// Second chart with info (malformed '0/' dist + large BPM)
+				ps.setString(1, "");
+				ps.setString(2, shaOnly);
+				ps.setString(3, "Edge Info Song");
+				ps.setString(4, "");
+				ps.setString(5, "TRANCE");
+				ps.setString(6, "Artist B");
+				ps.setString(7, "");
+				ps.setString(8, onlineSub.resolve("edge.bms").toString());
+				ps.setString(9, "fold_on");
+				ps.setString(10, "e2977170");
+				ps.setInt(11, 2002);
+				ps.setInt(12, 4000);
+				ps.setString(13, hex64(9002));
+				ps.executeUpdate();
+
+				// Third chart with NO songinfo row
+				ps.setString(1, hex32(2003));
+				ps.setString(2, shaNoInfo);
+				ps.setString(3, "NoInfo Chart");
+				ps.setString(4, "");
+				ps.setString(5, "HOUSE");
+				ps.setString(6, "Artist C");
+				ps.setString(7, "");
+				ps.setString(8, onlineSub.resolve("noinfo.bms").toString());
+				ps.setString(9, "fold_on");
+				ps.setString(10, "e2977170");
+				ps.setInt(11, 2003);
+				ps.setInt(12, 4100);
+				ps.setString(13, "");
+				ps.executeUpdate();
+			}
+			try (PreparedStatement pr = c.prepareStatement(
+					"INSERT INTO song_resource (path, version, checkdate, sound_events, sound_missing_events, bga_refs, bga_missing, files) "
+							+ "VALUES (?, 1, 123456, 100, 3, 2, 1, '{\"missing\":[\"a.wav\"]}')")) {
+				pr.setString(1, onlineSub.resolve("edge.bms").toString());
+				pr.executeUpdate();
+			}
+		}
+
+		try (Connection c = DriverManager.getConnection("jdbc:sqlite:" + legacyInfoDb)) {
+			try (Statement st = c.createStatement()) {
+				st.execute("PRAGMA journal_mode=DELETE");
+			}
+			try (PreparedStatement pi = c.prepareStatement(
+					"INSERT INTO information (sha256, n, ln, s, ls, total, density, peakdensity, enddensity, "
+							+ "distribution, speedchange, lanenotes, mainbpm) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")) {
+				// shaDup: legacy 5-col distribution
+				pi.setString(1, shaDup);
+				pi.setInt(2, 1000); pi.setInt(3, 100); pi.setInt(4, 50); pi.setInt(5, 10);
+				pi.setDouble(6, 400.0); pi.setDouble(7, 10.5); pi.setDouble(8, 22.0); pi.setDouble(9, 15.0);
+				pi.setString(10, "0102030405" + "0a0b0c0d0e");
+				pi.setString(11, "120.0,0.0,180.0,3000.0");
+				pi.setString(12, "10,1,0,20,2,0,30,3,0,40,4,0,50,5,0,60,6,0,70,7,0,80,8,0");
+				pi.setDouble(13, 180.0);
+				pi.executeUpdate();
+
+				// shaOnly: malformed '0/' distribution + huge float32-breaking BPM
+				pi.setString(1, shaOnly);
+				pi.setInt(2, 500); pi.setInt(3, 0); pi.setInt(4, 25); pi.setInt(5, 0);
+				pi.setDouble(6, 300.0); pi.setDouble(7, 8.0); pi.setDouble(8, 16.0); pi.setDouble(9, 11.0);
+				pi.setString(10, "#010/0304050607");
+				pi.setString(11, "57683712.125,0.0,120.0,-0.0");
+				pi.setString(12, "1,0,0,2,0,0,3,0,0,4,0,0,5,0,0,6,0,0,7,0,0,8,0,0");
+				pi.setDouble(13, 57683712.125);
+				pi.executeUpdate();
+
+				// shaOrphan: absent from songdata.db -> MUST be pruned during import!
+				pi.setString(1, shaOrphan);
+				pi.setInt(2, 10); pi.setInt(3, 0); pi.setInt(4, 0); pi.setInt(5, 0);
+				pi.setDouble(6, 100.0); pi.setDouble(7, 1.0); pi.setDouble(8, 2.0); pi.setDouble(9, 1.0);
+				pi.setString(10, ""); pi.setString(11, ""); pi.setString(12, "");
+				pi.setDouble(13, 120.0);
+				pi.executeUpdate();
+			}
+		}
+
+		// Delete any leftover -wal/-shm before taking baseline snapshot
+		Files.deleteIfExists(Path.of(legacySongDb + "-wal"));
+		Files.deleteIfExists(Path.of(legacySongDb + "-shm"));
+		Files.deleteIfExists(Path.of(legacyInfoDb + "-wal"));
+		Files.deleteIfExists(Path.of(legacyInfoDb + "-shm"));
+
+		String songDbDigestBefore = sha256Hex(Files.readAllBytes(legacySongDb));
+		String infoDbDigestBefore = sha256Hex(Files.readAllBytes(legacyInfoDb));
+		List<String> legacyFilesBefore = listFileNames(legacyDir);
+		Path targetV2 = targetDir.resolve("songlib_v2.db");
+
+		// 2a. PreviewGuard blocks import completely, creates ZERO files
+		SongLibV2Importer.ImportReport pgReport = PreviewGuard.call(new PreviewSandbox(),
+				() -> SongLibV2Importer.importFromLegacy(legacySongDb, legacyInfoDb, targetV2, bmsRoots, false));
+		check(!pgReport.success() && pgReport.blockedByPreview(), "S2a PreviewGuard blocks import: " + pgReport);
+		check(!Files.exists(targetV2) && listFileNames(targetDir).isEmpty(), "S2a PreviewGuard creates ZERO files");
+
+		// 2b. Non-empty WAL fail-closed (both songdata.db-wal AND songinfo.db-wal!)
+		verify2b_NonEmptyWalFailClosed(dir.resolve("wal_song"), legacySongDb, legacyInfoDb, bmsRoots, true);
+		verify2b_NonEmptyWalFailClosed(dir.resolve("wal_info"), legacySongDb, legacyInfoDb, bmsRoots, false);
+
+		// 2c. Normal read-only import: exact counts, zero sidecars, byte-for-byte source preservation, offline availability & min adddate
+		SongLibV2Importer.ImportReport rep = SongLibV2Importer.importFromLegacy(legacySongDb, legacyInfoDb, targetV2, bmsRoots, false);
+		check(rep.success() && !rep.blockedByPreview(), "S2c normal import succeeds: " + rep);
+		check(rep.chartsImported() == 3 && rep.locationsImported() == 4 && rep.infoRowsMerged() == 2
+				&& rep.infoOrphansPruned() == 1 && rep.foldersImported() == 2 && rep.resourceIssuesImported() == 1,
+				"S2c exact import counts: " + rep);
+		check(listFileNames(legacyDir).equals(legacyFilesBefore),
+				"S2c ZERO -wal/-shm sidecars created next to legacy DBs: " + listFileNames(legacyDir));
+		check(sha256Hex(Files.readAllBytes(legacySongDb)).equals(songDbDigestBefore), "S2c legacy songdata.db SHA-256 unchanged");
+		check(sha256Hex(Files.readAllBytes(legacyInfoDb)).equals(infoDbDigestBefore), "S2c legacy songinfo.db SHA-256 unchanged");
+		checkNoTmpFiles(targetDir);
+
+		// Verify DB contents directly: offline root flag, availability=1 vs 0, min first_added_epoch=3000, lossless graph
+		check("1".equals(querySingleString(targetV2,
+				"SELECT offline FROM library_root WHERE abs_path = '" + sqlEsc(offlineRoot.toAbsolutePath().normalize().toString()) + "'")),
+				"S2c offline root has library_root.offline = 1");
+		check("0".equals(querySingleString(targetV2,
+				"SELECT offline FROM library_root WHERE abs_path = '" + sqlEsc(onlineRoot.toAbsolutePath().normalize().toString()) + "'")),
+				"S2c online root has library_root.offline = 0");
+		check("1".equals(querySingleString(targetV2,
+				"SELECT availability FROM chart_location WHERE path LIKE '%pack_off%'")),
+				"S2c offline location has availability = 1");
+		check("0".equals(querySingleString(targetV2,
+				"SELECT availability FROM chart_location WHERE path LIKE '%pack_1%dup.bms'")),
+				"S2c online location has availability = 0");
+		check("3000".equals(querySingleString(targetV2,
+				"SELECT first_added_epoch FROM chart WHERE lower(hex(sha256)) = '" + shaDup + "'")),
+				"S2c chart.first_added_epoch picked min(5000, 3000) == 3000 across duplicates");
+
+		// Verify imported SongInformation lossless parity on shaDup (5-col) and shaOnly ('0/' & huge BPM)
+		try (SongLibV2DatabaseAccessor v2 = new SongLibV2DatabaseAccessor(targetV2.toString(), bmsRoots)) {
+			SongLibV2InformationAccessor v2Info = v2.createInformationAccessor();
+			try {
+				SongInformation infDup = v2Info.getInformation(shaDup);
+				check(infDup != null && "01020304050a0b0c0d0e".equals(infDup.getDistribution()), "S2c shaDup 5-col dist verbatim");
+				check(infDup.getDistributionValues()[0][1] == 0 && infDup.getDistributionValues()[0][2] == 2
+						&& infDup.getDistributionValues()[0][4] == 0 && infDup.getDistributionValues()[0][6] == 5,
+						"S2c shaDup 5-col array [0,2,3,5,6]");
+				SongInformation infEdge = v2Info.getInformation(shaOnly);
+				check(infEdge != null && "#010/0304050607".equals(infEdge.getDistribution()), "S2c shaOnly malformed dist verbatim");
+				check(Double.doubleToRawLongBits(infEdge.getSpeedchangeValues()[0][0]) == Double.doubleToRawLongBits(57683712.125),
+						"S2c shaOnly huge BPM exact raw bits");
+				check(Double.doubleToRawLongBits(infEdge.getSpeedchangeValues()[1][1]) == Double.doubleToRawLongBits(-0.0d),
+						"S2c shaOnly -0.0 exact raw bits");
+				check(v2Info.getInformation(shaNoInfo) == null, "S2c chart without songinfo returns null");
+				check(v2Info.getInformation(shaOrphan) == null, "S2c orphan songinfo row pruned");
+			} finally {
+				v2Info.close();
+			}
+		}
+
+		// 2d. Anti-clobber (overwrite=false), overwrite=true, and corrupt/0-byte/missing-table source preserves existing target!
+		String v2DigestBefore = sha256Hex(Files.readAllBytes(targetV2));
+		SongLibV2Importer.ImportReport noClobber = SongLibV2Importer.importFromLegacy(legacySongDb, legacyInfoDb, targetV2, bmsRoots, false);
+		check(!noClobber.success() && !noClobber.blockedByPreview(), "S2d overwrite=false refuses clobber");
+		check(sha256Hex(Files.readAllBytes(targetV2)).equals(v2DigestBefore), "S2d existing target byte-identical");
+		checkNoTmpFiles(targetDir);
+
+		SongLibV2Importer.ImportReport overwritten = SongLibV2Importer.importFromLegacy(legacySongDb, legacyInfoDb, targetV2, bmsRoots, true);
+		check(overwritten.success() && overwritten.chartsImported() == 3, "S2d overwrite=true succeeds");
+		checkNoTmpFiles(targetDir);
+
+		String v2DigestAfterOverwrite = sha256Hex(Files.readAllBytes(targetV2));
+		Path zeroSrc = dir.resolve("zero_src.db");
+		Files.write(zeroSrc, new byte[0]);
+		Path garbageSrc = dir.resolve("garbage_src.db");
+		Files.writeString(garbageSrc, "NOT-A-SQLITE-DB-AT-ALL", StandardCharsets.UTF_8);
+		Path missingTableSrc = dir.resolve("missing_table.db");
+		try (Connection c = DriverManager.getConnection("jdbc:sqlite:" + missingTableSrc);
+				Statement st = c.createStatement()) {
+			st.execute("CREATE TABLE other(x INT)");
+		}
+		for (Path badSrc : List.of(zeroSrc, garbageSrc, missingTableSrc)) {
+			SongLibV2Importer.ImportReport badRep = SongLibV2Importer.importFromLegacy(badSrc, null, targetV2, bmsRoots, true);
+			check(!badRep.success(), "S2d bad source fails closed: " + badSrc.getFileName());
+			check(sha256Hex(Files.readAllBytes(targetV2)).equals(v2DigestAfterOverwrite),
+					"S2d failed overwrite preserved existing target byte-for-byte");
+			checkNoTmpFiles(targetDir);
+		}
+	}
+
+	private static void verify2b_NonEmptyWalFailClosed(Path dir, Path srcSong, Path srcInfo, String[] bmsRoots,
+			boolean dirtySongDb) throws Exception {
+		Files.createDirectories(dir);
+		Path copySong = dir.resolve("songdata.db");
+		Path copyInfo = dir.resolve("songinfo.db");
+		Path targetV2 = dir.resolve("out_should_not_exist.db");
+		Files.copy(srcSong, copySong);
+		Files.copy(srcInfo, copyInfo);
+
+		Path dirtyDb = dirtySongDb ? copySong : copyInfo;
+		Path walPath = Path.of(dirtyDb + "-wal");
+		try (Connection c = DriverManager.getConnection("jdbc:sqlite:" + dirtyDb);
+				Statement st = c.createStatement()) {
+			st.execute("PRAGMA journal_mode=WAL");
+			st.execute("PRAGMA wal_autocheckpoint=0");
+			if (dirtySongDb) {
+				st.executeUpdate("UPDATE song SET title = title || ' (wal)'");
+			} else {
+				st.executeUpdate("UPDATE information SET n = n + 1");
+			}
+			check(Files.exists(walPath) && Files.size(walPath) > 0, "S2b precondition: non-empty -wal created");
+			String dbDigest = sha256Hex(Files.readAllBytes(dirtyDb));
+			String walDigest = sha256Hex(Files.readAllBytes(walPath));
+
+			SongLibV2Importer.ImportReport rep = SongLibV2Importer.importFromLegacy(copySong, copyInfo, targetV2, bmsRoots, false);
+			check(!rep.success() && !rep.blockedByPreview(), "S2b non-empty WAL import MUST fail closed: " + rep);
+			String msgLower = rep.message() == null ? "" : rep.message().toLowerCase(Locale.ROOT);
+			check(msgLower.contains("wal") || msgLower.contains("close"),
+					"S2b failure message mentions WAL / closing legacy version: " + rep.message());
+			check(!Files.exists(targetV2), "S2b failed WAL import creates ZERO target file");
+			checkNoTmpFiles(dir);
+			check(sha256Hex(Files.readAllBytes(dirtyDb)).equals(dbDigest), "S2b source DB byte-identical (not checkpointed)");
+			check(sha256Hex(Files.readAllBytes(walPath)).equals(walDigest), "S2b source -wal byte-identical (not checkpointed)");
+
+			// Clean checkpoint before closing so Windows deletes temp dir cleanly
+			st.execute("PRAGMA wal_checkpoint(TRUNCATE)");
+			st.execute("PRAGMA journal_mode=DELETE");
+		}
+	}
+
+	// =============================================================================================
+	// S3. Single-Column External-Content FTS5 trigram Search Parity + Live Scan Sync
+	// =============================================================================================
+	private static void verify3_Fts5SearchParityAndLiveScanSync(Path dir) throws Exception {
+		Path bmsRoot = Files.createDirectory(dir.resolve("bmsroot"));
+		Path pack = Files.createDirectory(bmsRoot.resolve("pack"));
+		Path legacyDb = dir.resolve("legacy_songdata.db");
+		Path v2Db = dir.resolve("songlib_v2.db");
+		String[] roots = {bmsRoot.toString()};
+
+		// Rich corpus exercising cross-column boundaries, quotes, LIKE wildcards, CJK, fullwidth, Greek, and surrogate pairs
+		SongData[] corpus = {
+				makeSongData(hex64(3001), "Alpha", "Beta", "TRANCE", "the Artist", "sub", pack.resolve("s1.bms").toString()),
+				makeSongData(hex64(3002), "100% Pure", "a_b [ANOTHER]", "HARDCORE", "DJ \"Quote\" 'Single'", "", pack.resolve("s2.bms").toString()),
+				makeSongData(hex64(3003), "千本桜", "[発狂]", "和風", "黒うさP", "", pack.resolve("s3.bms").toString()),
+				makeSongData(hex64(3004), "Song ／Ａ１８", "[Ω] Final", "ARTCORE", "Composer", "", pack.resolve("s4.bms").toString()),
+				makeSongData(hex64(3005), "Beat 🎵🎶 Mix", "Drop 🎵🎶🎹 Live", "ELECTRO", "EmojiDJ", "", pack.resolve("s5.bms").toString()),
+				makeSongData(hex64(3006), "the quick brown", "fox", "JAZZ", "Plain", "", pack.resolve("s6.bms").toString())
+		};
+
+		SQLiteSongDatabaseAccessor legacy = new SQLiteSongDatabaseAccessor(legacyDb.toString(), roots);
+		try {
+			legacy.setSongDatas(corpus);
+		} finally {
+			legacy.close();
+		}
+		SongLibV2Importer.ImportReport imp = SongLibV2Importer.importFromLegacy(legacyDb, null, v2Db, roots, false);
+		check(imp.success() && imp.chartsImported() == corpus.length, "S3 import corpus into V2: " + imp);
+
+		String[] queries = {
+				"a b",
+				"Alpha ",
+				"the ",
+				"\"Quote\"",
+				"'Single'",
+				"100%",
+				"a_b",
+				"%",
+				"_",
+				"千本桜",
+				"発狂",
+				"／Ａ１８",
+				"／ａ１８",
+				"[Ω] ",
+				"[ω] ",
+				"🎵🎶",       // 2 supplementary code points (UTF-16 length == 4, codePointCount == 2 -> MUST use LIKE!)
+				"🎵🎶🎹",     // 3 supplementary code points (codePointCount == 3 -> FTS5 trigram!)
+				"",
+				"a",
+				"ab",
+				"  ",
+				"*",
+				"foo-bar"
+		};
+
+		SQLiteSongDatabaseAccessor legacyRead = new SQLiteSongDatabaseAccessor(legacyDb.toString(), roots);
+		try (SongLibV2DatabaseAccessor v2 = new SongLibV2DatabaseAccessor(v2Db.toString(), roots)) {
+			for (String q : queries) {
+				Set<String> expectedShas = shaSet(legacyRead.getSongDatasByText(q));
+				v2.resetQueryCounters();
+				Set<String> actualShas = shaSet(v2.getSongDatasByText(q));
+				check(expectedShas.equals(actualShas),
+						"S3 search parity mismatch for query <" + q + ">: expected=" + expectedShas + " actual=" + actualShas);
+
+				if ("🎵🎶".equals(q)) {
+					check(actualShas.contains(hex64(3005)), "S3 2-emoji surrogate query MUST match s5");
+					check(v2.likeFallbackQueryCount() == 1 && v2.ftsQueryCount() == 0,
+							"S3 2-emoji surrogate (codePointCount==2) MUST take LIKE fallback, not FTS5: fts="
+									+ v2.ftsQueryCount() + " like=" + v2.likeFallbackQueryCount());
+				} else if ("🎵🎶🎹".equals(q)) {
+					check(actualShas.contains(hex64(3005)), "S3 3-emoji surrogate query MUST match s5");
+					check(v2.ftsQueryCount() == 1 && v2.likeFallbackQueryCount() == 0,
+							"S3 3-emoji surrogate (codePointCount==3) MUST take FTS5 path: fts="
+									+ v2.ftsQueryCount() + " like=" + v2.likeFallbackQueryCount());
+				} else if ("千本桜".equals(q) || "Alpha ".equals(q)) {
+					check(v2.ftsQueryCount() == 1, "S3 >=3 codepoint query <" + q + "> uses FTS5");
+				} else if ("ab".equals(q) || "a".equals(q)) {
+					check(v2.likeFallbackQueryCount() == 1, "S3 <3 codepoint query <" + q + "> uses LIKE fallback");
+				}
+			}
+
+			// Live scan add / same-second modify / delete FTS5 sync
+			Path liveRoot = Files.createDirectory(dir.resolve("live_root"));
+			Path liveFolder = Files.createDirectory(liveRoot.resolve("live_pack"));
+			Path bmsFile = liveFolder.resolve("dynamic.bms");
+			String[] liveRoots = {liveRoot.toString()};
+			Path liveV2Db = dir.resolve("live_v2.db");
+
+			try (SongLibV2DatabaseAccessor liveV2 = new SongLibV2DatabaseAccessor(liveV2Db.toString(), liveRoots)) {
+				SongLibV2InformationAccessor liveInfo = liveV2.createInformationAccessor();
+				try {
+					// 1) Add real .bms
+					Files.writeString(bmsFile, buildBms("UniqueAlphaTitle", "ArtistLive", 150.0, 2), StandardCharsets.UTF_8);
+					liveV2.updateSongDatas(null, liveRoots, false, liveInfo);
+					SongData[] found1 = liveV2.getSongDatasByText("UniqueAlphaTitle");
+					check(found1.length == 1, "S3 live add found in FTS5");
+					String sha1 = found1[0].getSha256();
+					SongInformation info1 = liveInfo.getInformation(sha1);
+					check(info1 != null && info1.validate() && !info1.isGraphLoaded() && info1.getN() > 0 && info1.getMainbpm() == 150.0,
+							"S3 live add populated scalars + lazy graph");
+
+					// 2) Modify #TITLE within the SAME wall-clock second (changing file size/content) -> old 0, new 1!
+					Files.writeString(bmsFile, buildBms("ModifiedOmegaTitleExtended", "ArtistLive", 175.0, 4), StandardCharsets.UTF_8);
+					liveV2.updateSongDatas(null, liveRoots, false, liveInfo);
+					check(liveV2.getSongDatasByText("UniqueAlphaTitle").length == 0,
+							"S3 same-second modify removed old title from FTS5");
+					SongData[] found2 = liveV2.getSongDatasByText("ModifiedOmegaTitleExtended");
+					check(found2.length == 1, "S3 same-second modify indexed new title in FTS5 immediately");
+					String sha2 = found2[0].getSha256();
+					check(!sha1.equals(sha2), "S3 modified chart has new sha256");
+
+					// 3) Delete .bms -> 0 FTS5 matches and chart/chart_graph pruned!
+					Files.delete(bmsFile);
+					liveV2.updateSongDatas(null, liveRoots, false, liveInfo);
+					check(liveV2.getSongDatasByText("ModifiedOmegaTitleExtended").length == 0,
+							"S3 live delete removed title from FTS5");
+					check("0".equals(querySingleString(liveV2Db, "SELECT COUNT(*) FROM chart")),
+							"S3 live delete pruned chart row");
+					check("0".equals(querySingleString(liveV2Db, "SELECT COUNT(*) FROM chart_graph")),
+							"S3 live delete pruned chart_graph row");
+				} finally {
+					liveInfo.close();
+				}
+			}
+		} finally {
+			legacyRead.close();
+		}
+	}
+
+	// =============================================================================================
+	// S4. Lazy SongInformation Graph Loading & Defensive Guards
+	// =============================================================================================
+	private static void verify4_LazyGraphLoadingAndDefensiveGuards(Path dir) throws Exception {
+		Path bmsRoot = Files.createDirectory(dir.resolve("bmsroot"));
+		Path pack = Files.createDirectory(bmsRoot.resolve("pack"));
+		String[] roots = {bmsRoot.toString()};
+		Path legacySongDb = dir.resolve("songdata.db");
+		Path legacyInfoDb = dir.resolve("songinfo.db");
+		Path v2Db = dir.resolve("songlib_v2.db");
+
+		// Seed 600 songs with info + 5 songs without info (>500 chunk boundary!)
+		SQLiteSongDatabaseAccessor ldb = new SQLiteSongDatabaseAccessor(legacySongDb.toString(), roots);
+		ldb.close();
+		SongInformationAccessor linfo = new SongInformationAccessor(legacyInfoDb.toString());
+		linfo.close();
+
+		SongData[] allSongs = new SongData[605];
+		try (Connection sc = DriverManager.getConnection("jdbc:sqlite:" + legacySongDb);
+				Connection ic = DriverManager.getConnection("jdbc:sqlite:" + legacyInfoDb)) {
+			sc.setAutoCommit(false);
+			ic.setAutoCommit(false);
+			try (PreparedStatement ps = sc.prepareStatement(
+					"INSERT INTO song (md5, sha256, title, subtitle, genre, artist, subartist, tag, path, folder, "
+							+ "stagefile, banner, backbmp, preview, parent, level, difficulty, maxbpm, minbpm, length, "
+							+ "mode, judge, feature, content, date, favorite, adddate, notes, charthash) "
+							+ "VALUES (?, ?, ?, '', 'G', 'A', '', '', ?, 'f1', '', '', '', '', 'p1', 10, 3, 150, 150, 100000, "
+							+ "7, 2, 0, 0, 1000, 0, 1000, 1000, '')");
+					PreparedStatement pi = ic.prepareStatement(
+							"INSERT INTO information (sha256, n, ln, s, ls, total, density, peakdensity, enddensity, "
+									+ "distribution, speedchange, lanenotes, mainbpm) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")) {
+				for (int i = 0; i < 605; i++) {
+					String sha = hex64(40000 + i);
+					String md5 = hex32(40000 + i);
+					String path = pack.resolve("s_" + i + ".bms").toString();
+					allSongs[i] = makeSongData(sha, "Song " + i, "", "G", "A", "", path);
+					ps.setString(1, md5);
+					ps.setString(2, sha);
+					ps.setString(3, "Song " + i);
+					ps.setString(4, path);
+					ps.addBatch();
+
+					if (i < 600) {
+						pi.setString(1, sha);
+						pi.setInt(2, 1000 + i);
+						pi.setInt(3, 50 + (i % 10));
+						pi.setInt(4, 20 + (i % 5));
+						pi.setInt(5, i % 3);
+						pi.setDouble(6, 300.0 + i);
+						pi.setDouble(7, 10.0 + i * 0.01);
+						pi.setDouble(8, 20.0 + i * 0.01);
+						pi.setDouble(9, 15.0 + i * 0.01);
+						pi.setString(10, "#01020304050607" + "02030405060708");
+						pi.setString(11, (120.0 + i) + ",0.0," + (140.0 + i) + ",2000.0");
+						pi.setString(12, "10,1,0,20,2,0,30,3,0,40,4,0,50,5,0,60,6,0,70,7,0,80,8,0");
+						pi.setDouble(13, 120.0 + i);
+						pi.addBatch();
+					}
+				}
+				ps.executeBatch();
+				pi.executeBatch();
+			}
+			sc.commit();
+			ic.commit();
+		}
+
+		SongLibV2Importer.ImportReport imp = SongLibV2Importer.importFromLegacy(legacySongDb, legacyInfoDb, v2Db, roots, false);
+		check(imp.success() && imp.chartsImported() == 605 && imp.infoRowsMerged() == 600, "S4 import 605 songs: " + imp);
+
+		SongInformation unloadedForCloseTest;
+		try (SongLibV2DatabaseAccessor v2 = new SongLibV2DatabaseAccessor(v2Db.toString(), roots)) {
+			SongLibV2InformationAccessor v2Info = v2.createInformationAccessor();
+			try {
+				// 4a. Batch-load 600 songs (>500 chunk boundary) -> 2 scalar batches, 0 graph BLOB reads!
+				SongData[] batch600 = Arrays.copyOf(allSongs, 600);
+				v2.resetQueryCounters();
+				v2Info.getInformation(batch600);
+				check(v2.scalarInfoBatchCount() == 2,
+						"S4 600-song batch executes 2 SQL chunks (500+100): actual=" + v2.scalarInfoBatchCount());
+				check(v2.graphBlobLoadCount() == 0, "S4 600-song batch reads ZERO chart_graph BLOBs");
+
+				for (int i = 0; i < 600; i++) {
+					SongInformation inf = batch600[i].getInformation();
+					check(inf != null, "S4 info populated for song " + i);
+					check(inf.validate(), "S4 validate() == true");
+					check(!inf.isGraphLoaded(), "S4 validate() does NOT load graph");
+					check(inf.getN() == 1000 + i && inf.getLn() == 50 + (i % 10) && inf.getS() == 20 + (i % 5)
+							&& inf.getLs() == (i % 3) && inf.getTotal() == 300.0 + i
+							&& inf.getDensity() == 10.0 + i * 0.01 && inf.getPeakdensity() == 20.0 + i * 0.01
+							&& inf.getEnddensity() == 15.0 + i * 0.01 && inf.getMainbpm() == 120.0 + i,
+							"S4 all 9 scalar getters exact for song " + i);
+				}
+				check(v2.graphBlobLoadCount() == 0, "S4 all 9 scalar getters + validate across 600 songs kept graphBlobLoadCount == 0");
+
+				// Charts with has_info == 0 stay null
+				SongData[] noInfoBatch = Arrays.copyOfRange(allSongs, 600, 605);
+				v2Info.getInformation(noInfoBatch);
+				for (int i = 0; i < noInfoBatch.length; i++) {
+					check(noInfoBatch[i].getInformation() == null, "S4 has_info=0 chart has null SongInformation");
+				}
+
+				// 4b. Concurrent first-read race: 8 threads behind CyclicBarrier -> graphBlobLoadCount increments by EXACTLY 1!
+				SongInformation raceInfo = batch600[0].getInformation();
+				long loadsBeforeRace = v2.graphBlobLoadCount();
+				int threads = 8;
+				CyclicBarrier barrier = new CyclicBarrier(threads);
+				int[][][] distResults = new int[threads][][];
+				double[][][] speedResults = new double[threads][][];
+				int[][][] laneResults = new int[threads][][];
+				AtomicReference<Throwable> raceErr = new AtomicReference<>();
+				Thread[] workers = new Thread[threads];
+				for (int t = 0; t < threads; t++) {
+					final int idx = t;
+					workers[t] = new Thread(() -> {
+						try {
+							barrier.await(5, TimeUnit.SECONDS);
+							if (idx % 3 == 0) {
+								distResults[idx] = raceInfo.getDistributionValues();
+								speedResults[idx] = raceInfo.getSpeedchangeValues();
+								laneResults[idx] = raceInfo.getLanenotesValues();
+							} else if (idx % 3 == 1) {
+								speedResults[idx] = raceInfo.getSpeedchangeValues();
+								laneResults[idx] = raceInfo.getLanenotesValues();
+								distResults[idx] = raceInfo.getDistributionValues();
+							} else {
+								laneResults[idx] = raceInfo.getLanenotesValues();
+								distResults[idx] = raceInfo.getDistributionValues();
+								speedResults[idx] = raceInfo.getSpeedchangeValues();
+							}
+						} catch (Throwable ex) {
+							raceErr.compareAndSet(null, ex);
+						}
+					}, "s4-graph-race-" + idx);
+					workers[t].start();
+				}
+				for (Thread w : workers) {
+					w.join(5000);
+					check(!w.isAlive(), "S4 race worker finished cleanly");
+				}
+				check(raceErr.get() == null, "S4 concurrent graph race threw no error: " + raceErr.get());
+				check(v2.graphBlobLoadCount() == loadsBeforeRace + 1,
+						"S4 8-thread concurrent read invoked graphLoader EXACTLY ONCE: delta=" + (v2.graphBlobLoadCount() - loadsBeforeRace));
+				check(raceInfo.isGraphLoaded(), "S4 raceInfo.isGraphLoaded() == true");
+				for (int t = 1; t < threads; t++) {
+					check(Arrays.deepEquals(distResults[0], distResults[t]), "S4 all threads see identical dist");
+					assertDoubleMatrixRawBitsEqual("S4 all threads see identical speed", speedResults[0], speedResults[t]);
+					check(Arrays.deepEquals(laneResults[0], laneResults[t]), "S4 all threads see identical lane");
+				}
+
+				// 4c. Setter override on fresh unloaded SongInformation
+				SongInformation overrideInfo = batch600[1].getInformation();
+				check(!overrideInfo.isGraphLoaded(), "S4c starts unloaded");
+				overrideInfo.setDistribution("#01020304050607");
+				check("#01020304050607".equals(overrideInfo.getDistribution()), "S4c custom distribution applied");
+				check(overrideInfo.getDistributionValues().length == 1, "S4c custom distribution values length == 1");
+				double[][] dbSpeed = overrideInfo.getSpeedchangeValues();
+				check(dbSpeed.length == 2 && dbSpeed[0][0] == 121.0 && dbSpeed[1][0] == 141.0,
+						"S4c DB speedchange preserved alongside custom distribution");
+				check("#01020304050607".equals(overrideInfo.getDistribution()),
+						"S4c custom distribution NOT clobbered by reading speedchange");
+
+				// Hold an unloaded SongInformation to test after closing accessor
+				unloadedForCloseTest = batch600[2].getInformation();
+				check(!unloadedForCloseTest.isGraphLoaded(), "S4d held SongInformation is still unloaded");
+			} finally {
+				v2Info.close();
+			}
+		}
+
+		// 4d. Closed accessor access: NO uncaught exception, safe empty arrays, all 9 scalars STILL exact!
+		check(unloadedForCloseTest.getDistributionValues().length == 0, "S4d closed accessor dist returns empty");
+		check(unloadedForCloseTest.getSpeedchangeValues().length == 0, "S4d closed accessor speed returns empty");
+		check(unloadedForCloseTest.getLanenotesValues().length == 0, "S4d closed accessor lane returns empty");
+		check(unloadedForCloseTest.getN() == 1002 && unloadedForCloseTest.getLn() == 52
+				&& unloadedForCloseTest.getS() == 22 && unloadedForCloseTest.getLs() == 2
+				&& unloadedForCloseTest.getTotal() == 302.0 && unloadedForCloseTest.getMainbpm() == 122.0,
+				"S4d closed accessor keeps all 9 scalar fields intact");
+
+		// 4e. Corrupt chart_graph BLOB -> scalars exact, graph getters return safe empty without crashing!
+		String corruptSha = hex64(40003);
+		try (Connection c = DriverManager.getConnection("jdbc:sqlite:" + v2Db);
+				PreparedStatement ps = c.prepareStatement(
+						"UPDATE chart_graph SET graph_blob = ? WHERE chart_id = (SELECT chart_id FROM chart WHERE lower(hex(sha256)) = ?)")) {
+			ps.setBytes(1, new byte[]{0x01, 0x02, 0x03, 0x04, 0x05});
+			ps.setString(2, corruptSha);
+			check(ps.executeUpdate() == 1, "S4e corrupted 1 chart_graph BLOB row");
+		}
+		try (SongLibV2DatabaseAccessor v2 = new SongLibV2DatabaseAccessor(v2Db.toString(), roots)) {
+			SongLibV2InformationAccessor v2Info = v2.createInformationAccessor();
+			try {
+				SongInformation infCorrupt = v2Info.getInformation(corruptSha);
+				check(infCorrupt != null && infCorrupt.getN() == 1003 && infCorrupt.getMainbpm() == 123.0,
+						"S4e corrupt BLOB scalars still exact");
+				check(infCorrupt.getDistributionValues().length == 0, "S4e corrupt BLOB dist returns safe empty array");
+				check(infCorrupt.getSpeedchangeValues().length == 0, "S4e corrupt BLOB speed returns safe empty array");
+				check(infCorrupt.getLanenotesValues().length == 0, "S4e corrupt BLOB lane returns safe empty array");
+				check(infCorrupt.getN() == 1003 && infCorrupt.getTotal() == 303.0 && infCorrupt.getMainbpm() == 123.0,
+						"S4e all scalars remain intact after corrupt BLOB fallback");
+			} finally {
+				v2Info.close();
+			}
+		}
+	}
+
+	// =============================================================================================
+	// S5. Multi-Location Charts, Offline Root Preservation, Sibling-Root Prefix Isolation & Facades
+	// =============================================================================================
+	private static void verify5_MultiLocationOfflineSiblingRootsAndFacades(Path dir) throws Exception {
+		Path rootA = Files.createDirectory(dir.resolve("Songs"));
+		Path rootB = Files.createDirectory(dir.resolve("Songs2")); // sibling prefix of rootA!
+		Path subA = Files.createDirectory(rootA.resolve("pack_A"));
+		Path subB = Files.createDirectory(rootB.resolve("pack_100%_B")); // contains '_' and '%' literally!
+
+		String sharedBms = buildBms("Shared MultiLoc Song", "ArtistShared", 160.0, 3);
+		String uniqueABms = buildBms("RootA Collision Name Song", "ArtistA", 140.0, 2);
+		String uniqueBBms = buildBms("RootB Collision Name Song", "ArtistB", 180.0, 4);
+
+		// Same sha256 in BOTH rootA and rootB
+		Files.writeString(subA.resolve("shared.bms"), sharedBms, StandardCharsets.UTF_8);
+		Files.writeString(subB.resolve("shared.bms"), sharedBms, StandardCharsets.UTF_8);
+		// Exact same filename "chart.bms" in rootA and rootB with DIFFERENT sha256!
+		Files.writeString(subA.resolve("chart.bms"), uniqueABms, StandardCharsets.UTF_8);
+		Files.writeString(subB.resolve("chart.bms"), uniqueBBms, StandardCharsets.UTF_8);
+
+		String[] roots = {rootA.toString(), rootB.toString()};
+		Path v2Db = dir.resolve("songlib_v2.db");
+		Path reviewDb = dir.resolve("songreview.db");
+		Path scoreDb = dir.resolve("score.db");
+		Path scoreLogDb = dir.resolve("scorelog.db");
+		Path fakeSongInfoPath = dir.resolve("must_never_be_created_songinfo.db");
+
+		try (SongLibV2DatabaseAccessor v2 = new SongLibV2DatabaseAccessor(v2Db.toString(), roots, reviewDb.toString())) {
+			SongLibV2InformationAccessor v2Info = v2.createInformationAccessor();
+			try {
+				v2.updateSongDatas(null, roots, false, v2Info);
+				SongData[] sharedHits = v2.getSongDatasByText("Shared MultiLoc Song");
+				check(sharedHits.length == 1, "S5 deduplicated shared chart returns 1 hit");
+				String sharedSha = sharedHits[0].getSha256();
+				SongData[] aHits = v2.getSongDatasByText("RootA Collision Name Song");
+				SongData[] bHits = v2.getSongDatasByText("RootB Collision Name Song");
+				check(aHits.length == 1 && bHits.length == 1 && !aHits[0].getSha256().equals(bHits[0].getSha256()),
+						"S5 same filename chart.bms across roots produces 2 distinct charts");
+				String shaA = aHits[0].getSha256();
+				String shaB = bHits[0].getSha256();
+				check("4".equals(querySingleString(v2Db, "SELECT COUNT(*) FROM chart_location")),
+						"S5 4 total chart_location rows (2 for shared + 1 A + 1 B)");
+
+				// Move rootA away to simulate offline drive -> rescan!
+				Path rootAParked = dir.resolve("Songs_OFFLINE_PARKED");
+				Files.move(rootA, rootAParked);
+				try {
+					v2.updateSongDatas(null, roots, false, v2Info);
+
+					// rootA locations preserved (availability=1), rootB ("Songs2") NOT wrongly marked offline (availability=0)!
+					check("2".equals(querySingleString(v2Db, "SELECT COUNT(*) FROM chart_location WHERE availability = 1")),
+							"S5 rootA offline locations preserved (availability=1, NOT pruned)");
+					check("2".equals(querySingleString(v2Db, "SELECT COUNT(*) FROM chart_location WHERE availability = 0")),
+							"S5 sibling rootB (Songs2 with _ & %) stays online (availability=0, NOT matched by Songs prefix)");
+
+					// getSongDatasByText, getAllSongDatas, getSongDatas(hashes) ALL prefer rootB's ONLINE copy!
+					String expectedOnlineSharedPath = subB.resolve("shared.bms").toAbsolutePath().normalize().toString();
+					SongData[] byText = v2.getSongDatasByText("Shared MultiLoc Song");
+					check(byText.length == 1 && samePath(byText[0].getPath(), expectedOnlineSharedPath),
+							"S5 getSongDatasByText prefers online copy: " + (byText.length > 0 ? byText[0].getPath() : "empty"));
+					SongData[] byHash = v2.getSongDatas(new String[]{sharedSha});
+					check(byHash.length >= 1 && samePath(byHash[0].getPath(), expectedOnlineSharedPath),
+							"S5 getSongDatas(hashes) prefers online copy first: len=" + byHash.length
+									+ " first=" + (byHash.length > 0 ? byHash[0].getPath() : "empty"));
+					SongData sharedFromAll = Arrays.stream(v2.getAllSongDatas())
+							.filter(s -> sharedSha.equals(s.getSha256())).findFirst().orElse(null);
+					check(sharedFromAll != null && samePath(sharedFromAll.getPath(), expectedOnlineSharedPath),
+							"S5 getAllSongDatas prefers online copy");
+
+					// Deleting online copy of shared chart (file + deleteOnlineLocation) keeps chart + chart_graph + chart_fts + offline copy!
+					Files.delete(subB.resolve("shared.bms"));
+					check(v2.deleteOnlineLocation(expectedOnlineSharedPath), "S5 deleteOnlineLocation removes rootB shared copy");
+					check("1".equals(querySingleString(v2Db,
+							"SELECT COUNT(*) FROM chart WHERE lower(hex(sha256)) = '" + sharedSha + "'")),
+							"S5 chart preserved while offline location survives");
+					check("1".equals(querySingleString(v2Db,
+							"SELECT COUNT(*) FROM chart_graph WHERE chart_id = (SELECT chart_id FROM chart WHERE lower(hex(sha256)) = '" + sharedSha + "')")),
+							"S5 chart_graph preserved while offline location survives");
+					check(v2.getSongDatasByText("Shared MultiLoc Song").length == 1,
+							"S5 chart_fts preserved while offline location survives");
+
+					// Deleting the ONLY location of shaB prunes chart + chart_graph + chart_fts
+					Files.delete(subB.resolve("chart.bms"));
+					v2.updateSongDatas(null, roots, false, v2Info);
+					check("0".equals(querySingleString(v2Db,
+							"SELECT COUNT(*) FROM chart WHERE lower(hex(sha256)) = '" + shaB + "'")),
+							"S5 removing last location prunes chart");
+					check(v2.getSongDatasByText("RootB Collision Name Song").length == 0,
+							"S5 removing last location prunes chart_fts");
+					// Offline shaA is STILL untouched!
+					check(v2.getSongDatas(new String[]{shaA}).length == 1, "S5 offline shaA untouched by online rootB scan");
+
+					// FolderLampFingerprint & quick stamp non-blank
+					String fp = v2.getFolderLampFingerprint();
+					String qs = v2.getFolderLampQuickStamp();
+					check(fp != null && !fp.isBlank() && qs != null && !qs.isBlank(),
+							"S5 FolderLampFingerprint & QuickStamp valid");
+
+					// CommandBar-style SQL getSongDatas(sql, score, scorelog, info) & getSongDatasForScoring
+					// MUST query in-DB VIEW information & NEVER create or attach songinfo.db!
+					seedMinimalScoreDbs(scoreDb, scoreLogDb, sharedSha, 4);
+					SongData[] cmdRes = v2.getSongDatas("score.clear >= 4 AND mainbpm >= 150",
+							scoreDb.toString(), scoreLogDb.toString(), fakeSongInfoPath.toString());
+					check(cmdRes.length == 1 && sharedSha.equals(cmdRes[0].getSha256()),
+							"S5 CommandBar SQL join against score + in-DB VIEW information works: len=" + cmdRes.length);
+					check(!Files.exists(fakeSongInfoPath),
+							"S5 CommandBar SQL NEVER creates or attaches songinfo.db");
+
+					SongDatabaseAccessor.ScoringSource src1 = new SongDatabaseAccessor.ScoringSource(
+							"beatoraja", scoreDb.toString(), scoreLogDb.toString());
+					SongData[] multiSrcRes = v2.getSongDatasForScoring("score.clear >= 4 AND mainbpm >= 150",
+							List.of(src1), Map.of(sharedSha, "beatoraja"), fakeSongInfoPath.toString(), 0);
+					check(multiSrcRes.length == 1 && sharedSha.equals(multiSrcRes[0].getSha256()),
+							"S5 multi-source getSongDatasForScoring works: len=" + multiSrcRes.length);
+					check(!Files.exists(fakeSongInfoPath), "S5 getSongDatasForScoring NEVER creates songinfo.db");
+
+					// SongReview (setSongReviewLevel / setSongReviews)
+					SongData targetForReview = v2.getSongDatas(new String[]{sharedSha})[0];
+					check(v2.setSongReviewLevel(targetForReview, 12.5), "S5 setSongReviewLevel succeeds");
+					SongReview rev = v2.getSongReview(sharedSha);
+					check(rev != null && rev.getLevelreview() == 12.5, "S5 getSongReview round-trips level=12.5");
+					targetForReview.setSongReview(rev);
+					v2.setSongReviews(new SongData[]{targetForReview});
+
+					// PreviewGuard blocks write/update/delete paths cleanly!
+					long revBeforePreview = v2.getSongMetadataRevision();
+					PreviewGuard.run(new PreviewSandbox(), () -> {
+						check(!v2.setSongReviewLevel(targetForReview, 99.0), "S5 PreviewGuard blocks setSongReviewLevel");
+						check(!v2.deleteOnlineLocation(subA.resolve("shared.bms").toString()), "S5 PreviewGuard blocks deleteOnlineLocation");
+						v2.setSongDatas(new SongData[]{makeSongData(hex64(5999), "Blocked", "", "G", "A", "", subB.resolve("blocked.bms").toString())});
+						v2.updateSongDatas(null, roots, false, v2Info);
+						check(!v2Info.startUpdate(), "S5 PreviewGuard blocks v2Info.startUpdate()");
+					});
+					check(v2.getSongDatas(new String[]{hex64(5999)}).length == 0, "S5 PreviewGuard blocked setSongDatas");
+					check(v2.getSongReview(sharedSha).getLevelreview() == 12.5, "S5 PreviewGuard left review unchanged");
+					check(v2.getSongMetadataRevision() == revBeforePreview, "S5 PreviewGuard left metadata revision unchanged");
+				} finally {
+					Files.move(rootAParked, rootA);
+				}
+			} finally {
+				v2Info.close();
+			}
+		}
+	}
+
+	// =============================================================================================
+	// S6. GameLauncher Entrypoint Factory, Same-Process Toggle & Fail-Closed Corrupt V2 DB
+	// =============================================================================================
+	private static void verify6_GameLauncherFactoryToggleAndFailClosed(Path dir) throws Exception {
+		Path bmsRoot = Files.createDirectory(dir.resolve("bmsroot"));
+		Path legacySongDb = dir.resolve("songdata.db");
+		Path legacyInfoDb = dir.resolve("songinfo.db");
+		Path v2Db = dir.resolve("songlib_v2.db");
+		Path zeroV2Db = dir.resolve("zero_v2.db");
+		Path corruptV2Db = dir.resolve("corrupt_v2.db");
+		Path schemaLessV2Db = dir.resolve("schemaless_v2.db");
+		Path playersDir = Files.createDirectory(dir.resolve("players"));
+		Files.createDirectories(playersDir.resolve("p1"));
+		String[] roots = {bmsRoot.toString()};
+
+		// Create valid songlib_v2.db
+		try (SongLibV2DatabaseAccessor init = new SongLibV2DatabaseAccessor(v2Db.toString(), roots)) {
+			check(SongLibV2DatabaseAccessor.isValidExistingDb(v2Db), "S6 newly created songlib_v2.db is valid");
+		}
+		// Create 0-byte, corrupt, and schema-less SQLite files
+		Files.write(zeroV2Db, new byte[0]);
+		Files.writeString(corruptV2Db, "CORRUPT-V2-BYTES-MUST-NEVER-BE-MODIFIED", StandardCharsets.UTF_8);
+		try (Connection c = DriverManager.getConnection("jdbc:sqlite:" + schemaLessV2Db);
+				Statement st = c.createStatement()) {
+			st.execute("CREATE TABLE unrelated(a INT)");
+			st.execute("INSERT INTO unrelated VALUES (7)");
+		}
+		String zeroDigest = sha256Hex(Files.readAllBytes(zeroV2Db));
+		String corruptDigest = sha256Hex(Files.readAllBytes(corruptV2Db));
+		String schemaLessDigest = sha256Hex(Files.readAllBytes(schemaLessV2Db));
+
+		// Direct SongLibV2DatabaseAccessor constructor MUST fail closed (IllegalStateException) without modifying any bad file!
+		for (Path bad : List.of(zeroV2Db, corruptV2Db, schemaLessV2Db)) {
+			check(!SongLibV2DatabaseAccessor.isValidExistingDb(bad), "S6 isValidExistingDb==false for " + bad.getFileName());
+			boolean threw = false;
+			try (SongLibV2DatabaseAccessor ignored = new SongLibV2DatabaseAccessor(bad.toString(), roots)) {
+				// should not reach
+			} catch (IllegalStateException expected) {
+				threw = true;
+			}
+			check(threw, "S6 SongLibV2DatabaseAccessor ctor throws IllegalStateException on " + bad.getFileName());
+		}
+		check(sha256Hex(Files.readAllBytes(zeroV2Db)).equals(zeroDigest), "S6 zeroV2Db byte-for-byte unchanged after ctor");
+		check(sha256Hex(Files.readAllBytes(corruptV2Db)).equals(corruptDigest), "S6 corruptV2Db byte-for-byte unchanged after ctor");
+		check(sha256Hex(Files.readAllBytes(schemaLessV2Db)).equals(schemaLessDigest), "S6 schemaLessV2Db byte-for-byte unchanged after ctor");
+
+		// Test GameLauncher.SongDatabaseAccessorProvider + openSongInformationAccessor toggle: false -> true -> false -> corrupt
+		Config cfg = new Config();
+		cfg.setPlayerpath(playersDir.toString());
+		cfg.setPlayername("p1");
+		cfg.setBmsroot(roots);
+		cfg.setSongpath(legacySongDb.toString());
+		cfg.setSonginfopath(legacyInfoDb.toString());
+		cfg.setSonglibv2path(v2Db.toString());
+		cfg.setUseSongInfo(true);
+
+		Class<?> providerClass = Class.forName("bms.player.beatoraja.GameLauncher$SongDatabaseAccessorProvider");
+		Constructor<?> ctor = providerClass.getDeclaredConstructor();
+		ctor.setAccessible(true);
+		Method getMethod = providerClass.getDeclaredMethod("get", Config.class);
+		getMethod.setAccessible(true);
+		Method closeMethod = providerClass.getDeclaredMethod("close");
+		closeMethod.setAccessible(true);
+
+		Object provider = ctor.newInstance();
+		try {
+			// Step 1: useSongLibV2 = false -> legacy SQLiteSongDatabaseAccessor + legacy SongInformationAccessor
+			cfg.setUseSongLibV2(false);
+			SongDatabaseAccessor db1 = (SongDatabaseAccessor) getMethod.invoke(provider, cfg);
+			check(db1 instanceof SQLiteSongDatabaseAccessor, "S6 step1 useSongLibV2=false returns legacy SQLiteSongDatabaseAccessor");
+			SongInformationAccessor info1 = GameLauncher.openSongInformationAccessor(cfg, db1);
+			check(info1 != null && !(info1 instanceof SongLibV2InformationAccessor),
+					"S6 step1 returns legacy SongInformationAccessor");
+			info1.close();
+
+			// Remove legacy songinfo.db so we can prove step 2 NEVER opens or creates songinfo.db!
+			Files.deleteIfExists(legacyInfoDb);
+			Files.deleteIfExists(Path.of(legacyInfoDb + "-wal"));
+			Files.deleteIfExists(Path.of(legacyInfoDb + "-shm"));
+			check(!Files.exists(legacyInfoDb), "S6 step2 precondition: legacy songinfo.db removed");
+
+			// Step 2: toggle useSongLibV2 = true -> closes legacy, opens SongLibV2DatabaseAccessor + SongLibV2InformationAccessor, ZERO songinfo.db!
+			cfg.setUseSongLibV2(true);
+			SongDatabaseAccessor db2 = (SongDatabaseAccessor) getMethod.invoke(provider, cfg);
+			check(db2 instanceof SongLibV2DatabaseAccessor, "S6 step2 useSongLibV2=true returns SongLibV2DatabaseAccessor");
+			SongInformationAccessor info2 = GameLauncher.openSongInformationAccessor(cfg, db2);
+			check(info2 instanceof SongLibV2InformationAccessor, "S6 step2 returns SongLibV2InformationAccessor");
+			check(!Files.exists(legacyInfoDb), "S6 step2 NEVER opens or creates songinfo.db");
+			info2.close();
+
+			// Step 3: toggle back useSongLibV2 = false -> closes V2, returns legacy SQLiteSongDatabaseAccessor
+			cfg.setUseSongLibV2(false);
+			SongDatabaseAccessor db3 = (SongDatabaseAccessor) getMethod.invoke(provider, cfg);
+			check(db3 instanceof SQLiteSongDatabaseAccessor, "S6 step3 toggle back to false returns legacy SQLiteSongDatabaseAccessor");
+
+			// Step 4: point useSongLibV2 = true at 0-byte, corrupt, and schema-less V2 DB -> safe fallback & files untouched!
+			cfg.setUseSongLibV2(true);
+			for (Path bad : List.of(zeroV2Db, corruptV2Db, schemaLessV2Db)) {
+				cfg.setSonglibv2path(bad.toString());
+				SongDatabaseAccessor dbFallback = (SongDatabaseAccessor) getMethod.invoke(provider, cfg);
+				check(dbFallback instanceof SQLiteSongDatabaseAccessor,
+						"S6 step4 bad V2 DB falls back safely to legacy: " + bad.getFileName());
+			}
+		} finally {
+			closeMethod.invoke(provider);
+		}
+		check(sha256Hex(Files.readAllBytes(zeroV2Db)).equals(zeroDigest), "S6 provider preserved zeroV2Db byte-for-byte");
+		check(sha256Hex(Files.readAllBytes(corruptV2Db)).equals(corruptDigest), "S6 provider preserved corruptV2Db byte-for-byte");
+		check(sha256Hex(Files.readAllBytes(schemaLessV2Db)).equals(schemaLessDigest), "S6 provider preserved schemaLessV2Db byte-for-byte");
+	}
+
+	// =============================================================================================
+	// Helpers
+	// =============================================================================================
+	private static String buildBms(String title, String artist, double bpm, int noteCount) {
+		StringBuilder sb = new StringBuilder();
+		sb.append("#PLAYER 1\n");
+		sb.append("#GENRE TEST\n");
+		sb.append("#TITLE ").append(title).append("\n");
+		sb.append("#ARTIST ").append(artist).append("\n");
+		sb.append("#BPM ").append(bpm).append("\n");
+		sb.append("#PLAYLEVEL 10\n");
+		sb.append("#RANK 2\n");
+		sb.append("#TOTAL 300\n");
+		sb.append("#WAV01 key.wav\n");
+		for (int i = 1; i <= noteCount; i++) {
+			sb.append(String.format("#%03d1%d:01\n", i, ((i - 1) % 7) + 1));
+		}
+		return sb.toString();
+	}
+
+	private static SongData makeSongData(String sha256, String title, String subtitle, String genre,
+			String artist, String subartist, String path) {
+		SongData sd = new SongData();
+		sd.setSha256(sha256);
+		sd.setMd5(sha256.substring(0, 32));
+		sd.setTitle(title);
+		sd.setSubtitle(subtitle);
+		sd.setGenre(genre);
+		sd.setArtist(artist);
+		sd.setSubartist(subartist);
+		sd.setPath(path);
+		sd.setFolder("f0");
+		sd.setParent("p0");
+		sd.setMode(7);
+		sd.setLevel(10);
+		sd.setDifficulty(3);
+		sd.setMinbpm(120);
+		sd.setMaxbpm(180);
+		sd.setLength(120000);
+		sd.setNotes(1000);
+		sd.setJudge(2);
+		sd.setDate(1000);
+		sd.setAdddate(1000);
+		return sd;
+	}
+
+	private static void seedMinimalScoreDbs(Path scoreDb, Path scoreLogDb, String sha256, int clear) throws Exception {
+		try (Connection c = DriverManager.getConnection("jdbc:sqlite:" + scoreDb);
+				Statement st = c.createStatement()) {
+			st.execute("""
+					CREATE TABLE IF NOT EXISTS score (
+					    sha256 TEXT NOT NULL, mode INTEGER NOT NULL DEFAULT 0, clear INTEGER DEFAULT 0,
+					    epg INTEGER DEFAULT 0, lpg INTEGER DEFAULT 0, egr INTEGER DEFAULT 0, lgr INTEGER DEFAULT 0,
+					    egd INTEGER DEFAULT 0, lgd INTEGER DEFAULT 0, ebd INTEGER DEFAULT 0, lbd INTEGER DEFAULT 0,
+					    epr INTEGER DEFAULT 0, lpr INTEGER DEFAULT 0, ems INTEGER DEFAULT 0, lms INTEGER DEFAULT 0,
+					    notes INTEGER DEFAULT 0, combo INTEGER DEFAULT 0, minbp INTEGER DEFAULT 0,
+					    avgjudge INTEGER DEFAULT 0, playcount INTEGER DEFAULT 1, clearcount INTEGER DEFAULT 1,
+					    trophy TEXT DEFAULT '', ghost TEXT DEFAULT '', option INTEGER DEFAULT 0, seed INTEGER DEFAULT 0,
+					    random INTEGER DEFAULT 0, date INTEGER DEFAULT 0, state INTEGER DEFAULT 0,
+					    scorehash TEXT DEFAULT '', PRIMARY KEY (sha256, mode)
+					)""");
+			try (PreparedStatement ps = c.prepareStatement(
+					"INSERT OR REPLACE INTO score (sha256, mode, clear, playcount, clearcount) VALUES (?, 0, ?, 1, 1)")) {
+				ps.setString(1, sha256);
+				ps.setInt(2, clear);
+				ps.executeUpdate();
+			}
+		}
+		try (Connection c = DriverManager.getConnection("jdbc:sqlite:" + scoreLogDb);
+				Statement st = c.createStatement()) {
+			st.execute("""
+					CREATE TABLE IF NOT EXISTS scorelog (
+					    sha256 TEXT NOT NULL, mode INTEGER NOT NULL DEFAULT 0, clear INTEGER DEFAULT 0,
+					    oldclear INTEGER DEFAULT 0, score INTEGER DEFAULT 0, oldscore INTEGER DEFAULT 0,
+					    combo INTEGER DEFAULT 0, oldcombo INTEGER DEFAULT 0, minbp INTEGER DEFAULT 0,
+					    oldminbp INTEGER DEFAULT 0, date INTEGER DEFAULT 0
+					)""");
+		}
+	}
+
+	private static String toBase36Pair(int v) {
+		final char[] digits = "0123456789abcdefghijklmnopqrstuvwxyz".toCharArray();
+		return "" + digits[v / 36] + digits[v % 36];
+	}
+
+	private static Set<String> shaSet(SongData[] songs) {
+		Set<String> set = new HashSet<>();
+		if (songs != null) {
+			for (SongData s : songs) {
+				if (s != null && s.getSha256() != null) {
+					set.add(s.getSha256());
+				}
+			}
+		}
+		return set;
+	}
+
+	private static void assertDoubleMatrixRawBitsEqual(String label, double[][] a, double[][] b) {
+		check((a == null) == (b == null), label + " nullity mismatch");
+		if (a == null) return;
+		check(a.length == b.length, label + " length mismatch: " + a.length + " vs " + b.length);
+		for (int i = 0; i < a.length; i++) {
+			check(a[i].length == b[i].length, label + " row " + i + " length mismatch");
+			for (int j = 0; j < a[i].length; j++) {
+				check(Double.doubleToRawLongBits(a[i][j]) == Double.doubleToRawLongBits(b[i][j]),
+						label + " raw bits mismatch at [" + i + "][" + j + "]: " + a[i][j] + " vs " + b[i][j]);
+			}
+		}
+	}
+
+	private static boolean samePath(String a, String b) {
+		if (a == null || b == null) return false;
+		return Path.of(a).toAbsolutePath().normalize().equals(Path.of(b).toAbsolutePath().normalize());
+	}
+
+	private static String querySingleString(Path dbPath, String sql) throws Exception {
+		try (Connection conn = DriverManager.getConnection("jdbc:sqlite:" + dbPath);
+				Statement stmt = conn.createStatement();
+				ResultSet rs = stmt.executeQuery(sql)) {
+			return rs.next() ? rs.getString(1) : null;
+		}
+	}
+
+	private static List<String> listFileNames(Path dir) throws IOException {
+		try (var s = Files.list(dir)) {
+			return s.map(p -> p.getFileName().toString()).sorted().toList();
+		}
+	}
+
+	private static void checkNoTmpFiles(Path dir) throws IOException {
+		try (var s = Files.list(dir)) {
+			List<String> tmps = s.map(p -> p.getFileName().toString())
+					.filter(n -> n.endsWith(".tmp") || n.contains(".songlib-v2-import-")).toList();
+			check(tmps.isEmpty(), "Zero .tmp files allowed in " + dir + ": " + tmps);
+		}
+	}
+
+	private static String sqlEsc(String s) {
+		return s.replace("'", "''");
+	}
+
+	private static String hex64(int n) {
+		return String.format("%064x", n);
+	}
+
+	private static String hex32(int n) {
+		return String.format("%032x", n);
+	}
+
+	private static String sha256Hex(byte[] bytes) throws Exception {
+		return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));
+	}
+
+	private static void deleteTree(Path root) throws IOException {
+		if (!Files.exists(root)) return;
+		try (var stream = Files.walk(root)) {
+			for (Path path : stream.sorted(Comparator.reverseOrder()).toList()) {
+				Files.delete(path);
+			}
+		}
+	}
+
+	@FunctionalInterface
+	private interface ThrowingRunnable {
+		void run() throws Exception;
+	}
+
+	private static void runSection(List<Throwable> failures, String name, ThrowingRunnable r) {
+		try {
+			r.run();
+			System.out.println("Stage3C " + name + " PASSED");
+		} catch (Throwable t) {
+			System.err.println("Stage3C " + name + " FAILED: " + t);
+			failures.add(t);
+		}
+	}
+
+	private static void check(boolean condition, String message) {
+		if (!condition) throw new AssertionError(message);
+	}
+}

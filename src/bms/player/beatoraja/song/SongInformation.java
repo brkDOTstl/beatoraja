@@ -7,6 +7,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Supplier;
 import java.util.logging.Logger;
 
 /**
@@ -78,6 +79,9 @@ public class SongInformation implements Validatable {
 	private String lanenotes = "";
 	
 	private int[][] lanenotesValues = new int[0][3];
+
+	private transient final Object graphLock = new Object();
+	private transient volatile Supplier<ChartGraphCodec.DecodedGraph> graphLoader;
 
 	public SongInformation() {
 		
@@ -212,57 +216,112 @@ public class SongInformation implements Validatable {
 
 	}
 	
+	private Object graphLock() {
+		return graphLock != null ? graphLock : this;
+	}
+
+	void attachLazyGraphLoader(Supplier<ChartGraphCodec.DecodedGraph> loader) {
+		synchronized (graphLock()) {
+			this.graphLoader = loader;
+		}
+	}
+
+	boolean isGraphLoaded() {
+		return graphLoader == null;
+	}
+
+	private void ensureGraphLoaded() {
+		if (graphLoader == null) {
+			return;
+		}
+		synchronized (graphLock()) {
+			Supplier<ChartGraphCodec.DecodedGraph> loader = this.graphLoader;
+			if (loader == null) {
+				return;
+			}
+			ChartGraphCodec.DecodedGraph decoded = null;
+			try {
+				decoded = loader.get();
+			} catch (RuntimeException e) {
+				Logger.getGlobal().warning("chart_graph lazy load failed: " + e.getMessage());
+			}
+			if (decoded != null) {
+				this.distribution = decoded.distribution() != null ? decoded.distribution() : "";
+				this.distributionValues = decoded.distributionValues() != null ? decoded.distributionValues() : new int[0][7];
+				this.speedchange = decoded.speedchange();
+				this.speedchangeValues = decoded.speedchangeValues() != null ? decoded.speedchangeValues() : new double[0][2];
+				this.lanenotes = decoded.lanenotes();
+				this.lanenotesValues = decoded.lanenotesValues() != null ? decoded.lanenotesValues() : new int[0][3];
+			} else {
+				this.distribution = "";
+				this.distributionValues = new int[0][7];
+				this.speedchange = "";
+				this.speedchangeValues = new double[0][2];
+				this.lanenotes = "";
+				this.lanenotesValues = new int[0][3];
+			}
+			this.graphLoader = null;
+		}
+	}
+
 	public String getDistribution() {
+		ensureGraphLoaded();
 		return distribution;
 	}
 
 	public void setDistribution(String distribution) {
-		this.distribution = distribution != null ? distribution : "";
-		distribution = this.distribution;
-		if (distribution.isEmpty()) {
-			distributionValues = new int[0][7];
-			return;
-		}
-		int[] index = {0,2,3,5,6};
-		if(distribution.startsWith("#")) {
-			index = new int[]{0,1,2,3,4,5,6};
-			distribution = distribution.substring(1);
-		}
-		final int count = distribution.length() % (index.length * 2) == 0 ? distribution.length() / (index.length * 2) : 0;
-		if(count == 0) {
-			Logger.getGlobal().warning("distributionのString超が不正です");
-		}
-		distributionValues = new int[count][7];
-		for(int i = 0;i < count;i++) {
-			for(int j = 0;j < index.length;j++) {
-				try {
-					distributionValues[i][index[j]] = parseInt36(distribution, i * (index.length * 2) + j * 2);
-				} catch(NumberFormatException e) {
-					Logger.getGlobal().warning("distribution解析中の例外:" + e.getMessage());
+		synchronized (graphLock()) {
+			ensureGraphLoaded();
+			this.distribution = distribution != null ? distribution : "";
+			distribution = this.distribution;
+			if (distribution.isEmpty()) {
+				distributionValues = new int[0][7];
+				return;
+			}
+			int[] index = {0,2,3,5,6};
+			if(distribution.startsWith("#")) {
+				index = new int[]{0,1,2,3,4,5,6};
+				distribution = distribution.substring(1);
+			}
+			final int count = distribution.length() % (index.length * 2) == 0 ? distribution.length() / (index.length * 2) : 0;
+			if(count == 0) {
+				Logger.getGlobal().warning("distributionのString超が不正です");
+			}
+			distributionValues = new int[count][7];
+			for(int i = 0;i < count;i++) {
+				for(int j = 0;j < index.length;j++) {
+					try {
+						distributionValues[i][index[j]] = parseInt36(distribution, i * (index.length * 2) + j * 2);
+					} catch(NumberFormatException e) {
+						Logger.getGlobal().warning("distribution解析中の例外:" + e.getMessage());
+					}
 				}
 			}
 		}
-		
 	}
 	
 	public int[][] getDistributionValues() {
+		ensureGraphLoaded();
 		return distributionValues;
 	}
 
 	public void setDistributionValues(int[][] values) {
-		distributionValues = values;
-		StringBuilder sb = new StringBuilder(values.length * 14 + 1);
-		sb.append("#");
-		for(int i = 0;i < values.length;i++) {
-			for(int j = 0;j < 7;j++) {
-				int value = Math.min(distributionValues[i][j], 36 * 36 - 1);
-				int val1 = value / 36;
-				sb.append((char) (val1 >= 10 ? val1 - 10 + 'a' : val1 + '0'));
-				val1 = value % 36;
-				sb.append((char) (val1 >= 10 ? val1 - 10 + 'a' : val1 + '0'));
+		synchronized (graphLock()) {
+			ensureGraphLoaded();
+			distributionValues = values;
+			StringBuilder sb = new StringBuilder(values.length * 14 + 1);
+			sb.append("#");
+			for(int i = 0;i < values.length;i++) {
+				for(int j = 0;j < 7;j++) {
+					int value = Math.min(distributionValues[i][j], 36 * 36 - 1);
+					int val1 = value / 36;
+					sb.append((char) (val1 >= 10 ? val1 - 10 + 'a' : val1 + '0'));
+					val1 = value % 36;
+					sb.append((char) (val1 >= 10 ? val1 - 10 + 'a' : val1 + '0'));
+				}
 			}
+			distribution = sb.toString();
 		}
-		distribution = sb.toString();
 	}
 
 	private static int parseInt36(String s, int index) throws NumberFormatException {
@@ -293,83 +352,99 @@ public class SongInformation implements Validatable {
 	}
 
 	public String getSpeedchange() {
+		ensureGraphLoaded();
 		return speedchange;
 	}
 
 	public void setSpeedchange(String speedchange) {
-		this.speedchange = speedchange;
-		ArrayList<double[]> result = new ArrayList<double[]>();
-		int index = 0;
-		double[] values = new double[2];
-		try {
-			for(String s : speedchange.split(",", -1)) {
-				values[index++] = Double.parseDouble(s);
-				if(index == values.length) {
-					index = 0;
-					result.add(values);
-					values = new double[2];
+		synchronized (graphLock()) {
+			ensureGraphLoaded();
+			this.speedchange = speedchange;
+			ArrayList<double[]> result = new ArrayList<double[]>();
+			int index = 0;
+			double[] values = new double[2];
+			try {
+				for(String s : speedchange.split(",", -1)) {
+					values[index++] = Double.parseDouble(s);
+					if(index == values.length) {
+						index = 0;
+						result.add(values);
+						values = new double[2];
+					}
 				}
+			} catch(Throwable e) {
+				result.clear();
 			}
-		} catch(Throwable e) {
-			result.clear();
+			speedchangeValues = result.toArray(new double[result.size()][]);
 		}
-		speedchangeValues = result.toArray(new double[result.size()][]);
 	}
 
 	public double[][] getSpeedchangeValues() {
+		ensureGraphLoaded();
 		return speedchangeValues;
 	}
 
 	public void setSpeedchangeValues(double[][] values) {
-		speedchangeValues = values;
-		StringBuilder sb = new StringBuilder(values.length * 14 + 1);
-		for(int i = 0;i < values.length;i++) {
-			sb.append(values[i][0]).append(',').append(values[i][1]);
-			if(i < values.length - 1) {
-				sb.append(',');
+		synchronized (graphLock()) {
+			ensureGraphLoaded();
+			speedchangeValues = values;
+			StringBuilder sb = new StringBuilder(values.length * 14 + 1);
+			for(int i = 0;i < values.length;i++) {
+				sb.append(values[i][0]).append(',').append(values[i][1]);
+				if(i < values.length - 1) {
+					sb.append(',');
+				}
 			}
+			speedchange = sb.toString();
 		}
-		speedchange = sb.toString();
 	}
 
 	public String getLanenotes() {
+		ensureGraphLoaded();
 		return lanenotes;
 	}
 
 	public void setLanenotes(String lanenotes) {
-		this.lanenotes = lanenotes;
-		ArrayList<int[]> result = new ArrayList<int[]>();
-		int index = 0;
-		int[] values = new int[3];
-		try {
-			for(String s : lanenotes.split(",", -1)) {
-				values[index++] = Integer.parseInt(s);
-				if(index == values.length) {
-					index = 0;
-					result.add(values);
-					values = new int[3];
+		synchronized (graphLock()) {
+			ensureGraphLoaded();
+			this.lanenotes = lanenotes;
+			ArrayList<int[]> result = new ArrayList<int[]>();
+			int index = 0;
+			int[] values = new int[3];
+			try {
+				for(String s : lanenotes.split(",", -1)) {
+					values[index++] = Integer.parseInt(s);
+					if(index == values.length) {
+						index = 0;
+						result.add(values);
+						values = new int[3];
+					}
 				}
+			} catch(Throwable e) {
+				result.clear();
 			}
-		} catch(Throwable e) {
-			result.clear();
+			lanenotesValues = result.toArray(new int[result.size()][]);
 		}
-		lanenotesValues = result.toArray(new int[result.size()][]);
 	}
 
 	public int[][] getLanenotesValues() {
+		ensureGraphLoaded();
 		return lanenotesValues;
 	}
 
 	public void setLanenotesValues(int[][] values) {
-		lanenotesValues = values;
-		StringBuilder sb = new StringBuilder(values.length * 14 + 1);
-		for(int i = 0;i < values.length;i++) {
-			sb.append(values[i][0]).append(',').append(values[i][1]).append(',').append(values[i][2]);
-			if(i < values.length - 1) {
-				sb.append(',');
+		synchronized (graphLock()) {
+			ensureGraphLoaded();
+			lanenotesValues = values;
+			StringBuilder sb = new StringBuilder(values.length * 14 + 1);
+			for(int i = 0;i < values.length;i++) {
+				sb.append(values[i][0]).append(',').append(values[i][1]).append(',').append(values[i][2]);
+				if(i < values.length - 1) {
+					sb.append(',');
+				}
 			}
+			lanenotes = sb.toString();
 		}
-		lanenotes = sb.toString();
 	}
 
 	public int getN() {

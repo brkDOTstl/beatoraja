@@ -841,12 +841,12 @@ public class PlayConfigurationView implements Initializable {
             boolean updated = false;
             try {
                 SongDatabaseAccessor songdb = getSongDatabaseAccessor();
-                SongInformationAccessor infodb = config.isUseSongInfo()
-                        ? new SongInformationAccessor(config.getSonginfopath()) : null;
-                Logger.getGlobal().info("song.db更新開始");
-                songdb.updateSongDatas(updatepath, config.getBmsroot(), updateAll, infodb);
-                Logger.getGlobal().info("song.db更新完了");
-                updated = true;
+                try (SongInformationAccessor infodb = bms.player.beatoraja.GameLauncher.openSongInformationAccessor(config, songdb)) {
+                    Logger.getGlobal().info("song.db更新開始");
+                    songdb.updateSongDatas(updatepath, config.getBmsroot(), updateAll, infodb);
+                    Logger.getGlobal().info("song.db更新完了");
+                    updated = true;
+                }
             } catch (Throwable e) {
                 Logger.getGlobal().log(Level.SEVERE, "song.db更新中の予期しない例外", e);
             } finally {

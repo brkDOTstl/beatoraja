@@ -38,6 +38,17 @@ public class SongInformationAccessor extends SQLiteDatabaseAccessor implements A
 
 	private Connection conn;
 
+	/**
+	 * No-arg constructor for subclasses (such as {@link SongLibV2InformationAccessor})
+	 * that back {@link SongInformation} reads and writes with another database without
+	 * opening or creating {@code songinfo.db}.
+	 */
+	protected SongInformationAccessor() {
+		super();
+		this.ds = null;
+		this.qr = null;
+	}
+
 	public SongInformationAccessor(String filepath) throws ClassNotFoundException {
 		super(new Table("information", 
 				new Column("sha256", "TEXT",1,1),

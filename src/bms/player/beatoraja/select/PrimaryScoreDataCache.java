@@ -202,12 +202,28 @@ public final class PrimaryScoreDataCache extends ScoreDataCache {
     }
 
     @Override protected void readScoreDatasFromSource(ScoreDataCollector collector, SongData[] songs, int lnmode) {
-        var standard = new ArrayList<SongData>();
+        var standardBatch = new ArrayList<SongData>();
+        var lr2Batch = new ArrayList<SongData>();
+        var planned = new ArrayList<SongData>();
         for (var song : songs) {
+            if (song == null) continue;
             var rule = effectiveRule(song, lnmode);
-            if (rule == SecondaryScoringRule.BEATORAJA && !needsPlannedMode(song)) standard.add(song);
-            else collector.collect(song, read(song, lnmode, rule));
+            if (needsPlannedMode(song)) {
+                planned.add(song);
+            } else if (rule == SecondaryScoringRule.BEATORAJA) {
+                standardBatch.add(song);
+            } else {
+                lr2Batch.add(song);
+            }
         }
-        if (!standard.isEmpty()) data.readScoreDatas(collector, standard.toArray(SongData[]::new), lnmode);
+        if (!standardBatch.isEmpty()) {
+            data.readScoreDatas(collector, standardBatch.toArray(SongData[]::new), lnmode);
+        }
+        if (!lr2Batch.isEmpty()) {
+            data.readRuleBests(SecondaryScoringRule.LR2, collector, lr2Batch.toArray(SongData[]::new), lnmode);
+        }
+        for (var song : planned) {
+            collector.collect(song, read(song, lnmode, effectiveRule(song, lnmode)));
+        }
     }
 }

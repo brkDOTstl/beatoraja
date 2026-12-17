@@ -223,6 +223,150 @@ public final class PlayDataAccessor implements AutoCloseable {
 		}
 	}
 
+	/**
+	 * Batched rule-best lookup matching {@link #readScoreDatas(ScoreDataCollector, SongData[], int)} semantics.
+	 * Never creates {@code score_lr2.db} when absent.
+	 */
+	public void readRuleBests(SecondaryScoringRule rule, ScoreDataCollector collector, SongData[] songs, int lnmode) {
+		if (songs == null || songs.length == 0) {
+			return;
+		}
+		if (rule == null || rule == SecondaryScoringRule.BEATORAJA) {
+			readScoreDatas(collector, songs, lnmode);
+			return;
+		}
+		try {
+			var store = getRuleScores(rule, false);
+			if (store == null) {
+				for (SongData song : songs) {
+					if (song != null) {
+						collector.collect(song, null);
+					}
+				}
+				return;
+			}
+			store.readBests(collector, songs, lnmode, rule.scoreRule());
+		} catch (SQLException | ClassNotFoundException e) {
+			Logger.getGlobal().log(Level.WARNING, "Could not read local scores for " + rule.id(), e);
+			for (SongData song : songs) {
+				if (song != null) {
+					collector.collect(song, null);
+				}
+			}
+		}
+	}
+
+	/** Returns the player profile directory path, or {@code null} when unset. */
+	public Path getPlayerDirectoryPath() {
+		return (playerpath != null && player != null) ? Path.of(playerpath, player) : null;
+	}
+
+	/**
+	 * Computes a strict staleness fingerprint for {@code score.db} ({@code BEATORAJA}) or {@code score_lr2.db}
+	 * ({@code LR2}) without ever creating database files. Returns {@code "absent"} for a missing {@code score_lr2.db}
+	 * (when no uncheckpointed {@code -wal} exists), and returns {@code null} when unverifiable (e.g. non-empty
+	 * sibling {@code -wal}, unreadable DB, or unset player directory).
+	 */
+	public String getScoreDbFingerprint(SecondaryScoringRule rule) {
+		if (playerpath == null || player == null) {
+			return null;
+		}
+		SecondaryScoringRule effective = rule != null ? rule : SecondaryScoringRule.BEATORAJA;
+		String fileName = effective == SecondaryScoringRule.BEATORAJA ? "score.db" : "score" + effective.databaseSuffix() + ".db";
+		Path dbPath = Path.of(playerpath, player, fileName);
+		if (hasNonEmptyWal(dbPath)) {
+			return null;
+		}
+		if (!Files.isRegularFile(dbPath)) {
+			return effective == SecondaryScoringRule.LR2 ? "absent" : null;
+		}
+		String aggregate = queryScoreAggregateReadOnly(dbPath);
+		if (aggregate == null) {
+			return null;
+		}
+		return computeSqliteFingerprint(dbPath, aggregate);
+	}
+
+	/** Returns {@code true} if a sibling {@code -wal} file exists and has non-zero length. */
+	public static boolean hasNonEmptyWal(Path dbPath) {
+		if (dbPath == null) {
+			return false;
+		}
+		Path wal = Path.of(dbPath.toString() + "-wal");
+		try {
+			return Files.isRegularFile(wal) && Files.size(wal) > 0L;
+		} catch (IOException e) {
+			return true;
+		}
+	}
+
+	/**
+	 * Builds a strict SQLite database fingerprint from the 100-byte SQLite header
+	 * ({@code changeCounter}, {@code pageCount}, {@code schemaCookie}), file {@code (size, mtimeMillis)},
+	 * and a caller-supplied read-only aggregate checksum. Returns {@code null} if a non-empty {@code -wal}
+	 * exists or the header cannot be read.
+	 */
+	public static String computeSqliteFingerprint(Path dbPath, String aggregateChecksum) {
+		if (dbPath == null || aggregateChecksum == null || hasNonEmptyWal(dbPath) || !Files.isRegularFile(dbPath)) {
+			return null;
+		}
+		try {
+			long size = Files.size(dbPath);
+			long mtime = Files.getLastModifiedTime(dbPath).toMillis();
+			byte[] header = new byte[100];
+			int total = 0;
+			try (InputStream in = Files.newInputStream(dbPath)) {
+				while (total < header.length) {
+					int r = in.read(header, total, header.length - total);
+					if (r < 0) {
+						break;
+					}
+					total += r;
+				}
+			}
+			if (total < 44) {
+				return null;
+			}
+			int changeCounter = readBeInt(header, 24);
+			int pageCount = readBeInt(header, 28);
+			int schemaCookie = readBeInt(header, 40);
+			return size + ":" + mtime + ":" + changeCounter + ":" + pageCount + ":" + schemaCookie + ":" + aggregateChecksum;
+		} catch (IOException e) {
+			return null;
+		}
+	}
+
+	private static int readBeInt(byte[] b, int off) {
+		return ((b[off] & 0xff) << 24) | ((b[off + 1] & 0xff) << 16) | ((b[off + 2] & 0xff) << 8) | (b[off + 3] & 0xff);
+	}
+
+	private static String queryScoreAggregateReadOnly(Path dbPath) {
+		var sqliteConfig = new org.sqlite.SQLiteConfig();
+		sqliteConfig.setReadOnly(true);
+		sqliteConfig.setBusyTimeout(1_000);
+		String url = "jdbc:sqlite:" + dbPath.toAbsolutePath();
+		try (var conn = sqliteConfig.createConnection(url)) {
+			try (var check = conn.prepareStatement("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'score'");
+				 var exists = check.executeQuery()) {
+				if (!exists.next()) {
+					return "no_score_table";
+				}
+			}
+			try (var stmt = conn.prepareStatement(
+					"SELECT COUNT(*), COALESCE(SUM(clear), 0), COALESCE(SUM(epg + lpg + egr + lgr), 0), "
+							+ "COALESCE(SUM(playcount), 0), COALESCE(MAX(date), 0) FROM score");
+				 var rs = stmt.executeQuery()) {
+				if (rs.next()) {
+					return rs.getLong(1) + ":" + rs.getLong(2) + ":" + rs.getLong(3) + ":" + rs.getLong(4) + ":" + rs.getLong(5);
+				}
+				return "0:0:0:0:0";
+			}
+		} catch (SQLException e) {
+			Logger.getGlobal().log(Level.FINE, "Could not read score DB fingerprint: " + dbPath, e);
+			return null;
+		}
+	}
+
 	public void writeLunaticRave2Attempt(ScoreAttempt attempt, boolean scoreAllowed) {
 		writeRuleAttempt(SecondaryScoringRule.LR2, attempt, scoreAllowed);
 	}

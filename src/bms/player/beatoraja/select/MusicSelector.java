@@ -5,6 +5,8 @@ import static bms.player.beatoraja.SystemSoundManager.SoundType.*;
 import static bms.player.beatoraja.input.keyboard.KeyBoardInputProcesseor.MASK_CTRL;
 
 import java.nio.file.*;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.logging.Logger;
 import java.util.stream.IntStream;
 import java.util.stream.Stream;
@@ -92,6 +94,7 @@ public class MusicSelector extends MainState {
 	private int scoringContext;
 	private MessageRenderer.Message scoringRuleNotice;
 	private ScoreDataCache rivalcache;
+	private FolderLampIndex folderLampIndex = new FolderLampIndex();
 	
 	protected RankingData currentir;
 	/**
@@ -195,6 +198,13 @@ public class MusicSelector extends MainState {
 
 	public ScoreDataCache getRivalScoreDataCache() {
 		return rivalcache;
+	}
+
+	public FolderLampIndex getFolderLampIndex() {
+		if (folderLampIndex == null) {
+			folderLampIndex = new FolderLampIndex();
+		}
+		return folderLampIndex;
 	}
 	public boolean canCompareRival() {
 		return canCompareRival(getSelectedBar());
@@ -309,13 +319,20 @@ public class MusicSelector extends MainState {
 		if (playedsong != null) {
 			config.refreshChartScoringPlan(playedsong.getSha256());
 			scorecache.update(playedsong, config.getLnmode());
+			getFolderLampIndex().onChartScoreChanged(this, playedsong, scorecache.readScoreData(playedsong, config.getLnmode()));
 			playedsong = null;
 		}
 		if (playedcourse != null) {
-			for (SongData sd : playedcourse.getSong()) {
+			SongData[] courseSongs = playedcourse.getSong();
+			List<SongData> updatedSongs = new ArrayList<>(courseSongs.length);
+			List<ScoreData> updatedScores = new ArrayList<>(courseSongs.length);
+			for (SongData sd : courseSongs) {
 				config.refreshChartScoringPlan(sd.getSha256());
 				scorecache.update(sd, config.getLnmode());
+				updatedSongs.add(sd);
+				updatedScores.add(scorecache.readScoreData(sd, config.getLnmode()));
 			}
+			getFolderLampIndex().onChartsScoreChanged(this, updatedSongs, updatedScores);
 			playedcourse = null;
 		}
 		if (scorecache instanceof PrimaryScoreDataCache cache) {
@@ -495,7 +512,13 @@ public class MusicSelector extends MainState {
 	}
 
 	public void shutdown() {
+		if (manager != null) {
+			manager.stopLoader();
+		}
 		clearScoringRuleNotice();
+		if (folderLampIndex != null) {
+			folderLampIndex.persist(this);
+		}
 		preview.stop();
 		banners.disposeOld();
 		stagefiles.disposeOld();
@@ -664,6 +687,9 @@ public class MusicSelector extends MainState {
 			resource.setChartOption(chartOption);
 			
 			playedsong = song;
+			if (manager != null) {
+				manager.stopLoader();
+			}
 			clearScoringRuleNotice();
 			main.changeState(MainStateType.DECIDE);
 		} else {
@@ -804,6 +830,9 @@ public class MusicSelector extends MainState {
 			resource.setRivalScoreData(null);
 			resource.setChartOption(null);
 
+			if (manager != null) {
+				manager.stopLoader();
+			}
 			clearScoringRuleNotice();
 			main.changeState(MainStateType.DECIDE);
 			return CourseLoadStatus.STARTED;
@@ -821,7 +850,13 @@ public class MusicSelector extends MainState {
 	}
 
 	public void dispose() {
+		if (manager != null) {
+			manager.stopLoader();
+		}
 		clearScoringRuleNotice();
+		if (folderLampIndex != null) {
+			folderLampIndex.persist(this);
+		}
 		manager.dispose();
 		super.dispose();
 		bar.dispose();

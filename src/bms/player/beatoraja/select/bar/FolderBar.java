@@ -110,10 +110,27 @@ public class FolderBar extends DirectoryBar {
                 .toArray(Bar[]::new);
     }
 
-    public void updateFolderStatus() {
-        SongDatabaseAccessor songdb = selector.getSongDatabase();
+    public String getStatusCrc() {
         String path = stripTrailingSeparator(folder.getPath());
-        final String ccrc = SongUtils.crc32(path, new String[0], new File(".").getAbsolutePath());
+        return SongUtils.crc32(path, new String[0], new File(".").getAbsolutePath());
+    }
+
+    public boolean isMultiSongPack() {
+        return isMultiSongPackFolder(folder);
+    }
+
+    public String getNodeKey() {
+        return "folder:" + getStatusCrc() + (isMultiSongPack() ? ":pack" : "");
+    }
+
+    public void updateFolderStatus() {
+        bms.player.beatoraja.select.FolderLampIndex index = selector != null ? selector.getFolderLampIndex() : null;
+        if (index != null) {
+            index.updateSingleFolderBar(selector, this);
+            return;
+        }
+        SongDatabaseAccessor songdb = selector.getSongDatabase();
+        final String ccrc = getStatusCrc();
         SongData[] parentSongs = songdb.getSongDatas("parent", ccrc);
         if (isMultiSongPackFolder(folder)) {
             SongData[] directSongs = songdb.getSongDatas("folder", ccrc);

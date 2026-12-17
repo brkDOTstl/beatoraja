@@ -105,7 +105,7 @@ public final class TableLookupBar extends DirectoryBar {
 			}
 		}
 
-		private HashBar resolveLevel() {
+		public HashBar resolveLevel() {
 			HashBar live = selector.getBarManager().findTableLevel(
 					entry.tableUrl(), entry.tableName(), entry.folderName());
 			if (live != null) {
@@ -123,6 +123,10 @@ public final class TableLookupBar extends DirectoryBar {
 				for (TableData.TableFolder tf : cached.getFolder()) {
 					if (tf != null && Objects.equals(tf.getName(), entry.folderName())) {
 						resolvedFallback = new HashBar(selector, tf.getName(), tf.getSong());
+						String tableKey = (entry.tableUrl() != null && !entry.tableUrl().isEmpty())
+								? entry.tableUrl()
+								: (entry.tableName() != null ? entry.tableName() : "");
+						resolvedFallback.setNodeKey("hash:" + tableKey + "/" + (tf.getName() != null ? tf.getName() : ""));
 						return resolvedFallback;
 					}
 				}

@@ -374,7 +374,15 @@ public final class BarManager {
 		this.tables = tables != null ? tables : new TableBar[0];
 	}
 
-	public void dispose() { disposed = true; initialLoader = null; irTables.close(); }
+	/** Stops any active background bar-contents loader without blocking the render thread. */
+	public void stopLoader() {
+		if (loader != null) {
+			loader.stopRunning();
+			loader = null;
+		}
+	}
+
+	public void dispose() { stopLoader(); disposed = true; initialLoader = null; irTables.close(); }
 
 	static TableData toTableData(IRTableData entry) {
 		Objects.requireNonNull(entry);
@@ -781,6 +789,17 @@ public final class BarManager {
 			}
 		}
 
+		if (select != null && select.getFolderLampIndex() != null) {
+			select.getFolderLampIndex().applyToLiveBars(select, currentsongs);
+			if (tables != null) {
+				for (TableBar tb : tables) {
+					if (tb != null && tb.getLevels() != null) {
+						select.getFolderLampIndex().applyToLiveBars(select, tb.getLevels());
+					}
+				}
+			}
+		}
+
 		final String sortId = select.main != null && select.main.getPlayerConfig() != null
 				? select.main.getPlayerConfig().getSortid() : config.getSortid();
 		final BarSorter activeSorter = sortId != null ? BarSorter.valueOf(sortId) : null;
@@ -1178,33 +1197,90 @@ public final class BarManager {
 			final MainController main = select.main;
 			if (!pixmapsOnly) {
 				final PlayerConfig config = select.resource.getPlayerConfig();
+				final int lnmode = config.getLnmode();
+				final ScoreDataCache scoreCache = select.getScoreDataCache();
 				final ScoreDataCache rival = select.getRivalScoreDataCache();
 				final String rivalName = rival != null ? select.getRival().getName() : null;
 
 				final SongData[] songs = Stream.of(bars).filter(bar -> bar instanceof SongBar && ((SongBar) bar).existsSong())
 						.map(bar -> ((SongBar) bar).getSongData()).toArray(SongData[]::new);
-				// loading score
-				// TODO collectorを使用してスコアをまとめて取得
-				for (Bar bar : bars) {
-					if (bar instanceof SongBar sb && sb.existsSong()) {
-						SongData sd = sb.getSongData();
-						if (bar.getScore() == null) {
-							bar.setScore(select.getScoreDataCache().readScoreData(sd, config.getLnmode()));
+
+				// Batched score prefetch for all SongBars missing a score (1 batched query for BEATORAJA + 1 for LR2).
+				if (!stop && scoreCache != null) {
+					final List<SongData> pendingSongs = new ArrayList<>();
+					final Map<SongData, List<SongBar>> barsBySong = new IdentityHashMap<>();
+					for (Bar bar : bars) {
+						if (bar instanceof SongBar sb && sb.existsSong() && sb.getScore() == null) {
+							SongData sd = sb.getSongData();
+							if (barsBySong.putIfAbsent(sd, new ArrayList<>(1)) == null) {
+								pendingSongs.add(sd);
+							}
+							barsBySong.get(sd).add(sb);
 						}
-						boolean compatible = !(select.getScoreDataCache() instanceof PrimaryScoreDataCache cache)
-								|| cache.usesStandardRule(sd, config.getLnmode());
-						if (!compatible) bar.setRivalScore(null);
-						if (compatible && rival != null && bar.getRivalScore() == null) {
-							final ScoreData rivalScore = rival.readScoreData(sd, config.getLnmode());
-							if(rivalScore != null) {
+					}
+					if (!pendingSongs.isEmpty() && !stop) {
+						scoreCache.readScoreDatas((sd, score) -> {
+							if (stop) {
+								return;
+							}
+							List<SongBar> targetBars = barsBySong.get(sd);
+							if (targetBars != null) {
+								for (SongBar sb : targetBars) {
+									sb.setScore(score);
+								}
+							}
+						}, pendingSongs.toArray(SongData[]::new), lnmode);
+					}
+				}
+
+				// Batched rival score prefetch for compatible SongBars.
+				if (!stop) {
+					final List<SongData> pendingRivalSongs = rival != null ? new ArrayList<>() : null;
+					final Map<SongData, List<SongBar>> rivalBarsBySong = rival != null ? new IdentityHashMap<>() : null;
+					for (Bar bar : bars) {
+						if (bar instanceof SongBar sb && sb.existsSong()) {
+							SongData sd = sb.getSongData();
+							boolean compatible = !(scoreCache instanceof PrimaryScoreDataCache cache)
+									|| cache.usesStandardRule(sd, lnmode);
+							if (!compatible) {
+								sb.setRivalScore(null);
+							} else if (rival != null && sb.getRivalScore() == null) {
+								if (rivalBarsBySong.putIfAbsent(sd, new ArrayList<>(1)) == null) {
+									pendingRivalSongs.add(sd);
+								}
+								rivalBarsBySong.get(sd).add(sb);
+							}
+						}
+					}
+					if (pendingRivalSongs != null && !pendingRivalSongs.isEmpty() && !stop) {
+						rival.readScoreDatas((sd, rivalScore) -> {
+							if (stop) {
+								return;
+							}
+							if (rivalScore != null) {
 								rivalScore.setPlayer(rivalName);
 							}
-							bar.setRivalScore(rivalScore);
-						}
-						var effectiveRule = select.getScoreDataCache() instanceof PrimaryScoreDataCache cache
-								? cache.effectiveRule(sd, config.getLnmode()) : bms.player.beatoraja.play.SecondaryScoringRule.BEATORAJA;
-						for(int i = 0;i < MusicSelector.REPLAY;i++) {
-							sb.setExistsReplay(i, main.getPlayDataAccessor().existsReplayData(sd.getSha256(), sd.hasUndefinedLongNote(),config.getLnmode(), i, effectiveRule));
+							List<SongBar> targetBars = rivalBarsBySong.get(sd);
+							if (targetBars != null) {
+								for (SongBar sb : targetBars) {
+									sb.setRivalScore(rivalScore);
+								}
+							}
+						}, pendingRivalSongs.toArray(SongData[]::new), lnmode);
+					}
+				}
+
+				// Per-bar replay lamps (SongBars & GradeBars only) and course scores.
+				for (Bar bar : bars) {
+					if (stop) {
+						break;
+					}
+					if (bar instanceof SongBar sb && sb.existsSong()) {
+						SongData sd = sb.getSongData();
+						var effectiveRule = scoreCache instanceof PrimaryScoreDataCache cache
+								? cache.effectiveRule(sd, lnmode) : bms.player.beatoraja.play.SecondaryScoringRule.BEATORAJA;
+						for (int i = 0; i < MusicSelector.REPLAY; i++) {
+							sb.setExistsReplay(i, main.getPlayDataAccessor().existsReplayData(sd.getSha256(), sd.hasUndefinedLongNote(), lnmode, i, effectiveRule));
 						}
 					} else if (bar instanceof GradeBar gb && gb.existsAllSongs()) {
 						String[] hash = new String[gb.getSongDatas().length];
@@ -1214,26 +1290,23 @@ public final class BarManager {
 							ln |= gb.getSongDatas()[j].hasUndefinedLongNote();
 						}
 						CourseDataConstraint[] constraint = gb.getCourseData().getConstraint();
-						gb.setScore(main.getPlayDataAccessor().readScoreData(hash, ln, config.getLnmode(), 0, constraint));
-						gb.setMirrorScore(main.getPlayDataAccessor().readScoreData(hash, ln, config.getLnmode(), 1, constraint));
-						gb.setRandomScore(main.getPlayDataAccessor().readScoreData(hash, ln, config.getLnmode(), 2, constraint));
-						for(int i = 0;i < MusicSelector.REPLAY;i++) {
-							gb.setExistsReplay(i, main.getPlayDataAccessor().existsReplayData(hash, ln ,config.getLnmode(), i, constraint));
+						gb.setScore(main.getPlayDataAccessor().readScoreData(hash, ln, lnmode, 0, constraint));
+						gb.setMirrorScore(main.getPlayDataAccessor().readScoreData(hash, ln, lnmode, 1, constraint));
+						gb.setRandomScore(main.getPlayDataAccessor().readScoreData(hash, ln, lnmode, 2, constraint));
+						for (int i = 0; i < MusicSelector.REPLAY; i++) {
+							gb.setExistsReplay(i, main.getPlayDataAccessor().existsReplayData(hash, ln, lnmode, i, constraint));
 						}
-					}
-
-					if (select.resource.getConfig().isFolderlamp()) {
-						if (bar instanceof DirectoryBar) {
-							((DirectoryBar) bar).updateFolderStatus();
-						}
-					}
-					if (stop) {
-						break;
 					}
 				}
+
+				// Batched materialized folder-lamp rollups for all DirectoryBars (warm hit or single-batch cold build).
+				if (!stop && select.resource.getConfig().isFolderlamp()) {
+					select.getFolderLampIndex().updateDirectoryBars(select, bars, () -> stop);
+				}
+
 				// loading song information
 				final SongInformationAccessor info = main.getInfoDatabase();
-				if(info != null && !stop) {
+				if (info != null && !stop && songs.length > 0) {
 					info.getInformation(songs);
 				}
 				if (!stop) {

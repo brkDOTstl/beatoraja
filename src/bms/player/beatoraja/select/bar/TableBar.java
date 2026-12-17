@@ -56,7 +56,20 @@ public class TableBar extends DirectoryBar {
 
     public void setTableData(TableData td) {
     	this.td = td;
-		levels = Stream.of(td.getFolder()).map(folder -> new HashBar(selector, folder.getName(), folder.getSong())).toArray(HashBar[]::new);
+		final String tableKey = (td.getUrl() != null && !td.getUrl().isEmpty())
+				? td.getUrl()
+				: (td.getName() != null ? td.getName() : "");
+		final TableData.TableFolder[] folders = td.getFolder();
+		final Map<String, Integer> seenLevelNames = new HashMap<>(Math.max(16, folders.length * 2));
+		levels = new HashBar[folders.length];
+		for (int i = 0; i < folders.length; i++) {
+			TableData.TableFolder folder = folders[i];
+			HashBar hb = new HashBar(selector, folder.getName(), folder.getSong());
+			String levelName = folder.getName() != null ? folder.getName() : "";
+			int dupCount = seenLevelNames.merge(levelName, 1, Integer::sum);
+			hb.setNodeKey("hash:" + tableKey + "/" + levelName + (dupCount > 1 ? "#" + dupCount : ""));
+			levels[i] = hb;
+		}
 		final CourseData[] courses = td.getCourse();
 		Set<String> hashset = Stream.of(courses).flatMap(course -> Stream.of(course.getSong()))
 				.map(song -> song.getSha256().length() > 0 ? song.getSha256() : song.getMd5()).collect(Collectors.toSet());

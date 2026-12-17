@@ -6,15 +6,24 @@ import java.sql.Connection;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 
 import org.apache.commons.dbutils.QueryRunner;
+import org.apache.commons.dbutils.ResultSetHandler;
+import org.apache.commons.dbutils.handlers.BeanListHandler;
 import org.apache.commons.dbutils.handlers.ScalarHandler;
 import org.sqlite.SQLiteConfig;
 import org.sqlite.SQLiteDataSource;
 
 import bms.player.beatoraja.PlayDataAccessor.ScoreAttempt;
 import bms.player.beatoraja.PlayDataAccessor.ScoreOutcome;
+import bms.player.beatoraja.ScoreDatabaseAccessor.ScoreDataCollector;
+import bms.player.beatoraja.play.BMSPlayerRule;
+import bms.player.beatoraja.song.SongData;
 
 /** Coordinates the standard score accessors across attached, rule-specific SQLite files. */
 final class RuleScoreStore implements AutoCloseable {
@@ -22,6 +31,7 @@ final class RuleScoreStore implements AutoCloseable {
 	private static final String[] JUDGMENT_COLUMNS = {
 			"epg", "lpg", "egr", "lgr", "egd", "lgd", "ebd", "lbd", "epr", "lpr", "ems", "lms"
 	};
+	private static final ResultSetHandler<List<ScoreData>> SCORE_HANDLER = new BeanListHandler<>(ScoreData.class);
 
 	private final ScoreDatabaseAccessor scores;
 	private final ScoreLogDatabaseAccessor bestLog;
@@ -60,6 +70,116 @@ final class RuleScoreStore implements AutoCloseable {
 			readNativeScore(connection, best);
 			return best;
 		}
+	}
+
+	/**
+	 * Batched read matching {@link ScoreDatabaseAccessor#getScoreDatas(ScoreDataCollector, SongData[], int)} semantics:
+	 * opens one connection, chunks {@code IN} queries up to {@link ScoreDatabaseAccessor#SCORE_QUERY_BATCH_SIZE},
+	 * fetches matching {@code native_score} rows on the same connection, sets {@code scoreRule}, and preserves
+	 * {@code null} for songs without a score row.
+	 */
+	void readBests(ScoreDataCollector collector, SongData[] songs, int lnmode, BMSPlayerRule scoreRule) throws SQLException {
+		if (songs == null || songs.length == 0) {
+			return;
+		}
+		try (var connection = source.getConnection()) {
+			readBestsPass(connection, collector, songs, lnmode, true, scoreRule);
+			readBestsPass(connection, collector, songs, 0, false, scoreRule);
+		}
+	}
+
+	private void readBestsPass(Connection connection, ScoreDataCollector collector, SongData[] songs, int mode,
+			boolean hasln, BMSPlayerRule scoreRule) throws SQLException {
+		boolean anyMatching = false;
+		final Set<String> distinctHashes = new LinkedHashSet<>();
+		for (SongData song : songs) {
+			if (song != null && song.hasUndefinedLongNote() == hasln) {
+				anyMatching = true;
+				final String sha256 = song.getSha256();
+				if (sha256 != null && !sha256.isEmpty()) {
+					distinctHashes.add(sha256);
+				}
+			}
+		}
+		if (!anyMatching) {
+			return;
+		}
+		if (distinctHashes.isEmpty()) {
+			for (SongData song : songs) {
+				if (song != null && song.hasUndefinedLongNote() == hasln) {
+					collector.collect(song, null);
+				}
+			}
+			return;
+		}
+		final List<String> hashList = new ArrayList<>(distinctHashes);
+		final Map<String, ScoreData> bySha256 = new HashMap<>(Math.min(hashList.size() * 2, 8192));
+		final int batchSize = ScoreDatabaseAccessor.SCORE_QUERY_BATCH_SIZE;
+		final int total = hashList.size();
+		for (int offset = 0; offset < total; offset += batchSize) {
+			final int count = Math.min(batchSize, total - offset);
+			final String sql = buildSha256InQuery("SELECT * FROM score WHERE sha256 IN (", count);
+			final Object[] params = new Object[count + 1];
+			for (int i = 0; i < count; i++) {
+				params[i] = hashList.get(offset + i);
+			}
+			params[count] = mode;
+			final List<ScoreData> batchScores = Validatable.removeInvalidElements(
+					query.query(connection, sql, SCORE_HANDLER, params));
+			if (batchScores.isEmpty()) {
+				continue;
+			}
+			final List<String> foundHashes = new ArrayList<>(batchScores.size());
+			for (ScoreData best : batchScores) {
+				if (bySha256.putIfAbsent(best.getSha256(), best) == null) {
+					best.setRule(scoreRule);
+					foundHashes.add(best.getSha256());
+				}
+			}
+			if (!foundHashes.isEmpty()) {
+				readNativeScoresBatch(connection, bySha256, foundHashes, mode);
+			}
+		}
+		for (SongData song : songs) {
+			if (song != null && song.hasUndefinedLongNote() == hasln) {
+				collector.collect(song, bySha256.get(song.getSha256()));
+			}
+		}
+	}
+
+	private static void readNativeScoresBatch(Connection connection, Map<String, ScoreData> bySha256,
+			List<String> foundHashes, int mode) throws SQLException {
+		final String sql = buildSha256InQuery(
+				"SELECT sha256, native_score, native_max_score FROM native_score WHERE sha256 IN (",
+				foundHashes.size());
+		try (var statement = connection.prepareStatement(sql)) {
+			for (int i = 0; i < foundHashes.size(); i++) {
+				statement.setString(i + 1, foundHashes.get(i));
+			}
+			statement.setInt(foundHashes.size() + 1, mode);
+			try (var rows = statement.executeQuery()) {
+				while (rows.next()) {
+					ScoreData best = bySha256.get(rows.getString(1));
+					if (best != null) {
+						best.setNativeScore(rows.getInt(2));
+						best.setNativeMaxScore(rows.getInt(3));
+					}
+				}
+			}
+		}
+	}
+
+	private static String buildSha256InQuery(String prefix, int count) {
+		final StringBuilder sb = new StringBuilder(prefix.length() + count * 2 + 16);
+		sb.append(prefix);
+		for (int i = 0; i < count; i++) {
+			if (i > 0) {
+				sb.append(',');
+			}
+			sb.append('?');
+		}
+		sb.append(") AND mode = ?");
+		return sb.toString();
 	}
 
 	private void readNativeScore(Connection connection, ScoreData score) throws SQLException {

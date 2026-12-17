@@ -153,6 +153,49 @@ public interface SongDatabaseAccessor {
 		return 0L;
 	}
 
+	/**
+	 * Batch equivalent of {@code getSongDatas("parent", p)} across multiple parent CRCs.
+	 */
+	default SongData[] getSongDatasByParents(String[] parents) {
+		if (parents == null || parents.length == 0) {
+			return SongData.EMPTY;
+		}
+		var results = new java.util.ArrayList<SongData>();
+		for (String parent : parents) {
+			if (parent == null || parent.isEmpty()) {
+				continue;
+			}
+			java.util.Collections.addAll(results, getSongDatas("parent", parent));
+		}
+		return results.toArray(SongData[]::new);
+	}
+
+	/**
+	 * Batch equivalent of {@code getSongDatas("folder", f)} across multiple folder CRCs.
+	 */
+	default SongData[] getSongDatasByFolders(String[] folders) {
+		if (folders == null || folders.length == 0) {
+			return SongData.EMPTY;
+		}
+		var results = new java.util.ArrayList<SongData>();
+		for (String folder : folders) {
+			if (folder == null || folder.isEmpty()) {
+				continue;
+			}
+			java.util.Collections.addAll(results, getSongDatas("folder", folder));
+		}
+		return results.toArray(SongData[]::new);
+	}
+
+	/**
+	 * Stable fingerprint of the persistent song database used to validate the on-disk folder-lamp cache.
+	 * Returns {@code null} when the database is non-persistent, unreadable, or has an uncheckpointed non-empty
+	 * {@code -wal} file.
+	 */
+	default String getFolderLampFingerprint() {
+		return null;
+	}
+
 	/** Number of charts with a missing #WAV or #BMP file. */
 	default int countMissingResourceSongs() {
 		return 0;

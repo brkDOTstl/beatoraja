@@ -1290,6 +1290,10 @@ public final class Phase2ANavigationAndJoinTest {
                 }
                 @Override protected void readScoreDatasFromSource(ScoreDatabaseAccessor.ScoreDataCollector c, SongData[] songs, int mode) {
                     for (SongData s : songs) {
+                        Consumer<SongData> hook = scoreReadHook;
+                        if (hook != null) {
+                            hook.accept(s);
+                        }
                         c.collect(s, scores.get(s.getSha256()));
                     }
                 }

@@ -88,6 +88,19 @@ public abstract class DirectoryBar extends Bar {
 		Arrays.fill(ranks, 0);
 	}
 
+	/** Applies a materialized rollup snapshot defensively to this directory bar. */
+	public void applyRollup(int[] lamps, int[] ranks, int[] rlamps) {
+		if (lamps != null) {
+			System.arraycopy(lamps, 0, this.lamps, 0, Math.min(lamps.length, this.lamps.length));
+		}
+		if (ranks != null) {
+			System.arraycopy(ranks, 0, this.ranks, 0, Math.min(ranks.length, this.ranks.length));
+		}
+		if (rlamps != null) {
+			System.arraycopy(rlamps, 0, this.rlamps, 0, Math.min(rlamps.length, this.rlamps.length));
+		}
+	}
+
 	/**
 	 * ディレクトリ内のバーを返す
 	 *

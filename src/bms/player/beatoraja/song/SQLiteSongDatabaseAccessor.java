@@ -51,6 +51,8 @@ public class SQLiteSongDatabaseAccessor extends SQLiteDatabaseAccessor implement
 
 	private javax.sql.DataSource ds;
 
+	private final Path dbPath;
+
 	private final Path root;
 
 	private final ResultSetHandler<List<SongData>> songhandler = new BeanListHandler<SongData>(SongData.class);
@@ -159,6 +161,7 @@ public class SQLiteSongDatabaseAccessor extends SQLiteDatabaseAccessor implement
 		conf.setSynchronous(SynchronousMode.NORMAL);
 		SQLiteDataSource source = new SQLiteDataSource(conf);
 		source.setUrl("jdbc:sqlite:" + filepath);
+		this.dbPath = filepath != null && !filepath.isEmpty() && !":memory:".equals(filepath) ? Paths.get(filepath) : null;
 		ds = new PooledSQLiteDataSource(source);
 		qr = new QueryRunner(ds);
 		this.reviewpath = reviewpath;
@@ -294,6 +297,7 @@ public class SQLiteSongDatabaseAccessor extends SQLiteDatabaseAccessor implement
 			Logger.getGlobal().warning("リソースチェック結果の書き込み失敗 : " + e.getMessage());
 			return 0;
 		}
+		checkpointWal();
 		return results.size();
 	}
 
@@ -398,6 +402,7 @@ public class SQLiteSongDatabaseAccessor extends SQLiteDatabaseAccessor implement
 			}
 			enableWalMode();
 			createIndexes();
+			checkpointWal();
 		} catch (SQLException e) {
 			Logger.getGlobal().severe("楽曲データベース初期化中の例外:" + e.getMessage());
 		}
@@ -414,6 +419,22 @@ public class SQLiteSongDatabaseAccessor extends SQLiteDatabaseAccessor implement
 		}
 	}
 
+	private void checkpointWal() {
+		if (dbPath == null) {
+			return;
+		}
+		try (Connection conn = ds.getConnection();
+			 Statement stmt = conn.createStatement();
+			 ResultSet rs = stmt.executeQuery("PRAGMA wal_checkpoint(TRUNCATE)")) {
+			if (rs.next()) {
+				// Consume checkpoint summary row (busy, log, checkpointed) before closing.
+				rs.getInt(1);
+			}
+		} catch (SQLException e) {
+			Logger.getGlobal().fine("SQLite WAL checkpoint skipped : " + e.getMessage());
+		}
+	}
+
 	private void createIndexes() throws SQLException {
 		qr.update("CREATE INDEX IF NOT EXISTS idx_song_folder ON song(folder)");
 		qr.update("CREATE INDEX IF NOT EXISTS idx_song_sha256 ON song(sha256)");
@@ -423,6 +444,7 @@ public class SQLiteSongDatabaseAccessor extends SQLiteDatabaseAccessor implement
 	}
 
 	public void close() {
+		checkpointWal();
 		if (reviewdb != null) {
 			reviewdb.close();
 		}
@@ -534,6 +556,71 @@ public class SQLiteSongDatabaseAccessor extends SQLiteDatabaseAccessor implement
 			Logger.getGlobal().severe("song.db更新時の例外:" + e.getMessage());
 		}
 		return SongData.EMPTY;
+	}
+
+	@Override
+	public SongData[] getSongDatasByParents(String[] parents) {
+		return querySongsByColumnIn("parent", parents);
+	}
+
+	@Override
+	public SongData[] getSongDatasByFolders(String[] folders) {
+		return querySongsByColumnIn("folder", folders);
+	}
+
+	private SongData[] querySongsByColumnIn(String column, String[] values) {
+		if (values == null || values.length == 0) {
+			return SongData.EMPTY;
+		}
+		final Set<String> distinct = new LinkedHashSet<>();
+		for (String v : values) {
+			if (v != null && !v.isEmpty()) {
+				distinct.add(v);
+			}
+		}
+		if (distinct.isEmpty()) {
+			return SongData.EMPTY;
+		}
+		final List<String> list = new ArrayList<>(distinct);
+		final List<SongData> results = new ArrayList<>();
+		final int batchSize = 500;
+		try (Connection conn = ds.getConnection()) {
+			for (int offset = 0; offset < list.size(); offset += batchSize) {
+				int count = Math.min(batchSize, list.size() - offset);
+				StringBuilder sb = new StringBuilder(36 + count * 2);
+				sb.append("SELECT * FROM song WHERE ").append(column).append(" IN (");
+				Object[] params = new Object[count];
+				for (int i = 0; i < count; i++) {
+					if (i > 0) sb.append(',');
+					sb.append('?');
+					params[i] = list.get(offset + i);
+				}
+				sb.append(')');
+				results.addAll(qr.query(conn, sb.toString(), songhandler, params));
+			}
+			return toSongDataArray(results);
+		} catch (Exception e) {
+			Logger.getGlobal().severe("song.dbバッチ取得時の例外 (" + column + "): " + e.getMessage());
+			return SongData.EMPTY;
+		}
+	}
+
+	@Override
+	public String getFolderLampFingerprint() {
+		if (dbPath == null || bms.player.beatoraja.PlayDataAccessor.hasNonEmptyWal(dbPath) || !Files.isRegularFile(dbPath)) {
+			return null;
+		}
+		try (Connection conn = ds.getConnection();
+			 PreparedStatement stmt = conn.prepareStatement(
+					 "SELECT COUNT(*), COALESCE(MAX(date), 0), COALESCE(SUM(length(parent) + length(folder) + mode), 0) FROM song");
+			 ResultSet rs = stmt.executeQuery()) {
+			String agg = rs.next()
+					? (rs.getLong(1) + ":" + rs.getLong(2) + ":" + rs.getLong(3))
+					: "0:0:0";
+			return bms.player.beatoraja.PlayDataAccessor.computeSqliteFingerprint(dbPath, agg);
+		} catch (SQLException e) {
+			return null;
+		}
 	}
 
 	/**
@@ -963,6 +1050,7 @@ public class SQLiteSongDatabaseAccessor extends SQLiteDatabaseAccessor implement
 		} catch (Exception e) {
 			Logger.getGlobal().severe("song.db更新時の例外:" + e.getMessage());
 		} finally {
+			checkpointWal();
 			songMetadataRevision.incrementAndGet();
 		}
 	}
@@ -1050,6 +1138,7 @@ public class SQLiteSongDatabaseAccessor extends SQLiteDatabaseAccessor implement
 					: new LegacySongDatabaseUpdater(updateAll, bmsroot, info);
 		};
 		updater.updateSongDatas(path == null ? Stream.of(bmsroot).map(p -> Paths.get(p)) : Stream.of(Paths.get(path)));
+		checkpointWal();
 		songMetadataRevision.incrementAndGet();
 	}
 

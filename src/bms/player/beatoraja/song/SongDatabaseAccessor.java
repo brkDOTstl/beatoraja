@@ -196,6 +196,14 @@ public interface SongDatabaseAccessor {
 		return null;
 	}
 
+	/**
+	 * Zero-SQL file/header stamp of the persistent song database used to detect drift without running SQL.
+	 * Returns {@code null} when non-persistent, unreadable, or a non-empty {@code -wal} file exists.
+	 */
+	default String getFolderLampQuickStamp() {
+		return null;
+	}
+
 	/** Number of charts with a missing #WAV or #BMP file. */
 	default int countMissingResourceSongs() {
 		return 0;

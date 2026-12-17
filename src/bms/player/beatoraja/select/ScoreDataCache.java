@@ -1,6 +1,7 @@
 package bms.player.beatoraja.select;
 
 import java.util.ArrayList;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -55,8 +56,8 @@ public abstract class ScoreDataCache {
      */
     public ScoreData readScoreData(SongData song, int lnmode) {
         final int cacheindex = song.hasUndefinedLongNote() ? lnmode : 3;
-        final String key = cacheKey(song, lnmode);
-        final ScoreData cached = scorecache[cacheindex].get(key);
+        final String expectedKey = cacheKey(song, lnmode);
+        final ScoreData cached = scorecache[cacheindex].get(expectedKey);
         if (cached != null) {
             return decode(cached);
         }
@@ -65,12 +66,41 @@ public abstract class ScoreDataCache {
             capturedEpoch = mutationEpoch;
         }
         final ScoreData score = readScoreDatasFromSource(song, lnmode);
+        final String currentKey = cacheKey(song, lnmode);
+        if (!expectedKey.equals(currentKey)) {
+            final ScoreData newer = scorecache[cacheindex].get(currentKey);
+            if (newer != null) {
+                return decode(newer);
+            }
+            final long retryEpoch;
+            synchronized (publishLock) {
+                retryEpoch = mutationEpoch;
+            }
+            final ScoreData fresh = readScoreDatasFromSource(song, lnmode);
+            synchronized (publishLock) {
+                final String postRetryKey = cacheKey(song, lnmode);
+                if (mutationEpoch == retryEpoch && currentKey.equals(postRetryKey)) {
+                    scorecache[cacheindex].put(currentKey, encode(fresh));
+                    return fresh;
+                }
+                final ScoreData afterRetry = scorecache[cacheindex].get(postRetryKey);
+                if (afterRetry != null) {
+                    return decode(afterRetry);
+                }
+            }
+            return fresh;
+        }
         synchronized (publishLock) {
+            final String lockKey = cacheKey(song, lnmode);
+            if (!expectedKey.equals(lockKey)) {
+                final ScoreData newer = scorecache[cacheindex].get(lockKey);
+                return newer != null ? decode(newer) : score;
+            }
             if (mutationEpoch == capturedEpoch) {
-                scorecache[cacheindex].put(key, encode(score));
+                scorecache[cacheindex].put(expectedKey, encode(score));
                 return score;
             }
-            final ScoreData newer = scorecache[cacheindex].get(key);
+            final ScoreData newer = scorecache[cacheindex].get(expectedKey);
             if (newer != null) {
                 return decode(newer);
             }
@@ -88,8 +118,10 @@ public abstract class ScoreDataCache {
         if (songs == null || songs.length == 0) {
             return;
         }
-        // Lock-free cache hits; collect misses for batched source fetch.
+        record PendingMiss(SongData song, int cacheIndex, String key) {}
+        // Lock-free cache hits; collect misses with their PRE-FETCH cache keys for batched source fetch.
         List<SongData> noscore = null;
+        IdentityHashMap<SongData, PendingMiss> pendingBySong = null;
         for (SongData song : songs) {
             if (song == null) {
                 continue;
@@ -102,8 +134,10 @@ public abstract class ScoreDataCache {
             } else {
                 if (noscore == null) {
                     noscore = new ArrayList<>();
+                    pendingBySong = new IdentityHashMap<>();
                 }
                 noscore.add(song);
+                pendingBySong.putIfAbsent(song, new PendingMiss(song, cacheindex, key));
             }
         }
 
@@ -120,32 +154,61 @@ public abstract class ScoreDataCache {
 
         record FetchedEntry(SongData song, int cacheIndex, String key, ScoreData score) {}
         final List<FetchedEntry> fetched = new ArrayList<>(noscores.length);
+        final IdentityHashMap<SongData, PendingMiss> pendingLookup = pendingBySong;
         final ScoreDataCollector cachecollector = (song, score) -> {
-            final int cacheindex = song.hasUndefinedLongNote() ? lnmode : 3;
-            fetched.add(new FetchedEntry(song, cacheindex, cacheKey(song, lnmode), score));
+            if (song == null) {
+                return;
+            }
+            final PendingMiss pm = pendingLookup.get(song);
+            if (pm != null) {
+                fetched.add(new FetchedEntry(song, pm.cacheIndex(), pm.key(), score));
+            } else {
+                final int cacheindex = song.hasUndefinedLongNote() ? lnmode : 3;
+                fetched.add(new FetchedEntry(song, cacheindex, cacheKey(song, lnmode), score));
+            }
         };
         readScoreDatasFromSource(cachecollector, noscores, lnmode);
 
         final List<FetchedEntry> toEmit = new ArrayList<>(fetched.size());
         synchronized (publishLock) {
-            if (mutationEpoch == capturedEpoch) {
-                for (FetchedEntry entry : fetched) {
+            final boolean sameEpoch = (mutationEpoch == capturedEpoch);
+            for (FetchedEntry entry : fetched) {
+                if (!entry.key().equals(cacheKey(entry.song(), lnmode))) {
+                    continue;
+                }
+                if (sameEpoch) {
                     scorecache[entry.cacheIndex()].put(entry.key(), encode(entry.score()));
-                    toEmit.add(entry);
                 }
-            } else {
-                for (FetchedEntry entry : fetched) {
-                    final ScoreData newer = scorecache[entry.cacheIndex()].get(entry.key());
-                    if (newer != null) {
-                        toEmit.add(new FetchedEntry(entry.song(), entry.cacheIndex(), entry.key(), decode(newer)));
-                    } else if (clearEpoch == capturedClearEpoch) {
-                        toEmit.add(entry);
-                    }
-                }
+                toEmit.add(entry);
             }
         }
         for (FetchedEntry entry : toEmit) {
-            collector.collect(entry.song(), entry.score());
+            final boolean shouldEmit;
+            final ScoreData valueToEmit;
+            synchronized (publishLock) {
+                if (!entry.key().equals(cacheKey(entry.song(), lnmode))) {
+                    shouldEmit = false;
+                    valueToEmit = null;
+                } else if (mutationEpoch == capturedEpoch) {
+                    shouldEmit = true;
+                    valueToEmit = entry.score();
+                } else {
+                    final ScoreData newer = scorecache[entry.cacheIndex()].get(entry.key());
+                    if (newer != null) {
+                        shouldEmit = true;
+                        valueToEmit = decode(newer);
+                    } else if (clearEpoch == capturedClearEpoch) {
+                        shouldEmit = true;
+                        valueToEmit = entry.score();
+                    } else {
+                        shouldEmit = false;
+                        valueToEmit = null;
+                    }
+                }
+            }
+            if (shouldEmit) {
+                collector.collect(entry.song(), valueToEmit);
+            }
         }
     }
 
@@ -170,7 +233,9 @@ public abstract class ScoreDataCache {
         final ScoreData score = readScoreDatasFromSource(song, lnmode);
         synchronized (publishLock) {
             mutationEpoch++;
-            scorecache[cacheindex].put(key, encode(score));
+            if (key.equals(cacheKey(song, lnmode))) {
+                scorecache[cacheindex].put(key, encode(score));
+            }
         }
     }
 

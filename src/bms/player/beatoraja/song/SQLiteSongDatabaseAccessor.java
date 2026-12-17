@@ -623,6 +623,11 @@ public class SQLiteSongDatabaseAccessor extends SQLiteDatabaseAccessor implement
 		}
 	}
 
+	@Override
+	public String getFolderLampQuickStamp() {
+		return bms.player.beatoraja.PlayDataAccessor.readQuickFileStamp(dbPath);
+	}
+
 	/**
 	 * MD5/SHA256で指定した楽曲をまとめて取得する
 	 * 

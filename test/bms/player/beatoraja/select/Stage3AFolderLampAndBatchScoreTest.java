@@ -6,12 +6,14 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.FileTime;
+import java.security.MessageDigest;
 import java.sql.DriverManager;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HexFormat;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
@@ -39,6 +41,7 @@ import bms.player.beatoraja.PlayerInformation;
 import bms.player.beatoraja.PlayerResource;
 import bms.player.beatoraja.ScoreData;
 import bms.player.beatoraja.ScoreDataProperty;
+import bms.player.beatoraja.ScoreDatabaseAccessor.KeyPressCount;
 import bms.player.beatoraja.ScoreDatabaseAccessor.ScoreDataCollector;
 import bms.player.beatoraja.TableData;
 import bms.player.beatoraja.TableData.TableFolder;
@@ -97,15 +100,17 @@ public final class Stage3AFolderLampAndBatchScoreTest {
 			verifyS3RestartDiskCacheAndStrictInvalidation(Files.createDirectory(root.resolve("s3")));
 			verifyS4IncrementalUpdateDualDbAndDriftedFpGuard(Files.createDirectory(root.resolve("s4")));
 			verifyS5ConcurrencyBarriersAndPlayStopLifecycle(Files.createDirectory(root.resolve("s5")));
+			verifyD2T408HardeningRepros(Files.createDirectory(root.resolve("d2_t408")));
 		} finally {
 			SongArchives.shutdownPackCache();
 			deleteTree(root);
 		}
-		System.out.println("Stage3AFolderLampAndBatchScoreTest passed (S1 525-song batched readRuleBests & read-only guard, "
+		System.out.println("Stage3AFolderLampAndBatchScoreTest passed (S1 565-song single-pass >500 batched readRuleBests & read-only guard, "
 				+ "S2 cold 25-level TableBar + multi-FolderBar single-batch & 100% legacy parity + SongBar batch prefetch, "
 				+ "S3 restart folder_lamp_cache.v1.bin & mtime/WAL/elementsFp/corrupt invalidation, "
 				+ "S4 O(degree) incremental update + syncScoring cross-context eviction + drifted-fp guard, "
-				+ "S5 ScoreDataCache/FolderLampIndex thread barriers & BarManager.stopLoader)");
+				+ "S5 ScoreDataCache/FolderLampIndex thread barriers & BarManager.stopLoader, "
+				+ "D2 T408 #260/#262/#264/#266 hardening repros)");
 	}
 
 	// =============================================================================================
@@ -116,10 +121,14 @@ public final class Stage3AFolderLampAndBatchScoreTest {
 		Path p1 = Files.createDirectories(players.resolve("p1"));
 		Path p2 = Files.createDirectories(players.resolve("p2"));
 
-		// Build 525 distinct songs crossing the 500-item SCORE_QUERY_BATCH_SIZE boundary, plus duplicates & non-hex key.
-		List<SongData> songList = new ArrayList<>(540);
-		List<String> allHashes = new ArrayList<>(525);
-		for (int i = 0; i < 525; i++) {
+		// Build 525 non-LN songs (crossing SCORE_QUERY_BATCH_SIZE=500 in ONE single pass!) + 40 undefined-LN songs,
+		// plus duplicates & non-hex/empty sha256 keys.
+		final int nonLnCount = 525;
+		final int undefLnCount = 40;
+		final int distinctCount = nonLnCount + undefLnCount;
+		List<SongData> songList = new ArrayList<>(distinctCount + 8);
+		List<String> allHashes = new ArrayList<>(distinctCount);
+		for (int i = 0; i < distinctCount; i++) {
 			String sha = hex64(i + 1);
 			allHashes.add(sha);
 			SongData sd = new SongData();
@@ -127,12 +136,12 @@ public final class Stage3AFolderLampAndBatchScoreTest {
 			sd.setMd5(hex32(i + 1));
 			sd.setTitle("S1 Song " + i);
 			sd.setMode(Mode.BEAT_7K.id);
-			sd.setFeature((i % 3 == 0) ? SongData.FEATURE_UNDEFINEDLN : 0);
+			sd.setFeature((i >= nonLnCount) ? SongData.FEATURE_UNDEFINEDLN : 0);
 			songList.add(sd);
 		}
 		// Add duplicates (same sha256 appearing multiple times in input array)
 		songList.add(songList.get(0));
-		songList.add(songList.get(501));
+		songList.add(songList.get(524)); // 525th non-LN song (past 500-chunk boundary)
 		// Add non-hex sha256 key and empty sha256 key
 		SongData nonHex = new SongData();
 		nonHex.setSha256("non-hex-key-xyz!@#';DROP TABLE score;--");
@@ -148,13 +157,14 @@ public final class Stage3AFolderLampAndBatchScoreTest {
 		SongData[] songs = songList.toArray(SongData[]::new);
 
 		try (PlayDataAccessor pda = new PlayDataAccessor(playerConfig(players, "p1"))) {
-			// Populate ~360 songs with varied modes (0, 1, 2), native_score on subsets, leaving ~165 unplayed (null).
-			for (int i = 0; i < 525; i++) {
-				if (i % 3 == 2) {
+			// Populate played songs across both passes (explicitly ensuring song #524 past the 500-chunk boundary
+			// has both clear and native_score!).
+			for (int i = 0; i < distinctCount; i++) {
+				if (i % 3 == 2 && i != 524) {
 					continue; // unplayed
 				}
 				String sha = allHashes.get(i);
-				boolean hasUndefLn = (i % 3 == 0);
+				boolean hasUndefLn = (i >= nonLnCount);
 				int[] modesToWrite = hasUndefLn ? new int[]{0, 1, 2} : new int[]{0};
 				for (int m : modesToWrite) {
 					if (hasUndefLn && m == 2 && i % 2 == 1) {
@@ -164,8 +174,9 @@ public final class Stage3AFolderLampAndBatchScoreTest {
 					int gr = 5 + (i % 20);
 					int notes = pg + gr + 2;
 					ClearType clear = CLEAR_CYCLE[(i + m) % CLEAR_CYCLE.length];
-					int nativeScore = (i % 4 == 0) ? (1000 + i * 2 + m) : -1;
-					int nativeMax = (i % 4 == 0) ? 3000 : -1;
+					boolean withNative = (i % 4 == 0) || (i == 524);
+					int nativeScore = withNative ? (1000 + i * 2 + m) : -1;
+					int nativeMax = withNative ? 3000 : -1;
 					pda.writeRuleAttempt(SecondaryScoringRule.LR2, new ScoreAttempt(
 							sha, m, ScoreOutcome.FINISHED, notes, notes, pg + gr, 2, clear,
 							AbstractGrooveGauge.NORMAL, 85f,
@@ -197,6 +208,14 @@ public final class Stage3AFolderLampAndBatchScoreTest {
 						check(batch.getRule() == BMSPlayerRule.LunaticRave2, "S1 rule must be LunaticRave2");
 					}
 				}
+				// Explicit assertion on 525th non-LN song (crossing 500-chunk boundary in one pass)
+				ScoreData song524 = collected.get(songList.get(524));
+				ScoreData single524 = pda.readRuleBest(SecondaryScoringRule.LR2, allHashes.get(524), 0);
+				check(song524 != null && single524 != null
+								&& song524.getNativeScore() == 1000 + 524 * 2
+								&& song524.getNativeMaxScore() == 3000
+								&& song524.getClear() == single524.getClear(),
+						"S1 525th non-LN song (index 524) must cross 500-chunk boundary with exact native_score & clear");
 				check(collected.get(nonHex) == null && collected.get(emptySha) == null,
 						"S1 non-hex and empty sha256 return null safely");
 			}
@@ -460,7 +479,9 @@ public final class Stage3AFolderLampAndBatchScoreTest {
 			} finally {
 				Files.deleteIfExists(scoreWal);
 			}
-			cleanIdx.persist(w.select);
+			FolderLampIndex postScoreWalClean = new FolderLampIndex();
+			set(w.select, MusicSelector.class, "folderLampIndex", postScoreWalClean);
+			postScoreWalClean.updateDirectoryBars(w.select, freshCopyBars(w, w.tableBar.getLevels()), null);
 			check(Files.isRegularFile(cacheFile), "S3 removing score.db-wal restores persist()");
 
 			// Test real uncheckpointed songdata.db-wal via an external WAL write with autocheckpoint disabled
@@ -580,13 +601,21 @@ public final class Stage3AFolderLampAndBatchScoreTest {
 			check(effectiveNewStd != null && effectiveNewStd.getClear() == ClearType.FullCombo.id,
 					"S4 scorecache updated to FullCombo");
 
+			Path cacheFile = w.profileDir.resolve(FolderLampIndex.CACHE_FILE_NAME);
+			FileTime cacheMtimeBeforeInc = Files.getLastModifiedTime(cacheFile);
+			byte[] cacheBytesBeforeInc = Files.readAllBytes(cacheFile);
 			w.songDb.resetCounters();
 			long incBefore = idx.incrementalUpdates();
 			long missesBefore = idx.cacheMisses();
 			idx.onChartScoreChanged(w.select, chartX, effectiveNewStd);
 			long incDelta = idx.incrementalUpdates() - incBefore;
 			check(incDelta == 3, "S4 onChartScoreChanged MUST touch exact 3 affected nodes, got " + incDelta);
-			check(w.songDb.totalCalls() == 0, "S4 incremental update MUST execute 0 song SQL, got " + w.songDb.totalCalls());
+			check(w.songDb.totalCalls() == 0 && w.songDb.fingerprintCalls.get() == 0,
+					"S4 incremental update MUST execute 0 song SQL and 0 fingerprint SQL, got sql="
+							+ w.songDb.totalCalls() + " fp=" + w.songDb.fingerprintCalls.get());
+			check(Files.getLastModifiedTime(cacheFile).equals(cacheMtimeBeforeInc)
+							&& Arrays.equals(Files.readAllBytes(cacheFile), cacheBytesBeforeInc),
+					"S4 onChartScoreChanged MUST perform 0 disk cache writes on UI thread");
 
 			// Re-open all 27 nodes under BEATORAJA: 0 SQL, 0 misses, 100% parity with fresh legacy oracle!
 			Bar[] freshStd27 = freshCopyBars(w, levels, w.folderBarA, w.folderBarB);
@@ -648,14 +677,22 @@ public final class Stage3AFolderLampAndBatchScoreTest {
 					"UPDATE score SET clear = " + ClearType.Max.id + " WHERE sha256 = '" + otherSong.getSha256() + "' AND mode = 0");
 			check(updatedRows == 1, "S4 drifted-fp setup must mutate 1 real row in score.db, got " + updatedRows);
 
-			// Build Node B at fp2 (sets lastKnownLiveFp = fp2 while Node A stays stamped with fp1)
+			// Build Node B at fp2 -> M1: external drift MUST immediately purge stale fp1 Node A from memory too!
 			idx.updateDirectoryBars(w.select, new Bar[]{nodeB}, null);
+			FolderLampIndex.RollupContext liveCtx = idx.currentContext(w.select, false);
+			check(idx.getCachedRollup(nodeA.getNodeKey(), liveCtx) == null,
+					"S4 M1 drifted-fp guard: building Node B at fp2 MUST immediately purge stale fp1 Node A from memory");
+			check(idx.getCachedRollup(nodeB.getNodeKey(), liveCtx) != null,
+					"S4 M1 drifted-fp guard: freshly built Node B MUST be cached at fp2");
 
-			// Play Chart X -> writes score.db (fp3) and invokes onChartScoreChanged
+			// Play Chart X -> writes score.db (fp3) and invokes onChartScoreChanged (0 SQL / 0 disk I/O), then shutdown persist()
 			ScoreData score3 = makeScore(w.chartX, 20, 0, ClearType.ExHard);
 			w.pda.writeScoreData(score3, decodeFromPath(w.chartX), 0, true);
 			w.primaryCache.update(w.chartX, 0);
+			w.songDb.resetCounters();
 			idx.onChartScoreChanged(w.select, w.chartX, w.primaryCache.readScoreData(w.chartX, 0));
+			check(w.songDb.fingerprintCalls.get() == 0, "S4 drifted-fp onChartScoreChanged executes 0 fingerprint SQL");
+			idx.persist(w.select);
 
 			// Load disk cache into a fresh FolderLampIndex: Node B MUST be present, drifted Node A MUST NOT be persisted!
 			FolderLampIndex verifyDrift = new FolderLampIndex();
@@ -690,7 +727,8 @@ public final class Stage3AFolderLampAndBatchScoreTest {
 			w.songDb.resetCounters();
 			idx.onChartsScoreChanged(w.select, List.of(stage1, stage2),
 					List.of(w.primaryCache.readScoreData(stage1, 0), w.primaryCache.readScoreData(stage2, 0)));
-			check(w.songDb.totalCalls() == 0, "S4 L2 onChartsScoreChanged performs 0 song SQL");
+			check(w.songDb.totalCalls() == 0 && w.songDb.fingerprintCalls.get() == 0,
+					"S4 L2 onChartsScoreChanged performs 0 song SQL and 0 fingerprint SQL");
 			Bar[] afterCourse = freshCopyBars(w, w.tableBar.getLevels(), w.folderBarA, w.folderBarB);
 			idx.updateDirectoryBars(w.select, afterCourse, null);
 			check(w.songDb.totalCalls() == 0, "S4 L2 re-open after atomic course update hits warm (0 SQL)");
@@ -698,6 +736,7 @@ public final class Stage3AFolderLampAndBatchScoreTest {
 				DirectoryBar oracle = b instanceof HashBar hb ? legacyHashBarOracle(w.select, hb) : legacyFolderBarOracle(w.select, (FolderBar) b);
 				assertRollupParity("S4 L2 course parity " + b.getTitle(), (DirectoryBar) b, oracle);
 			}
+			idx.persist(w.select);
 			FolderLampIndex courseRestart = new FolderLampIndex();
 			Bar[] courseRestartBars = freshCopyBars(w, w.tableBar.getLevels(), w.folderBarA, w.folderBarB);
 			w.songDb.resetCounters();
@@ -915,6 +954,572 @@ public final class Stage3AFolderLampAndBatchScoreTest {
 							&& racingDiskIdx.getCachedRollup(w.tableBar.getLevels()[0].getNodeKey(), ctx) == null,
 					"S5 M1 stale ensureDiskLoaded MUST abort insertion when mutationEpoch advanced mid-load");
 		}
+	}
+
+	// =============================================================================================
+	// D2 T408 v4 Hardening Repros (#leads #260, #262 ①/②, #264 ①/②, #266)
+	// =============================================================================================
+	private static void verifyD2T408HardeningRepros(Path dir) throws Exception {
+		verifyD2_260_ExternalUpdateWriteChainAndIdleDrift(Files.createDirectory(dir.resolve("d2_260")));
+		verifyD2_262_FingerprintCallCountsAndZeroCostPersist(Files.createDirectory(dir.resolve("d2_262_1")));
+		verifyD2_262_ScoreDataCacheMidCollectorRace();
+		verifyD2_266_DynamicCacheKeyAndFolderLampContextFlip(Files.createDirectory(dir.resolve("d2_266")));
+		verifyD2_264_ReadOnlyPartialAndLegacyLr2AndSnapshot(Files.createDirectory(dir.resolve("d2_264")));
+	}
+
+	// D2 #260: External UPDATE on unrelated Node A -> NO rebuild -> normal play on Node B -> restart must NOT stale-hit A;
+	//          + positive contiguous multi-write chain (score + keypress BEATORAJA/LR2 + LR2 attempt) stays warm;
+	//          + idle external drift before persist() refuses write & invalidates.
+	private static void verifyD2_260_ExternalUpdateWriteChainAndIdleDrift(Path dir) throws Exception {
+		// (a) Exact #260 repro: A and B built in same batch -> external UPDATE on song in A -> NO rebuild -> normal play on B
+		try (World w = buildWorld(dir.resolve("repro"), false)) {
+			FolderLampIndex idx = w.select.getFolderLampIndex();
+			HashBar nodeA = w.tableBar.getLevels()[2]; // does NOT contain chartX
+			HashBar nodeB = w.tableBar.getLevels()[0]; // contains chartX
+
+			idx.updateDirectoryBars(w.select, new Bar[]{nodeA, nodeB}, null);
+
+			// Pick a played song belonging to Node A (and NOT chartX / NOT in Node B)
+			SongData songInA = null;
+			SongData[] resolvedA = w.songDb.getSongDatas(nodeA.getElementsHash());
+			for (SongData s : resolvedA) {
+				if (s != null && !s.getSha256().equals(w.chartX.getSha256())
+						&& w.pda.readScoreData(s.getSha256(), s.hasUndefinedLongNote(), 0) != null) {
+					songInA = s;
+					break;
+				}
+			}
+			check(songInA != null, "D2 #260 setup: found played song in Node A");
+			int extUpdated = executeSql(w.profileDir.resolve("score.db"),
+					"UPDATE score SET clear = " + ClearType.Max.id + " WHERE sha256 = '" + songInA.getSha256() + "' AND mode = 0");
+			check(extUpdated == 1, "D2 #260 external UPDATE mutated 1 row in Node A");
+
+			// Normal play on chartX (Node B) — NO rebuild of any node beforehand!
+			ScoreData newB = makeScore(w.chartX, 20, 0, ClearType.FullCombo);
+			w.pda.writeScoreData(newB, decodeFromPath(w.chartX), 0, true);
+			w.primaryCache.update(w.chartX, 0);
+			idx.onChartScoreChanged(w.select, w.chartX, w.primaryCache.readScoreData(w.chartX, 0));
+			idx.persist(w.select);
+
+			// Clear ScoreDataCache and simulate restart with fresh FolderLampIndex:
+			// Node A MUST NOT get a stale disk hit and MUST rebuild with clear=10 matching legacy oracle bit-for-bit!
+			w.primaryCache.clear();
+			FolderLampIndex restarted = new FolderLampIndex();
+			set(w.select, MusicSelector.class, "folderLampIndex", restarted);
+			HashBar freshA = new HashBar(w.select, nodeA.getTitle(), nodeA.getElements());
+			freshA.setNodeKey(nodeA.getNodeKey());
+			HashBar freshB = new HashBar(w.select, nodeB.getTitle(), nodeB.getElements());
+			freshB.setNodeKey(nodeB.getNodeKey());
+			restarted.updateDirectoryBars(w.select, new Bar[]{freshA, freshB}, null);
+
+			check(restarted.diskCacheHits() == 0 && restarted.cacheMisses() == 2,
+					"D2 #260 external UPDATE before normal play MUST break chain so Node A never gets stale disk hit: hits="
+							+ restarted.diskCacheHits() + " misses=" + restarted.cacheMisses());
+			assertRollupParity("D2 #260 rebuilt Node A parity", freshA, legacyHashBarOracle(w.select, freshA));
+			assertRollupParity("D2 #260 rebuilt Node B parity", freshB, legacyHashBarOracle(w.select, freshB));
+			check(freshA.getLamps()[ClearType.Max.id] >= 1, "D2 #260 Node A reflects external clear=10 (Max)");
+		}
+
+		// (b) Positive contiguous multi-write chain: writeScoreData + addKeyPressCounts(BEATORAJA/LR2) + writeRuleAttempt(LR2)
+		try (World w = buildWorld(dir.resolve("contiguous"), false)) {
+			FolderLampIndex idx = w.select.getFolderLampIndex();
+			HashBar nodeA = w.tableBar.getLevels()[2];
+			HashBar nodeB = w.tableBar.getLevels()[0];
+			Path cacheFile = w.profileDir.resolve(FolderLampIndex.CACHE_FILE_NAME);
+
+			idx.updateDirectoryBars(w.select, new Bar[]{nodeA, nodeB}, null);
+			FileTime mtimeBefore = Files.getLastModifiedTime(cacheFile);
+			byte[] bytesBefore = Files.readAllBytes(cacheFile);
+
+			w.pda.writeScoreData(makeScore(w.chartX, 20, 0, ClearType.FullCombo), decodeFromPath(w.chartX), 0, true);
+			w.pda.addKeyPressCounts(SecondaryScoringRule.BEATORAJA, List.of(new KeyPressCount(0, 1, 10)));
+			w.pda.addKeyPressCounts(SecondaryScoringRule.LR2, List.of(new KeyPressCount(0, 2, 5)));
+			w.pda.writeRuleAttempt(SecondaryScoringRule.LR2, new ScoreAttempt(
+					w.chartX.getSha256(), 0, ScoreOutcome.FINISHED, 20, 20, 20, 0, ClearType.Perfect,
+					AbstractGrooveGauge.NORMAL, 100f, List.of(20, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)), true);
+			w.primaryCache.update(w.chartX, 0);
+
+			w.songDb.resetCounters();
+			long incBefore = idx.incrementalUpdates();
+			idx.onChartScoreChanged(w.select, w.chartX, w.primaryCache.readScoreData(w.chartX, 0));
+			check(idx.incrementalUpdates() - incBefore == 1, "D2 #260 contiguous chain updates Node B incrementally");
+			check(w.songDb.totalCalls() == 0 && w.songDb.fingerprintCalls.get() == 0,
+					"D2 #260 contiguous chain onChartScoreChanged executes 0 SQL / 0 fingerprint");
+			check(Files.getLastModifiedTime(cacheFile).equals(mtimeBefore)
+							&& Arrays.equals(Files.readAllBytes(cacheFile), bytesBefore),
+					"D2 #260 contiguous chain onChartScoreChanged executes 0 disk I/O");
+
+			idx.persist(w.select);
+			w.primaryCache.clear();
+			FolderLampIndex restarted = new FolderLampIndex();
+			set(w.select, MusicSelector.class, "folderLampIndex", restarted);
+			HashBar freshA = new HashBar(w.select, nodeA.getTitle(), nodeA.getElements());
+			freshA.setNodeKey(nodeA.getNodeKey());
+			HashBar freshB = new HashBar(w.select, nodeB.getTitle(), nodeB.getElements());
+			freshB.setNodeKey(nodeB.getNodeKey());
+			w.songDb.resetCounters();
+			restarted.updateDirectoryBars(w.select, new Bar[]{freshA, freshB}, null);
+			check(restarted.diskCacheHits() == 2 && restarted.cacheMisses() == 0 && w.songDb.totalCalls() == 0,
+					"D2 #260 contiguous chain restart hits 100% warm (2 disk hits, 0 misses, 0 song SQL)");
+			assertRollupParity("D2 #260 contiguous Node A", freshA, legacyHashBarOracle(w.select, freshA));
+			assertRollupParity("D2 #260 contiguous Node B", freshB, legacyHashBarOracle(w.select, freshB));
+
+			// (c) Idle external drift AFTER onChartScoreChanged (dirty=true) and BEFORE persist() -> refuses write & invalidates!
+			w.pda.writeScoreData(makeScore(w.chartX, 20, 0, ClearType.Max), decodeFromPath(w.chartX), 0, true);
+			w.primaryCache.update(w.chartX, 0);
+			restarted.onChartScoreChanged(w.select, w.chartX, w.primaryCache.readScoreData(w.chartX, 0));
+			Files.deleteIfExists(cacheFile);
+
+			// Inject external SQL UPDATE while dirty=true before persist()
+			SongData other = w.allScannedSongs.get(w.allScannedSongs.size() - 2);
+			int drifted = executeSql(w.profileDir.resolve("score.db"),
+					"UPDATE score SET clear = " + ClearType.Max.id + " WHERE sha256 = '" + other.getSha256() + "' AND mode = 0");
+			check(drifted == 1, "D2 #260 idle drift setup mutated 1 row");
+
+			restarted.persist(w.select);
+			check(!Files.exists(cacheFile), "D2 #260 idle external drift MUST make persist() refuse writing cache file");
+			FolderLampIndex.RollupContext ctx = restarted.currentContext(w.select, false);
+			check(restarted.getCachedRollup(nodeA.getNodeKey(), ctx) == null
+							&& restarted.getCachedRollup(nodeB.getNodeKey(), ctx) == null,
+					"D2 #260 idle external drift MUST conservatively invalidate cached entries");
+		}
+	}
+
+	// D2 #262 ①: Single-fingerprint cold build (1), restart warm disk hit (1), onChartScoreChanged (0),
+	//            empty persist (0) & clean already-persisted persist (0).
+	private static void verifyD2_262_FingerprintCallCountsAndZeroCostPersist(Path dir) throws Exception {
+		try (World w = buildWorld(dir, true)) {
+			Path cacheFile = w.profileDir.resolve(FolderLampIndex.CACHE_FILE_NAME);
+			Bar[] all28 = concatBars(w.tableBar.getLevels(), new FolderBar[]{w.folderBarA, w.folderBarB, w.packFolderBar});
+
+			// (i) Empty index persist() -> 0 fingerprintCalls & no file written
+			FolderLampIndex emptyIdx = new FolderLampIndex();
+			w.songDb.resetCounters();
+			emptyIdx.persist(w.select);
+			check(w.songDb.fingerprintCalls.get() == 0 && !Files.exists(cacheFile),
+					"D2 #262 empty FolderLampIndex.persist() must execute 0 fingerprintCalls and 0 disk writes");
+
+			// (ii) Cold build of 25-level TableBar (+ 3 FolderBars) -> EXACTLY 1 getFolderLampFingerprint() call!
+			FolderLampIndex coldIdx = new FolderLampIndex();
+			set(w.select, MusicSelector.class, "folderLampIndex", coldIdx);
+			w.songDb.resetCounters();
+			coldIdx.updateDirectoryBars(w.select, all28, null);
+			check(Files.isRegularFile(cacheFile), "D2 #262 cold build persisted cache");
+			check(w.songDb.fingerprintCalls.get() == 1,
+					"D2 #262 cold build MUST execute exactly 1 getFolderLampFingerprint() call, got "
+							+ w.songDb.fingerprintCalls.get());
+
+			// (iii) Clean already-persisted persist() -> 0 fingerprintCalls & 0 disk writes
+			FileTime cleanMtime = Files.getLastModifiedTime(cacheFile);
+			byte[] cleanBytes = Files.readAllBytes(cacheFile);
+			w.songDb.resetCounters();
+			coldIdx.persist(w.select);
+			check(w.songDb.fingerprintCalls.get() == 0
+							&& Files.getLastModifiedTime(cacheFile).equals(cleanMtime)
+							&& Arrays.equals(Files.readAllBytes(cacheFile), cleanBytes),
+					"D2 #262 clean persist() must execute 0 fingerprintCalls and 0 disk writes, got fp="
+							+ w.songDb.fingerprintCalls.get());
+
+			// (iv) Restart warm disk hit (28 nodes) -> EXACTLY 1 getFolderLampFingerprint() call, 0 song SQL, 0 score reads!
+			w.primaryCache.clear();
+			FolderLampIndex warmRestart = new FolderLampIndex();
+			set(w.select, MusicSelector.class, "folderLampIndex", warmRestart);
+			w.songDb.resetCounters();
+			warmRestart.updateDirectoryBars(w.select, freshCopyBars(w, w.tableBar.getLevels()), null);
+			check(warmRestart.diskCacheHits() == 28 && warmRestart.cacheMisses() == 0,
+					"D2 #262 restart hits 28 warm disk entries");
+			check(w.songDb.fingerprintCalls.get() == 1 && w.songDb.totalCalls() == 0,
+					"D2 #262 restart warm disk hit MUST execute exactly 1 fingerprintCall and 0 song SQL, got fp="
+							+ w.songDb.fingerprintCalls.get() + " sql=" + w.songDb.totalCalls());
+
+			// Clean persist() after warm disk load (dirty == false) -> 0 fingerprintCalls!
+			w.songDb.resetCounters();
+			warmRestart.persist(w.select);
+			check(w.songDb.fingerprintCalls.get() == 0,
+					"D2 #262 clean persist() after warm disk load must execute 0 fingerprintCalls");
+		}
+	}
+
+	// D2 #262 ②: ScoreDataCache.readScoreDatas 2-song mid-collector race (concurrent update(b) and concurrent clear())
+	private static void verifyD2_262_ScoreDataCacheMidCollectorRace() throws Exception {
+		SongData songA = new SongData();
+		songA.setSha256(hex64(7101));
+		songA.setTitle("MidRaceA");
+		songA.setMode(Mode.BEAT_7K.id);
+		SongData songB = new SongData();
+		songB.setSha256(hex64(7102));
+		songB.setTitle("MidRaceB");
+		songB.setMode(Mode.BEAT_7K.id);
+
+		// Case 1: pause inside collector(a), Thread B calls update(b) with CLEAR=5 -> collector(b) MUST receive 5 (never stale 1!)
+		Map<String, ScoreData> store1 = new java.util.concurrent.ConcurrentHashMap<>();
+		store1.put(songA.getSha256(), makeScore(songA, 2, 0, ClearType.Failed)); // CLEAR=1
+		store1.put(songB.getSha256(), makeScore(songB, 2, 0, ClearType.Failed)); // CLEAR=1
+		ScoreDataCache cache1 = new ScoreDataCache() {
+			@Override protected ScoreData readScoreDatasFromSource(SongData s, int lnmode) { return store1.get(s.getSha256()); }
+			@Override protected void readScoreDatasFromSource(ScoreDataCollector c, SongData[] ss, int lnmode) {
+				for (SongData s : ss) c.collect(s, store1.get(s.getSha256()));
+			}
+		};
+
+		CountDownLatch inCollectorA = new CountDownLatch(1);
+		CountDownLatch releaseCollectorA = new CountDownLatch(1);
+		Map<String, Integer> emitted1 = new java.util.concurrent.ConcurrentHashMap<>();
+		AtomicReference<Throwable> err1 = new AtomicReference<>();
+		Thread t1 = new Thread(() -> {
+			try {
+				cache1.readScoreDatas((song, score) -> {
+					emitted1.put(song.getSha256(), score != null ? score.getClear() : -1);
+					if (song == songA) {
+						inCollectorA.countDown();
+						awaitLatch(releaseCollectorA, "releaseCollectorA");
+					}
+				}, new SongData[]{songA, songB}, 0);
+			} catch (Throwable t) {
+				err1.set(t);
+			}
+		}, "d2-262-mid-collector-update");
+		t1.start();
+		awaitLatch(inCollectorA, "inCollectorA");
+
+		store1.put(songB.getSha256(), makeScore(songB, 16, 4, ClearType.Normal)); // CLEAR=5
+		cache1.update(songB, 0);
+		releaseCollectorA.countDown();
+		t1.join(5_000);
+		check(!t1.isAlive() && err1.get() == null, "D2 #262 mid-collector update thread clean: " + err1.get());
+		check(Integer.valueOf(ClearType.Normal.id).equals(emitted1.get(songB.getSha256())),
+				"D2 #262 collector(b) MUST receive fresh CLEAR=5, never stale 1: emitted=" + emitted1);
+
+		// Case 2: pause inside collector(a), Thread B calls clear() -> b MUST NOT be emitted with stale 1!
+		ScoreDataCache cache2 = new ScoreDataCache() {
+			@Override protected ScoreData readScoreDatasFromSource(SongData s, int lnmode) { return makeScore(s, 2, 0, ClearType.Failed); }
+			@Override protected void readScoreDatasFromSource(ScoreDataCollector c, SongData[] ss, int lnmode) {
+				for (SongData s : ss) c.collect(s, makeScore(s, 2, 0, ClearType.Failed));
+			}
+		};
+		CountDownLatch inClearA = new CountDownLatch(1);
+		CountDownLatch releaseClearA = new CountDownLatch(1);
+		List<SongData> emitted2 = Collections.synchronizedList(new ArrayList<>());
+		AtomicReference<Throwable> err2 = new AtomicReference<>();
+		Thread t2 = new Thread(() -> {
+			try {
+				cache2.readScoreDatas((song, score) -> {
+					emitted2.add(song);
+					if (song == songA) {
+						inClearA.countDown();
+						awaitLatch(releaseClearA, "releaseClearA");
+					}
+				}, new SongData[]{songA, songB}, 0);
+			} catch (Throwable t) {
+				err2.set(t);
+			}
+		}, "d2-262-mid-collector-clear");
+		t2.start();
+		awaitLatch(inClearA, "inClearA");
+
+		cache2.clear();
+		releaseClearA.countDown();
+		t2.join(5_000);
+		check(!t2.isAlive() && err2.get() == null, "D2 #262 mid-collector clear thread clean: " + err2.get());
+		check(emitted2.size() == 1 && emitted2.get(0) == songA,
+				"D2 #262 concurrent clear() mid-collector MUST NOT emit stale songB, got " + emitted2);
+	}
+
+	// D2 #266: Dynamic cacheKey cross-view pollution (batch & single) + FolderLampIndex mid-batch context flip
+	private static void verifyD2_266_DynamicCacheKeyAndFolderLampContextFlip(Path dir) throws Exception {
+		SongData song = new SongData();
+		song.setSha256(hex64(7201));
+		song.setTitle("DynamicKeySong");
+		song.setMode(Mode.BEAT_7K.id);
+
+		// (a) Batch readScoreDatas dynamic cacheKey flip mid-fetch: viewId 1 (CLEAR=1) -> 2 (CLEAR=5)
+		AtomicInteger viewId = new AtomicInteger(1);
+		CountDownLatch enteredBatch = new CountDownLatch(1);
+		CountDownLatch releaseBatch = new CountDownLatch(1);
+		ScoreDataCache dynBatchCache = new ScoreDataCache() {
+			@Override protected String cacheKey(SongData s, int lnmode) { return viewId.get() + ":" + s.getSha256(); }
+			@Override protected ScoreData readScoreDatasFromSource(SongData s, int lnmode) {
+				return makeScore(s, 15, 0, viewId.get() == 1 ? ClearType.Failed : ClearType.Normal);
+			}
+			@Override protected void readScoreDatasFromSource(ScoreDataCollector c, SongData[] ss, int lnmode) {
+				ScoreData fetchedUnderView1 = makeScore(song, 2, 0, ClearType.Failed); // CLEAR=1
+				enteredBatch.countDown();
+				awaitLatch(releaseBatch, "releaseBatch");
+				for (SongData s : ss) c.collect(s, fetchedUnderView1);
+			}
+		};
+		List<Integer> batchEmitted = Collections.synchronizedList(new ArrayList<>());
+		AtomicReference<Throwable> errBatch = new AtomicReference<>();
+		Thread tBatch = new Thread(() -> {
+			try {
+				dynBatchCache.readScoreDatas((s, sc) -> batchEmitted.add(sc != null ? sc.getClear() : -1),
+						new SongData[]{song}, 0);
+			} catch (Throwable t) {
+				errBatch.set(t);
+			}
+		}, "d2-266-dyn-batch");
+		tBatch.start();
+		awaitLatch(enteredBatch, "enteredBatch");
+
+		viewId.set(2);
+		releaseBatch.countDown();
+		tBatch.join(5_000);
+		check(!tBatch.isAlive() && errBatch.get() == null, "D2 #266 batch thread clean: " + errBatch.get());
+		check(batchEmitted.isEmpty(), "D2 #266 batch readScoreDatas MUST discard stale viewId=1 result, got " + batchEmitted);
+		ScoreData afterFlip = dynBatchCache.readScoreData(song, 0);
+		check(afterFlip != null && afterFlip.getClear() == ClearType.Normal.id,
+				"D2 #266 viewId=2 MUST NOT be polluted by stale CLEAR=1, got " + (afterFlip != null ? afterFlip.getClear() : null));
+
+		// (b) Single-song readScoreData dynamic cacheKey flip mid-fetch: returns 5 and never pollutes viewId=2!
+		AtomicInteger viewId2 = new AtomicInteger(1);
+		CountDownLatch enteredSingle = new CountDownLatch(1);
+		CountDownLatch releaseSingle = new CountDownLatch(1);
+		AtomicBoolean firstCall = new AtomicBoolean(true);
+		ScoreDataCache dynSingleCache = new ScoreDataCache() {
+			@Override protected String cacheKey(SongData s, int lnmode) { return viewId2.get() + ":" + s.getSha256(); }
+			@Override protected ScoreData readScoreDatasFromSource(SongData s, int lnmode) {
+				if (firstCall.compareAndSet(true, false)) {
+					ScoreData stale = makeScore(s, 2, 0, ClearType.Failed); // CLEAR=1
+					enteredSingle.countDown();
+					awaitLatch(releaseSingle, "releaseSingle");
+					return stale;
+				}
+				return makeScore(s, 15, 0, viewId2.get() == 1 ? ClearType.Failed : ClearType.Normal); // CLEAR=5
+			}
+			@Override protected void readScoreDatasFromSource(ScoreDataCollector c, SongData[] ss, int lnmode) {
+				for (SongData s : ss) c.collect(s, readScoreDatasFromSource(s, lnmode));
+			}
+		};
+		AtomicReference<ScoreData> singleResult = new AtomicReference<>();
+		AtomicReference<Throwable> errSingle = new AtomicReference<>();
+		Thread tSingle = new Thread(() -> {
+			try {
+				singleResult.set(dynSingleCache.readScoreData(song, 0));
+			} catch (Throwable t) {
+				errSingle.set(t);
+			}
+		}, "d2-266-dyn-single");
+		tSingle.start();
+		awaitLatch(enteredSingle, "enteredSingle");
+
+		viewId2.set(2);
+		releaseSingle.countDown();
+		tSingle.join(5_000);
+		check(!tSingle.isAlive() && errSingle.get() == null, "D2 #266 single thread clean: " + errSingle.get());
+		check(singleResult.get() != null && singleResult.get().getClear() == ClearType.Normal.id,
+				"D2 #266 single readScoreData after view flip MUST return CLEAR=5, got "
+						+ (singleResult.get() != null ? singleResult.get().getClear() : null));
+		check(dynSingleCache.readScoreData(song, 0).getClear() == ClearType.Normal.id,
+				"D2 #266 viewId=2 slot holds CLEAR=5 without pollution");
+
+		// (c) FolderLampIndex mid-batch context flip (lr2Mode false -> true while buildHashBarsBatch is paused)
+		try (World w = buildWorld(dir.resolve("fli_ctx_flip"), false)) {
+			CountDownLatch fliEntered = new CountDownLatch(1);
+			CountDownLatch fliRelease = new CountDownLatch(1);
+			// Wrap PrimaryScoreDataCache-like selectionContext by keeping primaryCache as selector's cache?
+			// FolderLampIndex.currentContext reads PrimaryScoreDataCache.selectionContext(), so keep primaryCache
+			// on selector and pause via CountingSongDb.onFingerprintHook or getSongDatas? Let's pause via a custom hook!
+			// Actually even cleaner: override getSongDatas(String[]) on a wrapper or use CountingSongDb!
+			// Let's pause via a one-shot hook right after song fetch using a subclassed PrimaryScoreDataCache? PrimaryScoreDataCache is final,
+			// so pause inside a SongDatabaseAccessor wrapper around w.songDb right after getSongDatas(String[]) returns!
+			SongDatabaseAccessor flippingDb = new SongDatabaseAccessor() {
+				@Override public SongData[] getSongDatas(String[] hashes) {
+					SongData[] res = w.songDb.getSongDatas(hashes);
+					fliEntered.countDown();
+					awaitLatch(fliRelease, "fliRelease");
+					return res;
+				}
+				@Override public SongData[] getSongDatas(String key, String value) { return w.songDb.getSongDatas(key, value); }
+				@Override public SongData[] getSongDatas(String sql, String s, String sl, String i) { return w.songDb.getSongDatas(sql, s, sl, i); }
+				@Override public SongData[] getSongDatasByText(String text) { return w.songDb.getSongDatasByText(text); }
+				@Override public FolderData[] getFolderDatas(String key, String value) { return w.songDb.getFolderDatas(key, value); }
+				@Override public void setSongDatas(SongData[] songs) { w.songDb.setSongDatas(songs); }
+				@Override public void updateSongDatas(String p, String[] r, boolean u, bms.player.beatoraja.song.SongInformationAccessor i) { w.songDb.updateSongDatas(p, r, u, i); }
+				@Override public String getFolderLampFingerprint() { return w.songDb.getFolderLampFingerprint(); }
+				@Override public String getFolderLampQuickStamp() { return w.songDb.getFolderLampQuickStamp(); }
+				@Override public long getSongMetadataRevision() { return w.songDb.getSongMetadataRevision(); }
+			};
+			((TestSelect) w.select).songdb = flippingDb;
+
+			w.pconfig.setLr2Mode(false);
+			FolderLampIndex idx = w.select.getFolderLampIndex();
+			FolderLampIndex.RollupContext stdCtx = idx.currentContext(w.select, false);
+			HashBar target = new HashBar(w.select, w.tableBar.getLevels()[0].getTitle(), w.tableBar.getLevels()[0].getElements());
+			target.setNodeKey(w.tableBar.getLevels()[0].getNodeKey());
+
+			AtomicReference<Throwable> errFlip = new AtomicReference<>();
+			Thread tFlip = new Thread(() -> {
+				try {
+					idx.updateDirectoryBars(w.select, new Bar[]{target}, null);
+				} catch (Throwable t) {
+					errFlip.set(t);
+				}
+			}, "d2-266-fli-ctx-flip");
+			tFlip.start();
+			awaitLatch(fliEntered, "fliEntered");
+
+			// Flip lr2Mode=true BEFORE Thread A finishes & publishes!
+			w.pconfig.setLr2Mode(true);
+			FolderLampIndex.RollupContext lr2Ctx = idx.currentContext(w.select, false);
+			check(!stdCtx.equals(lr2Ctx), "D2 #266 flipping lr2Mode changes RollupContext");
+			fliRelease.countDown();
+			tFlip.join(5_000);
+			check(!tFlip.isAlive() && errFlip.get() == null, "D2 #266 fli flip thread clean: " + errFlip.get());
+			check(idx.getCachedRollup(target.getNodeKey(), stdCtx) == null
+							&& idx.getCachedRollup(target.getNodeKey(), lr2Ctx) == null,
+					"D2 #266 mid-batch context flip MUST reject publish under BOTH old and new contexts");
+			check(sum(target.getLamps()) == 0,
+					"D2 #266 mid-batch context flip MUST NOT mutate live HashBar lamps, got " + Arrays.toString(target.getLamps()));
+		}
+	}
+
+	// D2 #264 ① & ②: Strictly read-only readRuleBests on partial score_lr2.db AND unmigrated legacy score-lunaticrave2.db;
+	//                 + 2-LN-pass single-DEFERRED-snapshot consistency (no torn [5, 10] across concurrent UPDATE).
+	private static void verifyD2_264_ReadOnlyPartialAndLegacyLr2AndSnapshot(Path dir) throws Exception {
+		Path players = Files.createDirectory(dir.resolve("players"));
+
+		// (a) Partial score_lr2.db ONLY (score + keypress, NO scorelog_lr2.db, NO scoredatalog_lr2.db)
+		Path partialProfile = Files.createDirectories(players.resolve("partial"));
+		SongData sPartial = new SongData();
+		sPartial.setSha256(hex64(8001));
+		sPartial.setTitle("PartialLr2Song");
+		sPartial.setMode(Mode.BEAT_7K.id);
+		try (PlayDataAccessor writer = new PlayDataAccessor(playerConfig(players, "partial"))) {
+			writer.writeRuleAttempt(SecondaryScoringRule.LR2, new ScoreAttempt(
+					sPartial.getSha256(), 0, ScoreOutcome.FINISHED, 20, 20, 18, 2, ClearType.Hard,
+					AbstractGrooveGauge.NORMAL, 80f, List.of(15, 0, 3, 0, 0, 0, 0, 0, 2, 0, 0, 0),
+					1800, 2000), true);
+			writer.addKeyPressCounts(SecondaryScoringRule.LR2, List.of(new KeyPressCount(0, 1, 7)));
+		}
+		// Delete scorelog_lr2.db and scoredatalog_lr2.db so ONLY score_lr2.db exists!
+		Files.deleteIfExists(partialProfile.resolve("scorelog_lr2.db"));
+		Files.deleteIfExists(partialProfile.resolve("scoredatalog_lr2.db"));
+		check(Files.isRegularFile(partialProfile.resolve("score_lr2.db"))
+						&& !Files.exists(partialProfile.resolve("scorelog_lr2.db"))
+						&& !Files.exists(partialProfile.resolve("scoredatalog_lr2.db")),
+				"D2 #264 partial setup has ONLY score_lr2.db");
+
+		try (PlayDataAccessor reader = new PlayDataAccessor(playerConfig(players, "partial"))) {
+			AtomicReference<ScoreData> got = new AtomicReference<>();
+			reader.readRuleBests(SecondaryScoringRule.LR2, (s, sc) -> got.set(sc), new SongData[]{sPartial}, 0);
+			check(got.get() != null && got.get().getClear() == ClearType.Hard.id
+							&& got.get().getExscore() == 33 && got.get().getNativeScore() == 1800
+							&& got.get().getRule() == BMSPlayerRule.LunaticRave2,
+					"D2 #264 partial score_lr2.db returns exact score: " + got.get());
+			check(!Files.exists(partialProfile.resolve("scorelog_lr2.db"))
+							&& !Files.exists(partialProfile.resolve("scoredatalog_lr2.db")),
+					"D2 #264 readRuleBests on partial score_lr2.db MUST NOT create scorelog_lr2.db or scoredatalog_lr2.db");
+		}
+
+		// (b) Legacy-only score-lunaticrave2.db (NO score_lr2.db, NO logs) -> read-only reconstruction, 0 files created, bytes untouched!
+		Path legacyProfile = Files.createDirectories(players.resolve("legacy_only"));
+		Path legacyFile = legacyProfile.resolve("score-lunaticrave2.db");
+		SongData sLegacy = new SongData();
+		sLegacy.setSha256(hex64(8002));
+		sLegacy.setTitle("LegacyLr2OnlySong");
+		sLegacy.setMode(Mode.BEAT_7K.id);
+		executeSql(legacyFile, """
+				CREATE TABLE play_history (
+					id INTEGER PRIMARY KEY, sha256 TEXT, mode INTEGER, outcome TEXT, played_at INTEGER,
+					best_eligible INTEGER, notes INTEGER, passed INTEGER, exscore INTEGER, combo INTEGER,
+					minbp INTEGER, clear INTEGER, gauge INTEGER, gauge_value REAL,
+					epg INTEGER, lpg INTEGER, egr INTEGER, lgr INTEGER, egd INTEGER, lgd INTEGER,
+					ebd INTEGER, lbd INTEGER, epr INTEGER, lpr INTEGER, ems INTEGER, lms INTEGER
+				)
+				""");
+		try (var conn = DriverManager.getConnection("jdbc:sqlite:" + legacyFile);
+				var ps = conn.prepareStatement("""
+						INSERT INTO play_history VALUES
+						(1, ?, 0, 'FINISHED', 10, 1, 250, 200, 180, 110, 5, 5, 2, 80, 90, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0),
+						(2, ?, 0, 'INTERRUPTED', 11, 0, 250, 200, 240, 120, 1, 1, 2, 80, 120, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+						""")) {
+			ps.setString(1, sLegacy.getSha256());
+			ps.setString(2, sLegacy.getSha256());
+			ps.executeUpdate();
+		}
+		String legacyDigestBefore = sha256Hex(Files.readAllBytes(legacyFile));
+
+		try (PlayDataAccessor reader = new PlayDataAccessor(playerConfig(players, "legacy_only"))) {
+			AtomicReference<ScoreData> got = new AtomicReference<>();
+			reader.readRuleBests(SecondaryScoringRule.LR2, (s, sc) -> got.set(sc), new SongData[]{sLegacy}, 0);
+			check(got.get() != null && got.get().getClear() == ClearType.Normal.id
+							&& got.get().getExscore() == 180 && got.get().getCombo() == 110
+							&& got.get().getMinbp() == 5 && got.get().getRule() == BMSPlayerRule.LunaticRave2,
+					"D2 #264 legacy-only readRuleBests reconstructs exact best: " + got.get());
+			check(!Files.exists(legacyProfile.resolve("score_lr2.db"))
+							&& !Files.exists(legacyProfile.resolve("scorelog_lr2.db"))
+							&& !Files.exists(legacyProfile.resolve("scoredatalog_lr2.db")),
+					"D2 #264 legacy-only readRuleBests MUST create 0 files on disk");
+			check(sha256Hex(Files.readAllBytes(legacyFile)).equals(legacyDigestBefore),
+					"D2 #264 legacy-only score-lunaticrave2.db bytes must remain 100% untouched");
+		}
+
+		// (c) D2 #264 ②: 2-LN-pass single-DEFERRED-snapshot consistency (NEVER torn [5, 10] when external UPDATE runs during callback!)
+		Path snapProfile = Files.createDirectories(players.resolve("snapshot"));
+		SongData songA = new SongData();
+		songA.setSha256(hex64(8011));
+		songA.setTitle("SnapUndefLnA");
+		songA.setMode(Mode.BEAT_7K.id);
+		songA.setFeature(SongData.FEATURE_UNDEFINEDLN);
+		SongData songB = new SongData();
+		songB.setSha256(hex64(8012));
+		songB.setTitle("SnapNoLnB");
+		songB.setMode(Mode.BEAT_7K.id);
+		songB.setFeature(0);
+
+		try (PlayDataAccessor pda = new PlayDataAccessor(playerConfig(players, "snapshot"))) {
+			pda.writeRuleAttempt(SecondaryScoringRule.LR2, new ScoreAttempt(
+					songA.getSha256(), 1, ScoreOutcome.FINISHED, 20, 20, 15, 5, ClearType.Normal, // CLEAR=5
+					AbstractGrooveGauge.NORMAL, 80f, List.of(10, 0, 5, 0, 0, 0, 0, 0, 5, 0, 0, 0)), true);
+			pda.writeRuleAttempt(SecondaryScoringRule.LR2, new ScoreAttempt(
+					songB.getSha256(), 0, ScoreOutcome.FINISHED, 20, 20, 15, 5, ClearType.Normal, // CLEAR=5
+					AbstractGrooveGauge.NORMAL, 80f, List.of(10, 0, 5, 0, 0, 0, 0, 0, 5, 0, 0, 0)), true);
+
+			Path lr2DbPath = snapProfile.resolve("score_lr2.db");
+			CountDownLatch firstCbEntered = new CountDownLatch(1);
+			CountDownLatch firstCbRelease = new CountDownLatch(1);
+			List<Integer> snapshotClears = Collections.synchronizedList(new ArrayList<>());
+			AtomicReference<Throwable> snapErr = new AtomicReference<>();
+			AtomicBoolean first = new AtomicBoolean(true);
+
+			Thread tSnap = new Thread(() -> {
+				try {
+					pda.readRuleBests(SecondaryScoringRule.LR2, (s, sc) -> {
+						snapshotClears.add(sc != null ? sc.getClear() : -1);
+						if (first.compareAndSet(true, false)) {
+							firstCbEntered.countDown();
+							awaitLatch(firstCbRelease, "firstCbRelease");
+						}
+					}, new SongData[]{songA, songB}, 1);
+				} catch (Throwable t) {
+					snapErr.set(t);
+				}
+			}, "d2-264-snapshot-reader");
+			tSnap.start();
+			awaitLatch(firstCbEntered, "firstCbEntered");
+
+			// External single-statement UPDATE modifying BOTH songA and songB to CLEAR=10 (Max) while reader is paused in callback 1!
+			// Also proves no SQLite read lock is held during collector callbacks (would otherwise SQLITE_BUSY / deadlock!).
+			int updatedBoth = executeSql(lr2DbPath, "UPDATE score SET clear = " + ClearType.Max.id);
+			check(updatedBoth == 2, "D2 #264 external UPDATE updated both rows without SQLITE_BUSY, got " + updatedBoth);
+
+			firstCbRelease.countDown();
+			tSnap.join(5_000);
+			check(!tSnap.isAlive() && snapErr.get() == null, "D2 #264 snapshot reader thread clean: " + snapErr.get());
+			check(snapshotClears.equals(List.of(ClearType.Normal.id, ClearType.Normal.id)),
+					"D2 #264 2-LN-pass batch MUST return consistent snapshot [5, 5] (NEVER torn [5, 10]): " + snapshotClears);
+
+			// Subsequent readRuleBests returns updated [10, 10]!
+			List<Integer> afterClears = new ArrayList<>();
+			pda.readRuleBests(SecondaryScoringRule.LR2, (s, sc) -> afterClears.add(sc != null ? sc.getClear() : -1),
+					new SongData[]{songA, songB}, 1);
+			check(afterClears.equals(List.of(ClearType.Max.id, ClearType.Max.id)),
+					"D2 #264 subsequent readRuleBests returns [10, 10], got " + afterClears);
+		}
+	}
+
+	private static String sha256Hex(byte[] bytes) throws Exception {
+		return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));
 	}
 
 	// =============================================================================================
@@ -1488,6 +2093,7 @@ public final class Stage3AFolderLampAndBatchScoreTest {
 		final AtomicInteger getSongDatasSingleCalls = new AtomicInteger();
 		final AtomicInteger getSongDatasByParentsCalls = new AtomicInteger();
 		final AtomicInteger getSongDatasByFoldersCalls = new AtomicInteger();
+		final AtomicInteger fingerprintCalls = new AtomicInteger();
 		volatile Runnable onFingerprintHook;
 
 		CountingSongDb(SongDatabaseAccessor delegate) {
@@ -1499,6 +2105,7 @@ public final class Stage3AFolderLampAndBatchScoreTest {
 			getSongDatasSingleCalls.set(0);
 			getSongDatasByParentsCalls.set(0);
 			getSongDatasByFoldersCalls.set(0);
+			fingerprintCalls.set(0);
 		}
 
 		int totalCalls() {
@@ -1532,12 +2139,14 @@ public final class Stage3AFolderLampAndBatchScoreTest {
 			delegate.updateSongDatas(path, bmsroot, updateAll, info);
 		}
 		@Override public String getFolderLampFingerprint() {
+			fingerprintCalls.incrementAndGet();
 			Runnable hook = onFingerprintHook;
 			if (hook != null) {
 				hook.run();
 			}
 			return delegate.getFolderLampFingerprint();
 		}
+		@Override public String getFolderLampQuickStamp() { return delegate.getFolderLampQuickStamp(); }
 		@Override public long getSongMetadataRevision() { return delegate.getSongMetadataRevision(); }
 	}
 }

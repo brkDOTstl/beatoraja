@@ -68,6 +68,19 @@ public final class PlayDataAccessor implements AutoCloseable {
 	private ScoreDataLogDatabaseAccessor scoredatalogdb;
 	private final Map<SecondaryScoringRule, RuleScoreStore> ruleScores = new EnumMap<>(SecondaryScoringRule.class);
 
+	/** Zero-SQL rollback-header snapshot across {@code score.db}, {@code score_lr2.db}, and legacy {@code score-lunaticrave2.db}. */
+	public record ScoreHeaderPair(String scoreHeader, String lr2Header, String legacyLr2Header) {}
+
+	/** Contiguous transition chain recorded across local {@link PlayDataAccessor} DB writes since the last consume. */
+	public record ScoreWriteChain(ScoreHeaderPair start, ScoreHeaderPair end, boolean broken) {}
+
+	private final Object writeChainLock = new Object();
+	private int writeChainDepth;
+	private long writeChainSeq;
+	private ScoreHeaderPair writeChainStart;
+	private ScoreHeaderPair writeChainEnd;
+	private boolean writeChainBroken;
+
 
 	private static final String[] replay = { "", "C", "H" };
 
@@ -225,7 +238,7 @@ public final class PlayDataAccessor implements AutoCloseable {
 
 	/**
 	 * Batched rule-best lookup matching {@link #readScoreDatas(ScoreDataCollector, SongData[], int)} semantics.
-	 * Never creates {@code score_lr2.db} when absent.
+	 * Strictly read-only: never creates {@code score_lr2.db}, {@code scorelog_lr2.db}, or {@code scoredatalog_lr2.db}.
 	 */
 	public void readRuleBests(SecondaryScoringRule rule, ScoreDataCollector collector, SongData[] songs, int lnmode) {
 		if (songs == null || songs.length == 0) {
@@ -235,23 +248,34 @@ public final class PlayDataAccessor implements AutoCloseable {
 			readScoreDatas(collector, songs, lnmode);
 			return;
 		}
+		if (playerpath == null || player == null) {
+			emitNullScores(collector, songs);
+			return;
+		}
+		Path profile = Path.of(playerpath, player);
+		Path scoreDbPath = profile.resolve("score" + rule.databaseSuffix() + ".db");
+		Path legacyPath = rule == SecondaryScoringRule.LR2 ? profile.resolve("score-lunaticrave2.db") : null;
+		boolean hasScore = Files.isRegularFile(scoreDbPath);
+		boolean hasLegacy = legacyPath != null && Files.isRegularFile(legacyPath);
+		if (!hasScore && !hasLegacy) {
+			emitNullScores(collector, songs);
+			return;
+		}
 		try {
-			var store = getRuleScores(rule, false);
-			if (store == null) {
-				for (SongData song : songs) {
-					if (song != null) {
-						collector.collect(song, null);
-					}
-				}
-				return;
-			}
-			store.readBests(collector, songs, lnmode, rule.scoreRule());
-		} catch (SQLException | ClassNotFoundException e) {
+			RuleScoreStore.readBestsReadOnly(
+					hasScore ? scoreDbPath : null,
+					hasLegacy ? legacyPath : null,
+					collector, songs, lnmode, rule.scoreRule());
+		} catch (SQLException e) {
 			Logger.getGlobal().log(Level.WARNING, "Could not read local scores for " + rule.id(), e);
-			for (SongData song : songs) {
-				if (song != null) {
-					collector.collect(song, null);
-				}
+			emitNullScores(collector, songs);
+		}
+	}
+
+	private static void emitNullScores(ScoreDataCollector collector, SongData[] songs) {
+		for (SongData song : songs) {
+			if (song != null) {
+				collector.collect(song, null);
 			}
 		}
 	}
@@ -263,28 +287,221 @@ public final class PlayDataAccessor implements AutoCloseable {
 
 	/**
 	 * Computes a strict staleness fingerprint for {@code score.db} ({@code BEATORAJA}) or {@code score_lr2.db}
-	 * ({@code LR2}) without ever creating database files. Returns {@code "absent"} for a missing {@code score_lr2.db}
-	 * (when no uncheckpointed {@code -wal} exists), and returns {@code null} when unverifiable (e.g. non-empty
-	 * sibling {@code -wal}, unreadable DB, or unset player directory).
+	 * (plus legacy {@code score-lunaticrave2.db} for {@code LR2}) without ever creating database files.
+	 * Returns {@code "absent"} for a missing {@code score_lr2.db} when no legacy LR2 DB or uncheckpointed
+	 * {@code -wal} exists, and returns {@code null} when unverifiable (e.g. non-empty sibling {@code -wal},
+	 * unreadable DB, or unset player directory).
 	 */
 	public String getScoreDbFingerprint(SecondaryScoringRule rule) {
 		if (playerpath == null || player == null) {
 			return null;
 		}
 		SecondaryScoringRule effective = rule != null ? rule : SecondaryScoringRule.BEATORAJA;
+		Path profile = Path.of(playerpath, player);
 		String fileName = effective == SecondaryScoringRule.BEATORAJA ? "score.db" : "score" + effective.databaseSuffix() + ".db";
-		Path dbPath = Path.of(playerpath, player, fileName);
+		Path dbPath = profile.resolve(fileName);
 		if (hasNonEmptyWal(dbPath)) {
 			return null;
 		}
 		if (!Files.isRegularFile(dbPath)) {
-			return effective == SecondaryScoringRule.LR2 ? "absent" : null;
+			if (effective == SecondaryScoringRule.LR2) {
+				Path legacy = profile.resolve("score-lunaticrave2.db");
+				if (hasNonEmptyWal(legacy)) {
+					return null;
+				}
+				if (Files.isRegularFile(legacy)) {
+					String legacyAgg = queryLegacyLr2AggregateReadOnly(legacy);
+					if (legacyAgg == null) {
+						return null;
+					}
+					String legacyFp = computeSqliteFingerprint(legacy, legacyAgg);
+					return legacyFp != null ? "legacy:" + legacyFp : null;
+				}
+				return "absent";
+			}
+			return null;
 		}
 		String aggregate = queryScoreAggregateReadOnly(dbPath);
 		if (aggregate == null) {
 			return null;
 		}
-		return computeSqliteFingerprint(dbPath, aggregate);
+		String mainFp = computeSqliteFingerprint(dbPath, aggregate);
+		if (mainFp == null) {
+			return null;
+		}
+		if (effective == SecondaryScoringRule.LR2) {
+			Path legacy = profile.resolve("score-lunaticrave2.db");
+			if (hasNonEmptyWal(legacy)) {
+				return null;
+			}
+			if (Files.isRegularFile(legacy)) {
+				String legacyAgg = queryLegacyLr2AggregateReadOnly(legacy);
+				if (legacyAgg == null) {
+					return null;
+				}
+				String legacyFp = computeSqliteFingerprint(legacy, legacyAgg);
+				if (legacyFp == null) {
+					return null;
+				}
+				return mainFp + "|legacy:" + legacyFp;
+			}
+		}
+		return mainFp;
+	}
+
+	/**
+	 * Zero-SQL 100-byte SQLite rollback-journal header stamp.
+	 * Verifies SQLite file-format write/read versions are both {@code 1} (rollback journal, never WAL {@code 2})
+	 * so SQLite's spec guarantees {@code changeCounter} increments on every commit, even same-size in-place updates
+	 * with frozen {@code mtime}. Returns {@code "absent"} if the file does not exist (and no non-empty {@code -wal}
+	 * exists), or {@code null} when unverifiable.
+	 */
+	public static String readRollbackHeaderStamp(Path dbPath) {
+		if (dbPath == null || hasNonEmptyWal(dbPath)) {
+			return null;
+		}
+		if (!Files.isRegularFile(dbPath)) {
+			return "absent";
+		}
+		try {
+			long size = Files.size(dbPath);
+			byte[] header = new byte[100];
+			int total = readFilePrefix(dbPath, header);
+			if (total < 44) {
+				return null;
+			}
+			if (header[18] != 1 || header[19] != 1) {
+				return null;
+			}
+			int changeCounter = readBeInt(header, 24);
+			int pageCount = readBeInt(header, 28);
+			int schemaCookie = readBeInt(header, 40);
+			return "rb:" + size + ":" + changeCounter + ":" + pageCount + ":" + schemaCookie;
+		} catch (IOException e) {
+			return null;
+		}
+	}
+
+	/**
+	 * Zero-SQL quick stamp for SQLite databases (such as {@code songdata.db}) combining file size, mtime,
+	 * header counters, and journal-mode version bytes. Returns {@code null} when missing, unreadable, or backed
+	 * by a non-empty {@code -wal}.
+	 */
+	public static String readQuickFileStamp(Path dbPath) {
+		if (dbPath == null || hasNonEmptyWal(dbPath) || !Files.isRegularFile(dbPath)) {
+			return null;
+		}
+		try {
+			long size = Files.size(dbPath);
+			long mtime = Files.getLastModifiedTime(dbPath).toMillis();
+			byte[] header = new byte[100];
+			int total = readFilePrefix(dbPath, header);
+			if (total < 44) {
+				return null;
+			}
+			int changeCounter = readBeInt(header, 24);
+			int pageCount = readBeInt(header, 28);
+			int schemaCookie = readBeInt(header, 40);
+			int writeVer = header[18] & 0xff;
+			int readVer = header[19] & 0xff;
+			return size + ":" + mtime + ":" + changeCounter + ":" + pageCount + ":" + schemaCookie + ":" + writeVer + ":" + readVer;
+		} catch (IOException e) {
+			return null;
+		}
+	}
+
+	/**
+	 * Captures zero-SQL rollback-header stamps across {@code score.db} (must exist), {@code score_lr2.db}
+	 * ({@code "absent"} allowed), and {@code score-lunaticrave2.db} ({@code "absent"} allowed).
+	 * Returns {@code null} when the player directory is unset, {@code score.db} is absent, or any file is unverifiable.
+	 */
+	public ScoreHeaderPair captureScoreHeaderPair() {
+		if (playerpath == null || player == null) {
+			return null;
+		}
+		Path profile = Path.of(playerpath, player);
+		String scoreH = readRollbackHeaderStamp(profile.resolve("score.db"));
+		if (scoreH == null || "absent".equals(scoreH)) {
+			return null;
+		}
+		String lr2H = readRollbackHeaderStamp(profile.resolve("score" + SecondaryScoringRule.LR2.databaseSuffix() + ".db"));
+		if (lr2H == null) {
+			return null;
+		}
+		String legacyH = readRollbackHeaderStamp(profile.resolve("score-lunaticrave2.db"));
+		if (legacyH == null) {
+			return null;
+		}
+		return new ScoreHeaderPair(scoreH, lr2H, legacyH);
+	}
+
+	private Object writeChainLock() {
+		return writeChainLock != null ? writeChainLock : this;
+	}
+
+	/** Atomically consumes and resets the contiguous local DB write transition chain. */
+	public ScoreWriteChain consumeScoreWriteChain() {
+		synchronized (writeChainLock()) {
+			ScoreWriteChain snapshot = new ScoreWriteChain(writeChainStart, writeChainEnd, writeChainBroken);
+			writeChainStart = null;
+			writeChainEnd = null;
+			writeChainBroken = false;
+			return snapshot;
+		}
+	}
+
+	/** Returns the monotonic sequence number of completed local DB write transitions. */
+	public long currentWriteChainSeq() {
+		synchronized (writeChainLock()) {
+			return writeChainSeq;
+		}
+	}
+
+	/**
+	 * Clears an already-absorbed write chain when a caller establishes a fresh DB baseline whose
+	 * header was captured after {@code expectedSeq}. Never discards an in-flight or newer local write.
+	 */
+	public void discardWriteChainUpTo(long expectedSeq) {
+		synchronized (writeChainLock()) {
+			if (writeChainDepth == 0 && writeChainSeq == expectedSeq) {
+				writeChainStart = null;
+				writeChainEnd = null;
+				writeChainBroken = false;
+			}
+		}
+	}
+
+	private void runTrackedDbWrite(Runnable action) {
+		synchronized (writeChainLock()) {
+			final boolean outermost = (writeChainDepth == 0);
+			final ScoreHeaderPair before = outermost ? captureScoreHeaderPair() : null;
+			writeChainDepth++;
+			try {
+				action.run();
+			} finally {
+				writeChainDepth--;
+				if (outermost) {
+					writeChainSeq++;
+					final ScoreHeaderPair after = captureScoreHeaderPair();
+					if (before == null || after == null) {
+						writeChainBroken = true;
+						writeChainStart = null;
+						writeChainEnd = null;
+					} else if (!writeChainBroken) {
+						if (writeChainEnd == null) {
+							writeChainStart = before;
+							writeChainEnd = after;
+						} else if (before.equals(writeChainEnd)) {
+							writeChainEnd = after;
+						} else {
+							writeChainBroken = true;
+							writeChainStart = null;
+							writeChainEnd = null;
+						}
+					}
+				}
+			}
+		}
 	}
 
 	/** Returns {@code true} if a sibling {@code -wal} file exists and has non-zero length. */
@@ -314,16 +531,7 @@ public final class PlayDataAccessor implements AutoCloseable {
 			long size = Files.size(dbPath);
 			long mtime = Files.getLastModifiedTime(dbPath).toMillis();
 			byte[] header = new byte[100];
-			int total = 0;
-			try (InputStream in = Files.newInputStream(dbPath)) {
-				while (total < header.length) {
-					int r = in.read(header, total, header.length - total);
-					if (r < 0) {
-						break;
-					}
-					total += r;
-				}
-			}
+			int total = readFilePrefix(dbPath, header);
 			if (total < 44) {
 				return null;
 			}
@@ -334,6 +542,20 @@ public final class PlayDataAccessor implements AutoCloseable {
 		} catch (IOException e) {
 			return null;
 		}
+	}
+
+	private static int readFilePrefix(Path dbPath, byte[] buf) throws IOException {
+		int total = 0;
+		try (InputStream in = Files.newInputStream(dbPath)) {
+			while (total < buf.length) {
+				int r = in.read(buf, total, buf.length - total);
+				if (r < 0) {
+					break;
+				}
+				total += r;
+			}
+		}
+		return total;
 	}
 
 	private static int readBeInt(byte[] b, int off) {
@@ -367,17 +589,48 @@ public final class PlayDataAccessor implements AutoCloseable {
 		}
 	}
 
+	private static String queryLegacyLr2AggregateReadOnly(Path dbPath) {
+		var sqliteConfig = new org.sqlite.SQLiteConfig();
+		sqliteConfig.setReadOnly(true);
+		sqliteConfig.setBusyTimeout(1_000);
+		String url = "jdbc:sqlite:" + dbPath.toAbsolutePath();
+		try (var conn = sqliteConfig.createConnection(url)) {
+			try (var check = conn.prepareStatement("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'play_history'");
+				 var exists = check.executeQuery()) {
+				if (!exists.next()) {
+					return "no_play_history_table";
+				}
+			}
+			try (var stmt = conn.prepareStatement(
+					"SELECT COUNT(*), COALESCE(MAX(id), 0), COALESCE(SUM(clear), 0), "
+							+ "COALESCE(SUM(epg + lpg + egr + lgr), 0), COALESCE(SUM(best_eligible), 0), "
+							+ "COALESCE(MAX(played_at), 0) FROM play_history");
+				 var rs = stmt.executeQuery()) {
+				if (rs.next()) {
+					return rs.getLong(1) + ":" + rs.getLong(2) + ":" + rs.getLong(3) + ":"
+							+ rs.getLong(4) + ":" + rs.getLong(5) + ":" + rs.getLong(6);
+				}
+				return "0:0:0:0:0:0";
+			}
+		} catch (SQLException e) {
+			Logger.getGlobal().log(Level.FINE, "Could not read legacy LR2 DB fingerprint: " + dbPath, e);
+			return null;
+		}
+	}
+
 	public void writeLunaticRave2Attempt(ScoreAttempt attempt, boolean scoreAllowed) {
 		writeRuleAttempt(SecondaryScoringRule.LR2, attempt, scoreAllowed);
 	}
 
 	public void writeRuleAttempt(SecondaryScoringRule rule, ScoreAttempt attempt, boolean scoreAllowed) {
 		if (bms.player.beatoraja.preview.PreviewGuard.blocks("score write")) return;
-		try {
-			getRuleScores(rule, true).write(attempt, scoreAllowed);
-		} catch (SQLException | ClassNotFoundException e) {
-			Logger.getGlobal().log(Level.WARNING, "Could not save local score for " + rule.id(), e);
-		}
+		runTrackedDbWrite(() -> {
+			try {
+				getRuleScores(rule, true).write(attempt, scoreAllowed);
+			} catch (SQLException | ClassNotFoundException e) {
+				Logger.getGlobal().log(Level.WARNING, "Could not save local score for " + rule.id(), e);
+			}
+		});
 	}
 
 	/**
@@ -468,17 +721,19 @@ public final class PlayDataAccessor implements AutoCloseable {
 		if (bms.player.beatoraja.preview.PreviewGuard.blocks("score write") || counts == null || counts.isEmpty()) {
 			return;
 		}
-		if (targetRule == SecondaryScoringRule.LR2) {
-			try {
-				getRuleScores(SecondaryScoringRule.LR2, true).addKeyPressCounts(counts);
-			} catch (SQLException | ClassNotFoundException e) {
-				Logger.getGlobal().log(Level.WARNING, "Could not save LR2 key press counts", e);
+		runTrackedDbWrite(() -> {
+			if (targetRule == SecondaryScoringRule.LR2) {
+				try {
+					getRuleScores(SecondaryScoringRule.LR2, true).addKeyPressCounts(counts);
+				} catch (SQLException | ClassNotFoundException e) {
+					Logger.getGlobal().log(Level.WARNING, "Could not save LR2 key press counts", e);
+				}
+				return;
 			}
-			return;
-		}
-		if (scoredb != null) {
-			scoredb.addKeyPressCounts(ScoreDatabaseAccessor.today(), counts);
-		}
+			if (scoredb != null) {
+				scoredb.addKeyPressCounts(ScoreDatabaseAccessor.today(), counts);
+			}
+		});
 	}
 
 	public PlayerData readPlayerData() {
@@ -518,26 +773,28 @@ public final class PlayDataAccessor implements AutoCloseable {
 	 */
 	public void updatePlayerData(ScoreData score, long time) {
 		if (bms.player.beatoraja.preview.PreviewGuard.blocks("score write")) return;
-		PlayerData pd = readPlayerData();
-		pd.setEpg(pd.getEpg() + score.getEpg());
-		pd.setLpg(pd.getLpg() + score.getLpg());
-		pd.setEgr(pd.getEgr() + score.getEgr());
-		pd.setLgr(pd.getLgr() + score.getLgr());
-		pd.setEgd(pd.getEgd() + score.getEgd());
-		pd.setLgd(pd.getLgd() + score.getLgd());
-		pd.setEbd(pd.getEbd() + score.getEbd());
-		pd.setLbd(pd.getLbd() + score.getLbd());
-		pd.setEpr(pd.getEpr() + score.getEpr());
-		pd.setLpr(pd.getLpr() + score.getLpr());
-		pd.setEms(pd.getEms() + score.getEms());
-		pd.setLms(pd.getLms() + score.getLms());
+		runTrackedDbWrite(() -> {
+			PlayerData pd = readPlayerData();
+			pd.setEpg(pd.getEpg() + score.getEpg());
+			pd.setLpg(pd.getLpg() + score.getLpg());
+			pd.setEgr(pd.getEgr() + score.getEgr());
+			pd.setLgr(pd.getLgr() + score.getLgr());
+			pd.setEgd(pd.getEgd() + score.getEgd());
+			pd.setLgd(pd.getLgd() + score.getLgd());
+			pd.setEbd(pd.getEbd() + score.getEbd());
+			pd.setLbd(pd.getLbd() + score.getLbd());
+			pd.setEpr(pd.getEpr() + score.getEpr());
+			pd.setLpr(pd.getLpr() + score.getLpr());
+			pd.setEms(pd.getEms() + score.getEms());
+			pd.setLms(pd.getLms() + score.getLms());
 
-		pd.setPlaycount(pd.getPlaycount() + 1);
-		if (score.getClear() > Failed.id) {
-			pd.setClear(pd.getClear() + 1);
-		}
-		pd.setPlaytime(pd.getPlaytime() + time);
-		scoredb.setPlayerData(pd);
+			pd.setPlaycount(pd.getPlaycount() + 1);
+			if (score.getClear() > Failed.id) {
+				pd.setClear(pd.getClear() + 1);
+			}
+			pd.setPlaytime(pd.getPlaytime() + time);
+			scoredb.setPlayerData(pd);
+		});
 	}
 
 	/**
@@ -606,60 +863,62 @@ public final class PlayDataAccessor implements AutoCloseable {
 		if (newscore == null) {
 			return;
 		}
-		ScoreData score = scoredb.getScoreData(hash, model.containsUndefinedLongNote() ? lnmode : 0);
+		runTrackedDbWrite(() -> {
+			ScoreData score = scoredb.getScoreData(hash, model.containsUndefinedLongNote() ? lnmode : 0);
 
-		if (score == null) {
-			score = new ScoreData();
-			score.setMode(model.containsUndefinedLongNote() ? lnmode : 0);
-		}
-		score.setSha256(hash);
-
-		if (newscore.getClear() > Failed.id) {
-			score.setClearcount(score.getClearcount() + 1);
-		}
-
-		ScoreLog log = updateScore(score, newscore, hash, updateScore);
-		if (score.getNotes() <= 0) score.setNotes(model.getTotalNotes());
-		
-		Set<SongTrophy> newTrophies = ScoreTrophies.forAttempt(newscore);
-		score.setTrophy(ScoreTrophies.merge(score.getTrophy(), newTrophies));
-
-		score.setPlaycount(score.getPlaycount() + 1);
-		score.setDate(Calendar.getInstance(TimeZone.getDefault()).getTimeInMillis() / 1000L);
-		score.setScorehash(getScoreHash(score));
-		scoredb.setScoreData(score);
-		if (log.getSha256() != null && scorelogdb != null) {
-			log.setMode(score.getMode());
-			log.setDate(score.getDate());
-			scorelogdb.setScoreLog(log);
-		}
-
-		if (scoredatalogdb != null) {
-			StringBuilder newScoresb = new StringBuilder();
-			for(SongTrophy trophy : newTrophies) {
-				newScoresb.append(trophy.character);
+			if (score == null) {
+				score = new ScoreData();
+				score.setMode(model.containsUndefinedLongNote() ? lnmode : 0);
 			}
-			newscore.setTrophy(newScoresb.toString());
-			newscore.setMode(score.getMode());
-			newscore.setDate(score.getDate());
-			newscore.setPlaycount(score.getPlaycount());
-			newscore.setClearcount(score.getClearcount());
-			newscore.setScorehash(getScoreHash(newscore));
+			score.setSha256(hash);
 
-			scoredatalogdb.setScoreDataLog(newscore);
-		}
+			if (newscore.getClear() > Failed.id) {
+				score.setClearcount(score.getClearcount() + 1);
+			}
 
-		// 楽曲のプレイ時間算出(秒)
-		long time = 0;
-		for (TimeLine tl : model.getAllTimeLines()) {
-			for (int i = 0; i < model.getMode().key; i++) {
-				if (tl.getNote(i) != null && tl.getNote(i).getState() != 0) {
-					time = tl.getMicroTime() / 1000000;
+			ScoreLog log = updateScore(score, newscore, hash, updateScore);
+			if (score.getNotes() <= 0) score.setNotes(model.getTotalNotes());
+
+			Set<SongTrophy> newTrophies = ScoreTrophies.forAttempt(newscore);
+			score.setTrophy(ScoreTrophies.merge(score.getTrophy(), newTrophies));
+
+			score.setPlaycount(score.getPlaycount() + 1);
+			score.setDate(Calendar.getInstance(TimeZone.getDefault()).getTimeInMillis() / 1000L);
+			score.setScorehash(getScoreHash(score));
+			scoredb.setScoreData(score);
+			if (log.getSha256() != null && scorelogdb != null) {
+				log.setMode(score.getMode());
+				log.setDate(score.getDate());
+				scorelogdb.setScoreLog(log);
+			}
+
+			if (scoredatalogdb != null) {
+				StringBuilder newScoresb = new StringBuilder();
+				for(SongTrophy trophy : newTrophies) {
+					newScoresb.append(trophy.character);
+				}
+				newscore.setTrophy(newScoresb.toString());
+				newscore.setMode(score.getMode());
+				newscore.setDate(score.getDate());
+				newscore.setPlaycount(score.getPlaycount());
+				newscore.setClearcount(score.getClearcount());
+				newscore.setScorehash(getScoreHash(newscore));
+
+				scoredatalogdb.setScoreDataLog(newscore);
+			}
+
+			// 楽曲のプレイ時間算出(秒)
+			long time = 0;
+			for (TimeLine tl : model.getAllTimeLines()) {
+				for (int i = 0; i < model.getMode().key; i++) {
+					if (tl.getNote(i) != null && tl.getNote(i).getState() != 0) {
+						time = tl.getMicroTime() / 1000000;
+					}
 				}
 			}
-		}
-		updatePlayerData(newscore, time);
-		Logger.getGlobal().info("スコアデータベース更新完了 ");
+			updatePlayerData(newscore, time);
+			Logger.getGlobal().info("スコアデータベース更新完了 ");
+		});
 	}
 	
 	public ScoreData readScoreData(String hash, boolean ln, int lnmode, int option,
@@ -708,59 +967,60 @@ public final class PlayDataAccessor implements AutoCloseable {
 	public void writeScoreData(ScoreData newscore, BMSModel[] models, int lnmode, int option,
 			CourseData.CourseDataConstraint[] constraint, boolean updateScore) {
 		if (bms.player.beatoraja.preview.PreviewGuard.blocks("score write")) return;
-		String hash = "";
-		int totalnotes = 0;
-		boolean ln = false;
-		for (BMSModel model : models) {
-			hash += model.getSHA256();
-			totalnotes += model.getTotalNotes();
-			ln |= model.containsUndefinedLongNote();
-		}
 		if (newscore == null) {
 			return;
 		}
-		int hispeed = 0;
-		int judge = 0;
-		int gauge = 0;
-		for (CourseData.CourseDataConstraint c : constraint) {
-			switch(c) {
-				case NO_SPEED -> hispeed = 1;
-				case NO_GOOD -> judge = 1;
-				case NO_GREAT -> judge = 2;
-				case GAUGE_LR2 -> gauge = 1;
-				case GAUGE_5KEYS -> gauge = 2;
-				case GAUGE_7KEYS -> gauge = 3;
-				case GAUGE_9KEYS -> gauge = 4;
-				case GAUGE_24KEYS -> gauge = 5;
+		runTrackedDbWrite(() -> {
+			String hash = "";
+			int totalnotes = 0;
+			boolean ln = false;
+			for (BMSModel model : models) {
+				hash += model.getSHA256();
+				totalnotes += model.getTotalNotes();
+				ln |= model.containsUndefinedLongNote();
 			}
-		}
-		ScoreData score = scoredb.getScoreData(hash, (ln ? lnmode : 0) + option * 10 + hispeed * 100 + judge * 1000 + gauge * 10000);
+			int hispeed = 0;
+			int judge = 0;
+			int gauge = 0;
+			for (CourseData.CourseDataConstraint c : constraint) {
+				switch(c) {
+					case NO_SPEED -> hispeed = 1;
+					case NO_GOOD -> judge = 1;
+					case NO_GREAT -> judge = 2;
+					case GAUGE_LR2 -> gauge = 1;
+					case GAUGE_5KEYS -> gauge = 2;
+					case GAUGE_7KEYS -> gauge = 3;
+					case GAUGE_9KEYS -> gauge = 4;
+					case GAUGE_24KEYS -> gauge = 5;
+				}
+			}
+			ScoreData score = scoredb.getScoreData(hash, (ln ? lnmode : 0) + option * 10 + hispeed * 100 + judge * 1000 + gauge * 10000);
 
-		if (score == null) {
-			score = new ScoreData();
-			score.setMode((ln ? lnmode : 0) + option * 10 + hispeed * 100 + judge * 1000 + gauge * 10000);
-		}
-		score.setSha256(hash);
+			if (score == null) {
+				score = new ScoreData();
+				score.setMode((ln ? lnmode : 0) + option * 10 + hispeed * 100 + judge * 1000 + gauge * 10000);
+			}
+			score.setSha256(hash);
 
-		if (newscore.getClear() != Failed.id) {
-			score.setClearcount(score.getClearcount() + 1);
-		}
-		
-		ScoreLog log = updateScore(score, newscore, hash, updateScore);
-		if (score.getNotes() <= 0) score.setNotes(totalnotes);
+			if (newscore.getClear() != Failed.id) {
+				score.setClearcount(score.getClearcount() + 1);
+			}
 
-		score.setPlaycount(score.getPlaycount() + 1);
-		score.setDate(Calendar.getInstance(TimeZone.getDefault()).getTimeInMillis() / 1000L);
-		score.setScorehash(getScoreHash(score));
-		scoredb.setScoreData(score);
-		if (log.getSha256() != null && scorelogdb != null) {
-			log.setMode(score.getMode());
-			log.setDate(score.getDate());
-			scorelogdb.setScoreLog(log);
-		}
+			ScoreLog log = updateScore(score, newscore, hash, updateScore);
+			if (score.getNotes() <= 0) score.setNotes(totalnotes);
 
-		Logger.getGlobal().info("スコアデータベース更新完了 ");
+			score.setPlaycount(score.getPlaycount() + 1);
+			score.setDate(Calendar.getInstance(TimeZone.getDefault()).getTimeInMillis() / 1000L);
+			score.setScorehash(getScoreHash(score));
+			scoredb.setScoreData(score);
+			if (log.getSha256() != null && scorelogdb != null) {
+				log.setMode(score.getMode());
+				log.setDate(score.getDate());
+				scorelogdb.setScoreLog(log);
+			}
 
+			Logger.getGlobal().info("スコアデータベース更新完了 ");
+		});
 	}
 
 	static String getScoreHash(ScoreData score) {
@@ -827,7 +1087,7 @@ public final class PlayDataAccessor implements AutoCloseable {
 
 	public void deleteScoreData(BMSModel model, int lnmode) {
 		if (bms.player.beatoraja.preview.PreviewGuard.blocks("score write")) return;
-		scoredb.deleteScoreData(model.getSHA256(), model.containsUndefinedLongNote() ? lnmode : 0);
+		runTrackedDbWrite(() -> scoredb.deleteScoreData(model.getSHA256(), model.containsUndefinedLongNote() ? lnmode : 0));
 	}
 
 	public boolean existsReplayData(BMSModel model, int lnmode, int index) {

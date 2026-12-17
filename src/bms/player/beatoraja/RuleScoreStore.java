@@ -36,13 +36,14 @@ final class RuleScoreStore implements AutoCloseable {
 	private final ScoreDatabaseAccessor scores;
 	private final ScoreLogDatabaseAccessor bestLog;
 	private final ScoreDataLogDatabaseAccessor history;
+	private final Path scorePath;
 	private final Path bestLogPath;
 	private final Path historyPath;
 	private final SQLiteDataSource source;
 	private final QueryRunner query = new QueryRunner();
 
 	RuleScoreStore(Path profile, String suffix) throws SQLException, ClassNotFoundException {
-		var scorePath = profile.resolve("score" + suffix + ".db");
+		scorePath = profile.resolve("score" + suffix + ".db");
 		bestLogPath = profile.resolve("scorelog" + suffix + ".db");
 		historyPath = profile.resolve("scoredatalog" + suffix + ".db");
 		scores = new ScoreDatabaseAccessor(scorePath.toString());
@@ -74,42 +75,116 @@ final class RuleScoreStore implements AutoCloseable {
 
 	/**
 	 * Batched read matching {@link ScoreDatabaseAccessor#getScoreDatas(ScoreDataCollector, SongData[], int)} semantics:
-	 * opens one connection, chunks {@code IN} queries up to {@link ScoreDatabaseAccessor#SCORE_QUERY_BATCH_SIZE},
-	 * fetches matching {@code native_score} rows on the same connection, sets {@code scoreRule}, and preserves
-	 * {@code null} for songs without a score row.
+	 * opens one {@code BEGIN DEFERRED} snapshot transaction, chunks {@code IN} queries up to
+	 * {@link ScoreDatabaseAccessor#SCORE_QUERY_BATCH_SIZE}, fetches matching {@code native_score} rows on the same
+	 * snapshot, sets {@code scoreRule}, commits and closes the connection BEFORE invoking {@code collector.collect},
+	 * and preserves input order, duplicates, and {@code null} for songs without a score row.
 	 */
 	void readBests(ScoreDataCollector collector, SongData[] songs, int lnmode, BMSPlayerRule scoreRule) throws SQLException {
 		if (songs == null || songs.length == 0) {
 			return;
 		}
-		try (var connection = source.getConnection()) {
-			readBestsPass(connection, collector, songs, lnmode, true, scoreRule);
-			readBestsPass(connection, collector, songs, 0, false, scoreRule);
+		final ScoreData[] results = new ScoreData[songs.length];
+		var cfg = new SQLiteConfig();
+		cfg.setReadOnly(true);
+		cfg.setBusyTimeout(1_000);
+		cfg.setTransactionMode(SQLiteConfig.TransactionMode.DEFERRED);
+		try (var connection = cfg.createConnection("jdbc:sqlite:" + scorePath.toAbsolutePath())) {
+			connection.setAutoCommit(false);
+			try {
+				readBestsIntoArray(connection, query, songs, lnmode, true, true, scoreRule, results);
+				readBestsIntoArray(connection, query, songs, 0, false, true, scoreRule, results);
+				connection.commit();
+			} catch (SQLException | RuntimeException e) {
+				try {
+					connection.rollback();
+				} catch (SQLException rollback) {
+					e.addSuppressed(rollback);
+				}
+				throw e;
+			}
+		}
+		emitCollectedResults(collector, songs, results);
+	}
+
+	/**
+	 * Strictly read-only batched lookup for {@code score_<rule>.db} (plus optional unmigrated legacy
+	 * {@code score-lunaticrave2.db}). Opens only existing files with {@code SQLiteConfig.setReadOnly(true)} and
+	 * {@code autoCommit=false} (single {@code BEGIN DEFERRED} snapshot), never creates any database or log files,
+	 * and closes all SQLite connections BEFORE invoking {@code collector.collect(...)}.
+	 */
+	static void readBestsReadOnly(Path scoreDbPath, Path legacyLr2Path, ScoreDataCollector collector,
+			SongData[] songs, int lnmode, BMSPlayerRule scoreRule) throws SQLException {
+		if (songs == null || songs.length == 0) {
+			return;
+		}
+		final ScoreData[] results = new ScoreData[songs.length];
+		boolean migrated = false;
+		final QueryRunner runner = new QueryRunner();
+
+		if (scoreDbPath != null && Files.isRegularFile(scoreDbPath)) {
+			var cfg = new SQLiteConfig();
+			cfg.setReadOnly(true);
+			cfg.setBusyTimeout(1_000);
+			cfg.setTransactionMode(SQLiteConfig.TransactionMode.DEFERRED);
+			try (var connection = cfg.createConnection("jdbc:sqlite:" + scoreDbPath.toAbsolutePath())) {
+				connection.setAutoCommit(false);
+				try {
+					boolean hasScore = tableExists(connection, "score");
+					boolean hasNativeScore = tableExists(connection, "native_score");
+					boolean hasMigration = tableExists(connection, "score_store_migration");
+					if (hasScore) {
+						readBestsIntoArray(connection, runner, songs, lnmode, true, hasNativeScore, scoreRule, results);
+						readBestsIntoArray(connection, runner, songs, 0, false, hasNativeScore, scoreRule, results);
+					}
+					if (hasMigration) {
+						try (var stmt = connection.prepareStatement("SELECT 1 FROM score_store_migration WHERE id = ?")) {
+							stmt.setString(1, LR2_MIGRATION);
+							try (var rs = stmt.executeQuery()) {
+								migrated = rs.next();
+							}
+						}
+					}
+					connection.commit();
+				} catch (SQLException | RuntimeException e) {
+					try {
+						connection.rollback();
+					} catch (SQLException rollback) {
+						e.addSuppressed(rollback);
+					}
+					throw e;
+				}
+			}
+		}
+
+		if (legacyLr2Path != null && Files.isRegularFile(legacyLr2Path) && !migrated) {
+			mergeLegacyLr2ReadOnly(legacyLr2Path, songs, lnmode, scoreRule, results);
+		}
+
+		emitCollectedResults(collector, songs, results);
+	}
+
+	private static boolean tableExists(Connection connection, String tableName) throws SQLException {
+		try (var stmt = connection.prepareStatement("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?")) {
+			stmt.setString(1, tableName);
+			try (var rs = stmt.executeQuery()) {
+				return rs.next();
+			}
 		}
 	}
 
-	private void readBestsPass(Connection connection, ScoreDataCollector collector, SongData[] songs, int mode,
-			boolean hasln, BMSPlayerRule scoreRule) throws SQLException {
-		boolean anyMatching = false;
+	private static void readBestsIntoArray(Connection connection, QueryRunner runner, SongData[] songs, int mode,
+			boolean hasln, boolean hasNativeScore, BMSPlayerRule scoreRule, ScoreData[] results) throws SQLException {
 		final Set<String> distinctHashes = new LinkedHashSet<>();
 		for (SongData song : songs) {
 			if (song != null && song.hasUndefinedLongNote() == hasln) {
-				anyMatching = true;
 				final String sha256 = song.getSha256();
 				if (sha256 != null && !sha256.isEmpty()) {
 					distinctHashes.add(sha256);
 				}
 			}
 		}
-		if (!anyMatching) {
-			return;
-		}
 		if (distinctHashes.isEmpty()) {
-			for (SongData song : songs) {
-				if (song != null && song.hasUndefinedLongNote() == hasln) {
-					collector.collect(song, null);
-				}
-			}
 			return;
 		}
 		final List<String> hashList = new ArrayList<>(distinctHashes);
@@ -125,7 +200,7 @@ final class RuleScoreStore implements AutoCloseable {
 			}
 			params[count] = mode;
 			final List<ScoreData> batchScores = Validatable.removeInvalidElements(
-					query.query(connection, sql, SCORE_HANDLER, params));
+					runner.query(connection, sql, SCORE_HANDLER, params));
 			if (batchScores.isEmpty()) {
 				continue;
 			}
@@ -136,13 +211,122 @@ final class RuleScoreStore implements AutoCloseable {
 					foundHashes.add(best.getSha256());
 				}
 			}
-			if (!foundHashes.isEmpty()) {
+			if (hasNativeScore && !foundHashes.isEmpty()) {
 				readNativeScoresBatch(connection, bySha256, foundHashes, mode);
 			}
 		}
-		for (SongData song : songs) {
+		for (int i = 0; i < songs.length; i++) {
+			SongData song = songs[i];
 			if (song != null && song.hasUndefinedLongNote() == hasln) {
-				collector.collect(song, bySha256.get(song.getSha256()));
+				results[i] = bySha256.get(song.getSha256());
+			}
+		}
+	}
+
+	private static void mergeLegacyLr2ReadOnly(Path legacyLr2Path, SongData[] songs, int lnmode,
+			BMSPlayerRule scoreRule, ScoreData[] results) throws SQLException {
+		final Set<String> distinctHashes = new LinkedHashSet<>();
+		final Map<String, ScoreData> merged = new HashMap<>();
+		for (int i = 0; i < songs.length; i++) {
+			SongData song = songs[i];
+			if (song == null) continue;
+			String sha = song.getSha256();
+			if (sha == null || sha.isEmpty()) continue;
+			distinctHashes.add(sha);
+			int mode = song.hasUndefinedLongNote() ? lnmode : 0;
+			if (results[i] != null) {
+				merged.putIfAbsent(sha + ":" + mode, results[i]);
+			}
+		}
+		if (distinctHashes.isEmpty()) {
+			return;
+		}
+		var cfg = new SQLiteConfig();
+		cfg.setReadOnly(true);
+		cfg.setBusyTimeout(1_000);
+		cfg.setTransactionMode(SQLiteConfig.TransactionMode.DEFERRED);
+		try (var connection = cfg.createConnection("jdbc:sqlite:" + legacyLr2Path.toAbsolutePath())) {
+			connection.setAutoCommit(false);
+			try {
+				if (!tableExists(connection, "play_history")) {
+					connection.commit();
+					return;
+				}
+				final List<String> hashList = new ArrayList<>(distinctHashes);
+				final int batchSize = ScoreDatabaseAccessor.SCORE_QUERY_BATCH_SIZE;
+				for (int offset = 0; offset < hashList.size(); offset += batchSize) {
+					int count = Math.min(batchSize, hashList.size() - offset);
+					StringBuilder sb = new StringBuilder(64 + count * 2);
+					sb.append("SELECT * FROM play_history WHERE sha256 IN (");
+					for (int i = 0; i < count; i++) {
+						if (i > 0) sb.append(',');
+						sb.append('?');
+					}
+					sb.append(") ORDER BY id");
+					try (var stmt = connection.prepareStatement(sb.toString())) {
+						for (int i = 0; i < count; i++) {
+							stmt.setString(i + 1, hashList.get(offset + i));
+						}
+						try (var rows = stmt.executeQuery()) {
+							while (rows.next()) {
+								ScoreAttempt attempt = legacyAttempt(rows);
+								boolean allowed = rows.getInt("best_eligible") != 0;
+								if (!(allowed && attempt.canUpdateBest())) {
+									continue;
+								}
+								long date = rows.getLong("played_at");
+								ScoreData score = attempt.toScoreData(null);
+								score.setDate(date);
+								String key = score.getSha256() + ":" + score.getMode();
+								ScoreData best = merged.get(key);
+								if (best == null) {
+									best = new ScoreData();
+									best.setSha256(score.getSha256());
+									best.setMode(score.getMode());
+									merged.put(key, best);
+								}
+								PlayDataAccessor.updateScore(best, score, score.getSha256(), true);
+								var trophies = ScoreTrophies.forAttempt(score);
+								best.setTrophy(ScoreTrophies.merge(best.getTrophy(), trophies));
+								best.setPlaycount(best.getPlaycount() + 1);
+								if (score.getClear() > ClearType.Failed.id) {
+									best.setClearcount(best.getClearcount() + 1);
+								}
+								best.setDate(Math.max(best.getDate(), date));
+								best.setScorehash(PlayDataAccessor.getScoreHash(best));
+								best.setRule(scoreRule);
+							}
+						}
+					}
+				}
+				connection.commit();
+			} catch (SQLException | RuntimeException e) {
+				try {
+					connection.rollback();
+				} catch (SQLException rollback) {
+					e.addSuppressed(rollback);
+				}
+				throw e;
+			}
+		}
+		for (int i = 0; i < songs.length; i++) {
+			SongData song = songs[i];
+			if (song == null) continue;
+			String sha = song.getSha256();
+			if (sha == null || sha.isEmpty()) continue;
+			int mode = song.hasUndefinedLongNote() ? lnmode : 0;
+			ScoreData best = merged.get(sha + ":" + mode);
+			if (best != null) {
+				best.setRule(scoreRule);
+				results[i] = best;
+			}
+		}
+	}
+
+	private static void emitCollectedResults(ScoreDataCollector collector, SongData[] songs, ScoreData[] results) {
+		for (int i = 0; i < songs.length; i++) {
+			if (songs[i] != null) {
+				collector.collect(songs[i], results[i]);
 			}
 		}
 	}

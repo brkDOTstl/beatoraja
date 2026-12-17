@@ -1518,6 +1518,105 @@ public final class Stage2DualSwitchAndReplaySplitTest {
 			check("beatoraja".equals(afterClear),
 					"T390-4: after cache.clear() deleted chart is re-evaluated as ineligible, got " + afterClear);
 		}
+
+		// (5) T396 INVALID-replay overwrite preservation symmetry (#leads #250):
+		//     All 5 INVALID cases (raja empty keylog, LR2 empty keylog, 2-song course with 1 valid,
+		//     2-song course with stage-2 empty keylog, 2-song course with 3 valid) preserve original bytes
+		//     into .preserved-invalid[.N].brd before overwrite, while normal valid same-rule slots overwrite
+		//     directly with ZERO extra backups.
+		Path chart2Path = songs.resolve("eligible2.bme");
+		Files.writeString(chart2Path, ELIGIBLE_7K_BMS_2, StandardCharsets.UTF_8);
+		BMSModel model2 = ChartDecoder.getDecoder(chart2Path).decode(new ChartInformation(chart2Path, 0, null));
+		BMSModel[] course2 = new BMSModel[]{model, model2};
+		CourseDataConstraint[] noConstraints = new CourseDataConstraint[0];
+
+		Path p4Dir = Files.createDirectory(dir.resolve("players_t396_invalid"));
+		Path profile4 = Files.createDirectories(p4Dir.resolve("p1"));
+		Path rDir4 = Files.createDirectories(profile4.resolve("replay"));
+		Path lr2Dir4 = Files.createDirectories(profile4.resolve("replay_lr2"));
+		try (PlayDataAccessor pda = new PlayDataAccessor(playerConfig(p4Dir, "p1"))) {
+			// (5a) Single-song BEATORAJA empty keylog -> preserved-invalid.brd; subsequent valid overwrite creates NO extra backup
+			Path stdSlot2 = rDir4.resolve(model.getSHA256() + "_2.brd");
+			ReplayData emptyRaja = new ReplayData();
+			emptyRaja.primaryScoringRuleId = "beatoraja";
+			emptyRaja.sha256 = model.getSHA256();
+			emptyRaja.keylog = new KeyInputLog[0];
+			writeLegacyFileInReplayDir(pda, emptyRaja, model, 2, stdSlot2);
+			String emptyRajaHash = sha256(Files.readAllBytes(stdSlot2));
+			check(pda.inspectReplayData(model, 0, 2, SecondaryScoringRule.BEATORAJA).status()
+					== PlayDataAccessor.ReplayLoadStatus.INVALID, "T396-5a: empty raja is INVALID");
+			check(pda.wrireReplayData(makeReplay("beatoraja", model, 801), model, 0, 2, SecondaryScoringRule.BEATORAJA),
+					"T396-5a: valid raja overwrite succeeds");
+			Path stdPreserved = rDir4.resolve(model.getSHA256() + "_2.preserved-invalid.brd");
+			check(Files.exists(stdPreserved) && sha256(Files.readAllBytes(stdPreserved)).equals(emptyRajaHash),
+					"T396-5a: empty raja bytes preserved verbatim at " + stdPreserved);
+			// Normal valid overwrite must NOT create a second backup
+			check(pda.wrireReplayData(makeReplay("beatoraja", model, 802), model, 0, 2, SecondaryScoringRule.BEATORAJA),
+					"T396-5a: second valid raja overwrite succeeds");
+			check(!Files.exists(rDir4.resolve(model.getSHA256() + "_2.preserved-invalid.1.brd")),
+					"T396-5a: valid same-rule overwrite must NOT create extra backup");
+
+			// (5b) Single-song LR2 empty keylog -> preserved-invalid.brd; subsequent valid LR2 overwrite creates NO extra backup
+			Path lr2Slot2 = lr2Dir4.resolve(model.getSHA256() + "_2.brd");
+			ReplayData emptyLr2 = new ReplayData();
+			emptyLr2.primaryScoringRuleId = "lr2";
+			emptyLr2.sha256 = model.getSHA256();
+			emptyLr2.keylog = new KeyInputLog[0];
+			writeLegacyFileInReplayDir(pda, emptyLr2, model, 2, lr2Slot2);
+			String emptyLr2Hash = sha256(Files.readAllBytes(lr2Slot2));
+			check(pda.inspectReplayData(model, 0, 2, SecondaryScoringRule.LR2).status()
+					== PlayDataAccessor.ReplayLoadStatus.INVALID, "T396-5b: empty LR2 is INVALID");
+			check(pda.wrireReplayData(makeReplay("lr2", model, 803), model, 0, 2, SecondaryScoringRule.LR2),
+					"T396-5b: valid LR2 overwrite succeeds");
+			Path lr2Preserved = lr2Dir4.resolve(model.getSHA256() + "_2.preserved-invalid.brd");
+			check(Files.exists(lr2Preserved) && sha256(Files.readAllBytes(lr2Preserved)).equals(emptyLr2Hash),
+					"T396-5b: empty LR2 bytes preserved verbatim at " + lr2Preserved);
+			check(pda.wrireReplayData(makeReplay("lr2", model, 804), model, 0, 2, SecondaryScoringRule.LR2),
+					"T396-5b: second valid LR2 overwrite succeeds");
+			check(!Files.exists(lr2Dir4.resolve(model.getSHA256() + "_2.preserved-invalid.1.brd")),
+					"T396-5b: valid LR2 overwrite must NOT create extra backup");
+
+			// (5c) 2-song course INVALID cases: (i) 1 valid entry, (ii) 2 entries with stage-2 empty keylog, (iii) 3 valid entries
+			ReplayData emptyStage2 = new ReplayData();
+			emptyStage2.primaryScoringRuleId = "beatoraja";
+			emptyStage2.sha256 = model2.getSHA256();
+			emptyStage2.keylog = new KeyInputLog[0];
+			ReplayData[][] invalidCourseCases = new ReplayData[][]{
+					new ReplayData[]{makeReplay("beatoraja", model, 811)},
+					new ReplayData[]{makeReplay("beatoraja", model, 812), emptyStage2},
+					new ReplayData[]{makeReplay("beatoraja", model, 813), makeReplay("beatoraja", model2, 814), makeReplay("beatoraja", model, 815)}
+			};
+			String courseBase = model.getSHA256().substring(0, 10) + model2.getSHA256().substring(0, 10);
+			Path courseSlot = rDir4.resolve(courseBase + ".brd");
+			for (int c = 0; c < invalidCourseCases.length; c++) {
+				// Seed invalid course fixture directly (without triggering archiver on clean slot)
+				Files.deleteIfExists(courseSlot);
+				check(pda.wrireReplayData(invalidCourseCases[c], course2, 0, 0, noConstraints),
+						"T396-5c(" + c + "): seed invalid course");
+				String origHash = sha256(Files.readAllBytes(courseSlot));
+				check(pda.inspectReplayData(course2, 0, 0, noConstraints).status()
+						== PlayDataAccessor.ReplayLoadStatus.INVALID,
+						"T396-5c(" + c + "): invalid course inspect must return INVALID");
+				// Overwrite with valid 2-stage course replay -> MUST preserve original bytes!
+				check(pda.wrireReplayData(new ReplayData[]{makeReplay("beatoraja", model, 820 + c), makeReplay("beatoraja", model2, 830 + c)},
+						course2, 0, 0, noConstraints), "T396-5c(" + c + "): valid course overwrite succeeds");
+				Path expectedBackup = c == 0
+						? rDir4.resolve(courseBase + ".preserved-invalid.brd")
+						: rDir4.resolve(courseBase + ".preserved-invalid." + c + ".brd");
+				check(Files.exists(expectedBackup) && sha256(Files.readAllBytes(expectedBackup)).equals(origHash),
+						"T396-5c(" + c + "): invalid course bytes preserved verbatim at " + expectedBackup);
+				check(pda.inspectReplayData(course2, 0, 0, noConstraints).status()
+						== PlayDataAccessor.ReplayLoadStatus.OK,
+						"T396-5c(" + c + "): new valid course replay is OK");
+			}
+			// Overwriting an already-valid 2-stage course with another valid 2-stage course creates NO extra backup!
+			check(pda.wrireReplayData(new ReplayData[]{makeReplay("beatoraja", model, 840), makeReplay("beatoraja", model2, 841)},
+					course2, 0, 0, noConstraints), "T396-5c: valid-over-valid course overwrite succeeds");
+			check(!Files.exists(rDir4.resolve(courseBase + ".preserved-invalid.3.brd")),
+					"T396-5c: valid-over-valid course overwrite must NOT create extra backup");
+			checkNoTmpFiles(rDir4);
+			checkNoTmpFiles(lr2Dir4);
+		}
 	}
 
 	// =============================================================================================

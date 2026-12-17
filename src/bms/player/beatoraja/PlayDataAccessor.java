@@ -1012,7 +1012,7 @@ public final class PlayDataAccessor implements AutoCloseable {
 		json.setOutputType(OutputType.json);
 		try {
 			Path targetPath = Paths.get(this.getReplayDataFilePath(hash, ln, lnmode, index, constraint) + ".brd");
-			preserveExistingCourseReplayBeforeOverwrite(targetPath);
+			preserveExistingCourseReplayBeforeOverwrite(targetPath, hash != null ? hash.length : 0);
 			Stream.of(rd).forEach(ReplayData::shrink);
 			writeReplayAtomically(targetPath, json.prettyPrint(rd));
 			Logger.getGlobal().info("コースリプレイを保存:" + targetPath);
@@ -1088,9 +1088,10 @@ public final class PlayDataAccessor implements AutoCloseable {
 
 	/**
 	 * Preserves any existing replay at {@code targetPath} that does not belong to {@code effective}
-	 * (legacy LR2, removed/unknown scoring rule, foreign rule, or unreadable/corrupt bytes) before
-	 * {@code targetPath} is overwritten. If archiving fails, throws {@link IOException} so the original
-	 * file remains untouched.
+	 * (legacy LR2, removed/unknown scoring rule, foreign rule, unreadable/corrupt bytes) OR is an
+	 * {@code INVALID} same-rule replay (for example empty keylog) before {@code targetPath} is
+	 * overwritten. Normal valid same-rule slots overwrite directly without extra backups. If archiving
+	 * fails, throws {@link IOException} so the original file remains untouched.
 	 */
 	private void preserveExistingReplayBeforeOverwrite(Path targetPath, Path lr2Path, String fileName,
 			SecondaryScoringRule effective) throws IOException {
@@ -1100,6 +1101,9 @@ public final class PlayDataAccessor implements AutoCloseable {
 		ReplayData raw = readReplayFile(targetPath, ReplayData.class);
 		if (effective == SecondaryScoringRule.BEATORAJA) {
 			if (isBeatorajaOwned(raw)) {
+				if (!isValidReplay(raw, targetPath)) {
+					archivePreservedReplay(targetPath, "invalid");
+				}
 				return;
 			}
 			if (isLr2Owned(raw)) {
@@ -1113,6 +1117,9 @@ public final class PlayDataAccessor implements AutoCloseable {
 		}
 		// effective == LR2
 		if (isLr2Owned(raw)) {
+			if (!isValidReplay(raw, targetPath)) {
+				archivePreservedReplay(targetPath, "invalid");
+			}
 			return;
 		}
 		if (raw == null) {
@@ -1127,7 +1134,7 @@ public final class PlayDataAccessor implements AutoCloseable {
 		archivePreservedReplay(targetPath, "foreign-beatoraja");
 	}
 
-	private static void preserveExistingCourseReplayBeforeOverwrite(Path targetPath) throws IOException {
+	private static void preserveExistingCourseReplayBeforeOverwrite(Path targetPath, int expectedStages) throws IOException {
 		if (!Files.exists(targetPath)) {
 			return;
 		}
@@ -1140,6 +1147,16 @@ public final class PlayDataAccessor implements AutoCloseable {
 			String unsupported = PrimaryScoringSelection.unsupportedReplayRule(rd);
 			if (unsupported != null) {
 				archivePreservedReplay(targetPath, "unsupported-" + sanitizeArchiveTag(unsupported));
+				return;
+			}
+		}
+		if (expectedStages <= 0 || raw.length != expectedStages) {
+			archivePreservedReplay(targetPath, "invalid");
+			return;
+		}
+		for (ReplayData rd : raw) {
+			if (!isValidReplay(rd, targetPath)) {
+				archivePreservedReplay(targetPath, "invalid");
 				return;
 			}
 		}

@@ -439,6 +439,13 @@ public final class PlayDataAccessor implements AutoCloseable {
 		return writeChainLock != null ? writeChainLock : this;
 	}
 
+	/** Non-destructive snapshot of the current local DB write transition chain (does not reset). */
+	public ScoreWriteChain peekScoreWriteChain() {
+		synchronized (writeChainLock()) {
+			return new ScoreWriteChain(writeChainStart, writeChainEnd, writeChainBroken);
+		}
+	}
+
 	/** Atomically consumes and resets the contiguous local DB write transition chain. */
 	public ScoreWriteChain consumeScoreWriteChain() {
 		synchronized (writeChainLock()) {

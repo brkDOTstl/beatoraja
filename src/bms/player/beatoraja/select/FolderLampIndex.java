@@ -486,6 +486,7 @@ public final class FolderLampIndex {
 		final long currentSongRev = songdb != null ? songdb.getSongMetadataRevision() : 0L;
 
 		boolean touchedAny = false;
+		boolean externalDrifted = false;
 
 		synchronized (publishLock) {
 			mutationEpoch++;
@@ -503,10 +504,11 @@ public final class FolderLampIndex {
 										&& chain.end().equals(currentHeaders)));
 				if (!(songClean && scoresClean)) {
 					clearEntriesLocked();
-					return;
+					externalDrifted = true;
 				}
 			}
 
+			if (!externalDrifted) {
 			for (int i = 0; i < playedSongs.size(); i++) {
 				SongData playedSong = playedSongs.get(i);
 				if (playedSong == null) {
@@ -584,6 +586,15 @@ public final class FolderLampIndex {
 				if (!entries.isEmpty() && (touchedAny || headersChanged)) {
 					dirty = true;
 				}
+			}
+			}
+		}
+		if (externalDrifted) {
+			// Clear underlying score cache (including negative NULL_SENTINEL entries) OUTSIDE publishLock
+			// so subsequent same-session cold rebuilds never stamp stale cached scores onto new fingerprints.
+			ScoreDataCache sc = selector.getScoreDataCache();
+			if (sc != null) {
+				sc.clear();
 			}
 		}
 	}
@@ -673,6 +684,10 @@ public final class FolderLampIndex {
 					mutationEpoch++;
 				}
 			}
+			ScoreDataCache sc = selector.getScoreDataCache();
+			if (sc != null) {
+				sc.clear();
+			}
 			return;
 		}
 
@@ -758,10 +773,22 @@ public final class FolderLampIndex {
 	private record HashBarTarget(HashBar levelBar, DirectoryBar displayBar) {}
 
 	private DbFingerprints buildHashBarsBatch(MusicSelector selector, List<HashBarTarget> targets, BooleanSupplier cancelled) {
+		for (int attempt = 0; attempt < 2; attempt++) {
+			BatchBuildOutcome outcome = buildHashBarsBatchOnce(selector, targets, cancelled);
+			if (!outcome.retryOnDrift() || isCancelled(cancelled)) {
+				return outcome.validFp();
+			}
+		}
+		return null;
+	}
+
+	private record BatchBuildOutcome(DbFingerprints validFp, boolean retryOnDrift) {}
+
+	private BatchBuildOutcome buildHashBarsBatchOnce(MusicSelector selector, List<HashBarTarget> targets, BooleanSupplier cancelled) {
 		SongDatabaseAccessor songdb = selector.getSongDatabase();
 		ScoreDataCache scorecache = selector.getScoreDataCache();
 		if (songdb == null || scorecache == null || targets.isEmpty()) {
-			return null;
+			return new BatchBuildOutcome(null, false);
 		}
 		PlayDataAccessor pda = selector.main != null ? selector.main.getPlayDataAccessor() : null;
 		// Capture RollupContext and 0-SQL stamps BEFORE any SQL/score fetch.
@@ -775,9 +802,20 @@ public final class FolderLampIndex {
 		final long songRevBefore = songdb.getSongMetadataRevision();
 		final long capturedEpoch;
 		final DbFingerprints reusableFp;
+		final boolean preBatchDrifted;
 		synchronized (publishLock) {
+			if (expectedScoreHeaders != null
+					&& (hdrBefore == null || !expectedScoreHeaders.equals(hdrBefore)
+							|| songQuickBefore == null || !Objects.equals(expectedSongQuickStamp, songQuickBefore)
+							|| expectedSongRev != songRevBefore)) {
+				clearEntriesLocked();
+				mutationEpoch++;
+				preBatchDrifted = true;
+			} else {
+				preBatchDrifted = false;
+			}
 			capturedEpoch = mutationEpoch;
-			if (lastPersistedOrBuiltFp != null
+			if (!preBatchDrifted && lastPersistedOrBuiltFp != null
 					&& hdrBefore != null && hdrBefore.equals(expectedScoreHeaders)
 					&& songQuickBefore != null && songQuickBefore.equals(expectedSongQuickStamp)
 					&& songRevBefore == expectedSongRev) {
@@ -786,11 +824,16 @@ public final class FolderLampIndex {
 				reusableFp = null;
 			}
 		}
+		if (preBatchDrifted) {
+			scorecache.clear();
+		} else if (scorecache instanceof PrimaryScoreDataCache psc) {
+			psc.invalidateIfExternallyDrifted(hdrBefore);
+		}
 		DbFingerprints fpBefore = reusableFp != null
 				? reusableFp
 				: ((hdrBefore != null && songQuickBefore != null) ? captureFingerprints(selector) : null);
 		if (isCancelled(cancelled)) {
-			return null;
+			return new BatchBuildOutcome(null, false);
 		}
 
 		// 1) Union all valid hex hashes across every missed HashBar -> ONE songdb.getSongDatas call.
@@ -808,7 +851,7 @@ public final class FolderLampIndex {
 				? SongData.EMPTY
 				: songdb.getSongDatas(unionHashes.toArray(String[]::new));
 		if (isCancelled(cancelled)) {
-			return null;
+			return new BatchBuildOutcome(null, false);
 		}
 
 		// 2) Partition unionSongs back to each HashBar matching SQL `md5 IN (...) OR sha256 IN (...)` semantics.
@@ -851,7 +894,7 @@ public final class FolderLampIndex {
 		int lnmode = capturedContexts[0].lnmode();
 		Map<SongData, ScoreData> scoreBySong = fetchScoresBatch(scorecache, distinctSongsForScore, lnmode);
 		if (isCancelled(cancelled)) {
-			return null;
+			return new BatchBuildOutcome(null, false);
 		}
 
 		// 4) Compute rollups outside publishLock using pre-fetch RollupContexts.
@@ -865,10 +908,22 @@ public final class FolderLampIndex {
 			computed.add(node);
 		}
 
-		// 5) Re-check 0-SQL headers/quickStamp and publish + apply live bars atomically under short publishLock.
+		// 5) Re-check 0-SQL headers/quickStamp: if DB drifted mid-batch, NEVER publish stale rollups or stamp a new fingerprint.
 		final PlayDataAccessor.ScoreHeaderPair hdrAfter = pda != null ? pda.captureScoreHeaderPair() : null;
 		final String songQuickAfter = songdb.getFolderLampQuickStamp();
 		final long songRevAfter = songdb.getSongMetadataRevision();
+		final boolean midBatchDrifted = (hdrBefore != null && !hdrBefore.equals(hdrAfter))
+				|| (songQuickBefore != null && !songQuickBefore.equals(songQuickAfter))
+				|| (songRevBefore != songRevAfter);
+		if (midBatchDrifted) {
+			synchronized (publishLock) {
+				if (mutationEpoch != capturedEpoch) {
+					return new BatchBuildOutcome(null, false);
+				}
+			}
+			scorecache.clear();
+			return new BatchBuildOutcome(null, true);
+		}
 		final DbFingerprints validFp = (fpBefore != null
 				&& hdrBefore != null && hdrBefore.equals(hdrAfter)
 				&& songQuickBefore != null && songQuickBefore.equals(songQuickAfter)
@@ -888,14 +943,24 @@ public final class FolderLampIndex {
 		if (published && validFp != null && pda != null) {
 			pda.discardWriteChainUpTo(chainSeqBefore);
 		}
-		return published ? validFp : null;
+		return new BatchBuildOutcome(published ? validFp : null, false);
 	}
 
 	private DbFingerprints buildFolderBarsBatch(MusicSelector selector, List<FolderBar> folderBars, BooleanSupplier cancelled) {
+		for (int attempt = 0; attempt < 2; attempt++) {
+			BatchBuildOutcome outcome = buildFolderBarsBatchOnce(selector, folderBars, cancelled);
+			if (!outcome.retryOnDrift() || isCancelled(cancelled)) {
+				return outcome.validFp();
+			}
+		}
+		return null;
+	}
+
+	private BatchBuildOutcome buildFolderBarsBatchOnce(MusicSelector selector, List<FolderBar> folderBars, BooleanSupplier cancelled) {
 		SongDatabaseAccessor songdb = selector.getSongDatabase();
 		ScoreDataCache scorecache = selector.getScoreDataCache();
 		if (songdb == null || scorecache == null || folderBars.isEmpty()) {
-			return null;
+			return new BatchBuildOutcome(null, false);
 		}
 		PlayDataAccessor pda = selector.main != null ? selector.main.getPlayDataAccessor() : null;
 		// Capture RollupContext and 0-SQL stamps BEFORE any SQL/score fetch.
@@ -909,9 +974,20 @@ public final class FolderLampIndex {
 		final long songRevBefore = songdb.getSongMetadataRevision();
 		final long capturedEpoch;
 		final DbFingerprints reusableFp;
+		final boolean preBatchDrifted;
 		synchronized (publishLock) {
+			if (expectedScoreHeaders != null
+					&& (hdrBefore == null || !expectedScoreHeaders.equals(hdrBefore)
+							|| songQuickBefore == null || !Objects.equals(expectedSongQuickStamp, songQuickBefore)
+							|| expectedSongRev != songRevBefore)) {
+				clearEntriesLocked();
+				mutationEpoch++;
+				preBatchDrifted = true;
+			} else {
+				preBatchDrifted = false;
+			}
 			capturedEpoch = mutationEpoch;
-			if (lastPersistedOrBuiltFp != null
+			if (!preBatchDrifted && lastPersistedOrBuiltFp != null
 					&& hdrBefore != null && hdrBefore.equals(expectedScoreHeaders)
 					&& songQuickBefore != null && songQuickBefore.equals(expectedSongQuickStamp)
 					&& songRevBefore == expectedSongRev) {
@@ -920,11 +996,16 @@ public final class FolderLampIndex {
 				reusableFp = null;
 			}
 		}
+		if (preBatchDrifted) {
+			scorecache.clear();
+		} else if (scorecache instanceof PrimaryScoreDataCache psc) {
+			psc.invalidateIfExternallyDrifted(hdrBefore);
+		}
 		DbFingerprints fpBefore = reusableFp != null
 				? reusableFp
 				: ((hdrBefore != null && songQuickBefore != null) ? captureFingerprints(selector) : null);
 		if (isCancelled(cancelled)) {
-			return null;
+			return new BatchBuildOutcome(null, false);
 		}
 
 		// 1) Batch-query parent IN (...) and (for multi-song packs) folder IN (...).
@@ -949,13 +1030,13 @@ public final class FolderLampIndex {
 				? SongData.EMPTY
 				: songdb.getSongDatasByParents(parentCrcs.toArray(String[]::new));
 		if (isCancelled(cancelled)) {
-			return null;
+			return new BatchBuildOutcome(null, false);
 		}
 		SongData[] allPackFolderSongs = packFolderCrcs.isEmpty()
 				? SongData.EMPTY
 				: songdb.getSongDatasByFolders(packFolderCrcs.toArray(String[]::new));
 		if (isCancelled(cancelled)) {
-			return null;
+			return new BatchBuildOutcome(null, false);
 		}
 
 		Map<String, List<SongData>> byParent = new HashMap<>(Math.max(16, parentCrcs.size() * 2));
@@ -1002,7 +1083,7 @@ public final class FolderLampIndex {
 		int lnmode = capturedContexts[0].lnmode();
 		Map<SongData, ScoreData> scoreBySong = fetchScoresBatch(scorecache, distinctSongsForScore, lnmode);
 		if (isCancelled(cancelled)) {
-			return null;
+			return new BatchBuildOutcome(null, false);
 		}
 
 		// 3) Compute rollups outside publishLock using pre-fetch RollupContexts.
@@ -1015,10 +1096,22 @@ public final class FolderLampIndex {
 			computed.add(node);
 		}
 
-		// 4) Re-check 0-SQL headers/quickStamp and publish + apply live bars atomically under short publishLock.
+		// 4) Re-check 0-SQL headers/quickStamp: if DB drifted mid-batch, NEVER publish stale rollups or stamp a new fingerprint.
 		final PlayDataAccessor.ScoreHeaderPair hdrAfter = pda != null ? pda.captureScoreHeaderPair() : null;
 		final String songQuickAfter = songdb.getFolderLampQuickStamp();
 		final long songRevAfter = songdb.getSongMetadataRevision();
+		final boolean midBatchDrifted = (hdrBefore != null && !hdrBefore.equals(hdrAfter))
+				|| (songQuickBefore != null && !songQuickBefore.equals(songQuickAfter))
+				|| (songRevBefore != songRevAfter);
+		if (midBatchDrifted) {
+			synchronized (publishLock) {
+				if (mutationEpoch != capturedEpoch) {
+					return new BatchBuildOutcome(null, false);
+				}
+			}
+			scorecache.clear();
+			return new BatchBuildOutcome(null, true);
+		}
 		final DbFingerprints validFp = (fpBefore != null
 				&& hdrBefore != null && hdrBefore.equals(hdrAfter)
 				&& songQuickBefore != null && songQuickBefore.equals(songQuickAfter)
@@ -1034,7 +1127,7 @@ public final class FolderLampIndex {
 		if (published && validFp != null && pda != null) {
 			pda.discardWriteChainUpTo(chainSeqBefore);
 		}
-		return published ? validFp : null;
+		return new BatchBuildOutcome(published ? validFp : null, false);
 	}
 
 	private Map<SongData, ScoreData> fetchScoresBatch(ScoreDataCache scorecache, Set<SongData> distinctSongs, int lnmode) {

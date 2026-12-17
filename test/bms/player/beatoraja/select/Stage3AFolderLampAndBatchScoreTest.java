@@ -466,16 +466,24 @@ public final class Stage3AFolderLampAndBatchScoreTest {
 			Path scoreWal = w.profileDir.resolve("score.db-wal");
 			Files.writeString(scoreWal, "non-empty-wal-frame", StandardCharsets.UTF_8);
 			try {
-				FolderLampIndex walIdx = new FolderLampIndex();
-				set(w.select, MusicSelector.class, "folderLampIndex", walIdx);
-				walIdx.updateDirectoryBars(w.select, freshCopyBars(w, w.tableBar.getLevels()), null);
-				check(walIdx.diskCacheLoadedEntries() == 0 && walIdx.cacheMisses() == 28,
-						"S3 non-empty score.db-wal MUST reject disk cache load");
+				try (PlayDataAccessor walPda = new PlayDataAccessor(playerConfig(w.profileDir.getParent(), "p1"))) {
+					set(w.select.main, MainController.class, "playdata", walPda);
+					PrimaryScoreDataCache walScoreCache = new PrimaryScoreDataCache(walPda, w.pconfig);
+					set(w.select, MusicSelector.class, "scorecache", walScoreCache);
+					FolderLampIndex walIdx = new FolderLampIndex();
+					set(w.select, MusicSelector.class, "folderLampIndex", walIdx);
+					walIdx.updateDirectoryBars(w.select, freshCopyBars(w, w.tableBar.getLevels()), null);
+					check(walIdx.diskCacheLoadedEntries() == 0 && walIdx.cacheMisses() == 28,
+							"S3 non-empty score.db-wal MUST reject disk cache load");
 
-				Files.deleteIfExists(cacheFile);
-				walIdx.persist(w.select);
-				check(!Files.exists(cacheFile),
-						"S3 non-empty score.db-wal MUST refuse to persist disk cache");
+					Files.deleteIfExists(cacheFile);
+					walIdx.persist(w.select);
+					check(!Files.exists(cacheFile),
+							"S3 non-empty score.db-wal MUST refuse to persist disk cache");
+				} finally {
+					set(w.select.main, MainController.class, "playdata", w.pda);
+					set(w.select, MusicSelector.class, "scorecache", w.primaryCache);
+				}
 			} finally {
 				Files.deleteIfExists(scoreWal);
 			}
@@ -965,6 +973,7 @@ public final class Stage3AFolderLampAndBatchScoreTest {
 		verifyD2_262_ScoreDataCacheMidCollectorRace();
 		verifyD2_266_DynamicCacheKeyAndFolderLampContextFlip(Files.createDirectory(dir.resolve("d2_266")));
 		verifyD2_264_ReadOnlyPartialAndLegacyLr2AndSnapshot(Files.createDirectory(dir.resolve("d2_264")));
+		verifyD2_276_SameSessionReopenAfterDriftAndMidBatchRetry(Files.createDirectory(dir.resolve("d2_276")));
 	}
 
 	// D2 #260: External UPDATE on unrelated Node A -> NO rebuild -> normal play on Node B -> restart must NOT stale-hit A;
@@ -1082,6 +1091,135 @@ public final class Stage3AFolderLampAndBatchScoreTest {
 			check(restarted.getCachedRollup(nodeA.getNodeKey(), ctx) == null
 							&& restarted.getCachedRollup(nodeB.getNodeKey(), ctx) == null,
 					"D2 #260 idle external drift MUST conservatively invalidate cached entries");
+		}
+	}
+
+	// D2 #276: (a) Same-session reopen A WITHOUT manually calling primaryCache.clear() after external UPDATE on A +
+	//              normal play on B + onChartScoreChanged -> must NOT rebuild A from stale PrimaryScoreDataCache
+	//              (including negative NULL_SENTINEL entries) or persist stale lamps to disk;
+	//          (b) Mid-batch external SQLite UPDATE during buildHashBarsBatch -> must discard stale batch, clear
+	//              ScoreDataCache, retry cleanly, and match fresh oracle both live and after restart.
+	private static void verifyD2_276_SameSessionReopenAfterDriftAndMidBatchRetry(Path dir) throws Exception {
+		// (a) Exact #leads #276 repro: NO manual primaryCache.clear() before same-session reopen A -> then restart!
+		try (World w = buildWorld(dir.resolve("same_session"), false)) {
+			FolderLampIndex idx = w.select.getFolderLampIndex();
+			HashBar nodeA = w.tableBar.getLevels()[2]; // does NOT contain chartX
+			HashBar nodeB = w.tableBar.getLevels()[0]; // contains chartX
+
+			idx.updateDirectoryBars(w.select, new Bar[]{nodeA, nodeB}, null);
+
+			SongData playedInA = null;
+			SongData unplayedInA = null;
+			for (SongData s : w.songDb.getSongDatas(nodeA.getElementsHash())) {
+				if (s == null || s.getSha256().equals(w.chartX.getSha256())) continue;
+				ScoreData existing = w.pda.readScoreData(s.getSha256(), s.hasUndefinedLongNote(), 0);
+				if (existing != null && existing.getClear() != ClearType.Max.id && playedInA == null) {
+					playedInA = s;
+				} else if (existing == null && unplayedInA == null) {
+					unplayedInA = s;
+				}
+			}
+			check(playedInA != null, "D2 #276a setup: found played song in Node A");
+			int oldClear = w.pda.readScoreData(playedInA.getSha256(), playedInA.hasUndefinedLongNote(), 0).getClear();
+			int extUpdated = executeSql(w.profileDir.resolve("score.db"),
+					"UPDATE score SET clear = " + ClearType.Max.id + " WHERE sha256 = '" + playedInA.getSha256() + "' AND mode = 0");
+			check(extUpdated == 1, "D2 #276a external UPDATE mutated 1 played row in Node A");
+
+			// Also test negative cache (NULL_SENTINEL) eviction if Node A has an unplayed song
+			if (unplayedInA != null) {
+				int extInserted = executeSql(w.profileDir.resolve("score.db"),
+						"INSERT INTO score (sha256, mode, clear, epg, lpg, egr, lgr, egd, lgd, ebd, lbd, epr, lpr, ems, lms, notes, combo, minbp, playcount, clearcount, trophy, ghost, option, seed, random, date, state, scorehash) "
+								+ "VALUES ('" + unplayedInA.getSha256() + "', 0, " + ClearType.Max.id
+								+ ", 20, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 20, 20, 0, 1, 1, '', '', 0, 0, 0, 1000, 0, '')");
+				check(extInserted == 1, "D2 #276a external INSERT added score for previously unplayed song in Node A");
+			}
+
+			// Normal play on chartX (Node B) + update + onChartScoreChanged — DO NOT manually call w.primaryCache.clear()!
+			w.pda.writeScoreData(makeScore(w.chartX, 20, 0, ClearType.FullCombo), decodeFromPath(w.chartX), 0, true);
+			w.primaryCache.update(w.chartX, 0);
+			idx.onChartScoreChanged(w.select, w.chartX, w.primaryCache.readScoreData(w.chartX, 0));
+
+			// Re-open A in the SAME session WITHOUT manually clearing PrimaryScoreDataCache!
+			HashBar reopenA = new HashBar(w.select, nodeA.getTitle(), nodeA.getElements());
+			reopenA.setNodeKey(nodeA.getNodeKey());
+			long missesBefore = idx.cacheMisses();
+			idx.updateDirectoryBars(w.select, new Bar[]{reopenA}, null);
+			idx.persist(w.select);
+			check(idx.cacheMisses() - missesBefore == 1, "D2 #276a same-session reopen A must miss FolderLampIndex");
+
+			// Build oracle using a fresh uncached PrimaryScoreDataCache to compare against true DB state
+			PrimaryScoreDataCache freshOracleCache = new PrimaryScoreDataCache(w.pda, w.pconfig);
+			set(w.select, MusicSelector.class, "scorecache", freshOracleCache);
+			DirectoryBar oracleA = legacyHashBarOracle(w.select, reopenA);
+			assertRollupParity("D2 #276a same-session reopen A (must NOT read stale PrimaryScoreDataCache)", reopenA, oracleA);
+			check(reopenA.getLamps()[ClearType.Max.id] == oracleA.getLamps()[ClearType.Max.id]
+							&& reopenA.getLamps()[oldClear] == oracleA.getLamps()[oldClear],
+					"D2 #276a same-session reopen A reflects external clear=10 (and negative-cache insert) immediately");
+
+			// Now simulate restart (fresh PrimaryScoreDataCache + fresh FolderLampIndex) -> must hit warm disk cache with fresh lamps!
+			FolderLampIndex restarted = new FolderLampIndex();
+			set(w.select, MusicSelector.class, "folderLampIndex", restarted);
+			HashBar restartA = new HashBar(w.select, nodeA.getTitle(), nodeA.getElements());
+			restartA.setNodeKey(nodeA.getNodeKey());
+			restarted.updateDirectoryBars(w.select, new Bar[]{restartA}, null);
+			check(restarted.diskCacheHits() == 1 && restarted.cacheMisses() == 0,
+					"D2 #276a restart hits newly persisted fresh A (diskHits=" + restarted.diskCacheHits() + ")");
+			assertRollupParity("D2 #276a restart A matches fresh DB oracle bit-for-bit", restartA, oracleA);
+		}
+
+		// (b) Mid-batch external drift during buildHashBarsBatch: must discard stale batch, clear cache, retry cleanly!
+		try (World w = buildWorld(dir.resolve("mid_batch"), false)) {
+			HashBar nodeA = w.tableBar.getLevels()[2];
+			SongData playedInA = null;
+			for (SongData s : w.songDb.getSongDatas(nodeA.getElementsHash())) {
+				if (s != null && w.pda.readScoreData(s.getSha256(), s.hasUndefinedLongNote(), 0) != null) {
+					playedInA = s;
+					break;
+				}
+			}
+			check(playedInA != null, "D2 #276b setup: found played song in Node A");
+			final SongData targetSong = playedInA;
+
+			CountingScoreCache gatedCache = new CountingScoreCache(w.pda, w.pconfig);
+			AtomicBoolean injectedOnce = new AtomicBoolean(false);
+			gatedCache.afterBatchFetchHook = () -> {
+				if (injectedOnce.compareAndSet(false, true)) {
+					try {
+						int u = executeSql(w.profileDir.resolve("score.db"),
+								"UPDATE score SET clear = " + ClearType.Max.id + " WHERE sha256 = '" + targetSong.getSha256() + "' AND mode = 0");
+						check(u == 1, "D2 #276b mid-batch external UPDATE mutated 1 row");
+					} catch (Exception e) {
+						throw new RuntimeException(e);
+					}
+				}
+			};
+			set(w.select, MusicSelector.class, "scorecache", gatedCache);
+			FolderLampIndex idx = new FolderLampIndex();
+			set(w.select, MusicSelector.class, "folderLampIndex", idx);
+
+			HashBar liveA = new HashBar(w.select, nodeA.getTitle(), nodeA.getElements());
+			liveA.setNodeKey(nodeA.getNodeKey());
+			idx.updateDirectoryBars(w.select, new Bar[]{liveA}, null);
+			check(injectedOnce.get(), "D2 #276b external drift hook fired mid-batch");
+			check(gatedCache.batchCalls.get() >= 2,
+					"D2 #276b mid-batch drift must discard stale batch, clear scorecache, and retry cleanly: batchCalls="
+							+ gatedCache.batchCalls.get());
+
+			PrimaryScoreDataCache freshOracleCache = new PrimaryScoreDataCache(w.pda, w.pconfig);
+			set(w.select, MusicSelector.class, "scorecache", freshOracleCache);
+			DirectoryBar oracleA = legacyHashBarOracle(w.select, liveA);
+			assertRollupParity("D2 #276b live A reflects post-drift DB after clean retry", liveA, oracleA);
+
+			// Restore same CountingScoreCache context (scoringCtx=0) with fresh cache instance to simulate restart
+			set(w.select, MusicSelector.class, "scorecache", new CountingScoreCache(w.pda, w.pconfig));
+			FolderLampIndex restarted = new FolderLampIndex();
+			set(w.select, MusicSelector.class, "folderLampIndex", restarted);
+			HashBar restartA = new HashBar(w.select, nodeA.getTitle(), nodeA.getElements());
+			restartA.setNodeKey(nodeA.getNodeKey());
+			restarted.updateDirectoryBars(w.select, new Bar[]{restartA}, null);
+			check(restarted.diskCacheHits() == 1 && restarted.cacheMisses() == 0,
+					"D2 #276b restart hits clean post-retry disk cache");
+			assertRollupParity("D2 #276b restart A matches post-drift oracle", restartA, oracleA);
 		}
 	}
 

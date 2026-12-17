@@ -18,6 +18,8 @@ public final class PrimaryScoreDataCache extends ScoreDataCache {
     private final Map<String, PrimaryScoringSelection.ScoringInfo> scoringInfos = new java.util.concurrent.ConcurrentHashMap<>();
     private final Map<String, Integer> scoringModes = new java.util.concurrent.ConcurrentHashMap<>();
     private final Map<String, Boolean> lr2SyncEligibility = new java.util.concurrent.ConcurrentHashMap<>();
+    private final Object baselineLock = new Object();
+    private PlayDataAccessor.ScoreHeaderPair baselineHeaders;
 
     /** One effective score/log view preserves global SQL ordering, limits and per-song fallback. */
     public SongData[] querySongs(SongDatabaseAccessor database, String sql, String info) {
@@ -40,7 +42,111 @@ public final class PrimaryScoreDataCache extends ScoreDataCache {
 
     public boolean usesStandardRule(SongData song, int lnmode) { return effectiveRule(song, lnmode) == SecondaryScoringRule.BEATORAJA; }
 
-    @Override public void clear() { super.clear(); selections.clear(); scoringInfos.clear(); scoringModes.clear(); lr2SyncEligibility.clear(); }
+    @Override public void clear() {
+        super.clear();
+        selections.clear();
+        scoringInfos.clear();
+        scoringModes.clear();
+        lr2SyncEligibility.clear();
+        synchronized (baselineLock) {
+            baselineHeaders = null;
+        }
+    }
+
+    /**
+     * Checks whether score databases drifted externally relative to this cache's verified baseline headers.
+     * Clears both positive and negative ({@code NULL_SENTINEL}) entries outside any {@code FolderLampIndex} lock
+     * if unproved external drift occurred.
+     */
+    boolean invalidateIfExternallyDrifted(PlayDataAccessor.ScoreHeaderPair liveHdr) {
+        if (data == null || data.getPlayerDirectoryPath() == null) {
+            return false;
+        }
+        final PlayDataAccessor.ScoreWriteChain chain = data.peekScoreWriteChain();
+        final boolean shouldClear;
+        synchronized (baselineLock) {
+            if (baselineHeaders == null) {
+                baselineHeaders = liveHdr;
+                return false;
+            }
+            if (liveHdr != null && baselineHeaders.equals(liveHdr)) {
+                return false;
+            }
+            boolean contiguousLocal = liveHdr != null
+                    && chain != null
+                    && !chain.broken()
+                    && chain.start() != null
+                    && chain.start().equals(baselineHeaders)
+                    && chain.end().equals(liveHdr);
+            if (contiguousLocal) {
+                // Local writes occurred via PlayDataAccessor; caller may have updated only specific songs or not yet updated.
+                // Stay conservative if another song changed without update(); only keep if unchanged above.
+                shouldClear = true;
+            } else {
+                shouldClear = true;
+            }
+        }
+        if (shouldClear) {
+            clear();
+            synchronized (baselineLock) {
+                baselineHeaders = liveHdr;
+            }
+        }
+        return shouldClear;
+    }
+
+    @Override public void update(SongData song, int lnmode) {
+        if (data != null && data.getPlayerDirectoryPath() != null) {
+            final PlayDataAccessor.ScoreHeaderPair liveHdr = data.captureScoreHeaderPair();
+            final PlayDataAccessor.ScoreWriteChain chain = data.peekScoreWriteChain();
+            final boolean externalDrift;
+            synchronized (baselineLock) {
+                if (baselineHeaders == null) {
+                    baselineHeaders = liveHdr;
+                    externalDrift = false;
+                } else if (liveHdr == null) {
+                    externalDrift = true;
+                } else if (baselineHeaders.equals(liveHdr)) {
+                    externalDrift = false;
+                } else if (chain != null
+                        && !chain.broken()
+                        && chain.start() != null
+                        && chain.start().equals(baselineHeaders)
+                        && chain.end().equals(liveHdr)) {
+                    baselineHeaders = liveHdr;
+                    externalDrift = false;
+                } else {
+                    externalDrift = true;
+                }
+            }
+            if (externalDrift) {
+                clear();
+                synchronized (baselineLock) {
+                    baselineHeaders = liveHdr;
+                }
+            }
+        }
+        super.update(song, lnmode);
+    }
+
+    private void recordBaselineIfUnset() {
+        if (data == null || data.getPlayerDirectoryPath() == null) {
+            return;
+        }
+        synchronized (baselineLock) {
+            if (baselineHeaders != null) {
+                return;
+            }
+        }
+        PlayDataAccessor.ScoreHeaderPair hdr = data.captureScoreHeaderPair();
+        if (hdr != null) {
+            synchronized (baselineLock) {
+                if (baselineHeaders == null) {
+                    baselineHeaders = hdr;
+                }
+            }
+        }
+    }
 
     private boolean needsPlannedMode(SongData song) { return song.hasRandomSequence() || config.getLongnoteMode() > 0; }
 
@@ -198,10 +304,12 @@ public final class PrimaryScoreDataCache extends ScoreDataCache {
     }
 
     @Override protected ScoreData readScoreDatasFromSource(SongData song, int lnmode) {
+        recordBaselineIfUnset();
         return read(song, lnmode, effectiveRule(song, lnmode));
     }
 
     @Override protected void readScoreDatasFromSource(ScoreDataCollector collector, SongData[] songs, int lnmode) {
+        recordBaselineIfUnset();
         var standardBatch = new ArrayList<SongData>();
         var lr2Batch = new ArrayList<SongData>();
         var planned = new ArrayList<SongData>();

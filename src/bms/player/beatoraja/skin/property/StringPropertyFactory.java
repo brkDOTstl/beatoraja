@@ -127,12 +127,55 @@ public class StringPropertyFactory {
 		}
 	}
 
+	private static StringProperty keyText(int key, int slot) {
+		return state -> state instanceof KeyConfiguration keyconfig ? keyconfig.getKeyText(key, slot) : "";
+	}
+
+	private static StringProperty listRowText(int line, int slot) {
+		return state -> state instanceof KeyConfiguration keyconfig ? keyconfig.getListRowText(line, slot) : "";
+	}
+
 	/**
 	 * Groups numbered String properties by their ID range and skin-facing name pattern.
 	 */
 	private enum StringPropertyPattern {
-		KEY_1_TO_10(40, 10, StringType::createKeyname, new NamePattern("key", "")),
-		KEY_11_TO_54(240, 44, index -> StringType.createKeyname(index + 10), new NamePattern("key", "", value -> value - 11)),
+		/** 行 n の割り当て名(名前 key1-54 のみ。数値 ID 40-47 は LR2 互換のスロット) */
+		KEY(-1, 54, StringType::createKeyname, new NamePattern("key", "")),
+		/** LR2互換: 選択中キーの割り当てスロット #0-#7 の割り当て名 */
+		KEYCONFIG_SLOT(STRING_KEYCONFIG_SLOT1, KeyConfiguration.SLOT_COUNT,
+				index -> state -> state instanceof KeyConfiguration keyconfig ? keyconfig.getSlotText(index) : "",
+				new NamePattern("keyconfig_slot", "")),
+		KEYCONFIG_SHORTCUT_LABEL(STRING_KEYCONFIG_SHORTCUT_ROW1_LABEL, KeyConfiguration.SHORTCUT_VISIBLE_ROWS,
+				index -> state -> state instanceof KeyConfiguration keyconfig ? keyconfig.getShortcutRowLabel(index) : "",
+				new NamePattern("keyconfig_shortcut", "_label")),
+		KEYCONFIG_SHORTCUT_BINDING(STRING_KEYCONFIG_SHORTCUT_ROW1_BINDING, KeyConfiguration.SHORTCUT_VISIBLE_ROWS,
+				index -> state -> state instanceof KeyConfiguration keyconfig ? keyconfig.getShortcutRowBinding(index) : "",
+				new NamePattern("keyconfig_shortcut", "_binding")),
+		KEYCONFIG_SHORTCUT_SCOPE(STRING_KEYCONFIG_SHORTCUT_ROW1_SCOPE, KeyConfiguration.SHORTCUT_VISIBLE_ROWS,
+				index -> state -> state instanceof KeyConfiguration keyconfig ? keyconfig.getShortcutRowScope(index) : "",
+				new NamePattern("keyconfig_shortcut", "_scope")),
+		KEYCONFIG_KEY_LABEL(STRING_KEYCONFIG_KEY1_LABEL, KeyConfiguration.KEY_ROWS,
+				index -> state -> state instanceof KeyConfiguration keyconfig ? keyconfig.getKeyLabel(index) : "",
+				new NamePattern("keyconfig_key", "_label")),
+		KEYCONFIG_KEY_KEYBOARD(STRING_KEYCONFIG_KEY1_KEYBOARD, KeyConfiguration.KEY_ROWS,
+				index -> keyText(index, KeyConfiguration.SLOT_KEYBOARD), new NamePattern("keyconfig_key", "_keyboard")),
+		KEYCONFIG_KEY_CONTROLLER1(STRING_KEYCONFIG_KEY1_CONTROLLER1, KeyConfiguration.KEY_ROWS,
+				index -> keyText(index, KeyConfiguration.SLOT_CONTROLLER1), new NamePattern("keyconfig_key", "_controller1")),
+		KEYCONFIG_KEY_CONTROLLER2(STRING_KEYCONFIG_KEY1_CONTROLLER2, KeyConfiguration.KEY_ROWS,
+				index -> keyText(index, KeyConfiguration.SLOT_CONTROLLER2), new NamePattern("keyconfig_key", "_controller2")),
+		KEYCONFIG_KEY_MIDI(STRING_KEYCONFIG_KEY1_MIDI, KeyConfiguration.KEY_ROWS,
+				index -> keyText(index, KeyConfiguration.SLOT_MIDI), new NamePattern("keyconfig_key", "_midi")),
+		KEYCONFIG_ROW_LABEL(STRING_KEYCONFIG_ROW1_LABEL, KeyConfiguration.LIST_ROWS,
+				index -> state -> state instanceof KeyConfiguration keyconfig ? keyconfig.getListRowLabel(index) : "",
+				new NamePattern("keyconfig_row", "_label")),
+		KEYCONFIG_ROW_KEYBOARD(STRING_KEYCONFIG_ROW1_KEYBOARD, KeyConfiguration.LIST_ROWS,
+				index -> listRowText(index, KeyConfiguration.SLOT_KEYBOARD), new NamePattern("keyconfig_row", "_keyboard")),
+		KEYCONFIG_ROW_CONTROLLER1(STRING_KEYCONFIG_ROW1_CONTROLLER1, KeyConfiguration.LIST_ROWS,
+				index -> listRowText(index, KeyConfiguration.SLOT_CONTROLLER1), new NamePattern("keyconfig_row", "_controller1")),
+		KEYCONFIG_ROW_CONTROLLER2(STRING_KEYCONFIG_ROW1_CONTROLLER2, KeyConfiguration.LIST_ROWS,
+				index -> listRowText(index, KeyConfiguration.SLOT_CONTROLLER2), new NamePattern("keyconfig_row", "_controller2")),
+		KEYCONFIG_ROW_MIDI(STRING_KEYCONFIG_ROW1_MIDI, KeyConfiguration.LIST_ROWS,
+				index -> listRowText(index, KeyConfiguration.SLOT_MIDI), new NamePattern("keyconfig_row", "_midi")),
 		SKIN_CATEGORY(STRING_SKIN_CUSTOMIZE_CATEGORY1, 10, StringType::createSkincategory, new NamePattern("skincategory", "")),
 		SKIN_ITEM(STRING_SKIN_CUSTOMIZE_ITEM1, 10, StringType::createSkinitem, new NamePattern("skinitem", "")),
 		RANKING_NAME(STRING_RANKING1_NAME, 10, StringType::createRankingname, new NamePattern("rankingname", "")),
@@ -159,6 +202,7 @@ public class StringPropertyFactory {
 		static {
 			// Preserve declaration-order precedence if ranges overlap.
 			for (StringPropertyPattern pattern : PATTERNS) {
+				if (pattern.firstId < 0) continue; // 名前でだけ参照できる
 				for (int index = 0; index < pattern.properties.length; index++) {
 					int id = pattern.firstId + index;
 					if (!BY_ID.containsKey(id)) BY_ID.put(id, pattern.properties[index]);
@@ -255,6 +299,16 @@ public class StringPropertyFactory {
 		configured_primary_scoring_rule(STRING_CONFIGURED_PRIMARY_SCORING_RULE, state -> scoringRuleName(state, true)),
 		scoring_rule(STRING_SCORING_RULE, state -> state instanceof MusicResult result ? result.getDisplayScoringSummary()
 				: state instanceof MusicSelector selector ? selector.getSelectedScoringRuleSummary() : ""),
+		keyconfig_mode(STRING_KEYCONFIG_MODE, keyConfig(KeyConfiguration::getModeName)),
+		keyconfig_target(STRING_KEYCONFIG_TARGET, keyConfig(KeyConfiguration::getTargetName)),
+		keyconfig_controller1(STRING_KEYCONFIG_CONTROLLER1, keyConfig(keyconfig -> keyconfig.getControllerName(0))),
+		keyconfig_controller2(STRING_KEYCONFIG_CONTROLLER2, keyConfig(keyconfig -> keyconfig.getControllerName(1))),
+		keyconfig_input_device(STRING_KEYCONFIG_INPUT_DEVICE, keyConfig(KeyConfiguration::getInputDevice)),
+		keyconfig_status(STRING_KEYCONFIG_STATUS, keyConfig(KeyConfiguration::getStatus)),
+		keyconfig_musicselect_input(STRING_KEYCONFIG_MUSICSELECT_INPUT, keyConfig(KeyConfiguration::getMusicSelectInputName)),
+		keyconfig_position(STRING_KEYCONFIG_POSITION, keyConfig(KeyConfiguration::getPosition)),
+		keyconfig_shortcut_status(STRING_KEYCONFIG_SHORTCUT_STATUS, keyConfig(KeyConfiguration::getShortcutStatus)),
+		keyconfig_shortcut_position(STRING_KEYCONFIG_SHORTCUT_POSITION, keyConfig(KeyConfiguration::getShortcutPosition)),
 		primary_scoring_details(STRING_PRIMARY_SCORING_DETAILS, state -> state instanceof MusicResult result ? result.getPrimaryScoringDetails()
 				: state instanceof MusicSelector selector ? selector.getSelectedPrimaryScoringDetails() : ""),
 		
@@ -506,6 +560,10 @@ public class StringPropertyFactory {
 			};
 		}
 		
+		private static StringProperty keyConfig(final java.util.function.Function<KeyConfiguration, String> getter) {
+			return (state) -> state instanceof KeyConfiguration keyconfig ? getter.apply(keyconfig) : "";
+		}
+
 		private static StringProperty createKeyname(final int index) {
 			return (state) -> {
 				if (state instanceof KeyConfiguration keyconfig) {

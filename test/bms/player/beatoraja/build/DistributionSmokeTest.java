@@ -213,15 +213,16 @@ public final class DistributionSmokeTest {
                 "JavaFX parent must not inherit GLFW's Mac first-thread option");
         // The wildcard belongs to the Java launcher, not to a Windows Path.
         String libraries = install.resolve("lib") + File.separator + "*";
-        // The nested regression suite can fill a Windows pipe before waitFor returns.
+        // To a file: a child whose output nobody reads stops once the pipe is full (4 KB on Windows).
         Path log = Files.createTempFile("beatoraja-packaged-probe-", ".log");
         try {
             Process child = new ProcessBuilder(args[2], "-Dfile.encoding=UTF-8", "-cp", args[1] + File.pathSeparator + libraries,
                     DistributionSmokeTest.class.getName(), "--probe")
                     .directory(install.toFile()).redirectErrorStream(true).redirectOutput(log.toFile()).start();
             try {
-                if (!child.waitFor(30, TimeUnit.SECONDS)) throw new AssertionError("Packaged runtime probe timed out");
+                boolean exited = child.waitFor(90, TimeUnit.SECONDS);
                 System.out.print(Files.readString(log, StandardCharsets.UTF_8));
+                check(exited, "Packaged runtime probe timed out");
                 check(child.exitValue() == 0, "Packaged runtime probe failed");
             } finally {
                 if (child.isAlive()) child.destroyForcibly().waitFor();

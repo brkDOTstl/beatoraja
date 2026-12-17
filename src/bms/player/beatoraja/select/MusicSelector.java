@@ -313,7 +313,11 @@ public class MusicSelector extends MainState {
 
 		play = null;
 		showNoteGraph = false;
-		resource.setPlayerData(main.getPlayDataAccessor().readPlayerData());
+		// 読めなかったときは前の値を残す。スキンは null を想定していない。 / Keep the old value if unreadable; skins expect non-null.
+		final PlayerData playerdata = main.getPlayDataAccessor().readPlayerData();
+		if (playerdata != null) {
+			resource.setPlayerData(playerdata);
+		}
 		final SongData returnedSong = playedsong;
 		final CourseData returnedCourse = playedcourse;
 		if (playedsong != null) {
@@ -411,7 +415,7 @@ public class MusicSelector extends MainState {
 				new Thread(() ->  {
 					song.setBMSModel(resource.loadBMSModel(Paths.get(((SongBar) current).getSongData().getPath()),
 							config.getLnmode()));
-				}).start();;
+				}).start();
 			}
 			showNoteGraph = true;
 		}

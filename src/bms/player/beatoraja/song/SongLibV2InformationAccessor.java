@@ -301,6 +301,34 @@ public class SongLibV2InformationAccessor extends SongInformationAccessor {
 	}
 
 	@Override
+	public synchronized void update(SongInformation info) {
+		if (isClosed() || info == null || PreviewGuard.blocks("songdb write")) {
+			return;
+		}
+		if (updateConn != null) {
+			try {
+				upsertInformationOnConnection(updateConn, info);
+			} catch (SQLException e) {
+				Logger.getGlobal().severe("songlib_v2 information update failed: " + e.getMessage());
+			}
+			return;
+		}
+		try (Connection conn = ds.getConnection()) {
+			conn.setAutoCommit(false);
+			try {
+				upsertInformationOnConnection(conn, info);
+				conn.commit();
+			} catch (SQLException e) {
+				conn.rollback();
+				throw e;
+			}
+		} catch (SQLException e) {
+			Logger.getGlobal().severe("songlib_v2 information update failed: " + e.getMessage());
+		}
+		checkpointWal();
+	}
+
+	@Override
 	public synchronized void update(BMSModel model) {
 		if (isClosed() || model == null || PreviewGuard.blocks("songdb write")) {
 			return;
@@ -334,7 +362,7 @@ public class SongLibV2InformationAccessor extends SongInformationAccessor {
 	 * to stay inside a single SQLite write transaction without lock contention.
 	 */
 	void updateOnConnection(Connection conn, BMSModel model) throws SQLException {
-		if (model == null) {
+		if (model == null || !SongInformation.isAnalyzable(model)) {
 			return;
 		}
 		SongInformation info = new SongInformation(model);

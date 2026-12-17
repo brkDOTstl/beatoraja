@@ -184,7 +184,7 @@ public class BMSPlayer extends MainState {
 							for (ReplayData rd : loaded.data()) {
 								resource.addCourseReplay(rd);
 							}
-							replay = loaded.data()[0];
+							replay = resource.getCurrentCourseReplay();
 						}
 						case UNSUPPORTED_RULE -> rejectUnsupportedReplayRule(loaded.unsupportedRule());
 						case INVALID -> rejectInvalidReplay();
@@ -196,15 +196,10 @@ public class BMSPlayer extends MainState {
 					if (courseReplays.length != resource.getCourseBMSModels().length) {
 						rejectInvalidReplay();
 					} else {
-						for (int i = 0; i < resource.getCourseBMSModels().length; i++) {
-							if (resource.getCourseBMSModels()[i].getMD5().equals(resource.getBMSModel().getMD5())) {
-								replay = courseReplays[i];
-								if (!rejectUnsupportedReplay(replay) && (replay == null || !replay.validate())) {
-									rejectInvalidReplay();
-								}
-							}
-						}
-						if (replay == null && !isReplayRejected()) {
+						replay = resource.getCurrentCourseReplay();
+						if (replay == null) {
+							rejectInvalidReplay();
+						} else if (!rejectUnsupportedReplay(replay) && !replay.validate()) {
 							rejectInvalidReplay();
 						}
 					}
@@ -267,10 +262,13 @@ public class BMSPlayer extends MainState {
 			}
 
 			if(playinfo.rand != null && playinfo.rand.length > 0) {
-				model = resource.loadBMSModel(playinfo.rand);
-				// 暫定処置
-				BMSModelUtils.setStartNoteTime(model, 1000);
-				BMSPlayerRule.validate(model);
+				final BMSModel selected = resource.loadBMSModel(playinfo.rand);
+				if (selected != null) {
+					model = selected;
+					// 暫定処置
+					BMSModelUtils.setStartNoteTime(model, 1000);
+					BMSPlayerRule.validate(model);
+				}
 			}
 			playinfo.rand = model.getRandom();
 			Logger.getGlobal().info("譜面分岐 : " + Arrays.toString(playinfo.rand));
@@ -399,7 +397,7 @@ public class BMSPlayer extends MainState {
 		Logger.getGlobal().info("ゲージ設定");
 		if(replay != null) {
 			for(int count = (main.getInputProcessor().getKeyState(5) ? 1 : 0) + (main.getInputProcessor().getKeyState(3) ? 2 : 0);count > 0; count--) {
-				if (replay.gauge != GrooveGauge.HAZARD || replay.gauge != GrooveGauge.EXHARDCLASS) {
+				if (replay.gauge != GrooveGauge.HAZARD && replay.gauge != GrooveGauge.EXHARDCLASS) {
 					replay.gauge++;
 				}
 			}
@@ -504,8 +502,8 @@ public class BMSPlayer extends MainState {
 	private void prepareScoringSettings(PlayerConfig config) {
 		String algorithm = config.getPlayConfig(resource.getOriginalMode()).getPlayconfig().getJudgetype();
 		if (replay != null) {
-			if (replay.judgeAlgorithm != null) algorithm = replay.judgeAlgorithm;
-			else if (replay.config != null) algorithm = replay.config.getJudgetype();
+			if (JudgeAlgorithm.isKnown(replay.judgeAlgorithm)) algorithm = replay.judgeAlgorithm;
+			else if (replay.config != null && JudgeAlgorithm.isKnown(replay.config.getJudgetype())) algorithm = replay.config.getJudgetype();
 		}
 		playinfo.judgeAlgorithm = algorithm;
 		resource.setScoringJudgeAlgorithm(resource.getPlayMode().mode == BMSPlayerMode.Mode.PRACTICE
@@ -793,6 +791,11 @@ public class BMSPlayer extends MainState {
 			case STATE_PRACTICE -> {
 				if (timer.isTimerOn(TIMER_PLAY)) {
 					resource.reloadBMSFile();
+					if (resource.getBMSModel() == null) {
+						// プレイ中に譜面ファイルがなくなった。PLAY への遷移は選曲画面に置き換わる。 / The chart file is gone; this leads to selection.
+						main.changeState(MainStateType.PLAY);
+						return;
+					}
 					model = resource.getBMSModel();
 					resource.getSongdata().setBMSModel(model);
 					for(PlayerProperty p : players) {
@@ -844,12 +847,7 @@ public class BMSPlayer extends MainState {
 					}
 					PatternModifier.create(property.random, 0, model.getMode(), config).modify(model);
 
-					for(PlayerProperty player : players) {
-						player.gauge = practice.getGauge(model);
-						player.lanerender.init(model);
-						player.judge.init(model, resource);						
-					}
-					model.setJudgerank(property.judgerank);
+					preparePracticePlayers(property);
 					skin.pomyu.init();
 					starttimeoffset = (property.starttime > 1000 ? property.starttime - 1000 : 0) * 100 / property.freq;
 					playtime = (property.endtime + 1000) * 100 / property.freq + TIME_MARGIN;
@@ -935,7 +933,9 @@ public class BMSPlayer extends MainState {
 
 				skin.pomyu.updateTimer(this);
 
-				if (shouldFinishSong(state, judgeEnd, ptime, playtime)) {
+				// 判定が壊れたときは、判定側の終了を待たずに曲の時間で終える / A broken judge never reports its end; finish by time
+				if (shouldFinishSong(state, judgingFailed && judgeEnd == AbstractJudgeManager.PlayEnd.PLAYING
+						? AbstractJudgeManager.PlayEnd.UNSYNCHRONIZED : judgeEnd, ptime, playtime)) {
 					state = STATE_FINISHED;
 					playTimeTracker.stop(micronow, timer.getNowMicroTime(TIMER_PLAY));
 					timer.setTimerOn(TIMER_MUSIC_END);
@@ -1495,6 +1495,26 @@ public class BMSPlayer extends MainState {
 			score.setClear(scoringAssist == 1 ? ClearType.LightAssistEasy.id : ClearType.AssistEasy.id);
 	}
 
+	private volatile boolean judgingFailed;
+
+	/**
+	 * 判定スレッドで例外が起きたときに呼ぶ。プレイは続けるが、正しくないスコアは保存しない。
+	 * Called from the judge thread after an exception. Play goes on, but the unreliable score is not saved.
+	 */
+	void judgingFailed() {
+		judgingFailed = true;
+		resource.setUpdateScore(false);
+		resource.setUpdateCourseScore(false);
+		for (var rule : SecondaryScoringRule.values()) {
+			final var eligibility = resource.getScoringEligibility(rule);
+			if (eligibility != null) resource.setScoringEligibility(rule, new ScoringEligibility(false, eligibility.assist()));
+		}
+		final var messages = main.getMessageRenderer();
+		if (messages != null) {
+			messages.addMessage("判定処理でエラーが発生したため、このスコアは保存されません", 10000, com.badlogic.gdx.graphics.Color.RED, 0);
+		}
+	}
+
 	private void notifyObsPlayEnd() {
 		if (!obsPlayEndNotified) {
 			obsPlayEndNotified = true;
@@ -1532,8 +1552,9 @@ public class BMSPlayer extends MainState {
 							score, previous, secondary.gaugeHistory(), secondary.outcome() == SecondaryJudgingGroup.Outcome.FINISHED));
 				}
 				if (rule != SecondaryScoringRule.BEATORAJA) data.writeRuleAttempt(rule, attempt, eligibility.updateScore());
-			} catch (IllegalArgumentException e) {
-				Logger.getGlobal().warning("Could not save the local " + rule.displayName() + " score: " + e.getMessage());
+			} catch (RuntimeException e) {
+				// ここで落ちると、主スコアの保存まで届かない。 / Crashing here would lose the primary score too.
+				Logger.getGlobal().warning("Could not save the local " + rule.displayName() + " score: " + e);
 			}
 		}
 		resource.setAlternateResultScores(display);
@@ -1903,6 +1924,21 @@ public class BMSPlayer extends MainState {
 		/** Milliseconds; -1 means playback has not started. */
 		long getPlaytime() {
 			return startedAt < 0 ? -1 : (elapsed >= 0 ? elapsed : Math.max(0, previousTime - startedAt)) / 1000;
+		}
+	}
+
+	/**
+	 * 練習の設定で各プレイヤーのゲージ・レーン・判定を作り直す。
+	 * Rebuilds each player's gauge, lane and judge with the practice settings.
+	 */
+	void preparePracticePlayers(PracticeProperty property) {
+		// 判定幅は judge.init が譜面の判定ランクから作るので、その前に設定する。
+		// The judge builds its windows from the chart's rank in init, so the practice rank goes in first.
+		model.setJudgerank(property.judgerank);
+		for(PlayerProperty player : players) {
+			player.gauge = practice.getGauge(model);
+			player.lanerender.init(model);
+			player.judge.init(model, resource);
 		}
 	}
 

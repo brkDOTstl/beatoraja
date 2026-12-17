@@ -20,6 +20,11 @@ public final class ResourceBackfill extends Thread {
 	private final Consumer<String> notifier;
 	private final Runnable onExit;
 	private volatile boolean stopped;
+	private volatile Progress progress;
+
+	/** Charts checked so far, out of those unchecked when the work started. */
+	public record Progress(int processed, int total) {
+	}
 
 	/**
 	 * @param notifier receives a short user-facing summary when work was done; may be null
@@ -43,10 +48,16 @@ public final class ResourceBackfill extends Thread {
 		interrupt();
 	}
 
+	/** Null until there is something to check, and once the work has ended. */
+	public Progress progress() {
+		return isAlive() ? progress : null;
+	}
+
 	@Override
 	public void run() {
 		final long start = System.currentTimeMillis();
 		int total = 0;
+		int unchecked = -1;
 		try {
 			while (!stopped) {
 				while (paused.getAsBoolean()) {
@@ -55,11 +66,20 @@ public final class ResourceBackfill extends Thread {
 					}
 					sleep(PAUSE_MILLIS);
 				}
-				final int done = database.checkUncheckedResources(BATCH_SIZE);
+				if (unchecked < 0) {
+					unchecked = database.countUncheckedResourceSongs();
+					if (unchecked > 0) {
+						progress = new Progress(0, unchecked);
+						Logger.getGlobal().info("リソースチェック(既存譜面)開始 : 未チェック " + unchecked + " 件");
+					}
+				}
+				final int done = database.checkUncheckedResources(BATCH_SIZE, () -> !stopped && paused.getAsBoolean());
 				if (done == 0) {
 					break;
 				}
 				total += done;
+				// A song update may have added charts since the count.
+				progress = new Progress(total, Math.max(total, unchecked));
 				if (total % 1000 < BATCH_SIZE) {
 					Logger.getGlobal().info("リソースチェック(既存譜面) : " + total + " 件完了");
 				}

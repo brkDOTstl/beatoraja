@@ -33,6 +33,8 @@ import bms.player.beatoraja.launcher.PlayConfigurationView;
 public class MainLoader extends Application {
 
 	static final String VSYNC_FOREGROUND_CAP_PROPERTY = GameLauncher.VSYNC_FOREGROUND_CAP_PROPERTY;
+	/** ランチャーで中断した楽曲更新をゲームで続ける引数。後ろに SongUpdateTask の rebuildTime が付く。 / Continues an update the launcher stopped; followed by its rebuildTime. */
+	public static final String CONTINUE_SONG_UPDATE = GameLauncher.CONTINUE_SONG_UPDATE;
 
 	private static VersionChecker version;
 
@@ -130,7 +132,9 @@ public class MainLoader extends Application {
 			primaryStage.setScene(scene);
 			primaryStage.setTitle(MainController.getVersion() + " configuration");
 			primaryStage.setOnCloseRequest((event) -> {
-				bmsinfo.exit();
+				if (!bmsinfo.requestExit()) {
+					event.consume();
+				}
 			});
 			primaryStage.show();
 		} catch (IOException e) {

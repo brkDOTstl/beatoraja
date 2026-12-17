@@ -183,12 +183,8 @@ public final class Phase4BVideoTest {
             gl.drainOne();
             gl.beforeSubImage = ignored -> { throw new IllegalStateException("intentional simulated GL failure"); };
             worker.publishFrame(frame(13));
-            try {
-                gl.drainOne();
-                throw new AssertionError("failure swallowed");
-            } catch (GdxRuntimeException expected) {
-                check(expected.getCause() instanceof IllegalStateException, "original error preserved");
-            }
+            // Upstream 4d485ea9: a failing texture upload logs and stops the BGA without crashing gameplay.
+            gl.drainOne();
             worker.publishFrame(frame(14));
             check(gl.queue.isEmpty(), "failed upload must halt publishing");
         } finally {

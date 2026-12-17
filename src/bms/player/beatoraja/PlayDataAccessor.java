@@ -227,13 +227,22 @@ public final class PlayDataAccessor implements AutoCloseable {
 
 	public ScoreData readRuleBest(SecondaryScoringRule rule, String sha256, int mode) {
 		try {
+			return findRuleBest(rule, sha256, mode);
+		} catch (SQLException e) {
+			Logger.getGlobal().log(Level.WARNING, "Could not read local score for " + rule.id(), e);
+			return null;
+		}
+	}
+
+	/** {@link #readRuleBest} と同じ。読めなかったときは「スコアなし」と区別して例外を投げる。 / Throws if unreadable. */
+	public ScoreData findRuleBest(SecondaryScoringRule rule, String sha256, int mode) throws SQLException {
+		try {
 			var scores = getRuleScores(rule, false);
 			var best = scores == null ? null : scores.readBest(sha256, mode);
 			if (best != null) best.setRule(rule.scoreRule());
 			return best;
-		} catch (SQLException | ClassNotFoundException e) {
-			Logger.getGlobal().log(Level.WARNING, "Could not read local score for " + rule.id(), e);
-			return null;
+		} catch (ClassNotFoundException e) {
+			throw new SQLException(e);
 		}
 	}
 
@@ -630,15 +639,19 @@ public final class PlayDataAccessor implements AutoCloseable {
 		writeRuleAttempt(SecondaryScoringRule.LR2, attempt, scoreAllowed);
 	}
 
-	public void writeRuleAttempt(SecondaryScoringRule rule, ScoreAttempt attempt, boolean scoreAllowed) {
-		if (bms.player.beatoraja.preview.PreviewGuard.blocks("score write")) return;
+	/** @return 保存に失敗したら false / false if saving failed */
+	public boolean writeRuleAttempt(SecondaryScoringRule rule, ScoreAttempt attempt, boolean scoreAllowed) {
+		if (bms.player.beatoraja.preview.PreviewGuard.blocks("score write")) return true;
+		final boolean[] saved = { false };
 		runTrackedDbWrite(() -> {
 			try {
 				getRuleScores(rule, true).write(attempt, scoreAllowed);
+				saved[0] = true;
 			} catch (SQLException | ClassNotFoundException e) {
 				Logger.getGlobal().log(Level.WARNING, "Could not save local score for " + rule.id(), e);
 			}
 		});
+		return saved[0];
 	}
 
 	/**
@@ -783,6 +796,11 @@ public final class PlayDataAccessor implements AutoCloseable {
 		if (bms.player.beatoraja.preview.PreviewGuard.blocks("score write")) return;
 		runTrackedDbWrite(() -> {
 			PlayerData pd = readPlayerData();
+			if (pd == null) {
+				// 読めないまま続けると、累計が 0 から数え直しになる。 / Going on would restart the totals from zero.
+				Logger.getGlobal().warning("プレイヤーデータを読み込めないため、更新しません");
+				return;
+			}
 			pd.setEpg(pd.getEpg() + score.getEpg());
 			pd.setLpg(pd.getLpg() + score.getLpg());
 			pd.setEgr(pd.getEgr() + score.getEgr());
@@ -835,6 +853,11 @@ public final class PlayDataAccessor implements AutoCloseable {
 		return scoredb.getScoreData(hash, ln ? lnmode : 0);
 	}
 
+	/** {@link #readScoreData(BMSModel, int)} と同じ。読めなかったときは「スコアなし」と区別して例外を投げる。 / Throws if unreadable. */
+	public ScoreData findScoreData(BMSModel model, int lnmode) throws SQLException {
+		return scoredb.findScoreData(model.getSHA256(), model.containsUndefinedLongNote() ? lnmode : 0);
+	}
+
 	int getLastPlayedLnMode(String sha256, int fallback) {
 		return scoredb != null ? scoredb.getLastPlayedLnMode(sha256, fallback) : fallback;
 	}
@@ -864,15 +887,25 @@ public final class PlayDataAccessor implements AutoCloseable {
 	 *            LNモード
 	 * @param updateScore
 	 *            プレイ回数のみ反映する場合はfalse
+	 * @return 保存に失敗したらfalse
 	 */
-	public void writeScoreData(ScoreData newscore, BMSModel model, int lnmode, boolean updateScore) {
-		if (bms.player.beatoraja.preview.PreviewGuard.blocks("score write")) return;
+	public boolean writeScoreData(ScoreData newscore, BMSModel model, int lnmode, boolean updateScore) {
+		if (bms.player.beatoraja.preview.PreviewGuard.blocks("score write")) return true;
 		String hash = model.getSHA256();
 		if (newscore == null) {
-			return;
+			return true;
 		}
+		final boolean[] saved = { false };
 		runTrackedDbWrite(() -> {
-			ScoreData score = scoredb.getScoreData(hash, model.containsUndefinedLongNote() ? lnmode : 0);
+			ScoreData score;
+			try {
+				score = scoredb.findScoreData(hash, model.containsUndefinedLongNote() ? lnmode : 0);
+			} catch (SQLException e) {
+				// 読めないまま書くと、自己ベストとプレイ回数が今回の結果だけになってしまう。
+				// Writing without it would reduce the best score and play count to this play alone.
+				Logger.getGlobal().severe("自己ベストを読み込めないため、スコアを保存しません:" + e.getMessage());
+				return;
+			}
 
 			if (score == null) {
 				score = new ScoreData();
@@ -893,7 +926,7 @@ public final class PlayDataAccessor implements AutoCloseable {
 			score.setPlaycount(score.getPlaycount() + 1);
 			score.setDate(Calendar.getInstance(TimeZone.getDefault()).getTimeInMillis() / 1000L);
 			score.setScorehash(getScoreHash(score));
-			scoredb.setScoreData(score);
+			saved[0] = scoredb.setScoreData(score);
 			if (log.getSha256() != null && scorelogdb != null) {
 				log.setMode(score.getMode());
 				log.setDate(score.getDate());
@@ -925,12 +958,29 @@ public final class PlayDataAccessor implements AutoCloseable {
 				}
 			}
 			updatePlayerData(newscore, time);
-			Logger.getGlobal().info("スコアデータベース更新完了 ");
+			if (saved[0]) Logger.getGlobal().info("スコアデータベース更新完了 ");
 		});
+		return saved[0];
 	}
 	
 	public ScoreData readScoreData(String hash, boolean ln, int lnmode, int option,
 			CourseData.CourseDataConstraint[] constraint) {
+		return scoredb.getScoreData(hash, courseMode(ln, lnmode, option, constraint));
+	}
+
+	/** コーススコアを読み込む。読めなかったときは「スコアなし」と区別して例外を投げる。 / Reads a course score; throws if unreadable. */
+	public ScoreData findScoreData(BMSModel[] models, int lnmode, int option,
+			CourseData.CourseDataConstraint[] constraint) throws SQLException {
+		StringBuilder hash = new StringBuilder();
+		boolean ln = false;
+		for (BMSModel model : models) {
+			hash.append(model.getSHA256());
+			ln |= model.containsUndefinedLongNote();
+		}
+		return scoredb.findScoreData(hash.toString(), courseMode(ln, lnmode, option, constraint));
+	}
+
+	private static int courseMode(boolean ln, int lnmode, int option, CourseData.CourseDataConstraint[] constraint) {
 		int hispeed = 0;
 		int judge = 0;
 		int gauge = 0;
@@ -946,7 +996,7 @@ public final class PlayDataAccessor implements AutoCloseable {
 				case GAUGE_24KEYS -> gauge = 5;
 			}
 		}
-		return scoredb.getScoreData(hash, (ln ? lnmode : 0) + option * 10 + hispeed * 100 + judge * 1000 + gauge * 10000);
+		return (ln ? lnmode : 0) + option * 10 + hispeed * 100 + judge * 1000 + gauge * 10000;
 	}
 
 	public ScoreData readScoreData(BMSModel[] models, int lnmode, int option,
@@ -971,13 +1021,15 @@ public final class PlayDataAccessor implements AutoCloseable {
 
 	/**
 	 * コーススコアデータを書き込む
+	 * @return 保存に失敗したらfalse
 	 */
-	public void writeScoreData(ScoreData newscore, BMSModel[] models, int lnmode, int option,
+	public boolean writeScoreData(ScoreData newscore, BMSModel[] models, int lnmode, int option,
 			CourseData.CourseDataConstraint[] constraint, boolean updateScore) {
-		if (bms.player.beatoraja.preview.PreviewGuard.blocks("score write")) return;
+		if (bms.player.beatoraja.preview.PreviewGuard.blocks("score write")) return true;
 		if (newscore == null) {
-			return;
+			return true;
 		}
+		final boolean[] saved = { false };
 		runTrackedDbWrite(() -> {
 			String hash = "";
 			int totalnotes = 0;
@@ -987,26 +1039,18 @@ public final class PlayDataAccessor implements AutoCloseable {
 				totalnotes += model.getTotalNotes();
 				ln |= model.containsUndefinedLongNote();
 			}
-			int hispeed = 0;
-			int judge = 0;
-			int gauge = 0;
-			for (CourseData.CourseDataConstraint c : constraint) {
-				switch(c) {
-					case NO_SPEED -> hispeed = 1;
-					case NO_GOOD -> judge = 1;
-					case NO_GREAT -> judge = 2;
-					case GAUGE_LR2 -> gauge = 1;
-					case GAUGE_5KEYS -> gauge = 2;
-					case GAUGE_7KEYS -> gauge = 3;
-					case GAUGE_9KEYS -> gauge = 4;
-					case GAUGE_24KEYS -> gauge = 5;
-				}
+			final int mode = courseMode(ln, lnmode, option, constraint);
+			ScoreData score;
+			try {
+				score = scoredb.findScoreData(hash, mode);
+			} catch (SQLException e) {
+				Logger.getGlobal().severe("自己ベストを読み込めないため、コーススコアを保存しません:" + e.getMessage());
+				return;
 			}
-			ScoreData score = scoredb.getScoreData(hash, (ln ? lnmode : 0) + option * 10 + hispeed * 100 + judge * 1000 + gauge * 10000);
 
 			if (score == null) {
 				score = new ScoreData();
-				score.setMode((ln ? lnmode : 0) + option * 10 + hispeed * 100 + judge * 1000 + gauge * 10000);
+				score.setMode(mode);
 			}
 			score.setSha256(hash);
 
@@ -1020,15 +1064,16 @@ public final class PlayDataAccessor implements AutoCloseable {
 			score.setPlaycount(score.getPlaycount() + 1);
 			score.setDate(Calendar.getInstance(TimeZone.getDefault()).getTimeInMillis() / 1000L);
 			score.setScorehash(getScoreHash(score));
-			scoredb.setScoreData(score);
+			saved[0] = scoredb.setScoreData(score);
 			if (log.getSha256() != null && scorelogdb != null) {
 				log.setMode(score.getMode());
 				log.setDate(score.getDate());
 				scorelogdb.setScoreLog(log);
 			}
 
-			Logger.getGlobal().info("スコアデータベース更新完了 ");
+			if (saved[0]) Logger.getGlobal().info("スコアデータベース更新完了 ");
 		});
+		return saved[0];
 	}
 
 	static String getScoreHash(ScoreData score) {

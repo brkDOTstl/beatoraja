@@ -8,10 +8,11 @@ import bms.player.beatoraja.BMSPlayerMode;
 import bms.player.beatoraja.ClearType;
 import bms.player.beatoraja.Config;
 import bms.player.beatoraja.PlayDataAccessor;
+import bms.player.beatoraja.TestFiles;
 
 import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.Arrays;
-import java.util.Comparator;
 import java.util.List;
 import java.util.Objects;
 
@@ -56,14 +57,20 @@ public final class LunaticRave2ModeComparisonTest {
 
     private static void checkSecondaryModesAndStorage() throws Exception {
         var directory = Files.createTempDirectory("lr2-mode-scores");
-        var open = new java.util.ArrayList<AutoCloseable>();
         try {
-            Files.createDirectory(directory.resolve("test"));
-            var config = new Config();
-            config.setPlayerpath(directory.toString());
-            config.setPlayername("test");
-            var data = new PlayDataAccessor(config);
-            open.add(data);
+            compareScores(directory);
+        } finally {
+            TestFiles.deleteTree(directory);
+        }
+    }
+
+    /** Apart from the cleanup, which needs the databases to be unreferenced. */
+    private static void compareScores(Path directory) throws Exception {
+        Files.createDirectory(directory.resolve("test"));
+        var config = new Config();
+        config.setPlayerpath(directory.toString());
+        config.setPlayername("test");
+        try (var data = new PlayDataAccessor(config)) {
             for (var chart : CHARTS) {
                 var rule = BMSPlayerRule.getBMSPlayerRule(chart.mode());
                 for (boolean queued : new boolean[]{false, true}) {
@@ -113,21 +120,15 @@ public final class LunaticRave2ModeComparisonTest {
                         primaryScore.setClear(ClearType.Normal.id);
                         data.writeScoreData(primaryScore, primary.model, 0, true);
                         data.writeLunaticRave2Attempt(attempt, true);
-                        var reopened = new PlayDataAccessor(config);
-                        open.add(reopened);
-                        var lr2Best = reopened.readLunaticRave2Best(attempt.sha256(), attempt.mode());
-                        check(lr2Best != null && lr2Best.getRule() == LunaticRave2 && lr2Best.getExscore() == result.exScore()
-                                        && lr2Best.getPlaycount() == 1
-                                        && reopened.readScoreData(primary.model, 0).getExscore() == primaryScore.getExscore(),
-                                chart + " separate bests survive reopening");
+                        try (var reopened = new PlayDataAccessor(config)) {
+                            var lr2Best = reopened.readLunaticRave2Best(attempt.sha256(), attempt.mode());
+                            check(lr2Best != null && lr2Best.getRule() == LunaticRave2 && lr2Best.getExscore() == result.exScore()
+                                            && lr2Best.getPlaycount() == 1
+                                            && reopened.readScoreData(primary.model, 0).getExscore() == primaryScore.getExscore(),
+                                    chart + " separate bests survive reopening");
+                        }
                     }
                 }
-            }
-        } finally {
-            // Release every SQLite connection first so Windows can delete the files.
-            for (var closeable : open) closeable.close();
-            try (var paths = Files.walk(directory)) {
-                for (var path : paths.sorted(Comparator.reverseOrder()).toList()) Files.delete(path);
             }
         }
     }

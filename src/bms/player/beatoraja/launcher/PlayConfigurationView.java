@@ -5,6 +5,7 @@ import java.io.File;
 import java.io.IOException;
 import java.net.URL;
 import java.nio.file.*;
+import java.text.MessageFormat;
 import java.util.*;
 import java.util.logging.Level;
 import java.util.logging.Logger;
@@ -18,19 +19,20 @@ import bms.player.beatoraja.input.controller.ControllerBackend;
 import bms.player.beatoraja.play.JudgeAlgorithm;
 import bms.player.beatoraja.play.TargetProperty;
 import bms.player.beatoraja.song.*;
+import javafx.animation.KeyFrame;
+import javafx.animation.Timeline;
 import javafx.application.Platform;
 import javafx.event.ActionEvent;
-import javafx.event.Event;
 import javafx.event.EventHandler;
 import javafx.fxml.FXML;
 import javafx.fxml.Initializable;
-import javafx.scene.Scene;
 import javafx.scene.control.*;
 import javafx.scene.layout.GridPane;
 import javafx.scene.layout.HBox;
 import javafx.scene.layout.VBox;
 import javafx.stage.*;
 import javafx.stage.FileChooser.ExtensionFilter;
+import javafx.util.Duration;
 import javafx.util.StringConverter;
 
 /**
@@ -78,6 +80,18 @@ public class PlayConfigurationView implements Initializable {
 	private Tab courseTab;
 	@FXML
 	private HBox controlPanel;
+	@FXML
+	private Button updateDatabaseButton;
+	@FXML
+	private Button rebuildDatabaseButton;
+	@FXML
+	private HBox songUpdatePanel;
+	@FXML
+	private ProgressBar songUpdateProgress;
+	@FXML
+	private Label songUpdateStatus;
+	@FXML
+	private Button songUpdateCancel;
 
 	@FXML
 	private ComboBox<String> players;
@@ -236,6 +250,10 @@ public class PlayConfigurationView implements Initializable {
 	private CheckBox enableIpfs;
 	@FXML
 	private ComboBox<String> downloader;
+	@FXML
+	private Button openDownloader;
+	/** 選択肢のダウンローダー（ID → マニフェスト） */
+	private final Map<String, DownloaderManifest> downloaderManifests = new HashMap<>();
 
 	@FXML
 	private VBox skin;
@@ -260,6 +278,11 @@ public class PlayConfigurationView implements Initializable {
 	@FXML
 	private Button openTableEditorButton;
 	private Stage tableEditorStage;
+
+	private final SongUpdateQueue songUpdates = new SongUpdateQueue(this::songUpdateFinished);
+	private Timeline songUpdateTimer;
+	/** 更新の中断が済んだら行う処理。中断待ちでなければ null。 / Runs once a requested stop is done; null when none is pending. */
+	private Runnable afterSongUpdate;
 	@FXML
     private StreamEditorView streamController;
 
@@ -297,6 +320,7 @@ public class PlayConfigurationView implements Initializable {
 	}
 
 	public void initialize(URL arg0, ResourceBundle arg1) {
+		downloader.valueProperty().addListener((observable, oldValue, newValue) -> updateOpenDownloader());
 		controllerBackend.getItems().setAll(ControllerBackend.values());
 		final long t = System.currentTimeMillis();
 		lr2configuration.setHgap(25);
@@ -375,10 +399,6 @@ public class PlayConfigurationView implements Initializable {
 		this.songDatabaseAccessorResolver = songDatabaseAccessorResolver;
 	}
 
-	private SongDatabaseAccessor getSongDatabaseAccessor() throws ClassNotFoundException {
-		return songDatabaseAccessorResolver.get(config, players.getValue());
-	}
-
 	/**
 	 * ダイアログの項目を更新する
 	 */
@@ -387,9 +407,11 @@ public class PlayConfigurationView implements Initializable {
 		final Map<String, String> names = new HashMap<>();
 		final List<String> ids = new ArrayList<>();
 		ids.add("");
+		downloaderManifests.clear();
 		for (DownloaderManifest manifest : DownloaderManifest.discover(DownloaderManifest.DEFAULT_ROOT)) {
 			ids.add(manifest.id);
 			names.put(manifest.id, manifest.toString());
+			downloaderManifests.put(manifest.id, manifest);
 		}
 		if (!config.getDownloader().isEmpty() && !ids.contains(config.getDownloader())) {
 			ids.add(config.getDownloader());
@@ -410,6 +432,45 @@ public class PlayConfigurationView implements Initializable {
 		});
 		downloader.getItems().setAll(ids);
 		downloader.setValue(config.getDownloader());
+		updateOpenDownloader();
+	}
+
+	/** 選択中のダウンローダーに画面があるときだけ「開く」を押せるようにする */
+	private void updateOpenDownloader() {
+		openDownloader.setDisable(selectedDownloaderGui().isEmpty());
+	}
+
+	private Optional<List<String>> selectedDownloaderGui() {
+		DownloaderManifest manifest = downloaderManifests.get(downloader.getValue());
+		return manifest == null ? Optional.empty() : manifest.guiCommand();
+	}
+
+	/**
+	 * 選択中のダウンローダーの画面を、マニフェストの {@code gui} で起動する。
+	 * 終了は待たない。作業ディレクトリはダウンローダーのディレクトリ。
+	 */
+	@FXML
+	public void openDownloaderGui() {
+		DownloaderManifest manifest = downloaderManifests.get(downloader.getValue());
+		Optional<List<String>> gui = selectedDownloaderGui();
+		if (manifest == null || gui.isEmpty()) {
+			return;
+		}
+		try {
+			Process process = new ProcessBuilder(gui.get()).directory(manifest.directory.toFile())
+					.redirectOutput(ProcessBuilder.Redirect.DISCARD)
+					.redirectError(ProcessBuilder.Redirect.DISCARD).start();
+			Logger.getGlobal().info("ダウンローダーの画面を起動しました: " + manifest);
+			process.onExit().thenAccept(p -> {
+				if (p.exitValue() != 0) {
+					Logger.getGlobal().warning("ダウンローダーの画面が終了コード " + p.exitValue() + " で終了しました: " + manifest);
+				}
+			});
+		} catch (IOException e) {
+			Logger.getGlobal().log(Level.WARNING, "ダウンローダーの画面を起動できません: " + manifest, e);
+			new Alert(Alert.AlertType.ERROR, ResourceBundle.getBundle("resources.UIResources").getString("OPEN_DOWNLOADER_FAILED")
+					+ "\n" + manifest + "\n" + e.getMessage(), ButtonType.OK).showAndWait();
+		}
 	}
 
 	public void update(Config config) {
@@ -763,14 +824,32 @@ public class PlayConfigurationView implements Initializable {
 	public void start() {
 		bms.player.beatoraja.DesktopLauncher.markGameStart();
 		commit();
+		if (songUpdates.isBusy()) {
+			// 終わっていない分はゲーム側で続ける。 / The game continues what is left.
+			final List<SongUpdateTask> unfinished = songUpdates.cancelAll();
+			stopSongUpdate(() -> startGame(unfinished));
+		} else {
+			startGame(List.of());
+		}
+	}
+
+	private void startGame(List<SongUpdateTask> unfinished) {
 		try {
-			bms.player.beatoraja.DesktopLauncher.startGame(config, songUpdated
-					? new String[]{"-s", "--song-updated"} : new String[]{"-s"});
+			bms.player.beatoraja.DesktopLauncher.startGame(config, gameArguments(songUpdated, unfinished));
 			closeLauncher();
 		} catch (IOException e) {
 			Logger.getGlobal().log(java.util.logging.Level.SEVERE, "Game process launch failed", e);
 			new Alert(Alert.AlertType.ERROR, e.getMessage(), ButtonType.OK).showAndWait();
 		}
+	}
+
+	static String[] gameArguments(boolean songUpdated, List<SongUpdateTask> unfinished) {
+		if (unfinished.isEmpty()) {
+			return songUpdated ? new String[]{"-s", "--song-updated"} : new String[]{"-s"};
+		}
+		// 全ルートの差分更新は、フォルダ単位の依頼も含む。 / A differential update of every root covers single folders too.
+		final long rebuildTime = unfinished.stream().mapToLong(SongUpdateTask::rebuildTime).max().getAsLong();
+		return new String[]{"-s", "--song-updated", MainLoader.CONTINUE_SONG_UPDATE + rebuildTime};
 	}
 
     @FXML
@@ -802,66 +881,101 @@ public class PlayConfigurationView implements Initializable {
 	 */
 	public void loadBMS(String updatepath, boolean updateAll) {
 		commit();
+		if (afterSongUpdate != null) {
+			// 起動か終了の直前。追加したフォルダは設定に残り、次の更新で読み込む。 / About to start or exit; the next update reads the saved roots.
+			return;
+		}
 
-		ResourceBundle bundle = ResourceBundle.getBundle("resources.UIResources");
-		final Stage loadingBarStage = new Stage();
-        Runnable progressRunnable = () -> {
-			// JavaFX UI code must be run inside a Platform run context
-            Platform.runLater(new Runnable() {
-                @Override
-                public void run() {
-                    loadingBarStage.setResizable(false);
-					// This modality freezes the launcher/primary stage
-                    loadingBarStage.initModality(Modality.APPLICATION_MODAL);
-                    loadingBarStage.setTitle(bundle.getString("PROGRESS_BMS_TITLE"));
-					// This prevents users from seeing typical windowing system buttons
-                    loadingBarStage.initStyle(StageStyle.UNDECORATED);
+		final String playername = players.getValue();
+		songUpdates.request(new SongUpdateTask(updatepath, config.getBmsroot(),
+				updateAll ? SongUpdateTask.newRebuildTime() : SongUpdateTask.DIFFERENTIAL, () -> false), task -> {
+			SongDatabaseAccessor songdb = songDatabaseAccessorResolver.get(config, playername);
+			try (SongInformationAccessor infodb = GameLauncher.openSongInformationAccessor(config, songdb)) {
+				Logger.getGlobal().info("song.db更新開始");
+				final boolean completed = songdb.updateSongDatas(task, infodb);
+				Logger.getGlobal().info(completed ? "song.db更新完了" : "song.db更新終了(未完了)");
+				return completed;
+			}
+		});
+		if (songUpdateTimer == null) {
+			songUpdateTimer = new Timeline(new KeyFrame(Duration.millis(100), event -> refreshSongUpdate()));
+			songUpdateTimer.setCycleCount(Timeline.INDEFINITE);
+		}
+		songUpdatePanel.setVisible(true);
+		songUpdatePanel.setManaged(true);
+		songUpdateCancel.setVisible(true);
+		songUpdateCancel.setDisable(false);
+		updateDatabaseButton.setDisable(true);
+		rebuildDatabaseButton.setDisable(true);
+		refreshSongUpdate();
+		songUpdateTimer.play();
+	}
 
-                    ProgressBar progressBar = new ProgressBar();
-                    progressBar.setPrefWidth(300);
+	/** 更新スレッドから呼ばれる */
+	private void songUpdateFinished(SongUpdateTask task, boolean completed) {
+		Platform.runLater(() -> {
+			if (completed) {
+				songUpdated = true;
+			}
+			songUpdateStatus.setText(songUpdateResult(task, completed));
+		});
+	}
 
-                    Label messageLabel = new Label(bundle.getString("PROGRESS_BMS_LABEL"));
+	private static String songUpdateResult(SongUpdateTask task, boolean completed) {
+		final ResourceBundle bundle = ResourceBundle.getBundle("resources.UIResources");
+		final String key = completed ? "SONG_UPDATE_COMPLETED" : task.isCancelled() ? "SONG_UPDATE_CANCELLED" : "SONG_UPDATE_FAILED";
+		return MessageFormat.format(bundle.getString(key), task.progress().updated());
+	}
 
-                    VBox root = new VBox(10);
-                    root.setStyle("-fx-padding: 20; -fx-alignment: center;");
-                    root.getChildren().addAll(messageLabel, progressBar);
+	static String songUpdateText(SongUpdateTask task) {
+		final ResourceBundle bundle = ResourceBundle.getBundle("resources.UIResources");
+		if (task.isCancelled()) {
+			return bundle.getString("SONG_UPDATE_STOPPING");
+		}
+		final SongUpdateTask.Progress progress = task.progress();
+		return switch (progress.phase()) {
+			case QUEUED, SCANNING -> MessageFormat.format(bundle.getString("SONG_UPDATE_SCANNING"), progress.found());
+			case UPDATING, WAITING -> MessageFormat.format(bundle.getString("SONG_UPDATE_UPDATING"), progress.processed(),
+					progress.total(), progress.updated());
+			case FINISHING, ENDED -> bundle.getString("SONG_UPDATE_FINISHING");
+		};
+	}
 
-                    Scene scene = new Scene(root);
-                    loadingBarStage.setScene(scene);
+	/** 進捗表示を更新し、すべて終わっていたら元の状態に戻す */
+	private void refreshSongUpdate() {
+		final SongUpdateTask task = songUpdates.current();
+		if (task != null) {
+			songUpdateProgress.setProgress(task.progress().ratio());
+			songUpdateStatus.setText(songUpdateText(task));
+			return;
+		}
+		if (songUpdates.isBusy()) {
+			return;
+		}
+		songUpdateTimer.stop();
+		songUpdateProgress.setProgress(songUpdateCancel.isDisabled() ? 0 : 1);
+		songUpdateCancel.setVisible(false);
+		updateDatabaseButton.setDisable(false);
+		rebuildDatabaseButton.setDisable(false);
+		controlPanel.setDisable(false);
+		final Runnable next = afterSongUpdate;
+		afterSongUpdate = null;
+		if (next != null) {
+			// 終了処理やダイアログを、アニメーションの処理の外で行う。 / Not inside animation processing, where dialogs are not allowed.
+			Platform.runLater(next);
+		}
+	}
 
-					// Prevents closing. This has the side effect of preventing windowing system close requests but
-					// the application can still be force killed by the user if necessary
-					loadingBarStage.setOnCloseRequest(Event::consume);
-                    loadingBarStage.show();
-                }
-            });
-        };
+	private void stopSongUpdate(Runnable next) {
+		afterSongUpdate = next;
+		controlPanel.setDisable(true);
+		songUpdateCancel.setDisable(true);
+	}
 
-        Runnable loadBMSRunnable = () -> {
-            boolean updated = false;
-            try {
-                SongDatabaseAccessor songdb = getSongDatabaseAccessor();
-                try (SongInformationAccessor infodb = bms.player.beatoraja.GameLauncher.openSongInformationAccessor(config, songdb)) {
-                    Logger.getGlobal().info("song.db更新開始");
-                    songdb.updateSongDatas(updatepath, config.getBmsroot(), updateAll, infodb);
-                    Logger.getGlobal().info("song.db更新完了");
-                    updated = true;
-                }
-            } catch (Throwable e) {
-                Logger.getGlobal().log(Level.SEVERE, "song.db更新中の予期しない例外", e);
-            } finally {
-                final boolean completed = updated;
-                Platform.runLater(() -> {
-                    if (completed) {
-                        songUpdated = true;
-                    }
-                    loadingBarStage.hide();
-                });
-            }
-        };
-
-        progressRunnable.run();
-        new Thread(loadBMSRunnable, "song database update").start();
+	@FXML
+	public void cancelSongUpdate() {
+		songUpdates.cancelAll();
+		songUpdateCancel.setDisable(true);
 	}
 
 	private boolean checkIfLoadBMS() {
@@ -896,8 +1010,33 @@ public class PlayConfigurationView implements Initializable {
 
     @FXML
 	public void exit() {
+		requestExit();
+	}
+
+	/**
+	 * ランチャーを閉じる。楽曲の読み込み中なら確認し、中断が済んでから閉じる
+	 *
+	 * @return すぐに閉じたらtrue
+	 */
+	public boolean requestExit() {
+		if (afterSongUpdate != null) {
+			return false;
+		}
 		commit();
+		if (songUpdates.isBusy()) {
+			final String message = ResourceBundle.getBundle("resources.UIResources").getString("SONG_UPDATE_EXIT_MESSAGE");
+			if (new Alert(Alert.AlertType.NONE, message, ButtonType.OK, ButtonType.CANCEL).showAndWait()
+					.orElse(ButtonType.CANCEL) != ButtonType.OK) {
+				return false;
+			}
+			if (songUpdates.isBusy()) {
+				songUpdates.cancelAll();
+				stopSongUpdate(this::closeLauncher);
+				return false;
+			}
+		}
 		closeLauncher();
+		return true;
 	}
 
 	private void closeLauncher() {

@@ -4,6 +4,7 @@ import bms.player.beatoraja.Config;
 import bms.player.beatoraja.IRConfig;
 import bms.player.beatoraja.PlayerConfig;
 import bms.player.beatoraja.input.controller.ControllerBackend;
+import bms.player.beatoraja.song.SongUpdateTask;
 import java.net.URL;
 import java.util.List;
 import java.util.Locale;
@@ -40,9 +41,11 @@ public final class PlayConfigurationViewTest {
             if (!(loader.getNamespace().get("discordWebhookController") instanceof DiscordConfigurationView))
                 throw new AssertionError("Discord Webhook settings missing from launcher");
             var external = (TabPane) loader.getNamespace().get("externalToolsTabs");
-            if (!external.getTabs().stream().map(Tab::getText).toList().equals(List.of("OBS", "Discord", "Stream")))
+            if (!external.getTabs().stream().map(Tab::getText).toList().equals(List.of("OBS", "Discord", "Stream",
+                    ResourceBundle.getBundle("resources.UIResources", locale).getString("SONG_DOWNLOADER"))))
                 throw new AssertionError("External tools must be grouped in their own tabs");
             verifyDiscordWebhookSettings(locale);
+            verifySongUpdatePanel(loader);
             verifyDownloaderSelection(view, loader, locale);
             verifyReviewSyncSettings(locale);
             var player = new PlayerConfig();
@@ -78,6 +81,26 @@ public final class PlayConfigurationViewTest {
                 throw new AssertionError("Explicitly selecting existing cover controls must persist");
         }
         System.out.println("PlayConfigurationViewTest passed (real FXML, English/Japanese, mode-specific checkbox save/restore)");
+    }
+
+    /** Song loading reports inside the window, which stays usable, and unfinished updates go to the game. */
+    private static void verifySongUpdatePanel(FXMLLoader loader) {
+        var panel = (javafx.scene.layout.HBox) loader.getNamespace().get("songUpdatePanel");
+        if (panel == null || panel.isVisible() || panel.isManaged()
+                || !(loader.getNamespace().get("songUpdateProgress") instanceof javafx.scene.control.ProgressBar)
+                || !(loader.getNamespace().get("songUpdateStatus") instanceof Label)
+                || ((javafx.scene.control.Button) loader.getNamespace().get("songUpdateCancel")).getText().contains("%"))
+            throw new AssertionError("Song update panel must exist, localized and hidden while idle");
+        var diff = new SongUpdateTask("songs", new String[]{"songs"}, SongUpdateTask.DIFFERENTIAL, () -> false);
+        var rebuild = new SongUpdateTask(null, new String[]{"songs"}, 1234, () -> false);
+        if (PlayConfigurationView.songUpdateText(diff).isBlank()) throw new AssertionError("Progress text");
+        if (!List.of(PlayConfigurationView.gameArguments(false, List.of())).equals(List.of("-s"))
+                || !List.of(PlayConfigurationView.gameArguments(true, List.of())).equals(List.of("-s", "--song-updated"))
+                || !List.of(PlayConfigurationView.gameArguments(false, List.of(diff)))
+                        .equals(List.of("-s", "--song-updated", "--continue-song-update=0"))
+                || !List.of(PlayConfigurationView.gameArguments(false, List.of(diff, rebuild)))
+                        .equals(List.of("-s", "--song-updated", "--continue-song-update=1234")))
+            throw new AssertionError("Unfinished song updates must be passed to the game");
     }
 
     private static void verifySecondaryScoring(PlayConfigurationView view, FXMLLoader loader,
@@ -201,9 +224,19 @@ public final class PlayConfigurationViewTest {
                 || !downloader.getConverter().toString("missing-downloader").contains("not found")
                 || !downloader.getConverter().toString("").equals("-"))
             throw new AssertionError("Downloader selection did not keep the configured id: " + locale);
+        var open = (javafx.scene.control.Button) loader.getNamespace().get("openDownloader");
+        if (open == null || open.getText().isBlank() || open.getText().contains("%"))
+            throw new AssertionError("Localized downloader open button missing: " + locale);
+        // Tab content is attached to the scene graph lazily, so compare with each tab's own content.
+        var external = (TabPane) loader.getNamespace().get("externalToolsTabs");
+        var tab = external.getTabs().get(external.getTabs().size() - 1);
+        if (downloader.getParent() != tab.getContent() || open.getParent() != tab.getContent())
+            throw new AssertionError("Downloader settings belong to the external tools tab: " + locale);
+        if (!open.isDisable()) throw new AssertionError("A missing downloader has no screen to open: " + locale);
         config.setDownloader("");
         view.updateDownloaders(config);
         if (!"".equals(downloader.getValue())) throw new AssertionError("Empty downloader must select none: " + locale);
+        if (!open.isDisable()) throw new AssertionError("No downloader selected, nothing to open: " + locale);
     }
 
     private static void verifyDiscordWebhookSettings(Locale locale) throws Exception {

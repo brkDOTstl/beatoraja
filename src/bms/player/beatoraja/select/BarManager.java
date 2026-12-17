@@ -15,7 +15,6 @@ import com.badlogic.gdx.utils.Array;
 import com.badlogic.gdx.utils.Json;
 import com.badlogic.gdx.utils.ObjectMap;
 import com.badlogic.gdx.utils.Queue;
-import com.badlogic.gdx.utils.Sort;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -452,8 +451,15 @@ public final class BarManager {
 		boolean showInvisibleCharts = false;
 		boolean isSortable = true;
 
-		if (GameLauncher.getIllegalSongCount() > 0) {
-			l.addAll(SongBar.toSongBarArray(select.getSongDatabase().getSongDatas(GameLauncher.getIllegalSongs())));
+		// 起動後に削除・非表示にされて 1 曲も出せないときは、通常の一覧を出す。 / Shows the normal list when none of them can be shown any more.
+		final SongData[] illegalSongs = GameLauncher.getIllegalSongCount() > 0
+				? Stream.of(select.getSongDatabase().getSongDatas(GameLauncher.getIllegalSongs()))
+						.filter(song -> song != null && song.getPath() != null && (song.getSongReview().getFavorite()
+								& (SongData.INVISIBLE_SONG | SongData.INVISIBLE_CHART)) == 0).toArray(SongData[]::new)
+				: new SongData[0];
+
+		if (illegalSongs.length > 0) {
+			l.addAll(SongBar.toSongBarArray(illegalSongs));
 		} else if (bar == null) {
 			// root bar
 			if (dir.size > 0) {
@@ -571,7 +577,7 @@ public final class BarManager {
 
 			if(isSortable) {
 				final BarSorter sorter = BarSorter.valueOf(select.main.getPlayerConfig().getSortid());
-			    Sort.instance().sort(newcurrentsongs, sorter != null ? sorter.sorter : BarSorter.TITLE.sorter);
+			    sort(newcurrentsongs, sorter != null ? sorter : BarSorter.TITLE);
 			}
 
 			Array<Bar> bars = new Array<Bar>();
@@ -664,6 +670,25 @@ public final class BarManager {
 		}
 		Logger.getGlobal().warning("楽曲がありません");
 		return false;
+	}
+
+	static void sort(Bar[] bars, BarSorter sorter) {
+		sort(bars, sorter.sorter);
+	}
+
+	/**
+	 * 並べ替える。読み込みスレッドがスコアを途中で入れると順序が矛盾し、例外になることがある。そのときは元の順のままにする。
+	 * The loader thread may publish scores during the sort, which makes the order inconsistent; the bars then keep their order.
+	 */
+	static void sort(Bar[] bars, Comparator<? super Bar> comparator) {
+		final Bar[] sorted = bars.clone();
+		try {
+			Arrays.sort(sorted, comparator);
+		} catch (RuntimeException e) {
+			Logger.getGlobal().warning("選曲バーを並べ替えられませんでした : " + e);
+			return;
+		}
+		System.arraycopy(sorted, 0, bars, 0, bars.length);
 	}
 
 	/**
@@ -820,7 +845,7 @@ public final class BarManager {
 		if (anySongUpdated && currentDirIsSortable && effectiveSorter.isScoreDependent()) {
 			int start = Math.min(Math.max(leadingExecutableCount, 0), currentsongs.length);
 			if (start < currentsongs.length) {
-				Sort.instance().sort(currentsongs, effectiveSorter.sorter, start, currentsongs.length);
+				Arrays.sort(currentsongs, start, currentsongs.length, effectiveSorter.sorter);
 			}
 			if (previousCursor != null) {
 				selectedindex = findBarIndex(currentsongs, previousCursor);
@@ -1194,6 +1219,9 @@ public final class BarManager {
 		 */
 		private volatile boolean stop = false;
 		private volatile boolean nonPixmapPhaseCompleted = false;
+		/** 読み込み中にライバルを変えられても、名前とスコアの組を保つ。 / Taken together: the rival may change while loading. */
+		private final ScoreDataCache rival;
+		private final String rivalName;
 
 		public BarContentsLoaderThread(MusicSelector select, Bar[] bar) {
 			this(select, bar, false);
@@ -1203,83 +1231,94 @@ public final class BarManager {
 			this.select = select;
 			this.bars = bar;
 			this.pixmapsOnly = pixmapsOnly;
+			this.rival = select.getRivalScoreDataCache();
+			this.rivalName = rival != null && select.getRival() != null ? select.getRival().getName() : null;
 		}
 
 		@Override
 		public void run() {
 			final MainController main = select.main;
 			if (!pixmapsOnly) {
+				boolean nonPixmapFailed = false;
 				final PlayerConfig config = select.resource.getPlayerConfig();
 				final int lnmode = config.getLnmode();
 				final ScoreDataCache scoreCache = select.getScoreDataCache();
-				final ScoreDataCache rival = select.getRivalScoreDataCache();
-				final String rivalName = rival != null ? select.getRival().getName() : null;
 
 				final SongData[] songs = Stream.of(bars).filter(bar -> bar instanceof SongBar && ((SongBar) bar).existsSong())
 						.map(bar -> ((SongBar) bar).getSongData()).toArray(SongData[]::new);
 
 				// Batched score prefetch for all SongBars missing a score (1 batched query for BEATORAJA + 1 for LR2).
 				if (!stop && scoreCache != null) {
-					final List<SongData> pendingSongs = new ArrayList<>();
-					final Map<SongData, List<SongBar>> barsBySong = new IdentityHashMap<>();
-					for (Bar bar : bars) {
-						if (bar instanceof SongBar sb && sb.existsSong() && sb.getScore() == null) {
-							SongData sd = sb.getSongData();
-							if (barsBySong.putIfAbsent(sd, new ArrayList<>(1)) == null) {
-								pendingSongs.add(sd);
-							}
-							barsBySong.get(sd).add(sb);
-						}
-					}
-					if (!pendingSongs.isEmpty() && !stop) {
-						scoreCache.readScoreDatas((sd, score) -> {
-							if (stop) {
-								return;
-							}
-							List<SongBar> targetBars = barsBySong.get(sd);
-							if (targetBars != null) {
-								for (SongBar sb : targetBars) {
-									sb.setScore(score);
+					try {
+						final List<SongData> pendingSongs = new ArrayList<>();
+						final Map<SongData, List<SongBar>> barsBySong = new IdentityHashMap<>();
+						for (Bar bar : bars) {
+							if (bar instanceof SongBar sb && sb.existsSong() && sb.getScore() == null) {
+								SongData sd = sb.getSongData();
+								if (barsBySong.putIfAbsent(sd, new ArrayList<>(1)) == null) {
+									pendingSongs.add(sd);
 								}
+								barsBySong.get(sd).add(sb);
 							}
-						}, pendingSongs.toArray(SongData[]::new), lnmode);
+						}
+						if (!pendingSongs.isEmpty() && !stop) {
+							scoreCache.readScoreDatas((sd, score) -> {
+								if (stop) {
+									return;
+								}
+								List<SongBar> targetBars = barsBySong.get(sd);
+								if (targetBars != null) {
+									for (SongBar sb : targetBars) {
+										sb.setScore(score);
+									}
+								}
+							}, pendingSongs.toArray(SongData[]::new), lnmode);
+						}
+					} catch (RuntimeException e) {
+						nonPixmapFailed = true;
+						Logger.getGlobal().warning("選曲バーのスコアを読み込めませんでした : " + e);
 					}
 				}
 
 				// Batched rival score prefetch for compatible SongBars.
 				if (!stop) {
-					final List<SongData> pendingRivalSongs = rival != null ? new ArrayList<>() : null;
-					final Map<SongData, List<SongBar>> rivalBarsBySong = rival != null ? new IdentityHashMap<>() : null;
-					for (Bar bar : bars) {
-						if (bar instanceof SongBar sb && sb.existsSong()) {
-							SongData sd = sb.getSongData();
-							boolean compatible = !(scoreCache instanceof PrimaryScoreDataCache cache)
-									|| cache.usesStandardRule(sd, lnmode);
-							if (!compatible) {
-								sb.setRivalScore(null);
-							} else if (rival != null && sb.getRivalScore() == null) {
-								if (rivalBarsBySong.putIfAbsent(sd, new ArrayList<>(1)) == null) {
-									pendingRivalSongs.add(sd);
+					try {
+						final List<SongData> pendingRivalSongs = rival != null ? new ArrayList<>() : null;
+						final Map<SongData, List<SongBar>> rivalBarsBySong = rival != null ? new IdentityHashMap<>() : null;
+						for (Bar bar : bars) {
+							if (bar instanceof SongBar sb && sb.existsSong()) {
+								SongData sd = sb.getSongData();
+								boolean compatible = !(scoreCache instanceof PrimaryScoreDataCache cache)
+										|| cache.usesStandardRule(sd, lnmode);
+								if (!compatible) {
+									sb.setRivalScore(null);
+								} else if (rival != null && sb.getRivalScore() == null) {
+									if (rivalBarsBySong.putIfAbsent(sd, new ArrayList<>(1)) == null) {
+										pendingRivalSongs.add(sd);
+									}
+									rivalBarsBySong.get(sd).add(sb);
 								}
-								rivalBarsBySong.get(sd).add(sb);
 							}
 						}
-					}
-					if (pendingRivalSongs != null && !pendingRivalSongs.isEmpty() && !stop) {
-						rival.readScoreDatas((sd, rivalScore) -> {
-							if (stop) {
-								return;
-							}
-							if (rivalScore != null) {
-								rivalScore.setPlayer(rivalName);
-							}
-							List<SongBar> targetBars = rivalBarsBySong.get(sd);
-							if (targetBars != null) {
-								for (SongBar sb : targetBars) {
-									sb.setRivalScore(rivalScore);
+						if (pendingRivalSongs != null && !pendingRivalSongs.isEmpty() && !stop) {
+							rival.readScoreDatas((sd, rivalScore) -> {
+								if (stop) {
+									return;
 								}
-							}
-						}, pendingRivalSongs.toArray(SongData[]::new), lnmode);
+								if (rivalScore != null) {
+									rivalScore.setPlayer(rivalName);
+								}
+								List<SongBar> targetBars = rivalBarsBySong.get(sd);
+								if (targetBars != null) {
+									for (SongBar sb : targetBars) {
+										sb.setRivalScore(rivalScore);
+									}
+								}
+							}, pendingRivalSongs.toArray(SongData[]::new), lnmode);
+						}
+					} catch (RuntimeException e) {
+						nonPixmapFailed = true;
+						Logger.getGlobal().warning("選曲バーのライバルスコアを読み込めませんでした : " + e);
 					}
 				}
 
@@ -1288,27 +1327,33 @@ public final class BarManager {
 					if (stop) {
 						break;
 					}
-					if (bar instanceof SongBar sb && sb.existsSong()) {
-						SongData sd = sb.getSongData();
-						var effectiveRule = scoreCache instanceof PrimaryScoreDataCache cache
-								? cache.effectiveRule(sd, lnmode) : bms.player.beatoraja.play.SecondaryScoringRule.BEATORAJA;
-						for (int i = 0; i < MusicSelector.REPLAY; i++) {
-							sb.setExistsReplay(i, main.getPlayDataAccessor().existsReplayData(sd.getSha256(), sd.hasUndefinedLongNote(), lnmode, i, effectiveRule));
+					try {
+						if (bar instanceof SongBar sb && sb.existsSong()) {
+							SongData sd = sb.getSongData();
+							var effectiveRule = scoreCache instanceof PrimaryScoreDataCache cache
+									? cache.effectiveRule(sd, lnmode) : bms.player.beatoraja.play.SecondaryScoringRule.BEATORAJA;
+							for (int i = 0; i < MusicSelector.REPLAY; i++) {
+								sb.setExistsReplay(i, main.getPlayDataAccessor().existsReplayData(sd.getSha256(), sd.hasUndefinedLongNote(), lnmode, i, effectiveRule));
+							}
+						} else if (bar instanceof GradeBar gb && gb.existsAllSongs()) {
+							String[] hash = new String[gb.getSongDatas().length];
+							boolean ln = false;
+							for (int j = 0; j < gb.getSongDatas().length; j++) {
+								hash[j] = gb.getSongDatas()[j].getSha256();
+								ln |= gb.getSongDatas()[j].hasUndefinedLongNote();
+							}
+							CourseDataConstraint[] constraint = gb.getCourseData().getConstraint();
+							gb.setScore(main.getPlayDataAccessor().readScoreData(hash, ln, lnmode, 0, constraint));
+							gb.setMirrorScore(main.getPlayDataAccessor().readScoreData(hash, ln, lnmode, 1, constraint));
+							gb.setRandomScore(main.getPlayDataAccessor().readScoreData(hash, ln, lnmode, 2, constraint));
+							for (int i = 0; i < MusicSelector.REPLAY; i++) {
+								gb.setExistsReplay(i, main.getPlayDataAccessor().existsReplayData(hash, ln, lnmode, i, constraint));
+							}
 						}
-					} else if (bar instanceof GradeBar gb && gb.existsAllSongs()) {
-						String[] hash = new String[gb.getSongDatas().length];
-						boolean ln = false;
-						for (int j = 0; j < gb.getSongDatas().length; j++) {
-							hash[j] = gb.getSongDatas()[j].getSha256();
-							ln |= gb.getSongDatas()[j].hasUndefinedLongNote();
-						}
-						CourseDataConstraint[] constraint = gb.getCourseData().getConstraint();
-						gb.setScore(main.getPlayDataAccessor().readScoreData(hash, ln, lnmode, 0, constraint));
-						gb.setMirrorScore(main.getPlayDataAccessor().readScoreData(hash, ln, lnmode, 1, constraint));
-						gb.setRandomScore(main.getPlayDataAccessor().readScoreData(hash, ln, lnmode, 2, constraint));
-						for (int i = 0; i < MusicSelector.REPLAY; i++) {
-							gb.setExistsReplay(i, main.getPlayDataAccessor().existsReplayData(hash, ln, lnmode, i, constraint));
-						}
+					} catch (RuntimeException e) {
+						nonPixmapFailed = true;
+						// 1 つのバーの失敗で、残りのスコアやバナーを読まないままにしない。 / One bar must not keep the others from loading.
+						Logger.getGlobal().warning("選曲バーの情報を読み込めませんでした : " + e);
 					}
 				}
 
@@ -1322,7 +1367,7 @@ public final class BarManager {
 				if (info != null && !stop && songs.length > 0) {
 					info.getInformation(songs);
 				}
-				if (!stop) {
+				if (!stop && !nonPixmapFailed) {
 					nonPixmapPhaseCompleted = true;
 				}
 			}

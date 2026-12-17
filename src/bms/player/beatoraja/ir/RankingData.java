@@ -85,28 +85,34 @@ public class RankingData {
 		state = ACCESS;
 		Thread irprocess = new Thread(() -> {
 			try {
-				IRResponse<IRScoreData[]> response = null;
-				if(song instanceof SongData) {
-					response = primary.connection.getPlayData(null, new IRChartData((SongData) song));
-				} else if(song instanceof CourseData) {
-					response = primary.connection.getCoursePlayData(null, new IRCourseData((CourseData) song, mainstate.main.getPlayerConfig().getLnmode()));
-				}
-				if(response != null && response.isSucceeded()) {
-					updateScore(primary.player, mainstate.main.getRivalDataAccessor(), response.getData(), localScore);
-					Logger.getGlobal().fine("IRからのスコア取得成功 : " + response.getMessage());
-					state = FINISH;
-				} else {
-					Logger.getGlobal().warning("IRからのスコア取得失敗 : " + (response != null ? response.getMessage() : "null response"));
-					state = FAIL;
-				}
-			} catch (Exception e) {
-				Logger.getGlobal().warning("IRからのスコア取得時例外 : " + e.getMessage());
+				loadScores(mainstate, primary, song, localScore);
+			} catch (RuntimeException | LinkageError e) {
+				// 例外で ACCESS のまま残すと、取得を待つ側が終わらない。 / Staying in ACCESS would keep the waiting side waiting forever.
+				Logger.getGlobal().warning("IRからのスコア取得失敗 : " + e);
 				state = FAIL;
+				lastUpdateTime = System.currentTimeMillis();
 			}
-			lastUpdateTime = System.currentTimeMillis();
 		});
 		irprocess.start();
 
+	}
+
+	private void loadScores(MainState mainstate, IRStatus primary, Object song, ScoreData localScore) {
+		IRResponse<IRScoreData[]> response = null;
+		if(song instanceof SongData) {
+			response = primary.connection.getPlayData(null, new IRChartData((SongData) song));
+		} else if(song instanceof CourseData) {
+			response = primary.connection.getCoursePlayData(null, new IRCourseData((CourseData) song, mainstate.main.getPlayerConfig().getLnmode()));
+		}
+		if(response != null && response.isSucceeded()) {
+			updateScore(primary.player, mainstate.main.getRivalDataAccessor(), response.getData(), localScore);
+			Logger.getGlobal().fine("IRからのスコア取得成功 : " + response.getMessage());
+			state = FINISH;
+		} else {
+			Logger.getGlobal().warning("IRからのスコア取得失敗 : " + (response != null ? response.getMessage() : "null response"));
+			state = FAIL;
+		}
+		lastUpdateTime = System.currentTimeMillis();
 	}
 	
 	public void updateScore(IRPlayerData player, RivalDataAccessor rivals, IRScoreData[] scores, ScoreData localscore) {
@@ -129,20 +135,21 @@ public class RankingData {
 		}
 		this.scores = scores;
 		this.scorerankings = scorerankings;
+		this.playertypes = playertypes;
         irtotal = scores.length;
         Arrays.fill(lamps, 0);
         irrank = 0;
         localrank = 0;
         for(int i = 0;i < scores.length;i++) {
 			playertypes[i] = rivalid.contains(scores[i].id) ? PLAYER_RIVAL : PLAYER_NONE;
-        	if(Objects.equals(player.id, scores[i].id)) {
-            	irrank = scorerankings[i];
-    			playertypes[i] = PLAYER_YOU;
-        	} else if(irrank == 0 && scores[i].player.length() == 0) {
-            	// TODO 旧方式のため後で削除
-            	irrank = scorerankings[i];
-    			playertypes[i] = PLAYER_YOU;
-            }
+			if (Objects.equals(player.id, scores[i].id)) {
+				irrank = scorerankings[i];
+				playertypes[i] = PLAYER_YOU;
+			} else if (irrank == 0 && scores[i].player != null && scores[i].player.length() == 0) {
+				// TODO 旧方式のため後で削除
+				irrank = scorerankings[i];
+				playertypes[i] = PLAYER_YOU;
+			}
             if(localscore != null && localrank == 0 && scores[i].getExscore() <=  localscore.getExscore()) {
             	localrank = scorerankings[i];
             }

@@ -225,7 +225,7 @@ public final class IsolatedIRConnectionTest {
                 await(() -> Thread.getAllStackTraces().keySet().stream().noneMatch(t -> t.isAlive() && t.getName().startsWith("isolated-ir-") && t.getName().contains(RecoveryIRConnection.NAME)));
             } finally {
                 for (Process process : processes) if (process.isAlive()) process.destroyForcibly().waitFor(3, TimeUnit.SECONDS);
-                try (var files = Files.walk(root)) { for (Path path : files.sorted(java.util.Comparator.reverseOrder()).toList()) Files.deleteIfExists(path); }
+                bms.player.beatoraja.TestFiles.deleteTree(root);
             }
         }
     }

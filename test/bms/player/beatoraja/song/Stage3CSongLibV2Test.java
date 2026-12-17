@@ -28,6 +28,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
@@ -69,6 +70,7 @@ public final class Stage3CSongLibV2Test {
 			runSection(failures, "S7d", () -> verify7d_T441_OverlappingNestedRootsOrderIndependent(Files.createDirectory(root.resolve("s7d"))));
 			runSection(failures, "S7e", () -> verify7e_T441_UnreadableArchivePreservedRepairedDeleted(Files.createDirectory(root.resolve("s7e"))));
 			runSection(failures, "S7f", () -> verify7f_T441_ImporterTargetGuardsAndReadOnlyCli(Files.createDirectory(root.resolve("s7f"))));
+			runSection(failures, "S7g", () -> verify7g_UpstreamSongUpdateTaskAndV2InfoUpdate(Files.createDirectory(root.resolve("s7g"))));
 		} finally {
 			deleteTree(root);
 		}
@@ -85,7 +87,8 @@ public final class Stage3CSongLibV2Test {
 				+ "S4 600-song 0-BLOB lazy info & 8-thread race & setter override & closed/corrupt guards, "
 				+ "S5 multi-location online-preference & sibling-root isolation & zero-ATTACH CommandBar/ScoringSource/Review/PreviewGuard, "
 				+ "S6 GameLauncher false->true->false toggle & fail-closed corrupt V2 DB, "
-				+ "S7a-S7f D2 T441 v4 exact repros)");
+				+ "S7a-S7f D2 T441 v4 exact repros, "
+				+ "S7g upstream SongUpdateTask cancel/write-hold/failure/ENDED & V2 update(SongInformation))");
 	}
 
 	// =============================================================================================
@@ -1616,6 +1619,113 @@ public final class Stage3CSongLibV2Test {
 		check(sha256Hex(Files.readAllBytes(legacySongDb)).equals(songDigest), "S7f CLI left legacySongDb byte-identical");
 		check(sha256Hex(Files.readAllBytes(legacyInfoDb)).equals(infoDigest), "S7f CLI left legacyInfoDb byte-identical");
 		checkNoTmpFiles(dir);
+	}
+
+	// =============================================================================================
+	// S7g. Upstream SongUpdateTask (cancel / PLAY write-hold / failure / ENDED) & V2 update(SongInformation)
+	// =============================================================================================
+	private static void verify7g_UpstreamSongUpdateTaskAndV2InfoUpdate(Path dir) throws Exception {
+		Path bmsRoot = Files.createDirectory(dir.resolve("songs"));
+		Path songDir = Files.createDirectory(bmsRoot.resolve("track1"));
+		Files.writeString(songDir.resolve("chart.bms"), buildBms("TaskTestChart", "TaskArtist", 145, 24), StandardCharsets.UTF_8);
+		String[] roots = { bmsRoot.toString() };
+		Path v2Path = dir.resolve("songlib_v2.db");
+		Path legacyInfoPath = dir.resolve("songinfo.db");
+
+		try (SongLibV2DatabaseAccessor v2 = new SongLibV2DatabaseAccessor(v2Path.toString(), roots);
+				SongLibV2InformationAccessor v2Info = v2.createInformationAccessor()) {
+			// 1. Failure (empty bmsroot) returns false and transitions task to ENDED.
+			SongUpdateTask emptyTask = new SongUpdateTask(null, new String[0], SongUpdateTask.DIFFERENTIAL, () -> false);
+			check(!v2.updateSongDatas(emptyTask, v2Info), "S7g empty roots must return false");
+			check(emptyTask.progress().phase() == SongUpdateTask.Phase.ENDED, "S7g empty roots task must end in ENDED");
+
+			// 2. Pre-cancelled task returns false, writes 0 rows, and transitions to ENDED.
+			SongUpdateTask cancelledTask = new SongUpdateTask(null, roots, SongUpdateTask.DIFFERENTIAL, () -> false);
+			cancelledTask.cancel();
+			check(!v2.updateSongDatas(cancelledTask, v2Info), "S7g cancelled task must return false");
+			check(cancelledTask.progress().phase() == SongUpdateTask.Phase.ENDED, "S7g cancelled task must end in ENDED");
+			check(v2.getAllSongDatas().length == 0, "S7g cancelled task must write 0 charts");
+
+			// 3. PLAY write-hold pauses in WAITING with 0 DB writes, and cancelling while waiting returns false + 0 writes.
+			AtomicBoolean held = new AtomicBoolean(true);
+			SongUpdateTask heldCancelTask = new SongUpdateTask(null, roots, SongUpdateTask.DIFFERENTIAL, held::get);
+			AtomicReference<Boolean> heldCancelResult = new AtomicReference<>();
+			Thread t1 = new Thread(() -> heldCancelResult.set(v2.updateSongDatas(heldCancelTask, v2Info)));
+			t1.start();
+			long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+			while (heldCancelTask.progress().phase() != SongUpdateTask.Phase.WAITING && System.nanoTime() < deadline) {
+				Thread.sleep(15);
+			}
+			check(heldCancelTask.progress().phase() == SongUpdateTask.Phase.WAITING,
+					"S7g held task must enter WAITING (got " + heldCancelTask.progress().phase() + ")");
+			check(v2.getAllSongDatas().length == 0, "S7g held task must NOT write to DB while PLAY holds writes");
+			heldCancelTask.cancel();
+			t1.join(5000);
+			check(!t1.isAlive(), "S7g cancelled-while-waiting thread must terminate promptly");
+			check(Boolean.FALSE.equals(heldCancelResult.get()), "S7g cancel-while-waiting must return false");
+			check(heldCancelTask.progress().phase() == SongUpdateTask.Phase.ENDED, "S7g cancel-while-waiting must end in ENDED");
+			check(v2.getAllSongDatas().length == 0, "S7g cancel-while-waiting must leave 0 charts written");
+
+			// 4. PLAY write-hold pauses in WAITING, then completes cleanly returning true once released.
+			held.set(true);
+			SongUpdateTask heldRunTask = new SongUpdateTask(null, roots, SongUpdateTask.DIFFERENTIAL, held::get);
+			AtomicReference<Boolean> heldRunResult = new AtomicReference<>();
+			Thread t2 = new Thread(() -> heldRunResult.set(v2.updateSongDatas(heldRunTask, v2Info)));
+			t2.start();
+			deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+			while (heldRunTask.progress().phase() != SongUpdateTask.Phase.WAITING && System.nanoTime() < deadline) {
+				Thread.sleep(15);
+			}
+			check(heldRunTask.progress().phase() == SongUpdateTask.Phase.WAITING,
+					"S7g held run task must enter WAITING");
+			check(v2.getAllSongDatas().length == 0, "S7g held run task must not write before release");
+			held.set(false);
+			t2.join(5000);
+			check(!t2.isAlive(), "S7g released task thread must terminate");
+			check(Boolean.TRUE.equals(heldRunResult.get()), "S7g released task must return true");
+			check(heldRunTask.progress().phase() == SongUpdateTask.Phase.ENDED, "S7g released task must end in ENDED");
+			check(heldRunTask.progress().total() == 1 && heldRunTask.progress().processed() == 1,
+					"S7g released task progress total/processed == 1");
+			SongData[] loaded = v2.getSongDatasByText("TaskTestChart");
+			check(loaded.length == 1, "S7g released task must persist TaskTestChart");
+
+			// 5. SongLibV2InformationAccessor.update(SongInformation) writes directly to songlib_v2.db (never touches songinfo.db).
+			String syntheticSha = "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789";
+			SongInformation customInfo = new SongInformation();
+			customInfo.setSha256(syntheticSha);
+			customInfo.setN(123);
+			customInfo.setLn(4);
+			customInfo.setS(5);
+			customInfo.setLs(1);
+			customInfo.setTotal(321.5);
+			customInfo.setDensity(11.25);
+			customInfo.setPeakdensity(22.5);
+			customInfo.setEnddensity(9.5);
+			customInfo.setMainbpm(175.0);
+			customInfo.setDistribution("#0000010");
+			customInfo.setSpeedchange("175.0,0");
+			customInfo.setLanenotes("10,10,10,10,10,10,10,10");
+			check(v2Info.startUpdate(), "S7g v2Info.startUpdate must succeed");
+			v2Info.update(customInfo);
+			v2Info.endUpdate();
+			SongInformation readBack = v2Info.getInformation(syntheticSha);
+			check(readBack != null && readBack.getN() == 123 && readBack.getMainbpm() == 175.0,
+					"S7g v2Info.update(SongInformation) must persist scalar fields in songlib_v2.db");
+			check("#0000010".equals(readBack.getDistribution()),
+					"S7g v2Info.update(SongInformation) must persist chart_graph blob");
+			check(!Files.exists(legacyInfoPath), "S7g v2Info.update(SongInformation) must never create songinfo.db");
+
+			// 6. countUncheckedResourceSongs & checkUncheckedResources(limit, held).
+			check(v2.countUncheckedResourceSongs() == 0, "S7g freshly scanned chart is already resource-checked");
+			check(v2.checkUncheckedResources(10, () -> false) == 0, "S7g checkUncheckedResources(limit, held) returns 0 when none unchecked");
+		}
+		// 7. Closed accessor returns false and ends task in ENDED.
+		try (SongLibV2DatabaseAccessor closedV2 = new SongLibV2DatabaseAccessor(v2Path.toString(), roots)) {
+			closedV2.close();
+			SongUpdateTask closedTask = new SongUpdateTask(null, roots, SongUpdateTask.DIFFERENTIAL, () -> false);
+			check(!closedV2.updateSongDatas(closedTask, null), "S7g closed V2 accessor must return false");
+			check(closedTask.progress().phase() == SongUpdateTask.Phase.ENDED, "S7g closed V2 task must end in ENDED");
+		}
 	}
 
 	private static void writeZipArchive(Path archivePath, Map<String, String> entries) throws IOException {

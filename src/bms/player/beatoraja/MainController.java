@@ -17,6 +17,7 @@ import com.badlogic.gdx.graphics.g2d.freetype.FreeTypeFontGenerator.FreeTypeFont
 import com.badlogic.gdx.scenes.scene2d.Stage;
 import com.badlogic.gdx.utils.*;
 
+import bms.model.BMSModel;
 import bms.player.beatoraja.AudioConfig.DriverType;
 import bms.player.beatoraja.MainState.MainStateType;
 import bms.player.beatoraja.MessageRenderer.Message;
@@ -43,6 +44,7 @@ import bms.player.beatoraja.select.bar.TableBar;
 import bms.player.beatoraja.skin.SkinLoader;
 import bms.player.beatoraja.skin.SkinObject.SkinOffset;
 import bms.player.beatoraja.skin.SkinProperty;
+import bms.player.beatoraja.skin.SkinType;
 import bms.player.beatoraja.skin.SystemFontFactory;
 import bms.player.beatoraja.skin.FontRenderRetirement;
 import bms.player.beatoraja.skin.property.StringPropertyFactory;
@@ -132,6 +134,8 @@ public final class MainController {
 
 	/** 外部楽曲ダウンローダー。設定で有効にしていなければ null */
 	private SongDownloadService download;
+	/** 楽曲データベースへの書き込みを控える画面(決定、プレイ)かどうか。更新スレッドから読む。 / True on screens where song database writes are held; read by the updating thread. */
+	private volatile boolean songWritesHeld;
 	/** ダウンロード後に楽曲データベースへ登録するフォルダ（メインスレッドのみ） */
 	private final Deque<String> downloadedFolders = new ArrayDeque<>();
 	private MessageRenderer.Message downloadMessage;
@@ -310,6 +314,9 @@ public final class MainController {
 	public void changeState(MainStateType state) {
 		if (bms.player.beatoraja.preview.PreviewGuard.blocks("state change")) return;
 		final long transitionStart = config.isMemoryDiagnostics() ? System.nanoTime() : 0;
+		state = playableState(state, resource);
+		// プレイ画面の読み込みが始まる前に止める。 / Held before the play screen starts loading.
+		songWritesHeld = state == MainStateType.DECIDE || state == MainStateType.PLAY;
 		final MainState newState = switch (state) {
 			case MUSICSELECT -> {
 				if (this.bmsfile != null) {
@@ -357,6 +364,38 @@ public final class MainController {
 		}
 		updateInputProcessor();
 		if (stateChanged) memoryDiagnostics.transitionComplete(this, current.type.name(), transitionStart);
+	}
+
+	/**
+	 * 譜面を読み直せなかったとき(プレイ中にファイルが消えた・移動した)は、プレイ画面ではなく選曲画面へ行く。
+	 * Goes to music selection when the chart could not be reloaded, e.g. its file was removed or moved during play.
+	 */
+	MainStateType playableState(MainStateType state, PlayerResource resource) {
+		if (state != MainStateType.PLAY) return state;
+		final String problem = unplayableReason(resource);
+		if (problem == null) return state;
+		Logger.getGlobal().warning("選曲画面に戻ります : " + problem);
+		if (messageRenderer != null) {
+			messageRenderer.addMessage(problem, 5000, Color.RED, 0);
+		}
+		resource.getPlayerConfig().setGauge(resource.getOrgGaugeOption());
+		return MainStateType.MUSICSELECT;
+	}
+
+	private static String unplayableReason(PlayerResource resource) {
+		final BMSModel model = resource.getBMSModel();
+		if (model == null) return "譜面ファイルを読み込めませんでした";
+		// bmson の popn-5k など、プレイスキンの種類が無いモード。 / Modes without any play skin type, e.g. bmson popn-5k.
+		if (SkinType.getPlaySkinType(model.getMode(), false) == null) {
+			return "この譜面のキーモードには対応していません : " + model.getMode();
+		}
+		// 途中で終わったコースのリプレイには、残りの曲の分が無い。 / A replay of a failed course has nothing for its remaining songs.
+		if (resource.getPlayMode() != null && resource.getPlayMode().mode == BMSPlayerMode.Mode.REPLAY
+				&& resource.getCourseBMSModels() != null && resource.getCourseReplay().length > 0
+				&& resource.getCurrentCourseReplay() == null) {
+			return "コースリプレイはここまでです";
+		}
+		return null;
 	}
 
 	private void updateInputProcessor() {
@@ -459,6 +498,9 @@ public final class MainController {
 		resource = new PlayerResource(audio, config, player);
 		resource.setSongDatabase(getSongDatabase());
 		selector = new MusicSelector(this, songUpdated);
+		if (continuedSongUpdate >= 0) {
+			requestSongUpdate(null, continuedSongUpdate);
+		}
 		startResourceBackfill();
 		if(player.getRequestEnable()) {
 		    streamController = new StreamController(selector, (player.getRequestNotify() ? messageRenderer : null));
@@ -540,7 +582,7 @@ public final class MainController {
 		current.render();
 		final MainState drawnState = current;
 		sprite.begin();
-		if (current.getSkin() != null && (current != keyconfig || !keyconfig.isEditingShortcuts())) {
+		if (current.getSkin() != null && (current != keyconfig || keyconfig.drawsSkin())) {
 			current.getSkin().updateCustomObjects(current);
 			current.getSkin().drawAllObjects(sprite, current);
 		}
@@ -672,13 +714,13 @@ public final class MainController {
             // event - move pressed
             if (input.isMousePressed()) {
                 input.setMousePressed();
-                if (current != keyconfig || !keyconfig.isEditingShortcuts())
+                if (current.getSkin() != null && (current != keyconfig || keyconfig.drawsSkin()))
                     current.getSkin().mousePressed(current, input.getMouseButton(), input.getMouseX(), input.getMouseY());
             }
             // event - move dragged
             if (input.isMouseDragged()) {
                 input.setMouseDragged();
-                if (current != keyconfig || !keyconfig.isEditingShortcuts())
+                if (current.getSkin() != null && (current != keyconfig || keyconfig.drawsSkin()))
                     current.getSkin().mouseDragged(current, input.getMouseButton(), input.getMouseX(), input.getMouseY());
             }
 
@@ -737,21 +779,31 @@ public final class MainController {
                 }
             }
 
-			if (updateSong != null && !updateSong.isAlive()) {
-				selector.getBarManager().updateBar();
-				updateSong = null;
+			if (updateTable != null && !updateTable.isAlive()) {
+				updateTable = null;
+				barsOutdated = true;
 			}
-			// ダウンロードしたフォルダは、他の更新と重ならないよう1件ずつ登録する
-			if (!downloadedFolders.isEmpty() && updateSong == null) {
+			// 選曲バーの作り直しは時間がかかるので、選曲画面に戻るまで待つ。 / Rebuilding the bars is slow; not during play.
+			if (barsOutdated && current == selector) {
+				barsOutdated = false;
+				selector.getBarManager().updateBar();
+			}
+			updateSongMessage();
+			updateResourceMessage();
+			while (!downloadedFolders.isEmpty()) {
 				this.updateSong(downloadedFolders.poll());
 			}
         }
 	}
 
 	public void dispose() {
+		disposing = true;
 		if (resourceBackfill != null) {
 			resourceBackfill.shutdown();
 		}
+		// 解析済みの分を書き終えるのを待つ。残りは次の更新で続ける。 / Let decoded charts be written; the next update does the rest.
+		songWritesHeld = false;
+		songUpdates.cancelAll();
 		bms.player.beatoraja.skin.lua.LuaCallDiagnostics.shutdown();
 		DrawDiagnostics.shutdown();
 		closeFavoriteReview();
@@ -776,6 +828,13 @@ public final class MainController {
 		SkinLoader.getResource().dispose();
 		ShaderManager.dispose();
 		Optional.ofNullable(download).ifPresent(SongDownloadService::close);
+		try {
+			if (!songUpdates.awaitIdle(10000)) {
+				Logger.getGlobal().warning("楽曲更新の中断を待たずに終了します");
+			}
+		} catch (InterruptedException e) {
+			Thread.currentThread().interrupt();
+		}
 		shutdownDatabases(2000L);
 		bms.player.beatoraja.song.archive.SongArchives.shutdownPackCache();
 		Optional.ofNullable(systemfont).ifPresent(BitmapFont::dispose);
@@ -1061,17 +1120,28 @@ public final class MainController {
 		timer.switchTimer(id, on);
 	}
 
-	private UpdateThread updateSong;
+	private final SongUpdateQueue songUpdates = new SongUpdateQueue(this::songUpdateFinished);
+	private UpdateThread updateTable;
+	/** 楽曲か難易度表が更新され、選曲バーの作り直しが必要 */
+	private volatile boolean barsOutdated;
+	private volatile boolean disposing;
+	private long continuedSongUpdate = -1;
 
-	private ResourceBackfill resourceBackfill;
+	private Message songMessage;
+	private SongUpdateTask songMessageTask;
+	private long songMessageTime;
 
 	private final ReentrantLock bgmPlayGate = new ReentrantLock();
 
 	private final DatabaseShutdownCoordinator dbShutdown = new DatabaseShutdownCoordinator(this::closeDatabases);
 
+	private volatile ResourceBackfill resourceBackfill;
+	private Message resourceMessage;
+	private long resourceMessageTime;
+
 	/**
 	 * Coordinates shutdown of {@link #infodb} and {@link #songdb} against asynchronous DB workers
-	 * ({@link SongUpdateThread}, {@link ResourceBackfill}, and {@link TableUpdateThread} DB-apply phase)
+	 * ({@link #songUpdates}, {@link ResourceBackfill}, and {@link TableUpdateThread} DB-apply phase)
 	 * so shutdown never races with an in-flight update, allows late remote table fetches to be discarded
 	 * without stalling shutdown, and waits until {@link #closeDatabases()} has actually completed before
 	 * returning to {@code System.exit}.
@@ -1263,10 +1333,17 @@ public final class MainController {
 		GameLauncher.closeSongDatabaseQuietly(songdb);
 	}
 
-	/** Checks charts registered before the resource check existed; idles during play and song updates. */
+	/**
+	 * Checks charts registered before the resource check existed; idles during play and song updates.
+	 * It reads every such chart, so it only runs when background song updates are enabled. Each chart is
+	 * checked when played anyway.
+	 */
 	private void startResourceBackfill() {
+		if (!config.isUpdatesong()) {
+			return;
+		}
 		synchronized (dbShutdown.lock) {
-			if (dbShutdown.isDisposing() || getSongDatabase() == null
+			if (disposing || dbShutdown.isDisposing() || getSongDatabase() == null
 					|| (resourceBackfill != null && resourceBackfill.isAlive())) {
 				return;
 			}
@@ -1274,7 +1351,7 @@ public final class MainController {
 				return;
 			}
 			ResourceBackfill started = new ResourceBackfill(getSongDatabase(),
-					() -> getCurrentState() instanceof BMSPlayer || (updateSong != null && updateSong.isAlive()),
+					() -> songWritesHeld || songUpdates.current() != null,
 					text -> messageRenderer.addMessage(text, 5000, Color.CYAN, 1),
 					dbShutdown::releaseWorker);
 			resourceBackfill = started;
@@ -1288,46 +1365,119 @@ public final class MainController {
 		}
 	}
 
+	/** 楽曲更新を依頼する。更新中なら、終わってから行う */
 	public void updateSong(String path) {
-		synchronized (dbShutdown.lock) {
-			if (dbShutdown.isDisposing()) {
-				return;
-			}
-			if (updateSong != null && updateSong.isAlive()) {
-				Logger.getGlobal().warning("楽曲更新中のため、更新要求は取り消されました");
-				return;
-			}
-			if (!dbShutdown.tryAcquireWorker()) {
-				return;
-			}
-			SongUpdateThread started = new SongUpdateThread(path);
-			updateSong = started;
-			try {
-				started.start();
-			} catch (RuntimeException | Error e) {
-				updateSong = null;
-				dbShutdown.releaseWorker();
-				throw e;
-			}
+		requestSongUpdate(path, SongUpdateTask.DIFFERENTIAL);
+	}
+
+	/** ランチャーで中断した楽曲更新を {@link #create} で続ける。負の値なら続けない。 / Continues an update the launcher stopped; negative for none. */
+	void continueSongUpdate(long rebuildTime) {
+		continuedSongUpdate = rebuildTime;
+	}
+
+	private void requestSongUpdate(String path, long rebuildTime) {
+		if (disposing || dbShutdown.isDisposing()) {
+			return;
 		}
+		songUpdates.request(new SongUpdateTask(path, config.getBmsroot(), rebuildTime, () -> songWritesHeld), task -> {
+			if (!dbShutdown.tryAcquireWorker()) {
+				task.cancel();
+				return false;
+			}
+			try {
+				return getSongDatabase().updateSongDatas(task, getInfoDatabase());
+			} finally {
+				dbShutdown.releaseWorker();
+			}
+		});
+	}
+
+	/** 更新スレッドから呼ばれる */
+	private void songUpdateFinished(SongUpdateTask task, boolean completed) {
+		barsOutdated = true;
+		if (completed && !disposing && !dbShutdown.isDisposing()) {
+			startResourceBackfill();
+		}
+	}
+
+	/** 楽曲更新の進捗を選曲画面に表示する(メインスレッド) */
+	private void updateSongMessage() {
+		final SongUpdateTask task = songUpdates.current();
+		if (songMessage != null && task != songMessageTask) {
+			songMessage.stop();
+			songMessage = null;
+		}
+		// フォントを作るので、プレイ中は新しく出さない。 / Creating one builds a font; never during play.
+		if (task == null || current != selector) {
+			return;
+		}
+		final long now = System.currentTimeMillis();
+		if (songMessage == null) {
+			final String text = songUpdateText(task);
+			songMessage = messageRenderer.addMessage(text, text + "0123456789/()% abcdefghijklmnopqrstuvwxyz", Color.CYAN, 1);
+			songMessageTask = task;
+			songMessageTime = now;
+		} else if (now - songMessageTime >= 200) {
+			songMessage.setText(songUpdateText(task));
+			songMessageTime = now;
+		}
+	}
+
+	/** 既存譜面のリソースチェックの進捗を選曲画面に表示する(メインスレッド) */
+	private void updateResourceMessage() {
+		final ResourceBackfill backfill = resourceBackfill;
+		// 楽曲更新中はチェックが止まるので、更新の進捗だけを出す。 / The check waits for song updates, which show their own progress.
+		final ResourceBackfill.Progress progress = backfill != null && songUpdates.current() == null ? backfill.progress() : null;
+		if (progress == null) {
+			if (resourceMessage != null) {
+				resourceMessage.stop();
+				resourceMessage = null;
+			}
+			return;
+		}
+		if (current != selector) {
+			return;
+		}
+		final long now = System.currentTimeMillis();
+		if (resourceMessage != null && now - resourceMessageTime < 200) {
+			return;
+		}
+		final String text = "checking song files : " + progress.processed() + " / " + progress.total()
+				+ " (" + (int) (progress.processed() * 100L / progress.total()) + "%)";
+		if (resourceMessage == null) {
+			resourceMessage = messageRenderer.addMessage(text, text + "0123456789", Color.CYAN, 1);
+		} else {
+			resourceMessage.setText(text);
+		}
+		resourceMessageTime = now;
+	}
+
+	private static String songUpdateText(SongUpdateTask task) {
+		final SongUpdateTask.Progress progress = task.progress();
+		return "updating folder : " + (task.path() == null ? "ALL" : task.path()) + switch (progress.phase()) {
+			case QUEUED, SCANNING -> "  scanning " + progress.found();
+			case UPDATING, WAITING -> "  " + progress.processed() + " / " + progress.total()
+					+ " (" + (int) (Math.max(0, progress.ratio()) * 100) + "%)";
+			case FINISHING, ENDED -> "  finishing";
+		};
 	}
 
 	public void updateTable(TableBar reader) {
 		synchronized (dbShutdown.lock) {
-			if (dbShutdown.isDisposing()) {
+			if (disposing || dbShutdown.isDisposing()) {
 				return;
 			}
-			if (updateSong == null || !updateSong.isAlive()) {
+			if (updateTable == null || !updateTable.isAlive()) {
 				TableUpdateThread started = new TableUpdateThread(reader);
-				updateSong = started;
+				updateTable = started;
 				try {
 					started.start();
 				} catch (RuntimeException | Error e) {
-					updateSong = null;
+					updateTable = null;
 					throw e;
 				}
 			} else {
-				Logger.getGlobal().warning("楽曲更新中のため、更新要求は取り消されました");
+				Logger.getGlobal().warning("難易度表更新中のため、更新要求は取り消されました");
 			}
 		}
 	}
@@ -1342,37 +1492,6 @@ public final class MainController {
 
 		public UpdateThread(String message) {
 			this.message = message;
-		}
-	}
-
-	/**
-	 * 楽曲データベース更新用スレッド
-	 *
-	 * @author exch
-	 */
-	class SongUpdateThread extends UpdateThread {
-
-		private final String path;
-
-		public SongUpdateThread(String path) {
-			super("updating folder : " + (path == null ? "ALL" : path));
-			this.path = path;
-		}
-
-		public void run() {
-			try {
-				Message message = messageRenderer.addMessage(this.message, Color.CYAN, 1);
-				try {
-					getSongDatabase().updateSongDatas(path, config.getBmsroot(), false, getInfoDatabase());
-				} finally {
-					message.stop();
-				}
-				if (!dbShutdown.isDisposing()) {
-					startResourceBackfill();
-				}
-			} finally {
-				dbShutdown.releaseWorker();
-			}
 		}
 	}
 
@@ -1398,6 +1517,8 @@ public final class MainController {
 					accessor.getAccessor().write(td);
 					accessor.setTableData(td);
 				});
+			} catch (RuntimeException e) {
+				Logger.getGlobal().log(java.util.logging.Level.WARNING, "難易度表更新失敗", e);
 			} finally {
 				message.stop();
 			}

@@ -37,7 +37,9 @@ public class KeySoundProcessor {
 	private static final long HIGH_RES_GUARD_NANOS = 20_000_000L;
 	private static final long MAX_COARSE_PARK_NANOS = 250_000_000L;
 	private static final long PAUSED_PARK_NANOS = 20_000_000L;
-	private static final long LEGACY_MAX_PARK_NANOS = 20_000_000L;
+	/** 次の音までの待ちの上限(μs)。再生速度の変更や停止にこの間隔で追従する / Longest single wait; speed changes and stops are noticed this often */
+	static final long MAX_WAIT_MICROS = 10_000;
+	private static final long LEGACY_MAX_PARK_NANOS = MAX_WAIT_MICROS * 1000L;
 	private static final long MAX_QUOTIENT_FOR_NANOS = Long.MAX_VALUE / 100_000L;
 
 	private static final VarHandle CLOCK_CHANGE_SEQ;
@@ -166,6 +168,26 @@ public class KeySoundProcessor {
 			current.requestStop();
 			autoThread = null;
 		}
+	}
+
+	/**
+	 * いまの譜面上の時刻(μs)。プレイタイマーは描画のたびにしか進まないので、前の描画からの経過を時計で足す。
+	 * 再生速度が 100% でないときは、前の描画からの経過にだけ速度を掛ける(それまでの分はプレイタイマーに反映済み)。
+	 * The chart time now: the play timer only moves once per frame, so the time since that frame is added from the clock,
+	 * scaled by the play speed (earlier frames already carry the speed in the play timer).
+	 *
+	 * @param clockMicro 時計から読んだ今の時刻 / now, read from the clock
+	 * @param frameMicro 前の描画の時刻 / time of the last frame
+	 * @param playStartMicro プレイタイマーの開始時刻 / start of the play timer
+	 * @param speed 再生速度(%) / play speed in percent
+	 */
+	static long chartTime(long clockMicro, long frameMicro, long playStartMicro, int speed) {
+		return (clockMicro - playStartMicro) + (clockMicro - frameMicro) * (speed - 100) / 100;
+	}
+
+	/** 譜面上の時間を、再生速度での実時間(μs)に直す / Converts a chart-time span to real time at the play speed */
+	static long realMicros(long chartMicros, int speed) {
+		return chartMicros * 100 / Math.max(1, speed);
 	}
 
 	void notifyPlayClockChanged() {

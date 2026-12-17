@@ -312,6 +312,7 @@ public final class BundledIRIntegrationTest {
         if (legacy && external != null) cp.add(external.toString());
         var command = new ArrayList<String>(List.of(Path.of(System.getProperty("java.home"), "bin",
                 System.getProperty("os.name").startsWith("Windows") ? "java.exe" : "java").toString(),
+                "-Dfile.encoding=UTF-8",
                 "-Dfixture.events=" + root.resolve("events.txt"), "-Dfixture.external=" + (external != null),
                 "-Djava.io.tmpdir=" + root.resolve("tmp")));
         if (external != null && !legacy) command.add("-D" + IRProcessSupport.PLUGIN_CLASSPATH + "=" + external);

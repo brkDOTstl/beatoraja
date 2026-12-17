@@ -2,6 +2,7 @@ package bms.player.beatoraja.song;
 
 import java.sql.Connection;
 import java.sql.SQLException;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -127,22 +128,21 @@ public class SongInformationAccessor extends SQLiteDatabaseAccessor implements A
 			return;
 		}
 		try {
-			StringBuilder str = new StringBuilder(songs.length * 64);
+			final List<String> hashes = new ArrayList<>(songs.length);
 			for (SongData song : songs) {
 				if (song != null && song.getSha256() != null && SQLiteSongDatabaseAccessor.isHexHash(song.getSha256())) {
-					if (str.length() > 0) {
-						str.append(',');
-					}
-					str.append('\'').append(song.getSha256()).append('\'');
+					hashes.add(song.getSha256());
 				}
 			}
-			if (str.length() == 0) {
+			if (hashes.isEmpty()) {
 				return;
 			}
 
-			List<SongInformation> infos = Validatable.removeInvalidElements(qr
-					.query("SELECT * FROM information WHERE sha256 IN (" + str + ")", songhandler));
-			Map<String, SongInformation> bySha256 = new HashMap<>(Math.max(16, infos.size() * 2));
+			List<SongInformation> infos = Validatable.removeInvalidElements(queryByHashes(qr, hashes,
+					group -> "SELECT * FROM information WHERE sha256 IN (" + quoteHashes(group) + ")", songhandler));
+			// 曲ごとに一覧を先頭から探すと、数万曲では曲数の二乗の比較になる。
+			// Scanning the list for every song would take songs x songs comparisons for large lists.
+			final Map<String, SongInformation> bySha256 = new HashMap<>(Math.max(16, infos.size() * 2));
 			for (SongInformation info : infos) {
 				bySha256.putIfAbsent(info.getSha256(), info);
 			}
@@ -150,7 +150,7 @@ public class SongInformationAccessor extends SQLiteDatabaseAccessor implements A
 				if (song == null || song.getSha256() == null) {
 					continue;
 				}
-				SongInformation info = bySha256.get(song.getSha256());
+				final SongInformation info = bySha256.get(song.getSha256());
 				if (info != null) {
 					song.setInformation(info);
 				}
@@ -176,6 +176,17 @@ public class SongInformationAccessor extends SQLiteDatabaseAccessor implements A
 			conn = null;
 			Logger.getGlobal().warning("楽曲情報データベース更新を開始できません : " + e.getMessage());
 			return false;
+		}
+	}
+
+	public void update(SongInformation info) {
+		if (conn == null) {
+			return;
+		}
+		try {
+			insert(qr, conn, "information", info);
+		} catch (SQLException | RuntimeException e) {
+			Logger.getGlobal().warning("楽曲情報の更新をスキップしました : " + info.getSha256() + " : " + e.getMessage());
 		}
 	}
 

@@ -416,15 +416,17 @@ public class FFmpegProcessor implements VideoProcessor {
 				if (texture != null && texture.getWidth() == frame.getWidth() && texture.getHeight() == frame.getHeight()) {
 					texture.draw(frame, 0, 0);
 				} else {
-					Texture old = texture;
+					if (texture != null) {
+						texture.dispose();
+						texture = null;
+					}
 					texture = new Texture(frame);
-					if (old != null) old.dispose();
 				}
 			} catch (Throwable e) {
+				// 描画スレッドで投げ直すとゲームごと終了するので、この動画だけを止める。 / Rethrowing on the render thread would end the game.
 				uploadFailure = e;
 				logFailure("texture-upload", e);
 				exec(Command.HALT);
-				throw new GdxRuntimeException("Movie texture upload failed: " + resource.displayPath(), e);
 			} finally {
 				boolean disposed, releaseFrame;
 				synchronized (pixmapLock) {

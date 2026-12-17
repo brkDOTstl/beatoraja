@@ -4,7 +4,6 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.DriverManager;
 import java.util.Arrays;
-import java.util.Comparator;
 import java.util.List;
 
 import bms.model.BMSModel;
@@ -25,9 +24,7 @@ public final class LunaticRave2ScoreDatabaseTest {
             System.out.println("LunaticRave2ScoreDatabaseTest passed (separate files, interrupted history, idempotent migration and rollback)");
         } finally {
             closeTracked();
-            try (var paths = Files.walk(dir)) {
-                for (var path : paths.sorted(Comparator.reverseOrder()).toList()) Files.delete(path);
-            }
+            TestFiles.deleteTree(dir);
         }
     }
 

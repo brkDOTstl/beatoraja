@@ -59,6 +59,10 @@ public final class GameLauncher {
 	private static final SQLiteSongDatabaseAccessor.SongUpdaterType SONG_UPDATER_TYPE = SQLiteSongDatabaseAccessor.SongUpdaterType.BATCHED;
 
 	static final String VSYNC_FOREGROUND_CAP_PROPERTY = "beatoraja.vsyncForegroundCap";
+	/** ランチャーで中断した楽曲更新をゲームで続ける引数。後ろに SongUpdateTask の rebuildTime が付く。 / Continues an update the launcher stopped; followed by its rebuildTime. */
+	public static final String CONTINUE_SONG_UPDATE = "--continue-song-update=";
+
+	private static long continuedSongUpdate = -1;
 
 	private static final Set<String> illegalSongs = new HashSet<>();
 
@@ -69,7 +73,11 @@ public final class GameLauncher {
 	private GameLauncher() {
 	}
 
-	record LaunchArgs(BMSPlayerMode mode, Path bmsPath, boolean gameRequested, boolean songUpdated) {
+	record LaunchArgs(BMSPlayerMode mode, Path bmsPath, boolean gameRequested, boolean songUpdated, long continuedSongUpdate) {
+		LaunchArgs(BMSPlayerMode mode, Path bmsPath, boolean gameRequested, boolean songUpdated) {
+			this(mode, bmsPath, gameRequested, songUpdated, -1L);
+		}
+
 		boolean shouldLaunchGame() {
 			return shouldLaunchGame(Files.exists(Config.configpath));
 		}
@@ -84,6 +92,7 @@ public final class GameLauncher {
 		Path chartPath = null;
 		boolean gameRequested = false;
 		boolean songUpdated = false;
+		long continuedUpdate = -1L;
 		if (args != null) {
 			for (String s : args) {
 				if ("--game".equals(s)) {
@@ -92,6 +101,13 @@ public final class GameLauncher {
 					songUpdated = true;
 				}
 				if (s.startsWith("-")) {
+					if (s.startsWith(CONTINUE_SONG_UPDATE)) {
+						try {
+							continuedUpdate = Long.parseLong(s.substring(CONTINUE_SONG_UPDATE.length()));
+						} catch (NumberFormatException e) {
+							continuedUpdate = bms.player.beatoraja.song.SongUpdateTask.DIFFERENTIAL;
+						}
+					}
 					if (s.equals("-a")) {
 						auto = BMSPlayerMode.AUTOPLAY;
 					}
@@ -121,7 +137,7 @@ public final class GameLauncher {
 				}
 			}
 		}
-		return new LaunchArgs(auto, chartPath, gameRequested, songUpdated);
+		return new LaunchArgs(auto, chartPath, gameRequested, songUpdated, continuedUpdate);
 	}
 
 	/**
@@ -140,6 +156,7 @@ public final class GameLauncher {
 		}
 
 		LaunchArgs parsed = parseArgs(args);
+		continuedSongUpdate = parsed.continuedSongUpdate();
 		if (parsed.bmsPath() != null) {
 			bmsPath = parsed.bmsPath();
 		}
@@ -223,6 +240,7 @@ public final class GameLauncher {
 			player.selectControllerBackend(config.getControllerBackend());
 			try {
 				main = new MainController(f, config, player, auto, songUpdated, songdb, irStartup);
+				main.continueSongUpdate(continuedSongUpdate);
 			} catch (RuntimeException | Error e) {
 				closeSongDatabaseQuietly(songdb);
 				throw e;

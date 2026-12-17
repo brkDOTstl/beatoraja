@@ -11,11 +11,9 @@ import com.badlogic.gdx.utils.LongArray;
 
 import bms.model.BMSModel;
 import bms.model.LongNote;
-import bms.model.Mode;
 import bms.model.Note;
 import bms.model.TimeLine;
 import bms.player.beatoraja.ClearType;
-import bms.player.beatoraja.BMSPlayerMode;
 import bms.player.beatoraja.PlayerConfig;
 import bms.player.beatoraja.PlayerResource;
 import bms.player.beatoraja.PlayerResource.GaugeHistory;
@@ -57,33 +55,19 @@ final class SecondaryJudging implements SecondaryJudgingGroup.Run {
 		return new SecondaryJudging(player, model, resource, endUs, gauge, null);
 	}
 
-	static SecondaryJudging createTimingProfile(BMSPlayer player, BMSModel model, PlayerResource resource, long endUs,
-			SecondaryScoringRule rule) {
-		if (resource.getPlayMode() == null || resource.getPlayMode().mode != BMSPlayerMode.Mode.PLAY
-				|| resource.getCourseBMSModels() != null) return null;
-		return new SecondaryJudging(player, model, resource, endUs, resource.getScoringConfig().getGauge(), rule.scoreRule());
-	}
-
 	private SecondaryJudging(BMSPlayer player, BMSModel model, PlayerResource resource, long endUs, int startGauge,
 			BMSPlayerRule rule) {
 		config = resource.getScoringConfig();
 		this.resource = resource;
-		timingRuleId = rule == null ? SecondaryScoringRule.BEATORAJA.id()
-				: java.util.Arrays.stream(SecondaryScoringRule.values()).filter(candidate -> candidate.scoreRule() == rule)
-						.findFirst().orElseThrow().id();
+		timingRuleId = rule == BMSPlayerRule.LunaticRave2 ? SecondaryScoringRule.LR2.id() : SecondaryScoringRule.BEATORAJA.id();
 		this.endUs = endUs;
 		var chart = copyChart(model);
 		if (rule == BMSPlayerRule.LunaticRave2) {
 			gauge = new LunaticRave2GrooveGauge(chart, startGauge, resource);
 			judge = new LunaticRave2JudgeManager(player, gauge);
 		} else {
-			var pulsusRules = rule == BMSPlayerRule.Pulsus && model.getMode() == Mode.BEAT_7K
-					&& resource.getOriginalMode() == Mode.BEAT_7K
-					? PulsusNoteRules.forRank(model.getJudgeType().bmsRank()) : null;
-			gauge = pulsusRules != null
-					? new PulsusGrooveGauge(model, startGauge, resource.getChartRuleParameters())
-					: new GrooveGauge(chart, startGauge, BMSPlayerRule.getBMSPlayerRule(chart.getMode()).gauge);
-			judge = new JudgeManager(player, gauge, rule, pulsusRules);
+			gauge = new GrooveGauge(chart, startGauge, BMSPlayerRule.getBMSPlayerRule(chart.getMode()).gauge);
+			judge = new JudgeManager(player, gauge);
 		}
 		gaugeSamples = new FloatArray[gauge.getGaugeTypeLength()];
 		for (int i = 0; i < gaugeSamples.length; i++) gaugeSamples[i] = new FloatArray();

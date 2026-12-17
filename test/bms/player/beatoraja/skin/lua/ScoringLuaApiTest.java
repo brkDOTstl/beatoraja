@@ -23,7 +23,7 @@ public final class ScoringLuaApiTest {
         var resource = KeyboardQueueTestSupport.allocate(PlayerResource.class);
         set(resource, PlayerResource.class, "model", model);
         resource.setScoreData(nativeScore); resource.setPlayMode(BMSPlayerMode.PLAY);
-        resource.setPrimaryScoringSelection(new PrimaryScoringSelection(SecondaryScoringRule.ANGOLMOIS, SecondaryScoringRule.ANGOLMOIS, ""));
+        resource.setPrimaryScoringSelection(new PrimaryScoringSelection(SecondaryScoringRule.LR2, SecondaryScoringRule.LR2, ""));
         resource.setGrooveGauge(primaryGauge); resource.setGauge(primaryHistory);
         var target = new ScoreData(); target.setOption(3); resource.setTargetScoreData(target);
         resource.setAlternateResultScores(List.of(new PlayerResource.AlternateResultScore("beatoraja", "beatoraja", standard, null,
@@ -34,7 +34,7 @@ public final class ScoringLuaApiTest {
         result.getPrimaryScoreDataProperty().setTargetScore(600, null, 750, null, 2, 750);
         result.getPrimaryScoreDataProperty().update(nativeScore);
         var prepare = MusicResult.class.getDeclaredMethod("prepareScoreDisplay"); prepare.setAccessible(true); prepare.invoke(result);
-        resource.setScoringTiming("angolmois", new PlayerResource.TimingData(new int[]{12, 24}, new int[10]));
+        resource.setScoringTiming("lr2", new PlayerResource.TimingData(new int[]{12, 24}, new int[10]));
         resource.setScoringTiming("beatoraja", new PlayerResource.TimingData(new int[]{-12, -6}, new int[10]));
         var api = new LuaTable(); new MainStatePropertyLuaApiExporter(result).export(api);
         check(api.get("float_number").call(org.luaj.vm2.LuaValue.valueOf("timing_average")).todouble() == 18,

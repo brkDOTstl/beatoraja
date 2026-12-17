@@ -40,15 +40,12 @@ public final class PrimaryScoreDataCacheTest {
         player.setGauge(AbstractGrooveGauge.EXHARD);
         check(cache.readScoreData(song, 0).getExscore() == 2, "Unsupported gauge changes cache identity and falls back to beatoraja");
         player.setGauge(AbstractGrooveGauge.NORMAL);
-        player.setPrimaryScoringRule(Mode.BEAT_7K, SecondaryScoringRule.BEMUSE);
-        check(cache.readScoreData(song, 0).getClear() == ClearType.Easy.id, "Timing-only primary falls back in selection");
-        player.setPrimaryScoringRule(Mode.BEAT_7K, SecondaryScoringRule.PULSUS);
-        check(cache.readScoreData(song, 0) == null, "Unplayed selected rule never borrows beatoraja best");
+        player.setPrimaryScoringRule(Mode.BEAT_7K, SecondaryScoringRule.LR2);
         var holdFile = directory.resolve("hold.bme");
         Files.writeString(holdFile, "#PLAYER 1\n#BPM 120\n#RANK 2\n#TOTAL 400\n#WAV01 tap.wav\n#00159:0101\n#00219:01\n");
         var hold = new SongData(ChartDecoder.getDecoder(holdFile).decode(new ChartInformation(holdFile, 0, null)), false);
-        check(cache.readScoreData(hold, 0) == null && cache.scoringInfo(hold, 0).notes() == 3
-                && cache.scoringInfo(hold, 0).maximumScore() == 6, "Unplayed Pulsus LN chart has scoring notes and maximum without a best");
+        check(cache.readScoreData(hold, 0) == null && cache.scoringInfo(hold, 0).notes() == 2
+                && cache.scoringInfo(hold, 0).maximumScore() == 4, "Unplayed LR2 LN chart has scoring notes and maximum without a best");
         var selector = bms.player.beatoraja.input.KeyboardQueueTestSupport.allocate(MusicSelector.class);
         var manager = bms.player.beatoraja.input.KeyboardQueueTestSupport.allocate(BarManager.class);
         manager.currentsongs = new bms.player.beatoraja.select.bar.Bar[]{new bms.player.beatoraja.select.bar.SongBar(hold)};
@@ -57,9 +54,9 @@ public final class PrimaryScoreDataCacheTest {
         bms.player.beatoraja.input.KeyboardQueueTestSupport.set(selector, MusicSelector.class, "scorecache", cache);
         bms.player.beatoraja.input.KeyboardQueueTestSupport.set(selector, MainState.class, "score", new ScoreDataProperty());
         var holdBar = manager.currentsongs[0];
-        var holdBest = new ScoreData(Mode.BEAT_7K); holdBest.setNotes(3); holdBest.setEpg(3); holdBar.setScore(holdBest);
+        var holdBest = new ScoreData(Mode.BEAT_7K); holdBest.setNotes(2); holdBest.setEpg(2); holdBar.setScore(holdBest);
         check(bms.player.beatoraja.skin.property.FloatPropertyFactory.getFloatProperty(140).get(selector) == 1,
-                "Selection PG rate uses Pulsus scoring endpoints instead of the indexed chart count");
+                "Selection PG rate uses the score's own note count");
         holdBest.setNotes(0);
         check(bms.player.beatoraja.skin.property.FloatPropertyFactory.getFloatProperty(140).get(selector) == 0,
                 "Empty score produces a finite zero judge rate");
@@ -68,21 +65,18 @@ public final class PrimaryScoreDataCacheTest {
         player.setGauge(AbstractGrooveGauge.EXHARD);
         check(selector.canCompareRival(holdBar), "Fallback bar can show the compatible beatoraja rival lamp");
         player.setGauge(AbstractGrooveGauge.NORMAL);
-        check(bms.player.beatoraja.skin.property.StringPropertyFactory.getStringProperty(1011).get(selector).equals("Pulsus")
-                && bms.player.beatoraja.skin.property.StringPropertyFactory.getStringProperty(1012).get(selector).equals("Pulsus")
-                && bms.player.beatoraja.skin.property.StringPropertyFactory.getStringProperty(1013).get(selector).equals("Pulsus"),
+        check(bms.player.beatoraja.skin.property.StringPropertyFactory.getStringProperty(1011).get(selector).equals("Lunatic Rave 2")
+                && bms.player.beatoraja.skin.property.StringPropertyFactory.getStringProperty(1012).get(selector).equals("Lunatic Rave 2")
+                && bms.player.beatoraja.skin.property.StringPropertyFactory.getStringProperty(1013).get(selector).equals("Lunatic Rave 2"),
                 "Selection strings expose the planned primary, displayed rule and configured rule");
         player.setGauge(AbstractGrooveGauge.EXHARD);
         check(bms.player.beatoraja.skin.property.StringPropertyFactory.getStringProperty(1011).get(selector).equals("beatoraja")
-                && bms.player.beatoraja.skin.property.StringPropertyFactory.getStringProperty(1013).get(selector).equals("Pulsus"),
+                && bms.player.beatoraja.skin.property.StringPropertyFactory.getStringProperty(1013).get(selector).equals("Lunatic Rave 2"),
                 "Selection rule names follow the same fallback as the score cache");
         player.setGauge(AbstractGrooveGauge.NORMAL);
-        check(bms.player.beatoraja.skin.property.IntegerPropertyFactory.getIntegerProperty(bms.player.beatoraja.skin.SkinProperty.NUMBER_TOTALNOTES).get(selector) == 3
-                && bms.player.beatoraja.skin.property.IntegerPropertyFactory.getIntegerProperty(bms.player.beatoraja.skin.SkinProperty.NUMBER_MAXSCORE).get(selector) == 6,
+        check(bms.player.beatoraja.skin.property.IntegerPropertyFactory.getIntegerProperty(bms.player.beatoraja.skin.SkinProperty.NUMBER_TOTALNOTES).get(selector) == 2
+                && bms.player.beatoraja.skin.property.IntegerPropertyFactory.getIntegerProperty(bms.player.beatoraja.skin.SkinProperty.NUMBER_MAXSCORE).get(selector) == 4,
                 "Selection skin properties use chart scoring metadata when no best exists");
-        player.setPrimaryScoringRule(Mode.BEAT_7K, SecondaryScoringRule.ANGOLMOIS);
-        check(cache.scoringInfo(hold, 0).notes() == 2 && cache.scoringInfo(hold, 0).maximumScore() == 750,
-                "Unplayed Angolmois maximum follows native scoring");
         player.setGauge(AbstractGrooveGauge.EXHARD);
         check(cache.scoringInfo(hold, 0).maximumScore() == 4, "Unplayed scoring metadata follows beatoraja fallback");
         manager.currentsongs = new bms.player.beatoraja.select.bar.Bar[]{new bms.player.beatoraja.select.bar.GradeBar(new CourseData())};

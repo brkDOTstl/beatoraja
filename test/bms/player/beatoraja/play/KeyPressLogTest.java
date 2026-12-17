@@ -25,7 +25,6 @@ public final class KeyPressLogTest {
         totals();
         judgedPresses(BMSPlayerRule.Beatoraja_7);
         judgedPresses(BMSPlayerRule.LunaticRave2);
-        judgedPresses(BMSPlayerRule.Angolmois);
         autoplayPresses();
         secondaryJudgeHasNoLog();
         System.out.println("KeyPressLogTest passed");
@@ -208,7 +207,7 @@ public final class KeyPressLogTest {
                 "An empty press has no judgement, not the previous one: " + rule);
         check(log.getJudge(lane, 1) >= 0 && log.getJudge(lane, 1) <= 2,
                 "A press that hits a note carries that judgement: " + rule + " got " + log.getJudge(lane, 1));
-        check(log.getFastMicro(lane, 1) == -3_000 || rule == BMSPlayerRule.LunaticRave2 || rule == BMSPlayerRule.Angolmois,
+        check(log.getFastMicro(lane, 1) == -3_000 || rule == BMSPlayerRule.LunaticRave2,
                 "The judgement keeps its timing offset: " + rule);
         check(log.getPressTime(lane, 1) == 12_003_000 && log.getReleaseTime(lane, 1) == 12_060_000,
                 "Second press times: " + rule);
@@ -231,7 +230,7 @@ public final class KeyPressLogTest {
 
     private static void secondaryJudgeHasNoLog() throws Exception {
         var f = fixture(BMSPlayerRule.Beatoraja_7);
-        var headless = new JudgeManager(f.player, f.gauge, BMSPlayerRule.Beatoraja_7, null);
+        var headless = new JudgeManager(f.player, f.gauge);
         headless.setKeyPressLog(new KeyPressLog());
         check(headless.getKeyPressLog() == null, "A secondary judge never records into a log");
     }

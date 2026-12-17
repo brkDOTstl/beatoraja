@@ -1,7 +1,5 @@
 package bms.player.beatoraja.play;
 
-import java.util.Arrays;
-
 import bms.model.*;
 import bms.player.beatoraja.*;
 import bms.player.beatoraja.input.BMSPlayerInputProcessor;
@@ -42,44 +40,23 @@ public final class JudgeManager extends AbstractJudgeManager {
 	private final int auto_minduration = 80;
 
 	private JudgeAlgorithm algorithm;
-	private final BMSPlayerRule timingProfile;
-	private final PulsusNoteRules pulsusRules;
 	private boolean[] capturedHeld;
 
 	JudgeManager(BMSPlayer main) {
-		this(main, null, null, null);
+		this(main, null);
 	}
 
-	JudgeManager(BMSPlayer main, AbstractGrooveGauge gauge, BMSPlayerRule timingProfile, PulsusNoteRules pulsusRules) {
+	JudgeManager(BMSPlayer main, AbstractGrooveGauge gauge) {
 		super(main, gauge);
-		this.timingProfile = timingProfile;
-		this.pulsusRules = pulsusRules;
 	}
 
+	/** The standard engine always honours the chart judge rank, including headless secondary runs. */
 	@Override
-	boolean usesChartJudgeRank() { return timingProfile == null; }
-	@Override public int[] getTimingJudgeArea() {
-		if (pulsusRules == null) return super.getTimingJudgeArea();
-		int pg = pulsusRules.perfectGreatUs() / 1000, gr = pulsusRules.greatUs() / 1000, gd = pulsusRules.goodUs() / 1000;
-		return new int[]{-pg, pg, -gr, gr, -gd, gd, -200, 200, -200, 1000};
-	}
+	boolean usesChartJudgeRank() { return true; }
 
 	@Override
 	BMSPlayerRule ruleFor(Mode mode) {
-		return timingProfile != null ? timingProfile : BMSPlayerRule.getBMSPlayerRule(mode);
-	}
-
-	@Override
-	int scoringNoteCount(BMSModel model) {
-		if (pulsusRules == null) return super.scoringNoteCount(model);
-		// Count both hold endpoints without changing the chart count used by GrooveGauge.
-		int notes = 0;
-		for (var timeline : model.getAllTimeLines()) {
-			for (int lane = 0; lane < model.getMode().key; lane++) {
-				if (isPulsusNote(timeline.getNote(lane))) notes++;
-			}
-		}
-		return notes;
+		return BMSPlayerRule.getBMSPlayerRule(mode);
 	}
 
 	@Override
@@ -90,7 +67,7 @@ public final class JudgeManager extends AbstractJudgeManager {
 	@Override
 	LaneState[] initLanes(LaneProperty property, Lane[] lanes) {
 		states = new StandardLane[lanes.length];
-		for (int i = 0; i < lanes.length; i++) states[i] = new StandardLane(i, property, lanes[i], pulsusRules != null);
+		for (int i = 0; i < lanes.length; i++) states[i] = new StandardLane(i, property, lanes[i]);
 		return states;
 	}
 
@@ -148,11 +125,6 @@ public final class JudgeManager extends AbstractJudgeManager {
 	}
 
 	@Override
-	boolean keepsCombo(Note note, int judge) {
-		return (pulsusRules != null && judge == 5) || super.keepsCombo(note, judge);
-	}
-
-	@Override
 	void advancePassing(final long mtime) {
 		if (passingAdvanced && mtime == prevmtime) return;
 		passingAdvanced = true;
@@ -179,8 +151,8 @@ public final class JudgeManager extends AbstractJudgeManager {
 				}
 				if (note instanceof LongNote lnote) {
 					// HCN判定
-					if (pulsusRules == null && ((lnote.getType() == LongNote.TYPE_UNDEFINED && lntype == BMSModel.LNTYPE_HELLCHARGENOTE)
-							|| lnote.getType() == LongNote.TYPE_HELLCHARGENOTE)) {
+					if ((lnote.getType() == LongNote.TYPE_UNDEFINED && lntype == BMSModel.LNTYPE_HELLCHARGENOTE)
+							|| lnote.getType() == LongNote.TYPE_HELLCHARGENOTE) {
 						if (lnote.isEnd()) {
 							state.passing = null;
 							state.mpassingcount = 0;
@@ -299,10 +271,6 @@ public final class JudgeManager extends AbstractJudgeManager {
 				return;
 			}
 			final StandardLane state = states[lane];
-			if (pulsusRules != null) {
-				processPulsusInput(state, pmtime, pressed);
-				return;
-			}
 			final Config config = main.resource.getConfig();
 			state.lanemodel.reset();
 			final int sc = state.sckey;
@@ -517,87 +485,8 @@ public final class JudgeManager extends AbstractJudgeManager {
 		}
 	}
 
-	private static boolean isPulsusNote(Note note) {
-		return note instanceof NormalNote || (note instanceof LongNote ln && ln.getPair() != null);
-	}
-
-	private void processPulsusInput(StandardLane state, long inputUs, boolean pressed) {
-		expirePulsusNotes(inputUs);
-		if (!pressed) {
-			releasePulsusNote(state, inputUs);
-			return;
-		}
-		Note closest = null;
-		long distance = Long.MAX_VALUE;
-		Note[] notes = state.lanemodel.getNotes();
-		for (int i = state.pulsusCursor; i < notes.length; i++) {
-			Note note = notes[i];
-			long delta = note.getMicroTime() - inputUs;
-			if (delta >= PulsusNoteRules.EARLY_LIMIT_US) break;
-			if (delta >= 0 && delta >= distance) break;
-			if (!isPulsusNote(note) || note.getState() != 0) continue;
-			if (note instanceof LongNote ln && ln.isEnd()) continue;
-			if (Math.abs(delta) < distance) {
-				closest = note;
-				distance = Math.abs(delta);
-			}
-		}
-		if (closest == null) return;
-		long delta = closest.getMicroTime() - inputUs;
-		int judge = pulsusRules.judge(delta, false);
-		updateMicro(state, closest, inputUs, judge, delta, judge != 5);
-	}
-
-	private void releasePulsusNote(StandardLane state, long inputUs) {
-		var tails = state.pulsusTails;
-		while (state.pulsusTailCursor < tails.length && tails[state.pulsusTailCursor].getState() != 0) {
-			state.pulsusTailCursor++;
-		}
-		LongNote closest = null;
-		long distance = Long.MAX_VALUE;
-		for (int i = state.pulsusTailCursor; i < tails.length; i++) {
-			var tail = tails[i];
-			// Tails become candidates in head order, even for a very long hold.
-			if (tail.getPair().getMicroTime() - inputUs > PulsusNoteRules.EARLY_LIMIT_US) break;
-			if (tail.getState() != 0) continue;
-			long delta = Math.abs(tail.getMicroTime() - inputUs);
-			if (delta < distance) {
-				closest = tail;
-				distance = delta;
-			}
-		}
-		if (closest == null || closest.getPair().getState() == 0) return;
-		long delta = closest.getMicroTime() - inputUs;
-		updateMicro(state, closest, inputUs, pulsusRules.judge(delta, true), delta, true);
-	}
-
-	private void expirePulsusNotes(long nowUs) {
-		for (StandardLane state : states) {
-			Note[] notes = state.lanemodel.getNotes();
-			while (state.pulsusCursor < notes.length) {
-				Note note = notes[state.pulsusCursor];
-				if (isPulsusNote(note) && note.getState() == 0) {
-					long delta = note.getMicroTime() - nowUs;
-					if (delta >= -PulsusNoteRules.LATE_LIMIT_US) break;
-					updateMicro(state, note, nowUs, 4, delta, true);
-					if (note instanceof LongNote head && !head.isEnd() && head.getPair().getState() == 0) {
-						// A missed head resolves the paired tail at the same timestamp.
-						var tail = head.getPair();
-						long tailDelta = tail.getMicroTime() - nowUs;
-						updateMicro(state, tail, nowUs, pulsusRules.judge(tailDelta, true), tailDelta, true);
-					}
-				}
-				state.pulsusCursor++;
-			}
-		}
-	}
-
 	@Override
 	void finishTime(long mtime) {
-		if (pulsusRules != null) {
-			expirePulsusNotes(mtime);
-			return;
-		}
 		final TimerManager timer = main.timer;
 		final Config config = main.resource.getConfig();
 		// ノート通過系判定
@@ -699,17 +588,11 @@ public final class JudgeManager extends AbstractJudgeManager {
 		boolean inclease;
 		long mpassingcount;
 		int lnendJudge = Integer.MIN_VALUE;
-		final LongNote[] pulsusTails;
-		int pulsusCursor;
-		int pulsusTailCursor;
 
-		StandardLane(int lane, LaneProperty property, Lane lanemodel, boolean pulsus) {
+		StandardLane(int lane, LaneProperty property, Lane lanemodel) {
 			super(lane, property, lanemodel);
 			timerActive = SkinPropertyMapper.hcnActiveTimerId(player, offset);
 			timerDamage = SkinPropertyMapper.hcnDamageTimerId(player, offset);
-			pulsusTails = pulsus ? Arrays.stream(lanemodel.getNotes())
-					.filter(note -> note instanceof LongNote ln && !ln.isEnd() && ln.getPair() != null)
-					.map(note -> ((LongNote) note).getPair()).toArray(LongNote[]::new) : null;
 		}
 	}
 }

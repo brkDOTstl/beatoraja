@@ -34,8 +34,6 @@ public final class SecondaryJudgingTest {
         checkAutoShiftOrder();
         checkConfiguration();
         checkMultipleRuns();
-        checkTimingProfiles();
-        checkPulsusIsolation();
         System.out.println("SecondaryJudgingTest passed (primary parity, LR2 parity, FIFO/legacy, LN, mine, closure and auto shift)");
     }
 
@@ -306,120 +304,6 @@ public final class SecondaryJudgingTest {
                     && results.get(0).judgment().passed() == 2 && results.get(1).judgment().passed() == 3
                     && f.judge.getPastNotes() == 3, "Closure of one secondary does not remove input from any other run");
         }
-    }
-
-    private static void checkTimingProfiles() throws Exception {
-        for (boolean queued : new boolean[]{true, false}) {
-            var primary = timingFixture(queued);
-            var baseline = timingFixture(queued);
-            primary.playerConfig.setSecondaryScoringRuleIds(new String[]{"pulsus", "raindrop", "bemuse"});
-            primary.playerConfig.setCustomJudge(true);
-            primary.playerConfig.setKeyJudgeWindowRatePerfectGreat(10);
-            var group = Objects.requireNonNull(SecondaryJudgingGroup.create(
-                    primary.judge.main, primary.model, primary.resource, END));
-            for (var tick : List.of(
-                    new Tick(981_000, true), new Tick(990_000, false),
-                    new Tick(1_979_000, true), new Tick(1_990_000, false),
-                    new Tick(2_880_000, true), new Tick(2_990_000, false), new Tick(END, null))) {
-                driveGroup(primary, group, tick);
-                driveGroup(baseline, null, tick);
-                check(snapshot(primary).equals(snapshot(baseline)) && primary.audioEvents.equals(baseline.audioEvents),
-                        "Timing profiles must not change beatoraja scoring or audio");
-            }
-            var results = group.finish(true);
-            check(results.stream().map(result -> result.rule().id()).toList().equals(List.of("pulsus", "raindrop", "bemuse")),
-                    "Use the configured order and distinct rule identities");
-            var pulsus = results.get(0).judgment();
-            var raindrop = results.get(1).judgment();
-            var bemuse = results.get(2).judgment();
-            check(pulsus.judgeCounts().get(2) == 2 && pulsus.judgeCounts().get(6) == 1,
-                    "Pulsus: 19/21 ms GREAT and 120 ms BAD");
-            check(raindrop.judgeCounts().get(0) == 2 && raindrop.judgeCounts().get(4) == 1,
-                    "raindrop: 19/21 ms PGREAT and 120 ms GOOD, independent of chart/custom judge rank");
-            check(bemuse.judgeCounts().get(0) == 1 && bemuse.judgeCounts().get(2) == 1
-                    && bemuse.judgeCounts().get(6) == 1 && bemuse.judgeCounts().get(10) == 0,
-                    "Bemuse: 19 ms PGREAT, 21 ms GREAT, 120 ms BAD and no fifth press window");
-            check(pulsus.gaugeHistory().gauge() != bemuse.gaugeHistory().gauge()
-                    && bemuse.gaugeHistory().gauge() != primary.gauge, "Each timing profile owns its gauge");
-        }
-        var primary = timingFixture(true);
-        primary.playerConfig.setSecondaryScoringRuleIds(new String[]{"bemuse"});
-        var group = Objects.requireNonNull(SecondaryJudgingGroup.create(
-                primary.judge.main, primary.model, primary.resource, END));
-        driveGroup(primary, group, new Tick(795_000, true));
-        check(group.finish(false).get(0).judgment().judgeCounts().get(10) == 0,
-                "An early press beyond the Bemuse BAD window does not become an empty POOR");
-    }
-
-    private static Fixture timingFixture(boolean queued) throws Exception {
-        var model = new BMSModel();
-        model.setMode(Mode.BEAT_7K);
-        model.setSHA256("2".repeat(64));
-        model.setTotal(120);
-        model.setJudgerank(50);
-        model.setAllTimeLine(new TimeLine[]{line(1, 1_000_000, new NormalNote(0)),
-                line(2, 2_000_000, new NormalNote(0)), line(3, 3_000_000, new NormalNote(0))});
-        return new Fixture(model, queued);
-    }
-
-    private static void checkPulsusIsolation() throws Exception {
-        for (boolean queued : new boolean[]{true, false}) {
-            var baseline = denseFixture(queued);
-            var withPulsus = denseFixture(queued);
-            var otherRules = new String[]{"lr2", "raindrop", "bemuse"};
-            baseline.playerConfig.setSecondaryScoringRuleIds(otherRules);
-            withPulsus.playerConfig.setSecondaryScoringRuleIds(new String[]{"pulsus", "lr2", "raindrop", "bemuse"});
-            var baselineGroup = Objects.requireNonNull(SecondaryJudgingGroup.create(
-                    baseline.player, baseline.model, baseline.resource, END));
-            var pulsusGroup = Objects.requireNonNull(SecondaryJudgingGroup.create(
-                    withPulsus.player, withPulsus.model, withPulsus.resource, END));
-            for (var tick : List.of(new Tick(799_999, true), new Tick(820_000, false),
-                    new Tick(1_055_000, true), new Tick(1_055_500, false), new Tick(1_056_000, true),
-                    new Tick(1_057_000, false), new Tick(3_000_000, true),
-                    new Tick(3_500_000, false), new Tick(END, null))) {
-                driveGroup(baseline, baselineGroup, tick);
-                driveGroup(withPulsus, pulsusGroup, tick);
-                check(snapshot(baseline).equals(snapshot(withPulsus))
-                                && Arrays.equals(baseline.judge.getGhost(), withPulsus.judge.getGhost())
-                                && baseline.audioEvents.equals(withPulsus.audioEvents),
-                        "Pulsus must not affect primary scoring, ghost or audio at " + tick.time());
-            }
-            var expected = baselineGroup.finish(true);
-            var actual = pulsusGroup.finish(true);
-            check(expected.size() == 3 && actual.size() == 4 && actual.get(0).rule() == SecondaryScoringRule.PULSUS,
-                    "All selected rules ran");
-            var pulsus = actual.get(0).judgment();
-            check(pulsus.outcome() == FINISHED && pulsus.notes() == 4 && pulsus.passed() == 4
-                            && pulsus.exScore() == 4 && pulsus.maxCombo() == 3,
-                    "Pulsus used nearest-note selection and scored both LN endpoints in the shared input path");
-            for (int i = 0; i < expected.size(); i++) {
-                var previous = expected.get(i);
-                var current = actual.get(i + 1);
-                var oldJudgment = previous.judgment();
-                var newJudgment = current.judgment();
-                var oldHistory = oldJudgment.gaugeHistory();
-                var newHistory = newJudgment.gaugeHistory();
-                check(previous.rule() == current.rule()
-                                && oldJudgment.toLocalAttempt(baseline.model).equals(newJudgment.toLocalAttempt(withPulsus.model))
-                                && oldHistory.timesUs().equals(newHistory.timesUs())
-                                && Arrays.equals(oldHistory.values(), newHistory.values()),
-                        "Pulsus must not affect scores or gauge history for " + previous.rule());
-            }
-        }
-    }
-
-    private static Fixture denseFixture(boolean queued) throws Exception {
-        var model = new BMSModel();
-        model.setMode(Mode.BEAT_7K);
-        model.setSHA256("3".repeat(64));
-        model.setTotal(120);
-        var head = new LongNote(0);
-        head.setType(LongNote.TYPE_LONGNOTE);
-        var tail = new LongNote(0);
-        model.setAllTimeLine(new TimeLine[]{line(1, 1_000_000, new NormalNote(0)),
-                line(2, 1_062_500, new NormalNote(0)), line(3, 3_000_000, head), line(4, 4_000_000, tail)});
-        head.setPair(tail);
-        return new Fixture(model, queued, Beatoraja_7, new BMSPlayerRule.ChartParameters(2, 120), NORMAL);
     }
 
     private record Score(int passed, int exScore, int maxCombo, List<Integer> counts, int type, float value) {}

@@ -1172,6 +1172,9 @@ public final class PlayerConfig {
 
 	public void validate() {
 		setSecondaryScoringRuleIds(secondaryScoringRuleIds);
+		// Rules removed from this build (or otherwise unknown) fall back to beatoraja.
+		if (primaryScoringRuleIds == null) primaryScoringRuleIds = new HashMap<>();
+		primaryScoringRuleIds.entrySet().removeIf(e -> e.getKey() == null || SecondaryScoringRule.byId(e.getValue()) == null);
 		validateShortcuts();
 		if(skin == null) {
 			skin = new SkinConfig[SkinType.getMaxSkinTypeID() + 1];

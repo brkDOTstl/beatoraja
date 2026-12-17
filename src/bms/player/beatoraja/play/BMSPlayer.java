@@ -83,6 +83,8 @@ public class BMSPlayer extends MainState {
 	 */
 	private ReplayData replay = null;
 	private ReplayData chartReplay;
+	/** Primary scoring rule id of a replay this build cannot play back; non-null bounces straight back to select. */
+	private String unsupportedReplayRule;
 
 	private volatile int playspeed = 100;
 
@@ -178,6 +180,7 @@ public class BMSPlayer extends MainState {
 					if (replays != null) {
 						for (ReplayData rd : replays) {
 							resource.addCourseReplay(rd);
+							rejectUnsupportedReplay(rd);
 						}
 						replay = replays[0];
 					} else {
@@ -190,13 +193,16 @@ public class BMSPlayer extends MainState {
 					for (int i = 0; i < resource.getCourseBMSModels().length; i++) {
 						if (resource.getCourseBMSModels()[i].getMD5().equals(resource.getBMSModel().getMD5())) {
 							replay = resource.getCourseReplay()[i];
+							rejectUnsupportedReplay(replay);
 						}
 					}
 				}
 			} else {
 				// 1曲モードのリプレイ読み込み
 				replay = main.getPlayDataAccessor().readReplayData(model, config.getLnmode(), autoplay.id);
-				if (replay != null) {
+				if (replay != null && rejectUnsupportedReplay(replay)) {
+					// Stays a REPLAY of the loaded data (never converted to PLAY); render() returns to select.
+				} else if (replay != null) {
 					boolean isReplayPatternPlay = false;
 					if(main.getInputProcessor().getKeyState(1)) {
 						//保存された譜面オプション/Random Seedから譜面再現
@@ -398,11 +404,35 @@ public class BMSPlayer extends MainState {
 		score = eligibility.updateScore();
 		Logger.getGlobal().info("アシストレベル : " + assist + " - スコア保存 : " + score);
 
+		if (unsupportedReplayRule != null) score = false;
 		resource.setUpdateScore(score);
 		resource.setUpdateCourseScore(resource.isUpdateCourseScore() && score);
 		final int difficulty = resource.getSongdata() != null ? resource.getSongdata().getDifficulty() : 0;
 		resource.getSongdata().setBMSModel(model);
 		resource.getSongdata().setDifficulty(difficulty);
+	}
+
+	/**
+	 * Marks a replay recorded with a primary scoring rule this build no longer implements. The player then never
+	 * plays it, never records a score and leaves the replay file untouched.
+	 */
+	private boolean rejectUnsupportedReplay(ReplayData rd) {
+		final String unsupported = PrimaryScoringSelection.unsupportedReplayRule(rd);
+		if (unsupported == null) return false;
+		if (unsupportedReplayRule == null) {
+			unsupportedReplayRule = unsupported;
+			final String message = PrimaryScoringSelection.unsupportedReplayMessage(unsupported);
+			Logger.getGlobal().warning(message);
+			if (main.getMessageRenderer() != null) {
+				main.getMessageRenderer().addMessage(message, 3000, com.badlogic.gdx.graphics.Color.ORANGE, 1);
+			}
+		}
+		return true;
+	}
+
+	/** Primary scoring rule id of the rejected replay, or {@code null} when the replay (if any) is playable. */
+	String unsupportedReplayRule() {
+		return unsupportedReplayRule;
 	}
 
 	/** Replay modifiers are restored without changing the user's current configuration. */
@@ -620,7 +650,7 @@ public class BMSPlayer extends MainState {
 	@Override
 	public void render() {
 		final PlaySkin skin = (PlaySkin) getSkin();
-		if(skin == null) {
+		if(skin == null || unsupportedReplayRule != null) {
 			main.changeState(MainStateType.MUSICSELECT);
 			return;
 		}
@@ -1368,7 +1398,7 @@ public class BMSPlayer extends MainState {
 		replay.primaryScoringRuleId = resource.getPrimaryScoringSelection().effective().id();
 		replay.requestedPrimaryScoringRuleId = resource.getPrimaryScoringSelection().requested().id();
 		replay.primaryScoringFallbackReason = resource.getPrimaryScoringSelection().reason();
-		replay.scoringFrameUs = playRule == BMSPlayerRule.Angolmois ? AngolmoisEngine.FRAME_US : 0;
+		replay.scoringFrameUs = 0;
 		replay.chartModifiers = playinfo.chartModifiers;
 		replay.scoringSettings = playinfo.scoringSettings;
 		replay.judgeAlgorithm = playinfo.judgeAlgorithm;
@@ -1477,7 +1507,6 @@ public class BMSPlayer extends MainState {
 	}
 
 	static boolean updateGaugeAutoShift(AbstractGrooveGauge gauge, PlayerConfig config, boolean failureForClosure) {
-		if (gauge instanceof AngolmoisGrooveGauge) return failureForClosure;
 		final int autoShift = config.getGaugeAutoShift();
 		switch (autoShift) {
 			case PlayerConfig.GAUGEAUTOSHIFT_NONE:

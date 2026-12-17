@@ -191,8 +191,7 @@ public class MusicResult extends AbstractResult {
 	public String getDisplayScoringSummary() {
 		String[] gauges = {"ASSIST EASY", "EASY", "NORMAL", "HARD", "EX-HARD", "HAZARD", "CLASS", "EX-CLASS", "EX-HARD CLASS"};
 		int gauge = getGaugeType();
-		String gaugeName = currentTimingRuleId().equals(SecondaryScoringRule.ANGOLMOIS.id()) ? "NORMAL"
-				: gauge >= 0 && gauge < gauges.length ? gauges[gauge] : "GAUGE";
+		String gaugeName = gauge >= 0 && gauge < gauges.length ? gauges[gauge] : "GAUGE";
 		String notice = (isShowingSecondaryScore() ? "Secondary: " : "Primary: ") + getDisplayScoringRuleName() + " / " + gaugeName;
 		var score = getDisplayScore();
 		if (score != null && score.getNativeScore() >= 0) notice += " / SCORE " + score.getNativeScore() + " / " + score.getNativeMaxScore();
@@ -238,7 +237,6 @@ public class MusicResult extends AbstractResult {
 
 	private void changeGaugeGraph() {
 		var rule = SecondaryScoringRule.byId(currentTimingRuleId());
-		if (rule == SecondaryScoringRule.ANGOLMOIS) return;
 		int type = getGaugeType();
 		int next = type;
 		int length = getDisplayGaugeSamples().length;

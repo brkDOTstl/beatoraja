@@ -56,12 +56,14 @@ public final class LunaticRave2ModeComparisonTest {
 
     private static void checkSecondaryModesAndStorage() throws Exception {
         var directory = Files.createTempDirectory("lr2-mode-scores");
+        var open = new java.util.ArrayList<AutoCloseable>();
         try {
             Files.createDirectory(directory.resolve("test"));
             var config = new Config();
             config.setPlayerpath(directory.toString());
             config.setPlayername("test");
             var data = new PlayDataAccessor(config);
+            open.add(data);
             for (var chart : CHARTS) {
                 var rule = BMSPlayerRule.getBMSPlayerRule(chart.mode());
                 for (boolean queued : new boolean[]{false, true}) {
@@ -112,6 +114,7 @@ public final class LunaticRave2ModeComparisonTest {
                         data.writeScoreData(primaryScore, primary.model, 0, true);
                         data.writeLunaticRave2Attempt(attempt, true);
                         var reopened = new PlayDataAccessor(config);
+                        open.add(reopened);
                         var lr2Best = reopened.readLunaticRave2Best(attempt.sha256(), attempt.mode());
                         check(lr2Best != null && lr2Best.getRule() == LunaticRave2 && lr2Best.getExscore() == result.exScore()
                                         && lr2Best.getPlaycount() == 1
@@ -121,6 +124,8 @@ public final class LunaticRave2ModeComparisonTest {
                 }
             }
         } finally {
+            // Release every SQLite connection first so Windows can delete the files.
+            for (var closeable : open) closeable.close();
             try (var paths = Files.walk(directory)) {
                 for (var path : paths.sorted(Comparator.reverseOrder()).toList()) Files.delete(path);
             }

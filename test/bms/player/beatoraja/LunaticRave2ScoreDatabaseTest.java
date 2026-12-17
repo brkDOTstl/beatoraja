@@ -24,16 +24,30 @@ public final class LunaticRave2ScoreDatabaseTest {
             migrationRetry(Files.createDirectory(dir.resolve("migration-retry")));
             System.out.println("LunaticRave2ScoreDatabaseTest passed (separate files, interrupted history, idempotent migration and rollback)");
         } finally {
+            closeTracked();
             try (var paths = Files.walk(dir)) {
                 for (var path : paths.sorted(Comparator.reverseOrder()).toList()) Files.delete(path);
             }
         }
     }
 
+    private static final List<AutoCloseable> OPEN = new java.util.ArrayList<>();
+
+    /** Every accessor is closed before the temp dir is deleted, so Windows holds no SQLite file locks. */
+    private static <T extends AutoCloseable> T track(T closeable) {
+        OPEN.add(closeable);
+        return closeable;
+    }
+
+    private static void closeTracked() throws Exception {
+        for (var closeable : OPEN) closeable.close();
+        OPEN.clear();
+    }
+
     private static void migrationRetry(Path profile) throws Exception {
         var old = profile.resolve("score-lunaticrave2.db");
         createLegacy(old);
-        var store = new RuleScoreStore(profile, "_lr2");
+        var store = track(new RuleScoreStore(profile, "_lr2"));
         var history = profile.resolve("scoredatalog_lr2.db");
         var bestLog = profile.resolve("scorelog_lr2.db");
         execute(history, """
@@ -50,7 +64,7 @@ public final class LunaticRave2ScoreDatabaseTest {
                 "failure rolls back earlier migrated rows and bests");
         execute(history, "DROP TRIGGER reject_second_attempt");
         store.importLegacyLr2(old);
-        new RuleScoreStore(profile, "_lr2").importLegacyLr2(old);
+        track(new RuleScoreStore(profile, "_lr2")).importLegacyLr2(old);
         check(store.readBest(HASH, 0).getPlaycount() == 1
                         && count(history, "scoredatalog") == 2 && count(bestLog, "scorelog") == 1,
                 "migration can retry and then is idempotent across restarts");
@@ -61,7 +75,7 @@ public final class LunaticRave2ScoreDatabaseTest {
         config.setPlayerpath(dir.toString());
         config.setPlayername("test");
         var profile = Files.createDirectory(dir.resolve("test"));
-        var scores = new PlayDataAccessor(config);
+        var scores = track(new PlayDataAccessor(config));
         var lr2File = profile.resolve("score_lr2.db");
         var historyFile = profile.resolve("scoredatalog_lr2.db");
         var bestLogFile = profile.resolve("scorelog_lr2.db");
@@ -75,7 +89,7 @@ public final class LunaticRave2ScoreDatabaseTest {
         old.setEpg(100);
         old.setClear(ClearType.Easy.id);
         old.setCombo(150);
-        new ScoreDatabaseAccessor(standardFile.toString()).setScoreData(old);
+        track(new ScoreDatabaseAccessor(standardFile.toString())).setScoreData(old);
         check(scores.readScoreData(model, 0).getExscore() == 200, "legacy best readable");
         check(scores.readLunaticRave2Best(HASH, 0) == null && !Files.exists(lr2File),
                 "a read does not create the LR2 file or use the standard best");
@@ -94,7 +108,7 @@ public final class LunaticRave2ScoreDatabaseTest {
         check(Files.isRegularFile(standardFile) && Files.isRegularFile(lr2File)
                         && Files.isRegularFile(historyFile) && Files.isRegularFile(bestLogFile), "separate LR2 files");
 
-        var reopened = new PlayDataAccessor(config);
+        var reopened = track(new PlayDataAccessor(config));
         int next = 100;
         for (var rule : SecondaryScoringRule.values()) {
             if (rule == SecondaryScoringRule.LR2) continue;

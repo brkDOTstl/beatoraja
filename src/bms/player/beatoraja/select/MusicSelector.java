@@ -501,6 +501,18 @@ public class MusicSelector extends MainState {
 			resource.setRankingData(currentir);
 			ScoreData rival = current.getRivalScore();
 			resource.setRivalScoreData(rival);
+			if (play.mode == BMSPlayerMode.Mode.REPLAY) {
+				// A replay recorded with a scoring rule this build no longer implements is never played back,
+				// never falls through to PLAY and never touches scores or the replay file.
+				final ReplayData stored = main.getPlayDataAccessor().readReplayData(resource.getBMSModel(), config.getLnmode(), play.id);
+				final String unsupported = bms.player.beatoraja.play.PrimaryScoringSelection.unsupportedReplayRule(stored);
+				if (unsupported != null) {
+					final String message = bms.player.beatoraja.play.PrimaryScoringSelection.unsupportedReplayMessage(unsupported);
+					Logger.getGlobal().warning(message + " : " + song.getPath());
+					main.getMessageRenderer().addMessage(message, 3000, Color.ORANGE, 1);
+					return;
+				}
+			}
 			ReplayData chartOption = null;
 			ReplayData replay;
 			switch(ChartReplicationMode.get(config.getChartReplicationMode())) {
@@ -565,10 +577,17 @@ public class MusicSelector extends MainState {
 			return;
 		}
 
-		if (!_readCourse(mode, gradeBar)) {
+		final CourseLoadStatus status = _readCourse(mode, gradeBar);
+		if (status == CourseLoadStatus.FAILED) {
 			main.getMessageRenderer().addMessage("Failed to loading Course : Some of songs not found", 1200, Color.RED, 1);
 			Logger.getGlobal().info("段位の楽曲が揃っていません");
 		}
+	}
+
+	private enum CourseLoadStatus {
+		STARTED,
+		REJECTED_REPLAY,
+		FAILED
 	}
 
 	private void readRandomCourse(BMSPlayerMode mode) {
@@ -586,22 +605,39 @@ public class MusicSelector extends MainState {
 			return;
 		}
 
-		if (_readCourse(mode, gradeBar)) {
+		final CourseLoadStatus status = _readCourse(mode, gradeBar);
+		if (status == CourseLoadStatus.STARTED) {
 			manager.addRandomCourse(gradeBar, manager.getDirectoryString());
 			manager.updateBar();
 			manager.setSelected(gradeBar);
-		} else {
+		} else if (status == CourseLoadStatus.FAILED) {
 			main.getMessageRenderer().addMessage("Failed to loading Random Course : Some of songs not found", 1200, Color.RED, 1);
 			Logger.getGlobal().info("ランダムコースの楽曲が揃っていません");
 		}
 	}
 
-	private boolean _readCourse(BMSPlayerMode mode, GradeBar gradeBar) {
+	private CourseLoadStatus _readCourse(BMSPlayerMode mode, GradeBar gradeBar) {
 		resource.clear();
 		resource.setPlaySide(getSelectedPlaySide());
 		final SongData[] songs = gradeBar.getSongDatas();
 		final Path[] files = Stream.of(songs).map(song -> Paths.get(song.getPath())).toArray(Path[]::new);
 		if (resource.setCourseBMSFiles(files)) {
+			if (mode.mode == BMSPlayerMode.Mode.REPLAY) {
+				final ReplayData[] stored = main.getPlayDataAccessor().readReplayData(
+						resource.getCourseBMSModels(), config.getLnmode(), mode.id,
+						gradeBar.getCourseData().getConstraint());
+				if (stored != null) {
+					for (ReplayData rd : stored) {
+						final String unsupported = bms.player.beatoraja.play.PrimaryScoringSelection.unsupportedReplayRule(rd);
+						if (unsupported != null) {
+							final String message = bms.player.beatoraja.play.PrimaryScoringSelection.unsupportedReplayMessage(unsupported);
+							Logger.getGlobal().warning(message + " : course " + gradeBar.getTitle());
+							main.getMessageRenderer().addMessage(message, 3000, Color.ORANGE, 1);
+							return CourseLoadStatus.REJECTED_REPLAY;
+						}
+					}
+				}
+			}
 			if (mode.mode == BMSPlayerMode.Mode.PLAY || mode.mode == BMSPlayerMode.Mode.AUTOPLAY) {
 				for (CourseData.CourseDataConstraint constraint : gradeBar.getCourseData().getConstraint()) {
 					switch (constraint) {
@@ -655,9 +691,9 @@ public class MusicSelector extends MainState {
 			resource.setChartOption(null);
 
 			main.changeState(MainStateType.DECIDE);
-			return true;
+			return CourseLoadStatus.STARTED;
 		}
-		return false;
+		return CourseLoadStatus.FAILED;
 	}
 
 	public int getSort() {

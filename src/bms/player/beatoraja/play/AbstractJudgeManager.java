@@ -157,10 +157,6 @@ public abstract class AbstractJudgeManager {
 
 	static AbstractJudgeManager create(BMSPlayer main, BMSPlayerRule rule) {
 		if (rule == BMSPlayerRule.LunaticRave2) return new LunaticRave2JudgeManager(main);
-		if (rule == BMSPlayerRule.Angolmois) return new AngolmoisJudgeManager(main);
-		if (rule == BMSPlayerRule.Pulsus) return new JudgeManager(main, null, rule,
-				PulsusNoteRules.forRank(main.resource.getChartRuleParameters().rank()));
-		if (rule == BMSPlayerRule.Raindrop || rule == BMSPlayerRule.Bemuse) return new JudgeManager(main, null, rule, null);
 		return new JudgeManager(main);
 	}
 	boolean usesChartJudgeRank() { return !isHeadless(); }

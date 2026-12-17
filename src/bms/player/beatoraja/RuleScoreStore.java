@@ -16,7 +16,7 @@ import bms.player.beatoraja.PlayDataAccessor.ScoreAttempt;
 import bms.player.beatoraja.PlayDataAccessor.ScoreOutcome;
 
 /** Coordinates the standard score accessors across attached, rule-specific SQLite files. */
-final class RuleScoreStore {
+final class RuleScoreStore implements AutoCloseable {
 	private static final String LR2_MIGRATION = "score-lunaticrave2.db:v1";
 	private static final String[] JUDGMENT_COLUMNS = {
 			"epg", "lpg", "egr", "lgr", "egd", "lgd", "ebd", "lbd", "epr", "lpr", "ems", "lms"
@@ -77,6 +77,14 @@ final class RuleScoreStore {
 
 	void write(ScoreAttempt attempt, boolean allowed) throws SQLException {
 		inTransaction(null, connection -> save(connection, attempt, allowed, System.currentTimeMillis() / 1000));
+	}
+
+	/** Releases the pooled connections of all three rule-specific files. */
+	@Override
+	public void close() {
+		try (var s = scores; var b = bestLog; var h = history) {
+			// Closed in reverse order with exception suppression by try-with-resources.
+		}
 	}
 
 	void importLegacyLr2(Path legacy) throws SQLException {

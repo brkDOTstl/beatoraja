@@ -39,8 +39,7 @@ public final class PrimaryScoringQueryTest {
         check(best.getTrophy().indexOf(ScoreData.SongTrophy.GROOVE.character) >= 0
                 && best.getTrophy().indexOf(ScoreData.SongTrophy.HARD.character) >= 0
                 && best.getTrophy().indexOf(ScoreData.SongTrophy.MIRROR.character) >= 0, "Native trophy accumulation survives later attempts");
-        player.setPrimaryScoringRule(Mode.BEAT_7K, SecondaryScoringRule.ANGOLMOIS);
-        data.writeRuleAttempt(SecondaryScoringRule.ANGOLMOIS, attempt(a, ClearType.Normal, 0, 0, 900, 1000), true);
+        data.writeRuleAttempt(SecondaryScoringRule.LR2, attempt(a, ClearType.Normal, 0, 0, 900, 1000), true);
         check(hashes(cache.querySongs(songs, "score.rule_score * 100.0 / NULLIF(score.rule_max_score, 0) >= 88.88", null)).equals(Set.of(a.getSHA256())), "Native rank SQL uses native score and maximum");
         player.setGauge(AbstractGrooveGauge.EXHARD);
         check(hashes(cache.querySongs(songs, "score.clear = 5", null)).equals(Set.of(c.getSHA256())), "Query eligibility follows unsupported-gauge fallback");

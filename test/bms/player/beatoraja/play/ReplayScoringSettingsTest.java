@@ -12,7 +12,7 @@ import static bms.player.beatoraja.input.KeyboardQueueTestSupport.set;
 public final class ReplayScoringSettingsTest {
     public static void main(String[] args) throws Exception {
         for (var rule : new BMSPlayerRule[]{BMSPlayerRule.Beatoraja_7, BMSPlayerRule.Beatoraja_9,
-                BMSPlayerRule.LunaticRave2, BMSPlayerRule.Pulsus}) {
+                BMSPlayerRule.LunaticRave2}) {
             for (int shift : new int[]{PlayerConfig.GAUGEAUTOSHIFT_NONE, PlayerConfig.GAUGEAUTOSHIFT_BESTCLEAR,
                     PlayerConfig.GAUGEAUTOSHIFT_SELECT_TO_UNDER}) verify(rule, shift);
         }
@@ -81,7 +81,7 @@ public final class ReplayScoringSettingsTest {
         config.setLongnoteMarginRate(50); config.setGaugeAutoShift(shift); config.setBottomShiftableGauge(AbstractGrooveGauge.EASY);
         var info = prepare(recorded, null);
         var saved = new ReplayData(); saved.gauge = gauge; saved.scoringSettings = info.scoringSettings;
-        saved.primaryScoringRuleId = rule == BMSPlayerRule.LunaticRave2 ? "lr2" : rule == BMSPlayerRule.Pulsus ? "pulsus" : "beatoraja";
+        saved.primaryScoringRuleId = rule == BMSPlayerRule.LunaticRave2 ? "lr2" : "beatoraja";
         saved.requestedPrimaryScoringRuleId = rule == BMSPlayerRule.Beatoraja_7 ? "lr2" : saved.primaryScoringRuleId;
         saved.primaryScoringFallbackReason = rule == BMSPlayerRule.Beatoraja_7 ? "Unsupported gauge" : "";
         var json = new Json(); var restored = json.fromJson(ReplayData.class, json.toJson(saved));

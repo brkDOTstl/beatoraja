@@ -24,10 +24,6 @@ public enum BMSPlayerRule {
 			Mode.BEAT_5K, Mode.BEAT_7K, Mode.POPN_9K, Mode.BEAT_10K, Mode.BEAT_14K),
 
 	Default(GaugeProperty.SEVENKEYS, JudgeProperty.SEVENKEYS),
-	Pulsus(GaugeProperty.SEVENKEYS, JudgeProperty.PULSUS),
-	Raindrop(GaugeProperty.SEVENKEYS, JudgeProperty.RAINDROP),
-	Bemuse(GaugeProperty.SEVENKEYS, JudgeProperty.BEMUSE),
-	Angolmois(GaugeProperty.SEVENKEYS, JudgeProperty.SEVENKEYS),
 ;
 
     /** Source values captured before the standard rule normalizes RANK and TOTAL. */

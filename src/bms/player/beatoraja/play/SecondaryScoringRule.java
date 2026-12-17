@@ -3,10 +3,6 @@ package bms.player.beatoraja.play;
 /** Registry of implemented rules that may run alongside beatoraja scoring. */
 public enum SecondaryScoringRule {
 	LR2("lr2", "Lunatic Rave 2", BMSPlayerRule.LunaticRave2),
-	PULSUS("pulsus", "Pulsus", BMSPlayerRule.Pulsus),
-	RAINDROP("raindrop", "raindrop", BMSPlayerRule.Raindrop),
-	BEMUSE("bemuse", "Bemuse", BMSPlayerRule.Bemuse),
-	ANGOLMOIS("angolmois", "Angolmois (1 ms)", BMSPlayerRule.Angolmois),
 	BEATORAJA("beatoraja", "beatoraja", BMSPlayerRule.Default);
 
 	private final String id;
@@ -28,8 +24,6 @@ public enum SecondaryScoringRule {
 		return switch (this) {
 			case LR2 -> gauge == AbstractGrooveGauge.EASY || gauge == AbstractGrooveGauge.NORMAL
 					|| gauge == AbstractGrooveGauge.HARD || gauge == AbstractGrooveGauge.HAZARD;
-			case PULSUS -> gauge == AbstractGrooveGauge.EASY || gauge == AbstractGrooveGauge.NORMAL || gauge == AbstractGrooveGauge.HARD;
-			case ANGOLMOIS -> gauge == AbstractGrooveGauge.NORMAL;
 			default -> gauge >= 0 && gauge < 9;
 		};
 	}

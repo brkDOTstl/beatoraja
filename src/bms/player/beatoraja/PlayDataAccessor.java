@@ -37,7 +37,7 @@ import com.badlogic.gdx.utils.JsonWriter.OutputType;
  * 
  * @author exch
  */
-public final class PlayDataAccessor {
+public final class PlayDataAccessor implements AutoCloseable {
 
 	// TODO スコアハッシュを付与するかどうかの判定(前のスコアハッシュの正当性を確認できなかった時)
 	// TODO BATTLEは別ハッシュで登録したい}			
@@ -171,6 +171,16 @@ public final class PlayDataAccessor {
 		}
 	}
 
+	/** Releases every pooled SQLite connection so the profile files can be moved or deleted (Windows). Idempotent. */
+	@Override
+	public synchronized void close() {
+		if (scoredb != null) scoredb.close();
+		if (scorelogdb != null) scorelogdb.close();
+		if (scoredatalogdb != null) scoredatalogdb.close();
+		for (var store : ruleScores.values()) store.close();
+		ruleScores.clear();
+	}
+
 	private synchronized RuleScoreStore getRuleScores(SecondaryScoringRule rule, boolean create) throws SQLException, ClassNotFoundException {
 		var store = ruleScores.get(rule);
 		if (store != null) return store;
@@ -179,7 +189,15 @@ public final class PlayDataAccessor {
 		String suffix = rule.databaseSuffix();
 		if (!create && (legacy == null || !Files.exists(legacy)) && !Files.exists(profile.resolve("score" + suffix + ".db"))) return null;
 		store = new RuleScoreStore(profile, suffix);
-		if (legacy != null) store.importLegacyLr2(legacy);
+		if (legacy != null) {
+			try {
+				store.importLegacyLr2(legacy);
+			} catch (SQLException | RuntimeException e) {
+				// A rolled-back migration must not leave this store's pooled connections (file locks) behind.
+				store.close();
+				throw e;
+			}
+		}
 		ruleScores.put(rule, store);
 		return store;
 	}

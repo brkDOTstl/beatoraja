@@ -17,7 +17,7 @@ public final class ScoringEligibilityTest {
         }
         config.setKeyJudgeWindowRatePerfectGreat(100); config.setLongnoteMarginRate(150);
         check(!ScoringEligibility.resolve(SecondaryScoringRule.BEATORAJA, config, true, 0, true).updateScore()
-                && ScoringEligibility.resolve(SecondaryScoringRule.PULSUS, config, true, 0, true).updateScore(), "LN expansion eligibility belongs to beatoraja");
+                && ScoringEligibility.resolve(SecondaryScoringRule.LR2, config, true, 0, true).updateScore(), "LN expansion eligibility belongs to beatoraja");
         for (int margin : new int[]{50, 100, 150}) verifyLnJudgments(margin);
         System.out.println("ScoringEligibilityTest passed (rule-specific eligibility, assists and primary/independent PMS LN judgments and gauges)");
     }

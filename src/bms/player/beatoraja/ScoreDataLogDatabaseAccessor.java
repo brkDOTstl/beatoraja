@@ -17,7 +17,7 @@ import org.sqlite.SQLiteConfig.SynchronousMode;
  * 
  * @author omi
  */
-public class ScoreDataLogDatabaseAccessor extends SQLiteDatabaseAccessor {
+public class ScoreDataLogDatabaseAccessor extends SQLiteDatabaseAccessor implements AutoCloseable {
 
 	private static final String TABLE_NAME = "scoredatalog";
 	private static final Column[] SCORE_DATA_LOG_COLUMNS = {
@@ -78,6 +78,12 @@ public class ScoreDataLogDatabaseAccessor extends SQLiteDatabaseAccessor {
 		} catch (SQLException e) {
 			e.printStackTrace();
 		}
+	}
+
+	/** Releases pooled SQLite connections (needed to delete the file on Windows). */
+	@Override
+	public void close() {
+		if (qr.getDataSource() instanceof PooledSQLiteDataSource pool) pool.close();
 	}
 
 	public void setScoreDataLog(ScoreData score) {

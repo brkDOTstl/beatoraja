@@ -54,7 +54,7 @@ import bms.player.beatoraja.song.SongInformationAccessor;
 /**
  * Headless regression tests for the universal candidate-set CommandBar scoring optimization:
  * 1) Exact query parity (new resolver fast path vs legacy getAllSongDatas() + Map overload) across
- *    pure BEATORAJA, multi-source BEATORAJA + LR2 + PULSUS, scorelog-only and secondary rule_log-only
+ *    pure BEATORAJA, multi-source BEATORAJA + LR2 (7K + 5K), scorelog-only and secondary rule_log-only
  *    hashes, LEFT OUTER JOIN unplayed songs, songinfo.db INNER JOIN, review.db favorite/hidden/tag,
  *    duplicate sha256 rows, invalid SongData filtering, and #RANDOM ChartScoringPlan + longnoteMode > 0;
  * 2) Candidate pruning count (resolver invoked strictly for scored/logged hashes, never full library)
@@ -195,9 +195,9 @@ public final class PrimaryScoringQueryOptimizationTest {
                     ps.executeUpdate();
                 }
 
-                // Write secondary LR2 and PULSUS native scores
+                // Write secondary LR2 native scores (7K and 5K)
                 data.writeRuleAttempt(SecondaryScoringRule.LR2, attempt(mPlayed7A, ClearType.Hard, 2, 0, 950, 1000), true);
-                data.writeRuleAttempt(SecondaryScoringRule.PULSUS, attempt(mPlayed5C, ClearType.Normal, 1, 1, 880, 1000), true);
+                data.writeRuleAttempt(SecondaryScoringRule.LR2, attempt(mPlayed5C, ClearType.Normal, 1, 1, 880, 1000), true);
 
                 // Write #RANDOM branch scores (beatoraja lnmode=1 on hold branch, LR2 mode=0 on tap branch)
                 writeCanonical(data, randomTaps, 1, 0, ClearType.Easy, 0);
@@ -269,9 +269,9 @@ public final class PrimaryScoringQueryOptimizationTest {
                 check(hashes(logOnlyF).contains(mScorelogOnlyF.getSHA256()),
                         "scorelog-only hash F must be included by candidate union in pure BEATORAJA mode");
 
-                // --- 1B: Multi-source BEATORAJA + LR2 (7K) + PULSUS (5K) parity ---
+                // --- 1B: Multi-source BEATORAJA + LR2 (7K) + LR2 (5K) parity ---
                 player.setPrimaryScoringRule(Mode.BEAT_7K, SecondaryScoringRule.LR2);
-                player.setPrimaryScoringRule(Mode.BEAT_5K, SecondaryScoringRule.PULSUS);
+                player.setPrimaryScoringRule(Mode.BEAT_5K, SecondaryScoringRule.LR2);
                 PrimaryScoreDataCache multiCache = new PrimaryScoreDataCache(data, player);
 
                 assertParity(songs, multiCache, data, player,

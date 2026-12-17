@@ -1,7 +1,6 @@
 package bms.player.beatoraja.play;
 
 import bms.model.BMSModel;
-import bms.model.LongNote;
 import bms.model.Mode;
 import bms.player.beatoraja.BMSPlayerMode;
 import bms.player.beatoraja.PlayerResource;
@@ -12,18 +11,7 @@ public record PrimaryScoringSelection(SecondaryScoringRule requested, SecondaryS
     public record ScoringInfo(int notes, int maximumScore) {}
 
     public static ScoringInfo scoringInfo(SecondaryScoringRule effective, BMSModel model) throws java.io.IOException {
-        if (effective == SecondaryScoringRule.ANGOLMOIS) {
-            var engine = AngolmoisChart.create(model);
-            return new ScoringInfo(engine.notes, engine.maxScore);
-        }
         int notes = model.getTotalNotes();
-        if (effective == SecondaryScoringRule.PULSUS) {
-            notes = 0;
-            for (var timeline : model.getAllTimeLines()) for (int lane = 0; lane < model.getMode().key; lane++) {
-                var note = timeline.getNote(lane);
-                if (note instanceof bms.model.NormalNote || note instanceof LongNote) notes++;
-            }
-        }
         return new ScoringInfo(notes, notes * 2);
     }
     public static PrimaryScoringSelection standard() {
@@ -32,12 +20,35 @@ public record PrimaryScoringSelection(SecondaryScoringRule requested, SecondaryS
 
     public boolean isStandard() { return effective == SecondaryScoringRule.BEATORAJA; }
 
+    /**
+     * Returns the primary scoring rule id recorded in a replay that this build can no longer play back, or
+     * {@code null} when the replay is supported. A missing or blank id is a legacy beatoraja replay and is
+     * supported; {@code beatoraja} and {@code lr2} are supported; every other id (for example a removed rule) is not.
+     */
+    public static String unsupportedReplayRule(ReplayData replay) {
+        if (replay == null) return null;
+        String id = replay.primaryScoringRuleId;
+        if (id == null || id.isBlank()) return null;
+        return SecondaryScoringRule.byId(id) == null ? id : null;
+    }
+
+    /** {@code true} unless the replay was recorded with a primary scoring rule this build does not implement. */
+    public static boolean isReplaySupported(ReplayData replay) {
+        return unsupportedReplayRule(replay) == null;
+    }
+
+    /** User-facing message for a replay rejected by {@link #unsupportedReplayRule(ReplayData)}. */
+    public static String unsupportedReplayMessage(String ruleId) {
+        return "Replay uses unsupported scoring rule \"" + ruleId + "\" and cannot be played back";
+    }
+
     static PrimaryScoringSelection resolveReplay(ReplayData replay, BMSModel model, PlayerResource resource) {
+        String unsupported = unsupportedReplayRule(replay);
+        // Callers reject unsupported replays before play; never report this as a plain beatoraja replay.
+        if (unsupported != null) return fallback(SecondaryScoringRule.BEATORAJA, unsupportedReplayMessage(unsupported));
         var rule = SecondaryScoringRule.byId(replay.primaryScoringRuleId);
         if (rule == null) return standard();
         if (replay.scoringRuleVersion != 1) return fallback(rule, "Unsupported replay rule version");
-        if (rule == SecondaryScoringRule.ANGOLMOIS && replay.scoringFrameUs != AngolmoisEngine.FRAME_US)
-            return fallback(rule, "Unsupported replay frame period");
         var selection = resolve(rule, model, resource, replay.gauge);
         var requested = SecondaryScoringRule.byId(replay.requestedPrimaryScoringRuleId);
         if (rule == SecondaryScoringRule.BEATORAJA && requested != null) {
@@ -67,37 +78,10 @@ public record PrimaryScoringSelection(SecondaryScoringRule requested, SecondaryS
             return fallback(requested, "Single-song play only");
         }
         if (model.getMode() != originalMode) return fallback(requested, "Converted key mode");
-        if (requested == SecondaryScoringRule.RAINDROP || requested == SecondaryScoringRule.BEMUSE) {
-            return fallback(requested, "Timing-only profile; dedicated gauge system is not implemented");
-        }
-        if (requested == SecondaryScoringRule.LR2) {
-            boolean eligible = BMSPlayerRule.select(BMSPlayerRule.LunaticRave2, model, originalMode,
-                    BMSPlayerMode.PLAY, false, gauge, parameters) == BMSPlayerRule.LunaticRave2;
-            return eligible ? selected(requested) : fallback(requested, "Unsupported gauge, key mode or LN format");
-        }
-        if (model.getMode() != Mode.BEAT_7K) return fallback(requested, "7 KEY only");
-        if (requested == SecondaryScoringRule.PULSUS && gauge != AbstractGrooveGauge.NORMAL
-                && gauge != AbstractGrooveGauge.EASY && gauge != AbstractGrooveGauge.HARD) {
-            return fallback(requested, "Unsupported gauge");
-        }
-        if (requested == SecondaryScoringRule.ANGOLMOIS) {
-            if (gauge != AbstractGrooveGauge.NORMAL) return fallback(requested, "Unsupported gauge");
-            try {
-                if (AngolmoisChart.create(model).notes == 0) return fallback(requested, "Empty chart");
-            } catch (java.io.IOException | RuntimeException e) {
-                return fallback(requested, "Unsupported chart: " + e.getMessage());
-            }
-        }
-        if (requested == SecondaryScoringRule.PULSUS) {
-            for (var timeline : model.getAllTimeLines()) for (int lane = 0; lane < model.getMode().key; lane++) {
-                if (timeline.getNote(lane) instanceof LongNote ln && (ln.getPair() == null
-                        || !(ln.getType() == LongNote.TYPE_LONGNOTE || ln.getType() == LongNote.TYPE_UNDEFINED
-                        && model.getLntype() == BMSModel.LNTYPE_LONGNOTE))) {
-                    return fallback(requested, "Unsupported LN format");
-                }
-            }
-        }
-        return selected(requested);
+        // LR2 is the only non-standard primary rule.
+        boolean eligible = BMSPlayerRule.select(BMSPlayerRule.LunaticRave2, model, originalMode,
+                BMSPlayerMode.PLAY, false, gauge, parameters) == BMSPlayerRule.LunaticRave2;
+        return eligible ? selected(requested) : fallback(requested, "Unsupported gauge, key mode or LN format");
     }
 
     private static PrimaryScoringSelection selected(SecondaryScoringRule rule) { return new PrimaryScoringSelection(rule, rule, ""); }

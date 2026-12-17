@@ -12,9 +12,9 @@ public final class BestScoreNoteCountTest {
         var root = Files.createTempDirectory("best-note-count-"); Files.createDirectories(root.resolve("test"));
         var config = new Config(); config.setPlayerpath(root.toString()); config.setPlayername("test");
         var data = new PlayDataAccessor(config);
-        for (var rule : new SecondaryScoringRule[]{SecondaryScoringRule.LR2, SecondaryScoringRule.PULSUS, SecondaryScoringRule.ANGOLMOIS}) {
-            boolean nativePoints = rule == SecondaryScoringRule.ANGOLMOIS;
-            String hash = Integer.toHexString(rule.ordinal() + 1).repeat(64);
+        for (boolean nativePoints : new boolean[]{false, true}) {
+            var rule = SecondaryScoringRule.LR2;
+            String hash = (nativePoints ? "2" : "1").repeat(64);
             data.writeRuleAttempt(rule, attempt(hash, 2, 2, nativePoints ? 700 : -1, nativePoints ? 750 : -1, ClearType.Normal), true);
             data.writeRuleAttempt(rule, attempt(hash, 1, 0, nativePoints ? 300 : -1, nativePoints ? 300 : -1, ClearType.Failed), true);
             checkBest(data.readRuleBest(rule, hash, 0), 2, 2, nativePoints ? 700 : 4, nativePoints ? 750 : 4, "Lower shorter branch: " + rule);

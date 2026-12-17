@@ -28,7 +28,6 @@ public final class PrimaryScoreDataCache extends ScoreDataCache {
         rules.remove(SecondaryScoringRule.BEATORAJA);
         ordered.addAll(rules);
         for (var rule : ordered) {
-            if (rule == SecondaryScoringRule.RAINDROP || rule == SecondaryScoringRule.BEMUSE) continue;
             var paths = data.scoreQueryPaths(rule);
             if (paths != null) sources.add(new SongDatabaseAccessor.ScoringSource(rule.id(), paths.score(), paths.scorelog()));
         }
@@ -147,18 +146,16 @@ public final class PrimaryScoreDataCache extends ScoreDataCache {
         var requested = config.getPrimaryScoringRule(mode(song));
         if (requested == SecondaryScoringRule.BEATORAJA) return requested;
         var mode = mode(song);
-        if (requested == SecondaryScoringRule.RAINDROP || requested == SecondaryScoringRule.BEMUSE
-                || mode != null && KeyModeConvert.Setting.of(config).target(mode) != null)
+        if (mode != null && KeyModeConvert.Setting.of(config).target(mode) != null)
             return SecondaryScoringRule.BEATORAJA;
-        // Ordinary LR2/Pulsus eligibility is fully described by indexed chart features. Avoid decoding every song in a folder.
-        if (config.getLongnoteMode() == 0 && !song.hasRandomSequence() && (requested == SecondaryScoringRule.LR2 || requested == SecondaryScoringRule.PULSUS)) {
-            boolean keys = requested == SecondaryScoringRule.PULSUS ? mode == Mode.BEAT_7K
-                    : mode == Mode.BEAT_5K || mode == Mode.BEAT_7K || mode == Mode.POPN_9K || mode == Mode.BEAT_10K || mode == Mode.BEAT_14K;
+        // Ordinary LR2 eligibility is fully described by indexed chart features. Avoid decoding every song in a folder.
+        if (config.getLongnoteMode() == 0 && !song.hasRandomSequence() && requested == SecondaryScoringRule.LR2) {
+            boolean keys = mode == Mode.BEAT_5K || mode == Mode.BEAT_7K || mode == Mode.POPN_9K || mode == Mode.BEAT_10K || mode == Mode.BEAT_14K;
             int gauge = config.getGauge();
             boolean supportedGauge = gauge == AbstractGrooveGauge.NORMAL || gauge == AbstractGrooveGauge.EASY
-                    || gauge == AbstractGrooveGauge.HARD || requested == SecondaryScoringRule.LR2 && gauge == AbstractGrooveGauge.HAZARD;
+                    || gauge == AbstractGrooveGauge.HARD || gauge == AbstractGrooveGauge.HAZARD;
             boolean ordinaryLn = !song.hasChargeNote() && !song.hasHellChargeNote() && (!song.hasUndefinedLongNote() || lnmode == 0);
-            boolean bms = requested != SecondaryScoringRule.LR2 || song.getPath() == null
+            boolean bms = song.getPath() == null
                     || !song.getPath().toLowerCase(java.util.Locale.ROOT).endsWith(".bmson");
             return keys && supportedGauge && ordinaryLn && bms ? requested : SecondaryScoringRule.BEATORAJA;
         }

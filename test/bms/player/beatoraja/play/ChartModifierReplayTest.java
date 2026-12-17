@@ -49,7 +49,7 @@ public final class ChartModifierReplayTest {
                         && Arrays.equals(chartInfo.rand, saved.rand), "Chart-reproduction normal play retains saved modifiers, seed and branches");
                 check(config.getLongnoteMode() == 0 && config.getMineMode() == 0 && config.getScrollMode() == 0
                         && config.getExtranoteDepth() == 0, "Playback does not overwrite the user profile");
-                for (var requested : new SecondaryScoringRule[]{SecondaryScoringRule.LR2, SecondaryScoringRule.PULSUS, SecondaryScoringRule.ANGOLMOIS}) {
+                for (var requested : new SecondaryScoringRule[]{SecondaryScoringRule.LR2}) {
                     var context = KeyboardQueueTestSupport.allocate(PlayerResource.class);
                     set(context, PlayerResource.class, "orgmode", Mode.BEAT_7K);
                     set(context, PlayerResource.class, "chartRuleParameters", parameters);
@@ -57,7 +57,7 @@ public final class ChartModifierReplayTest {
                     var selection = PrimaryScoringSelection.resolve(requested, original, context, AbstractGrooveGauge.NORMAL);
                     saved.primaryScoringRuleId = selection.effective().id(); saved.requestedPrimaryScoringRuleId = requested.id();
                     saved.primaryScoringFallbackReason = selection.reason(); saved.gauge = AbstractGrooveGauge.NORMAL;
-                    saved.scoringFrameUs = selection.effective() == SecondaryScoringRule.ANGOLMOIS ? AngolmoisEngine.FRAME_US : 0;
+                    saved.scoringFrameUs = 0;
                     context.setPlayMode(BMSPlayerMode.REPLAY_1);
                     check(PrimaryScoringSelection.resolveReplay(saved, reproduced, context).equals(selection), "Replay restores effective rule and fallback");
                     var a = decode(file, saved.rand);

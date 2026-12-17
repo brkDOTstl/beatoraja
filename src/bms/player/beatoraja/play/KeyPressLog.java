@@ -178,10 +178,10 @@ public final class KeyPressLog {
 
 	/**
 	 * 押下の後で出た判定を、そのレーンの最新の押下に付ける。押下の処理中に判定しない判定方式
-	 * (Angolmois など、判定エンジンが後でまとめて判定するもの)が使う。既に判定がある押下は変えない。
+	 * (判定エンジンが後でまとめて判定するもの)が使う。既に判定がある押下は変えない。
 	 *
 	 * Attaches a judgement made after the press to the lane's latest press. Rules that do not judge
-	 * while handling the press (such as Angolmois, whose engine judges later in a batch) use this.
+	 * while handling the press (such as an engine that judges later in a batch) use this.
 	 * A press that already has a judgement keeps it.
 	 */
 	public void recordDeferredJudge(int lane, int judgement, long fastMicro) {

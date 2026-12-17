@@ -16,12 +16,13 @@ public final class PrimaryScoringTest {
         var config = new PlayerConfig();
         check(config.getPrimaryScoringRule(Mode.BEAT_7K) == SecondaryScoringRule.BEATORAJA, "Old profile default");
         config.setPrimaryScoringRule(Mode.BEAT_7K, SecondaryScoringRule.LR2);
-        config.setPrimaryScoringRule(Mode.BEAT_14K, SecondaryScoringRule.PULSUS);
+        config.setPrimaryScoringRule(Mode.BEAT_14K, SecondaryScoringRule.LR2);
         var json = new Json();
         var restored = json.fromJson(PlayerConfig.class, json.toJson(config));
         restored.validate();
         check(restored.getPrimaryScoringRule(Mode.BEAT_7K) == SecondaryScoringRule.LR2
-                && restored.getPrimaryScoringRule(Mode.BEAT_14K) == SecondaryScoringRule.PULSUS, "Mode-specific profile round trip");
+                && restored.getPrimaryScoringRule(Mode.BEAT_14K) == SecondaryScoringRule.LR2
+                && restored.getPrimaryScoringRule(Mode.BEAT_5K) == SecondaryScoringRule.BEATORAJA, "Mode-specific profile round trip");
         config.setSecondaryScoringRuleIds(new String[]{"beatoraja", "lr2", "lr2"});
         check(Arrays.equals(config.getSecondaryScoringRuleIds(), new String[]{"lr2"}), "beatoraja is implicit");
         var oldNative = new ScoreData(); oldNative.setNativeScore(500); oldNative.setEpg(10);
@@ -34,8 +35,7 @@ public final class PrimaryScoringTest {
             BMSPlayerRule.validate(chart);
             var f = new KeyboardJudgeCompatibilityTest.Fixture(chart, true, BMSPlayerRule.Beatoraja_7, parameters, NORMAL);
             var selected = PrimaryScoringSelection.resolve(rule, chart, f.resource, NORMAL);
-            boolean timingOnly = rule == SecondaryScoringRule.RAINDROP || rule == SecondaryScoringRule.BEMUSE;
-            check(selected.effective() == (timingOnly ? SecondaryScoringRule.BEATORAJA : rule), "Eligible primary " + rule);
+            check(selected.effective() == rule, "Eligible primary " + rule);
             f = new KeyboardJudgeCompatibilityTest.Fixture(chart, true, selected.isStandard()
                     ? BMSPlayerRule.Beatoraja_7 : selected.effective().scoreRule(), parameters, NORMAL);
             f.resource.setPrimaryScoringSelection(selected);
@@ -56,11 +56,8 @@ public final class PrimaryScoringTest {
             check(chart.getAllTimeLines()[1].getNote(6).getState() != 0, "Primary consumes actual notes: " + rule);
             if (rule == SecondaryScoringRule.LR2) check(f.judge.getJudgeCount(0) == 1, "LR2 real primary window");
             check(f.judge.getTimingData().timings().length == 1, "Primary timing captures actual judgments: " + rule);
-            if (rule == SecondaryScoringRule.LR2 || rule == SecondaryScoringRule.PULSUS)
+            if (rule == SecondaryScoringRule.LR2)
                 check(f.judge.getTimingJudgeArea()[1] == 18, "Native RANK 2 timing background: " + rule);
-            if (rule == SecondaryScoringRule.ANGOLMOIS)
-                check(f.judge.getTimingJudgeArea()[1] == 14, "Angolmois uses its scaled timing coordinate");
-            if (rule == SecondaryScoringRule.ANGOLMOIS) check(f.judge.getScoreData().getNativeScore() > 0, "Angolmois live native score");
             if (!selected.isStandard()) {
                 var results = group.finish(false);
                 var timing = f.resource.getScoringTiming("beatoraja");
@@ -74,7 +71,7 @@ public final class PrimaryScoringTest {
                         && standard.judgeCounts().get(2) + standard.judgeCounts().get(3) == 1,
                         "Always-on beatoraja retains its own RANK 2 judgment: " + rule);
             }
-            if (rule == SecondaryScoringRule.LR2 || rule == SecondaryScoringRule.PULSUS || rule == SecondaryScoringRule.ANGOLMOIS) {
+            if (rule == SecondaryScoringRule.LR2) {
                 var fallback = PrimaryScoringSelection.resolve(rule, chart, f.resource, EXHARD);
                 check(fallback.effective() == SecondaryScoringRule.BEATORAJA && !fallback.reason().isBlank(), "Exact unsupported gauge fallback: " + rule);
             }
@@ -110,31 +107,24 @@ public final class PrimaryScoringTest {
         check(PrimaryScoringSelection.resolveReplay(replay, dp, f.resource).effective() == SecondaryScoringRule.LR2, "Recorded replay rule");
         replay.scoringRuleVersion = 999;
         check(PrimaryScoringSelection.resolveReplay(replay, dp, f.resource).isStandard(), "Unsupported replay version falls back");
-        var hold = new BMSDecoder().decode(("#PLAYER 1\n#BPM 120\n#RANK 2\n#TOTAL 400\n#WAV01 a.wav\n#00159:0101\n")
-                .getBytes(StandardCharsets.UTF_8), "primary-hold.bme", false, new int[0]);
-        parameters = BMSPlayerRule.ChartParameters.fromBms(hold);
-        BMSPlayerRule.validate(hold);
-        f = new KeyboardJudgeCompatibilityTest.Fixture(hold, true, BMSPlayerRule.Pulsus, parameters, NORMAL);
-        bms.player.beatoraja.input.KeyboardQueueTestSupport.set(f.player, BMSPlayer.class, "players",
-                new BMSPlayer.PlayerProperty[]{new BMSPlayer.PlayerProperty(null, f.judge, f.gauge, null)});
-        f.input.setKeyState(6, true, 2_000_000); f.judge.update(2_000_001);
-        check(!((BMSPlayer) f.player).isNoteEnd(), "Pulsus hold head must not finish the song");
-        f.input.setKeyState(6, false, 3_000_000); f.judge.update(3_000_001);
-        check(((BMSPlayer) f.player).isNoteEnd() && f.judge.getScoreData().getExscore() == 4, "Pulsus hold tail completes its own note count");
-        check(f.judge.getTimingData().timings().length == 2, "Pulsus timing distribution includes both judged hold endpoints");
-        var angModel = model();
-        parameters = BMSPlayerRule.ChartParameters.fromBms(angModel); BMSPlayerRule.validate(angModel);
-        f = new KeyboardJudgeCompatibilityTest.Fixture(angModel, true, BMSPlayerRule.Angolmois, parameters, NORMAL);
-        f.input.setKeyState(6, true, 2_000_000); f.judge.update(2_000_001);
-        var property = new ScoreDataProperty();
-        property.setTargetScore(750, null, 750, null, 2, 750);
-        property.update(f.judge.getScoreData(), 1);
-        check(f.judge.getScoreData().getRuleScore() == 300 && property.getNowRateInt() == 100
-                && property.getNowBestScore() == 300 && property.getNowRivalScore() == 300,
-                "Angolmois perfect first note uses its actual prefix maximum for rates and comparison graphs");
+        replay.scoringRuleVersion = 1;
+        for (String removed : new String[]{"pulsus", "raindrop", "bemuse", "angolmois", "unknown"}) {
+            replay.primaryScoringRuleId = removed;
+            check(!PrimaryScoringSelection.isReplaySupported(replay) && removed.equals(PrimaryScoringSelection.unsupportedReplayRule(replay))
+                    && !PrimaryScoringSelection.resolveReplay(replay, dp, f.resource).reason().isBlank(),
+                    "Replays of removed rules are reported as unsupported: " + removed);
+        }
+        for (String legacy : new String[]{null, "", " "}) {
+            replay.primaryScoringRuleId = legacy;
+            check(PrimaryScoringSelection.isReplaySupported(replay) && PrimaryScoringSelection.resolveReplay(replay, dp, f.resource).equals(PrimaryScoringSelection.standard()),
+                    "A replay without a primary rule is a supported beatoraja replay");
+        }
+        var targetModel = model();
+        parameters = BMSPlayerRule.ChartParameters.fromBms(targetModel); BMSPlayerRule.validate(targetModel);
+        f = new KeyboardJudgeCompatibilityTest.Fixture(targetModel, true, BMSPlayerRule.Beatoraja_7, parameters, NORMAL);
         var controller = bms.player.beatoraja.input.KeyboardQueueTestSupport.allocate(MainController.class);
         var pendingResource = f.resource;
-        var pendingModel = angModel;
+        var pendingModel = targetModel;
         var pendingReplay = new ReplayData();
         var pendingTarget = new ScoreData();
         bms.player.beatoraja.input.KeyboardQueueTestSupport.set(controller, MainController.class, "resource", pendingResource);
@@ -145,7 +135,7 @@ public final class PrimaryScoringTest {
         var request = new TargetProperty.PendingTarget(controller, pendingResource, pendingModel, pendingReplay, pendingTarget);
         int[] applied = {0};
         check(request.apply(() -> applied[0]++), "Current IR target response applies");
-        pendingResource.setPrimaryScoringSelection(new PrimaryScoringSelection(SecondaryScoringRule.ANGOLMOIS, SecondaryScoringRule.ANGOLMOIS, ""));
+        pendingResource.setPrimaryScoringSelection(new PrimaryScoringSelection(SecondaryScoringRule.LR2, SecondaryScoringRule.LR2, ""));
         check(!request.apply(() -> applied[0]++), "Late beatoraja response cannot update a native primary");
         pendingResource.setPrimaryScoringSelection(PrimaryScoringSelection.standard());
         bms.player.beatoraja.input.KeyboardQueueTestSupport.set(pendingResource, PlayerResource.class, "replay", new ReplayData());

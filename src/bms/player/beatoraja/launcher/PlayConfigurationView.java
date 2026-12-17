@@ -298,8 +298,7 @@ public class PlayConfigurationView implements Initializable {
 		primaryScoringRule.getItems().add(SecondaryScoringRule.BEATORAJA);
 		for (var rule : SecondaryScoringRule.values()) {
 			if (rule == SecondaryScoringRule.BEATORAJA) continue;
-			if (rule != SecondaryScoringRule.RAINDROP && rule != SecondaryScoringRule.BEMUSE)
-				primaryScoringRule.getItems().add(rule);
+			primaryScoringRule.getItems().add(rule);
 			var check = new CheckBox(rule.displayName() + " (" + resources.getString("SECONDARY_SCORING_" + rule.name()) + ")");
 			check.setId("secondaryScoring-" + rule.id());
 			secondaryScoringChecks.put(rule, check);

@@ -24,12 +24,12 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.sql.Statement;
 import java.sql.Types;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
 import java.util.EnumMap;
-import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -69,8 +69,13 @@ public final class ReplayStore implements AutoCloseable {
 	static final String ENTRY_KIND_COURSE = "COURSE";
 	static final String ENTRY_KIND_COURSE_LEGACY = "COURSE_LEGACY";
 
+	private static final int IMPORT_BATCH_MAX_ITEMS = 256;
+	private static final long IMPORT_BATCH_MAX_BYTES = 4L * 1024L * 1024L;
+
 	private static final String[] LN_PREFIX = { "", "C", "H" };
-	private static final Pattern SINGLE_STEM_PATTERN = Pattern.compile("^(?:[CH])?([0-9a-fA-F]{64})(?:_([0-9]+))?$");
+	private static final Pattern IMPORT_SINGLE_STEM_PATTERN = Pattern.compile("^(?:[CH])?([0-9a-fA-F]{64})(?:_([1-3]))?$");
+	private static final Pattern COURSE_SLOT_SEGMENT = Pattern.compile("^[1-3]$");
+	private static final Pattern COURSE_CONSTRAINT_SEGMENT = Pattern.compile("^(?:[0-9]{2})+$");
 
 	private static final String CREATE_REPLAY_ENTRY_SQL = """
 			CREATE TABLE IF NOT EXISTS replay_entry (
@@ -136,6 +141,23 @@ public final class ReplayStore implements AutoCloseable {
 		static final DbRowResult ERROR = new DbRowResult(DbLookupStatus.ERROR, null, null);
 	}
 
+	private enum RuleIdCheck {
+		OK,
+		FOREIGN_BEATORAJA,
+		FOREIGN_LR2,
+		UNSUPPORTED
+	}
+
+	private record RuleIdVerdict(RuleIdCheck check, String unsupportedRuleId) {
+		static final RuleIdVerdict OK = new RuleIdVerdict(RuleIdCheck.OK, null);
+		static final RuleIdVerdict FOREIGN_BEATORAJA = new RuleIdVerdict(RuleIdCheck.FOREIGN_BEATORAJA, null);
+		static final RuleIdVerdict FOREIGN_LR2 = new RuleIdVerdict(RuleIdCheck.FOREIGN_LR2, null);
+	}
+
+	private record WritableTx(Connection conn, String preWriteHeader, boolean createdNewFile) {}
+
+	private record ImportCandidate(String entryKind, String slotKey, int kind, byte[] payload, String sha256, int slotIndex) {}
+
 	/** Tear-free immutable DB slot snapshot published atomically via volatile reference. */
 	private record DbIndexSnapshot(
 			long generation,
@@ -145,12 +167,16 @@ public final class ReplayStore implements AutoCloseable {
 			Set<String> singleBlocked,
 			Set<String> courseLive,
 			Set<String> courseTombstones,
+			Set<String> courseBlocked,
 			Set<String> courseLegacyLive,
-			Set<String> courseLegacyTombstones) {
+			Set<String> courseLegacyTombstones,
+			Set<String> courseLegacyBlocked) {
 
 		static DbIndexSnapshot empty(long generation, String dbHeader) {
 			return new DbIndexSnapshot(generation, dbHeader,
-					Set.of(), Set.of(), Set.of(), Set.of(), Set.of(), Set.of(), Set.of());
+					Set.of(), Set.of(), Set.of(),
+					Set.of(), Set.of(), Set.of(),
+					Set.of(), Set.of(), Set.of());
 		}
 
 		DbIndexSnapshot withSingleUpdate(long newGen, String newHeader, String slotKey,
@@ -163,12 +189,14 @@ public final class ReplayStore implements AutoCloseable {
 					addBlocked ? setWith(singleBlocked, slotKey) : setWithout(singleBlocked, slotKey),
 					courseLive,
 					courseTombstones,
+					courseBlocked,
 					courseLegacyLive,
-					courseLegacyTombstones);
+					courseLegacyTombstones,
+					courseLegacyBlocked);
 		}
 
 		DbIndexSnapshot withCourseUpdate(long newGen, String newHeader, String fullKey,
-				boolean addLive, boolean addTombstone) {
+				boolean addLive, boolean addTombstone, boolean addBlocked) {
 			return new DbIndexSnapshot(
 					newGen,
 					newHeader,
@@ -177,8 +205,10 @@ public final class ReplayStore implements AutoCloseable {
 					singleBlocked,
 					addLive ? setWith(courseLive, fullKey) : setWithout(courseLive, fullKey),
 					addTombstone ? setWith(courseTombstones, fullKey) : setWithout(courseTombstones, fullKey),
+					addBlocked ? setWith(courseBlocked, fullKey) : setWithout(courseBlocked, fullKey),
 					courseLegacyLive,
-					courseLegacyTombstones);
+					courseLegacyTombstones,
+					courseLegacyBlocked);
 		}
 
 		DbIndexSnapshot withImportedBatch(long newGen, String newHeader,
@@ -203,14 +233,15 @@ public final class ReplayStore implements AutoCloseable {
 					singleBlocked,
 					courseLive,
 					courseTombstones,
+					courseBlocked,
 					nextCourseLegacy,
-					courseLegacyTombstones);
+					courseLegacyTombstones,
+					courseLegacyBlocked);
 		}
 	}
 
 	private static final class RuleIndex {
 		volatile DbIndexSnapshot snapshot;
-		boolean schemaInitialized;
 		long generation;
 		String lastKnownDbHeader;
 	}
@@ -334,6 +365,20 @@ public final class ReplayStore implements AutoCloseable {
 		return profileDir.resolve(fileName);
 	}
 
+	private static RuleIdVerdict checkRuleIdColumn(String ruleId, SecondaryScoringRule effective) {
+		if (ruleId == null || ruleId.isBlank()) {
+			return effective == SecondaryScoringRule.LR2 ? RuleIdVerdict.FOREIGN_BEATORAJA : RuleIdVerdict.OK;
+		}
+		SecondaryScoringRule parsed = SecondaryScoringRule.byId(ruleId);
+		if (parsed == null) {
+			return new RuleIdVerdict(RuleIdCheck.UNSUPPORTED, ruleId);
+		}
+		if (effective == SecondaryScoringRule.LR2) {
+			return parsed == SecondaryScoringRule.LR2 ? RuleIdVerdict.OK : RuleIdVerdict.FOREIGN_BEATORAJA;
+		}
+		return parsed == SecondaryScoringRule.BEATORAJA ? RuleIdVerdict.OK : RuleIdVerdict.FOREIGN_LR2;
+	}
+
 	// =========================================================================
 	// Observability & lifecycle
 	// =========================================================================
@@ -378,8 +423,15 @@ public final class ReplayStore implements AutoCloseable {
 		if (!Files.exists(db) || !Files.isRegularFile(db)) {
 			return 0;
 		}
+		try {
+			if (Files.size(db) == 0L) {
+				return 0;
+			}
+		} catch (IOException e) {
+			return 0;
+		}
 		try (Connection conn = openReadOnly(db)) {
-			if (!tableExists(conn, "replay_preserved")) {
+			if (!tableExists(conn, "replay_entry") || !tableExists(conn, "replay_preserved")) {
 				return 0;
 			}
 			try (PreparedStatement stmt = conn.prepareStatement("SELECT COUNT(*) FROM replay_preserved");
@@ -405,6 +457,7 @@ public final class ReplayStore implements AutoCloseable {
 		synchronized (indexLock) {
 			for (RuleIndex idx : ruleIndices.values()) {
 				idx.snapshot = null;
+				idx.lastKnownDbHeader = null;
 			}
 		}
 	}
@@ -456,7 +509,7 @@ public final class ReplayStore implements AutoCloseable {
 		pollWatchEvents();
 		DbIndexSnapshot snap = loadDbSnapshot(effective);
 		if (snap == null) {
-			// DB exists on disk but failed to read (or non-regular file): NEVER fall back to legacy .brd!
+			// DB exists on disk but failed to read (0-byte, corrupt, missing schema, busy, or non-regular): NEVER fall back!
 			return false;
 		}
 		if (snap.singleTombstones().contains(slotKey) || snap.singleBlocked().contains(slotKey)) {
@@ -491,13 +544,13 @@ public final class ReplayStore implements AutoCloseable {
 			// DB exists on disk but failed to read: NEVER fall back to legacy .brd!
 			return false;
 		}
-		if (snap.courseTombstones().contains(key.fullKey())) {
+		if (snap.courseTombstones().contains(key.fullKey()) || snap.courseBlocked().contains(key.fullKey())) {
 			return false;
 		}
 		if (snap.courseLive().contains(key.fullKey())) {
 			return true;
 		}
-		if (snap.courseLegacyTombstones().contains(key.legacyStem())) {
+		if (snap.courseLegacyTombstones().contains(key.legacyStem()) || snap.courseLegacyBlocked().contains(key.legacyStem())) {
 			return false;
 		}
 		if (snap.courseLegacyLive().contains(key.legacyStem())) {
@@ -524,7 +577,7 @@ public final class ReplayStore implements AutoCloseable {
 		}
 		if (dbRow.status() == DbLookupStatus.LIVE) {
 			return validateSinglePayload(dbRow.payload(), effective, expectedSha256,
-					dbPath(effective) + "#" + slotKey, true);
+					dbPath(effective) + "#" + slotKey, true, dbRow.ruleId());
 		}
 		// Transparent zero-touch legacy .brd fallback.
 		Path legacyPath = stdLegacyDir.dir.resolve(slotKey + ".brd");
@@ -532,7 +585,7 @@ public final class ReplayStore implements AutoCloseable {
 			Path lr2Path = lr2LegacyDir.dir.resolve(slotKey + ".brd");
 			if (Files.isRegularFile(lr2Path)) {
 				byte[] raw = readAllBytesQuietly(lr2Path);
-				return validateSinglePayload(raw, SecondaryScoringRule.LR2, expectedSha256, lr2Path.toString(), false);
+				return validateSinglePayload(raw, SecondaryScoringRule.LR2, expectedSha256, lr2Path.toString(), false, null);
 			}
 			if (Files.isRegularFile(legacyPath)) {
 				byte[] raw = readAllBytesQuietly(legacyPath);
@@ -568,7 +621,7 @@ public final class ReplayStore implements AutoCloseable {
 		}
 		if (courseRow.status() == DbLookupStatus.LIVE) {
 			return validateCoursePayload(courseRow.payload(), key.expectedHashes(),
-					dbPath(SecondaryScoringRule.BEATORAJA) + "#" + key.fullKey());
+					dbPath(SecondaryScoringRule.BEATORAJA) + "#" + key.fullKey(), true, courseRow.ruleId());
 		}
 		DbRowResult legacyDbRow = readDbRowReadOnly(SecondaryScoringRule.BEATORAJA, ENTRY_KIND_COURSE_LEGACY, key.legacyStem());
 		if (legacyDbRow.status() == DbLookupStatus.ERROR) {
@@ -579,13 +632,13 @@ public final class ReplayStore implements AutoCloseable {
 		}
 		if (legacyDbRow.status() == DbLookupStatus.LIVE) {
 			return validateCoursePayload(legacyDbRow.payload(), key.expectedHashes(),
-					dbPath(SecondaryScoringRule.BEATORAJA) + "#legacy:" + key.legacyStem());
+					dbPath(SecondaryScoringRule.BEATORAJA) + "#legacy:" + key.legacyStem(), true, legacyDbRow.ruleId());
 		}
 		Path legacyPath = stdLegacyDir.dir.resolve(key.legacyStem() + ".brd");
 		if (!Files.isRegularFile(legacyPath)) {
 			return ReplayLoadResult.missing();
 		}
-		return validateCoursePayload(readAllBytesQuietly(legacyPath), key.expectedHashes(), legacyPath.toString());
+		return validateCoursePayload(readAllBytesQuietly(legacyPath), key.expectedHashes(), legacyPath.toString(), false, null);
 	}
 
 	ReplayData[] readCourse(CourseSlotKey key) {
@@ -597,11 +650,11 @@ public final class ReplayStore implements AutoCloseable {
 	}
 
 	// =========================================================================
-	// Write (atomic DB transaction + replay_preserved archiving; zero legacy .brd mutation)
+	// Write (pre-commit validation + BEGIN IMMEDIATE preWriteHeader + replay_preserved archiving)
 	// =========================================================================
 
 	boolean writeSingle(ReplayData rd, String slotKey, String expectedSha256, int slotIndex, SecondaryScoringRule rule) {
-		if (PreviewGuard.blocks("replay write") || rd == null || slotKey == null || slotKey.isEmpty()) {
+		if (PreviewGuard.blocks("replay write") || rd == null || slotKey == null || slotKey.isEmpty() || slotIndex < 0) {
 			return false;
 		}
 		SecondaryScoringRule effective = rule != null ? rule : SecondaryScoringRule.BEATORAJA;
@@ -617,53 +670,58 @@ public final class ReplayStore implements AutoCloseable {
 			Logger.getGlobal().log(Level.WARNING, "Failed to serialize single replay " + slotKey, e);
 			return false;
 		}
+		// Pre-commit validation BEFORE opening DB or touching any existing slot.
+		ReplayLoadResult<ReplayData> preCheck = validateSinglePayload(payload, effective, expectedSha256, slotKey, true, storedRuleId);
+		if (preCheck.status() != ReplayLoadStatus.OK) {
+			Logger.getGlobal().warning("Rejected invalid single replay write for " + slotKey + " (status=" + preCheck.status() + ")");
+			return false;
+		}
+
 		long now = System.currentTimeMillis();
 		Path db = dbPath(effective);
 
 		synchronized (ruleLocks.get(effective)) {
+			WritableTx tx = null;
 			try {
-				ensureParentDir(db);
-				try (Connection conn = openWritable(db, effective)) {
-					conn.setAutoCommit(false);
-					try {
-						archiveInvalidExistingSingle(conn, slotKey, expectedSha256, effective, now);
-						try (PreparedStatement upsert = conn.prepareStatement("""
-								INSERT OR REPLACE INTO replay_entry
-								(entry_kind, slot_key, kind, rule_id, deleted, format, payload, blob_sha256, updated_at,
-								 course_hashes, course_ln, course_lnmode, course_constraints, slot_index)
-								VALUES (?, ?, 0, ?, 0, 1, ?, ?, ?, NULL, NULL, NULL, NULL, ?)
-								""")) {
-							upsert.setString(1, ENTRY_KIND_SINGLE);
-							upsert.setString(2, slotKey);
-							upsert.setString(3, storedRuleId);
-							upsert.setBytes(4, payload);
-							upsert.setString(5, digest);
-							upsert.setLong(6, now);
-							upsert.setInt(7, slotIndex);
-							upsert.executeUpdate();
-						}
-						conn.commit();
-					} catch (SQLException | RuntimeException e) {
-						rollbackQuietly(conn, e);
-						throw e;
-					}
+				tx = openAndBeginImmediate(db);
+				archiveInvalidExistingSingle(tx.conn(), slotKey, expectedSha256, effective, now);
+				try (PreparedStatement upsert = tx.conn().prepareStatement("""
+						INSERT OR REPLACE INTO replay_entry
+						(entry_kind, slot_key, kind, rule_id, deleted, format, payload, blob_sha256, updated_at,
+						 course_hashes, course_ln, course_lnmode, course_constraints, slot_index)
+						VALUES (?, ?, 0, ?, 0, 1, ?, ?, ?, NULL, NULL, NULL, NULL, ?)
+						""")) {
+					upsert.setString(1, ENTRY_KIND_SINGLE);
+					upsert.setString(2, slotKey);
+					upsert.setString(3, storedRuleId);
+					upsert.setBytes(4, payload);
+					upsert.setString(5, digest);
+					upsert.setLong(6, now);
+					upsert.setInt(7, slotIndex);
+					upsert.executeUpdate();
 				}
-				String newHeader = PlayDataAccessor.readRollbackHeaderStamp(db);
-				boolean liveForRule = (effective != SecondaryScoringRule.LR2
-						|| SecondaryScoringRule.LR2.id().equals(storedRuleId));
-				boolean blockedForRule = !liveForRule;
+				commitAndClose(tx);
+				String preHeader = tx.preWriteHeader();
+				tx = null;
+
+				String postHeader = PlayDataAccessor.readRollbackHeaderStamp(db);
 				synchronized (indexLock) {
 					RuleIndex idx = ruleIndices.get(effective);
 					idx.generation++;
-					idx.lastKnownDbHeader = newHeader;
 					DbIndexSnapshot cur = idx.snapshot;
-					if (cur != null) {
-						idx.snapshot = cur.withSingleUpdate(idx.generation, newHeader, slotKey,
-								liveForRule, false, blockedForRule);
+					if (cur != null && cur.dbHeader() != null
+							&& preHeader != null && preHeader.equals(cur.dbHeader())
+							&& postHeader != null) {
+						idx.snapshot = cur.withSingleUpdate(idx.generation, postHeader, slotKey, true, false, false);
+						idx.lastKnownDbHeader = postHeader;
+					} else {
+						idx.snapshot = null;
+						idx.lastKnownDbHeader = null;
 					}
 				}
 				return true;
 			} catch (SQLException | IOException | RuntimeException e) {
+				abortTx(tx, db, e);
 				Logger.getGlobal().log(Level.WARNING, "Failed to write single replay " + slotKey + " to " + db, e);
 				return false;
 			}
@@ -671,7 +729,7 @@ public final class ReplayStore implements AutoCloseable {
 	}
 
 	boolean writeCourse(ReplayData[] rd, CourseSlotKey key) {
-		if (PreviewGuard.blocks("replay write") || rd == null || key == null) {
+		if (PreviewGuard.blocks("replay write") || rd == null || key == null || key.slotIndex() < 0) {
 			return false;
 		}
 		final byte[] payload;
@@ -684,54 +742,65 @@ public final class ReplayStore implements AutoCloseable {
 			Logger.getGlobal().log(Level.WARNING, "Failed to serialize course replay " + key.fullKey(), e);
 			return false;
 		}
+		// Pre-commit validation BEFORE opening DB or touching any existing slot.
+		ReplayLoadResult<ReplayData[]> preCheck = validateCoursePayload(payload, key.expectedHashes(),
+				key.fullKey(), true, SecondaryScoringRule.BEATORAJA.id());
+		if (preCheck.status() != ReplayLoadStatus.OK) {
+			Logger.getGlobal().warning("Rejected invalid course replay write for " + key.fullKey()
+					+ " (status=" + preCheck.status() + ")");
+			return false;
+		}
+
 		long now = System.currentTimeMillis();
 		SecondaryScoringRule effective = SecondaryScoringRule.BEATORAJA;
 		Path db = dbPath(effective);
 
 		synchronized (ruleLocks.get(effective)) {
+			WritableTx tx = null;
 			try {
-				ensureParentDir(db);
-				try (Connection conn = openWritable(db, effective)) {
-					conn.setAutoCommit(false);
-					try {
-						archiveInvalidExistingCourse(conn, key, now);
-						try (PreparedStatement upsert = conn.prepareStatement("""
-								INSERT OR REPLACE INTO replay_entry
-								(entry_kind, slot_key, kind, rule_id, deleted, format, payload, blob_sha256, updated_at,
-								 course_hashes, course_ln, course_lnmode, course_constraints, slot_index)
-								VALUES (?, ?, 1, ?, 0, 1, ?, ?, ?, ?, ?, ?, ?, ?)
-								""")) {
-							upsert.setString(1, ENTRY_KIND_COURSE);
-							upsert.setString(2, key.fullKey());
-							upsert.setString(3, effective.id());
-							upsert.setBytes(4, payload);
-							upsert.setString(5, digest);
-							upsert.setLong(6, now);
-							upsert.setString(7, key.hashesJoined());
-							upsert.setInt(8, key.ln() ? 1 : 0);
-							upsert.setInt(9, key.lnmode());
-							upsert.setString(10, key.constraintsSerialized());
-							upsert.setInt(11, key.slotIndex());
-							upsert.executeUpdate();
-						}
-						conn.commit();
-					} catch (SQLException | RuntimeException e) {
-						rollbackQuietly(conn, e);
-						throw e;
-					}
+				tx = openAndBeginImmediate(db);
+				archiveInvalidExistingCourse(tx.conn(), key, now);
+				try (PreparedStatement upsert = tx.conn().prepareStatement("""
+						INSERT OR REPLACE INTO replay_entry
+						(entry_kind, slot_key, kind, rule_id, deleted, format, payload, blob_sha256, updated_at,
+						 course_hashes, course_ln, course_lnmode, course_constraints, slot_index)
+						VALUES (?, ?, 1, ?, 0, 1, ?, ?, ?, ?, ?, ?, ?, ?)
+						""")) {
+					upsert.setString(1, ENTRY_KIND_COURSE);
+					upsert.setString(2, key.fullKey());
+					upsert.setString(3, effective.id());
+					upsert.setBytes(4, payload);
+					upsert.setString(5, digest);
+					upsert.setLong(6, now);
+					upsert.setString(7, key.hashesJoined());
+					upsert.setInt(8, key.ln() ? 1 : 0);
+					upsert.setInt(9, key.lnmode());
+					upsert.setString(10, key.constraintsSerialized());
+					upsert.setInt(11, key.slotIndex());
+					upsert.executeUpdate();
 				}
-				String newHeader = PlayDataAccessor.readRollbackHeaderStamp(db);
+				commitAndClose(tx);
+				String preHeader = tx.preWriteHeader();
+				tx = null;
+
+				String postHeader = PlayDataAccessor.readRollbackHeaderStamp(db);
 				synchronized (indexLock) {
 					RuleIndex idx = ruleIndices.get(effective);
 					idx.generation++;
-					idx.lastKnownDbHeader = newHeader;
 					DbIndexSnapshot cur = idx.snapshot;
-					if (cur != null) {
-						idx.snapshot = cur.withCourseUpdate(idx.generation, newHeader, key.fullKey(), true, false);
+					if (cur != null && cur.dbHeader() != null
+							&& preHeader != null && preHeader.equals(cur.dbHeader())
+							&& postHeader != null) {
+						idx.snapshot = cur.withCourseUpdate(idx.generation, postHeader, key.fullKey(), true, false, false);
+						idx.lastKnownDbHeader = postHeader;
+					} else {
+						idx.snapshot = null;
+						idx.lastKnownDbHeader = null;
 					}
 				}
 				return true;
 			} catch (SQLException | IOException | RuntimeException e) {
+				abortTx(tx, db, e);
 				Logger.getGlobal().log(Level.WARNING, "Failed to write course replay " + key.fullKey() + " to " + db, e);
 				return false;
 			}
@@ -750,99 +819,107 @@ public final class ReplayStore implements AutoCloseable {
 		Path db = dbPath(effective);
 
 		synchronized (ruleLocks.get(effective)) {
-			// Check existing DB row strictly read-only first so we never create DB on no-op delete.
-			DbRowResult existingRow = readDbRowReadOnly(effective, ENTRY_KIND_SINGLE, slotKey);
-			if (existingRow.status() == DbLookupStatus.ERROR) {
+			// Fast read-only check so we never create a brand-new DB on a no-op delete.
+			DbRowResult preRow = readDbRowReadOnly(effective, ENTRY_KIND_SINGLE, slotKey);
+			if (preRow.status() == DbLookupStatus.ERROR) {
 				return;
 			}
-			boolean hasLiveDbRow = existingRow.status() == DbLookupStatus.LIVE;
-			if (hasLiveDbRow) {
-				ReplayData parsed = existingRow.payload() != null
-						? readReplayBytes(existingRow.payload(), ReplayData.class, db + "#" + slotKey) : null;
-				if (!isOwnedByRule(parsed, effective)) {
-					// Never silently delete a foreign, unsupported, or unreadable DB row.
-					return;
-				}
-			}
-
-			// Inspect legacy .brd ownership on disk (zero-touch, read-only).
 			Path stdPath = stdLegacyDir.dir.resolve(slotKey + ".brd");
 			Path lr2Path = lr2LegacyDir.dir.resolve(slotKey + ".brd");
-			boolean hasOwnedLegacy;
-			if (effective == SecondaryScoringRule.LR2) {
-				if (Files.isRegularFile(lr2Path)) {
-					if (!isLr2Stamped(lr2Path)) {
-						// Never silently suppress/delete a misplaced foreign/unsupported/unreadable file in replay_lr2/.
-						if (!hasLiveDbRow) {
-							return;
-						}
-						hasOwnedLegacy = false;
-					} else {
-						hasOwnedLegacy = true;
-					}
-				} else {
-					hasOwnedLegacy = isLr2Stamped(stdPath);
-				}
-			} else {
-				hasOwnedLegacy = Files.isRegularFile(stdPath)
-						&& isBeatorajaOwned(readReplayFile(stdPath, ReplayData.class));
-			}
-
-			if (!hasLiveDbRow && !hasOwnedLegacy) {
+			boolean hasOwnedLegacy = hasOwnedLegacySingle(effective, stdPath, lr2Path);
+			if (preRow.status() != DbLookupStatus.LIVE && !hasOwnedLegacy) {
 				return;
 			}
 
-			boolean writeTombstone = hasOwnedLegacy
-					|| (effective == SecondaryScoringRule.LR2 && (Files.isRegularFile(lr2Path) || isLr2Stamped(stdPath)))
-					|| (effective == SecondaryScoringRule.BEATORAJA && Files.isRegularFile(stdPath));
-			long now = System.currentTimeMillis();
+			WritableTx tx = null;
 			try {
-				ensureParentDir(db);
-				try (Connection conn = openWritable(db, effective)) {
-					conn.setAutoCommit(false);
-					try {
-						if (writeTombstone) {
-							try (PreparedStatement stmt = conn.prepareStatement("""
-									INSERT OR REPLACE INTO replay_entry
-									(entry_kind, slot_key, kind, rule_id, deleted, format, payload, blob_sha256, updated_at,
-									 course_hashes, course_ln, course_lnmode, course_constraints, slot_index)
-									VALUES (?, ?, 0, ?, 1, 1, NULL, NULL, ?, NULL, NULL, NULL, NULL, ?)
-									""")) {
-								stmt.setString(1, ENTRY_KIND_SINGLE);
-								stmt.setString(2, slotKey);
-								stmt.setString(3, effective.id());
-								stmt.setLong(4, now);
-								stmt.setInt(5, slotIndex);
-								stmt.executeUpdate();
-							}
-						} else {
-							try (PreparedStatement stmt = conn.prepareStatement(
-									"DELETE FROM replay_entry WHERE entry_kind = ? AND slot_key = ?")) {
-								stmt.setString(1, ENTRY_KIND_SINGLE);
-								stmt.setString(2, slotKey);
-								stmt.executeUpdate();
-							}
-						}
-						conn.commit();
-					} catch (SQLException | RuntimeException e) {
-						rollbackQuietly(conn, e);
-						throw e;
+				tx = openAndBeginImmediate(db);
+				// Re-verify DB row ownership INSIDE BEGIN IMMEDIATE.
+				DbRowResult txRow = queryDbRow(tx.conn(), ENTRY_KIND_SINGLE, slotKey);
+				boolean hasLiveDbRow = txRow.status() == DbLookupStatus.LIVE;
+				if (hasLiveDbRow) {
+					if (checkRuleIdColumn(txRow.ruleId(), effective).check() != RuleIdCheck.OK) {
+						abortTx(tx, db, null);
+						return;
+					}
+					ReplayData parsed = txRow.payload() != null
+							? readReplayBytes(txRow.payload(), ReplayData.class, db + "#" + slotKey) : null;
+					if (!isOwnedByRule(parsed, effective)) {
+						abortTx(tx, db, null);
+						return;
 					}
 				}
-				String newHeader = PlayDataAccessor.readRollbackHeaderStamp(db);
+				if (!hasLiveDbRow && !hasOwnedLegacy) {
+					abortTx(tx, db, null);
+					return;
+				}
+				// Re-check misplaced foreign legacy file in replay_lr2/ when no live DB row exists.
+				if (!hasLiveDbRow && effective == SecondaryScoringRule.LR2
+						&& Files.isRegularFile(lr2Path) && !isLr2Stamped(lr2Path)) {
+					abortTx(tx, db, null);
+					return;
+				}
+
+				boolean writeTombstone = hasOwnedLegacy
+						|| (effective == SecondaryScoringRule.LR2 && (Files.isRegularFile(lr2Path) || isLr2Stamped(stdPath)))
+						|| (effective == SecondaryScoringRule.BEATORAJA && Files.isRegularFile(stdPath));
+				long now = System.currentTimeMillis();
+				if (writeTombstone) {
+					try (PreparedStatement stmt = tx.conn().prepareStatement("""
+							INSERT OR REPLACE INTO replay_entry
+							(entry_kind, slot_key, kind, rule_id, deleted, format, payload, blob_sha256, updated_at,
+							 course_hashes, course_ln, course_lnmode, course_constraints, slot_index)
+							VALUES (?, ?, 0, ?, 1, 1, NULL, NULL, ?, NULL, NULL, NULL, NULL, ?)
+							""")) {
+						stmt.setString(1, ENTRY_KIND_SINGLE);
+						stmt.setString(2, slotKey);
+						stmt.setString(3, effective.id());
+						stmt.setLong(4, now);
+						stmt.setInt(5, slotIndex);
+						stmt.executeUpdate();
+					}
+				} else {
+					try (PreparedStatement stmt = tx.conn().prepareStatement(
+							"DELETE FROM replay_entry WHERE entry_kind = ? AND slot_key = ?")) {
+						stmt.setString(1, ENTRY_KIND_SINGLE);
+						stmt.setString(2, slotKey);
+						stmt.executeUpdate();
+					}
+				}
+				commitAndClose(tx);
+				String preHeader = tx.preWriteHeader();
+				tx = null;
+
+				String postHeader = PlayDataAccessor.readRollbackHeaderStamp(db);
 				synchronized (indexLock) {
 					RuleIndex idx = ruleIndices.get(effective);
 					idx.generation++;
-					idx.lastKnownDbHeader = newHeader;
 					DbIndexSnapshot cur = idx.snapshot;
-					if (cur != null) {
-						idx.snapshot = cur.withSingleUpdate(idx.generation, newHeader, slotKey, false, writeTombstone, false);
+					if (cur != null && cur.dbHeader() != null
+							&& preHeader != null && preHeader.equals(cur.dbHeader())
+							&& postHeader != null) {
+						idx.snapshot = cur.withSingleUpdate(idx.generation, postHeader, slotKey, false, writeTombstone, false);
+						idx.lastKnownDbHeader = postHeader;
+					} else {
+						idx.snapshot = null;
+						idx.lastKnownDbHeader = null;
 					}
 				}
 			} catch (SQLException | IOException | RuntimeException e) {
+				abortTx(tx, db, e);
 				Logger.getGlobal().log(Level.WARNING, "Failed to delete single replay " + slotKey + " in " + db, e);
 			}
 		}
+	}
+
+	private static boolean hasOwnedLegacySingle(SecondaryScoringRule effective, Path stdPath, Path lr2Path) {
+		if (effective == SecondaryScoringRule.LR2) {
+			if (Files.isRegularFile(lr2Path)) {
+				return isLr2Stamped(lr2Path);
+			}
+			return isLr2Stamped(stdPath);
+		}
+		return Files.isRegularFile(stdPath) && isBeatorajaOwned(readReplayFile(stdPath, ReplayData.class));
 	}
 
 	void deleteCourse(CourseSlotKey key) {
@@ -853,97 +930,114 @@ public final class ReplayStore implements AutoCloseable {
 		Path db = dbPath(effective);
 
 		synchronized (ruleLocks.get(effective)) {
-			DbRowResult existingCourse = readDbRowReadOnly(effective, ENTRY_KIND_COURSE, key.fullKey());
-			if (existingCourse.status() == DbLookupStatus.ERROR) {
+			DbRowResult preCourse = readDbRowReadOnly(effective, ENTRY_KIND_COURSE, key.fullKey());
+			if (preCourse.status() == DbLookupStatus.ERROR) {
 				return;
 			}
-			DbRowResult existingLegacyDb = readDbRowReadOnly(effective, ENTRY_KIND_COURSE_LEGACY, key.legacyStem());
-			if (existingLegacyDb.status() == DbLookupStatus.ERROR) {
+			DbRowResult preLegacyDb = readDbRowReadOnly(effective, ENTRY_KIND_COURSE_LEGACY, key.legacyStem());
+			if (preLegacyDb.status() == DbLookupStatus.ERROR) {
 				return;
 			}
-			boolean hasLiveCourse = existingCourse.status() == DbLookupStatus.LIVE;
-			if (hasLiveCourse) {
-				ReplayData[] parsed = existingCourse.payload() != null
-						? readReplayBytes(existingCourse.payload(), ReplayData[].class, db + "#" + key.fullKey()) : null;
-				if (!isOwnedCourse(parsed)) {
-					return;
-				}
-			}
-			boolean hasLegacyDb = existingLegacyDb.status() == DbLookupStatus.LIVE;
 			Path legacyPath = stdLegacyDir.dir.resolve(key.legacyStem() + ".brd");
 			boolean hasLegacyFile = Files.isRegularFile(legacyPath);
 			boolean hasOwnedLegacyFile = hasLegacyFile && isOwnedCourse(readReplayFile(legacyPath, ReplayData[].class));
-			boolean hasOwnedLegacyDb = hasLegacyDb
-					&& existingLegacyDb.payload() != null
-					&& isOwnedCourse(readReplayBytes(existingLegacyDb.payload(), ReplayData[].class,
-							db + "#legacy:" + key.legacyStem()));
-
-			if (!hasLiveCourse && !hasOwnedLegacyDb && !hasOwnedLegacyFile) {
+			if (preCourse.status() != DbLookupStatus.LIVE
+					&& preLegacyDb.status() != DbLookupStatus.LIVE
+					&& !hasOwnedLegacyFile) {
 				return;
 			}
 
-			boolean writeTombstone = hasLegacyDb || hasLegacyFile;
-			long now = System.currentTimeMillis();
+			WritableTx tx = null;
 			try {
-				ensureParentDir(db);
-				try (Connection conn = openWritable(db, effective)) {
-					conn.setAutoCommit(false);
-					try {
-						if (writeTombstone) {
-							try (PreparedStatement stmt = conn.prepareStatement("""
-									INSERT OR REPLACE INTO replay_entry
-									(entry_kind, slot_key, kind, rule_id, deleted, format, payload, blob_sha256, updated_at,
-									 course_hashes, course_ln, course_lnmode, course_constraints, slot_index)
-									VALUES (?, ?, 1, ?, 1, 1, NULL, NULL, ?, ?, ?, ?, ?, ?)
-									""")) {
-								stmt.setString(1, ENTRY_KIND_COURSE);
-								stmt.setString(2, key.fullKey());
-								stmt.setString(3, effective.id());
-								stmt.setLong(4, now);
-								stmt.setString(5, key.hashesJoined());
-								stmt.setInt(6, key.ln() ? 1 : 0);
-								stmt.setInt(7, key.lnmode());
-								stmt.setString(8, key.constraintsSerialized());
-								stmt.setInt(9, key.slotIndex());
-								stmt.executeUpdate();
-							}
-						} else {
-							try (PreparedStatement stmt = conn.prepareStatement(
-									"DELETE FROM replay_entry WHERE entry_kind = ? AND slot_key = ?")) {
-								stmt.setString(1, ENTRY_KIND_COURSE);
-								stmt.setString(2, key.fullKey());
-								stmt.executeUpdate();
-							}
-						}
-						conn.commit();
-					} catch (SQLException | RuntimeException e) {
-						rollbackQuietly(conn, e);
-						throw e;
+				tx = openAndBeginImmediate(db);
+				DbRowResult txCourse = queryDbRow(tx.conn(), ENTRY_KIND_COURSE, key.fullKey());
+				DbRowResult txLegacyDb = queryDbRow(tx.conn(), ENTRY_KIND_COURSE_LEGACY, key.legacyStem());
+				boolean hasLiveCourse = txCourse.status() == DbLookupStatus.LIVE;
+				if (hasLiveCourse) {
+					if (checkRuleIdColumn(txCourse.ruleId(), effective).check() != RuleIdCheck.OK) {
+						abortTx(tx, db, null);
+						return;
+					}
+					ReplayData[] parsed = txCourse.payload() != null
+							? readReplayBytes(txCourse.payload(), ReplayData[].class, db + "#" + key.fullKey()) : null;
+					if (!isOwnedCourse(parsed)) {
+						abortTx(tx, db, null);
+						return;
 					}
 				}
-				String newHeader = PlayDataAccessor.readRollbackHeaderStamp(db);
+				boolean hasLegacyDb = txLegacyDb.status() == DbLookupStatus.LIVE;
+				boolean hasOwnedLegacyDb = hasLegacyDb
+						&& checkRuleIdColumn(txLegacyDb.ruleId(), effective).check() == RuleIdCheck.OK
+						&& txLegacyDb.payload() != null
+						&& isOwnedCourse(readReplayBytes(txLegacyDb.payload(), ReplayData[].class,
+								db + "#legacy:" + key.legacyStem()));
+
+				if (!hasLiveCourse && !hasOwnedLegacyDb && !hasOwnedLegacyFile) {
+					abortTx(tx, db, null);
+					return;
+				}
+
+				boolean writeTombstone = hasLegacyDb || hasLegacyFile;
+				long now = System.currentTimeMillis();
+				if (writeTombstone) {
+					try (PreparedStatement stmt = tx.conn().prepareStatement("""
+							INSERT OR REPLACE INTO replay_entry
+							(entry_kind, slot_key, kind, rule_id, deleted, format, payload, blob_sha256, updated_at,
+							 course_hashes, course_ln, course_lnmode, course_constraints, slot_index)
+							VALUES (?, ?, 1, ?, 1, 1, NULL, NULL, ?, ?, ?, ?, ?, ?)
+							""")) {
+						stmt.setString(1, ENTRY_KIND_COURSE);
+						stmt.setString(2, key.fullKey());
+						stmt.setString(3, effective.id());
+						stmt.setLong(4, now);
+						stmt.setString(5, key.hashesJoined());
+						stmt.setInt(6, key.ln() ? 1 : 0);
+						stmt.setInt(7, key.lnmode());
+						stmt.setString(8, key.constraintsSerialized());
+						stmt.setInt(9, key.slotIndex());
+						stmt.executeUpdate();
+					}
+				} else {
+					try (PreparedStatement stmt = tx.conn().prepareStatement(
+							"DELETE FROM replay_entry WHERE entry_kind = ? AND slot_key = ?")) {
+						stmt.setString(1, ENTRY_KIND_COURSE);
+						stmt.setString(2, key.fullKey());
+						stmt.executeUpdate();
+					}
+				}
+				commitAndClose(tx);
+				String preHeader = tx.preWriteHeader();
+				tx = null;
+
+				String postHeader = PlayDataAccessor.readRollbackHeaderStamp(db);
 				synchronized (indexLock) {
 					RuleIndex idx = ruleIndices.get(effective);
 					idx.generation++;
-					idx.lastKnownDbHeader = newHeader;
 					DbIndexSnapshot cur = idx.snapshot;
-					if (cur != null) {
-						idx.snapshot = cur.withCourseUpdate(idx.generation, newHeader, key.fullKey(), false, writeTombstone);
+					if (cur != null && cur.dbHeader() != null
+							&& preHeader != null && preHeader.equals(cur.dbHeader())
+							&& postHeader != null) {
+						idx.snapshot = cur.withCourseUpdate(idx.generation, postHeader, key.fullKey(), false, writeTombstone, false);
+						idx.lastKnownDbHeader = postHeader;
+					} else {
+						idx.snapshot = null;
+						idx.lastKnownDbHeader = null;
 					}
 				}
 			} catch (SQLException | IOException | RuntimeException e) {
+				abortTx(tx, db, e);
 				Logger.getGlobal().log(Level.WARNING, "Failed to delete course replay " + key.fullKey() + " in " + db, e);
 			}
 		}
 	}
 
 	// =========================================================================
-	// Export (strictly read-only DB access + anti-clobber atomic write)
+	// Export (PreviewGuard + strictly read-only DB access + anti-clobber atomic write)
 	// =========================================================================
 
 	boolean exportSingle(String slotKey, String expectedSha256, SecondaryScoringRule rule,
 			Path outputPath, boolean overwrite) {
-		if (slotKey == null || slotKey.isEmpty() || outputPath == null) {
+		if (PreviewGuard.blocks("replay write") || slotKey == null || slotKey.isEmpty() || outputPath == null) {
 			return false;
 		}
 		if (!overwrite && Files.exists(outputPath)) {
@@ -957,10 +1051,12 @@ public final class ReplayStore implements AutoCloseable {
 		byte[] bytes = null;
 		String sourceDesc = null;
 		boolean fromDb = false;
+		String dbRuleId = null;
 		if (dbRow.status() == DbLookupStatus.LIVE) {
 			bytes = dbRow.payload();
 			sourceDesc = dbPath(effective) + "#" + slotKey;
 			fromDb = true;
+			dbRuleId = dbRow.ruleId();
 		} else {
 			Path legacyPath = stdLegacyDir.dir.resolve(slotKey + ".brd");
 			if (effective == SecondaryScoringRule.LR2) {
@@ -993,7 +1089,7 @@ public final class ReplayStore implements AutoCloseable {
 		if (bytes == null) {
 			return false;
 		}
-		ReplayLoadResult<ReplayData> validated = validateSinglePayload(bytes, effective, expectedSha256, sourceDesc, fromDb);
+		ReplayLoadResult<ReplayData> validated = validateSinglePayload(bytes, effective, expectedSha256, sourceDesc, fromDb, dbRuleId);
 		if (validated.status() != ReplayLoadStatus.OK) {
 			return false;
 		}
@@ -1001,7 +1097,7 @@ public final class ReplayStore implements AutoCloseable {
 	}
 
 	boolean exportCourse(CourseSlotKey key, Path outputPath, boolean overwrite) {
-		if (key == null || key.expectedHashes().length == 0 || outputPath == null) {
+		if (PreviewGuard.blocks("replay write") || key == null || key.expectedHashes().length == 0 || outputPath == null) {
 			return false;
 		}
 		if (!overwrite && Files.exists(outputPath)) {
@@ -1013,9 +1109,13 @@ public final class ReplayStore implements AutoCloseable {
 		}
 		byte[] bytes = null;
 		String sourceDesc = null;
+		boolean fromDb = false;
+		String dbRuleId = null;
 		if (courseRow.status() == DbLookupStatus.LIVE) {
 			bytes = courseRow.payload();
 			sourceDesc = dbPath(SecondaryScoringRule.BEATORAJA) + "#" + key.fullKey();
+			fromDb = true;
+			dbRuleId = courseRow.ruleId();
 		} else {
 			DbRowResult legacyDbRow = readDbRowReadOnly(SecondaryScoringRule.BEATORAJA, ENTRY_KIND_COURSE_LEGACY, key.legacyStem());
 			if (legacyDbRow.status() == DbLookupStatus.ERROR || legacyDbRow.status() == DbLookupStatus.TOMBSTONE) {
@@ -1024,6 +1124,8 @@ public final class ReplayStore implements AutoCloseable {
 			if (legacyDbRow.status() == DbLookupStatus.LIVE) {
 				bytes = legacyDbRow.payload();
 				sourceDesc = dbPath(SecondaryScoringRule.BEATORAJA) + "#legacy:" + key.legacyStem();
+				fromDb = true;
+				dbRuleId = legacyDbRow.ruleId();
 			} else {
 				Path legacyPath = stdLegacyDir.dir.resolve(key.legacyStem() + ".brd");
 				if (!Files.isRegularFile(legacyPath)) {
@@ -1036,7 +1138,7 @@ public final class ReplayStore implements AutoCloseable {
 		if (bytes == null) {
 			return false;
 		}
-		ReplayLoadResult<ReplayData[]> validated = validateCoursePayload(bytes, key.expectedHashes(), sourceDesc);
+		ReplayLoadResult<ReplayData[]> validated = validateCoursePayload(bytes, key.expectedHashes(), sourceDesc, fromDb, dbRuleId);
 		if (validated.status() != ReplayLoadStatus.OK) {
 			return false;
 		}
@@ -1044,7 +1146,7 @@ public final class ReplayStore implements AutoCloseable {
 	}
 
 	// =========================================================================
-	// Non-destructive Batched Legacy Import (disk scan outside lock, DB commit serialized)
+	// Bounded-Batch Streaming Legacy Import (strict stem whitelist, 0 .brd edits)
 	// =========================================================================
 
 	public ImportReport importLegacyReplays(SecondaryScoringRule rule) {
@@ -1054,10 +1156,7 @@ public final class ReplayStore implements AutoCloseable {
 		SecondaryScoringRule effective = rule != null ? rule : SecondaryScoringRule.BEATORAJA;
 		Path db = dbPath(effective);
 
-		record ImportCandidate(String entryKind, String slotKey, int kind, byte[] payload, String sha256, Integer slotIndex) {}
-
-		// 1) Read-only deterministic candidate scan & validation OUTSIDE ruleLocks so concurrent single
-		//    writes/deletes can overlap disk scanning while DB+index commit remains strictly serialized.
+		// 1) Collect sorted canonical candidate paths only (replay_lr2/ beats replay/ for LR2).
 		Map<String, Path> candidatePaths = new LinkedHashMap<>();
 		if (effective == SecondaryScoringRule.LR2) {
 			collectSortedCanonicalBrds(lr2LegacyDir.dir, candidatePaths, true);
@@ -1066,184 +1165,256 @@ public final class ReplayStore implements AutoCloseable {
 			collectSortedCanonicalBrds(stdLegacyDir.dir, candidatePaths, true);
 		}
 
-		int skippedForeignOrInvalid = 0;
-		List<ImportCandidate> validCandidates = new ArrayList<>();
+		// 2) Stream candidates in bounded batches (<=256 items OR <=4 MiB) outside ruleLocks,
+		//    flushing each batch under ruleLocks so payload bytes are immediately GC-eligible.
+		int[] counts = new int[4]; // [imported, skippedExisting, skippedTombstoned, skippedForeignOrInvalid]
+		List<ImportCandidate> batch = new ArrayList<>(Math.min(IMPORT_BATCH_MAX_ITEMS, candidatePaths.size()));
+		long batchBytes = 0L;
+
 		for (Map.Entry<String, Path> entry : candidatePaths.entrySet()) {
 			String stem = entry.getKey();
 			Path file = entry.getValue();
-			byte[] rawBytes = readAllBytesQuietly(file);
-			if (rawBytes == null || rawBytes.length == 0) {
-				skippedForeignOrInvalid++;
+			ImportCandidate cand = parseImportCandidate(stem, file, effective);
+			if (cand == null) {
+				counts[3]++;
 				continue;
 			}
-			String jsonText = decompressToString(rawBytes, file.toString());
-			if (jsonText == null) {
-				skippedForeignOrInvalid++;
-				continue;
-			}
-			String trimmed = jsonText.trim();
-			if (trimmed.isEmpty()) {
-				skippedForeignOrInvalid++;
-				continue;
-			}
-			boolean isArray = trimmed.startsWith("[");
-			if (effective == SecondaryScoringRule.LR2) {
-				if (isArray) {
-					skippedForeignOrInvalid++;
-					continue;
-				}
-				ReplayData rd = parseJson(trimmed, ReplayData.class, file.toString());
-				if (!isLr2Owned(rd)
-						|| PrimaryScoringSelection.unsupportedReplayRule(rd) != null
-						|| !isValidReplay(rd, file.toString())) {
-					skippedForeignOrInvalid++;
-					continue;
-				}
-				Integer parsedSlot = validateSingleStemAndSlot(stem, rd);
-				if (parsedSlot != null && parsedSlot < 0) {
-					skippedForeignOrInvalid++;
-					continue;
-				}
-				validCandidates.add(new ImportCandidate(ENTRY_KIND_SINGLE, stem, 0, rawBytes, sha256Hex(rawBytes), parsedSlot));
-			} else {
-				if (isArray) {
-					ReplayData[] arr = parseJson(trimmed, ReplayData[].class, file.toString());
-					if (arr == null || arr.length == 0 || !isValidOwnedCourse(arr, file.toString())) {
-						skippedForeignOrInvalid++;
-						continue;
-					}
-					validCandidates.add(new ImportCandidate(ENTRY_KIND_COURSE_LEGACY, stem, 1, rawBytes, sha256Hex(rawBytes), null));
-				} else {
-					ReplayData rd = parseJson(trimmed, ReplayData.class, file.toString());
-					if (!isBeatorajaOwned(rd)
-							|| PrimaryScoringSelection.unsupportedReplayRule(rd) != null
-							|| !isValidReplay(rd, file.toString())) {
-						skippedForeignOrInvalid++;
-						continue;
-					}
-					Integer parsedSlot = validateSingleStemAndSlot(stem, rd);
-					if (parsedSlot != null && parsedSlot < 0) {
-						skippedForeignOrInvalid++;
-						continue;
-					}
-					validCandidates.add(new ImportCandidate(ENTRY_KIND_SINGLE, stem, 0, rawBytes, sha256Hex(rawBytes), parsedSlot));
+			batch.add(cand);
+			batchBytes += cand.payload().length;
+			if (batch.size() >= IMPORT_BATCH_MAX_ITEMS || batchBytes >= IMPORT_BATCH_MAX_BYTES) {
+				boolean ok = flushImportBatch(effective, db, batch, counts);
+				batch.clear();
+				batchBytes = 0L;
+				if (!ok) {
+					return new ImportReport(counts[0], counts[1], counts[2], counts[3]);
 				}
 			}
 		}
-
-		if (validCandidates.isEmpty()) {
-			return new ImportReport(0, 0, 0, skippedForeignOrInvalid);
+		if (!batch.isEmpty()) {
+			flushImportBatch(effective, db, batch, counts);
+			batch.clear();
 		}
+		return new ImportReport(counts[0], counts[1], counts[2], counts[3]);
+	}
 
-		// 2) Serialize DB check + insert + commit + atomic DbIndexSnapshot update under ruleLocks.
+	private static ImportCandidate parseImportCandidate(String stem, Path file, SecondaryScoringRule effective) {
+		byte[] rawBytes = readAllBytesQuietly(file);
+		if (rawBytes == null || rawBytes.length == 0) {
+			return null;
+		}
+		String jsonText = decompressToString(rawBytes, file.toString());
+		if (jsonText == null) {
+			return null;
+		}
+		String trimmed = jsonText.trim();
+		if (trimmed.isEmpty()) {
+			return null;
+		}
+		boolean isArray = trimmed.startsWith("[");
+		if (effective == SecondaryScoringRule.LR2) {
+			if (isArray) {
+				return null;
+			}
+			ReplayData rd = parseJson(trimmed, ReplayData.class, file.toString());
+			if (!isLr2Owned(rd)
+					|| PrimaryScoringSelection.unsupportedReplayRule(rd) != null
+					|| !isValidReplay(rd, file.toString())) {
+				return null;
+			}
+			int slotIndex = validateImportSingleStem(stem, rd);
+			if (slotIndex < 0) {
+				return null;
+			}
+			return new ImportCandidate(ENTRY_KIND_SINGLE, stem, 0, rawBytes, sha256Hex(rawBytes), slotIndex);
+		}
+		if (isArray) {
+			ReplayData[] arr = parseJson(trimmed, ReplayData[].class, file.toString());
+			if (arr == null || arr.length == 0 || !isValidOwnedCourse(arr, file.toString())) {
+				return null;
+			}
+			int slotIndex = validateImportCourseLegacyStem(stem, arr);
+			if (slotIndex < 0) {
+				return null;
+			}
+			return new ImportCandidate(ENTRY_KIND_COURSE_LEGACY, stem, 1, rawBytes, sha256Hex(rawBytes), slotIndex);
+		}
+		ReplayData rd = parseJson(trimmed, ReplayData.class, file.toString());
+		if (!isBeatorajaOwned(rd)
+				|| PrimaryScoringSelection.unsupportedReplayRule(rd) != null
+				|| !isValidReplay(rd, file.toString())) {
+			return null;
+		}
+		int slotIndex = validateImportSingleStem(stem, rd);
+		if (slotIndex < 0) {
+			return null;
+		}
+		return new ImportCandidate(ENTRY_KIND_SINGLE, stem, 0, rawBytes, sha256Hex(rawBytes), slotIndex);
+	}
+
+	private boolean flushImportBatch(SecondaryScoringRule effective, Path db, List<ImportCandidate> batch, int[] counts) {
 		synchronized (ruleLocks.get(effective)) {
-			int imported = 0;
-			int skippedExisting = 0;
-			int skippedTombstoned = 0;
+			WritableTx tx = null;
+			int batchImported = 0;
+			int batchSkippedExisting = 0;
+			int batchSkippedTombstoned = 0;
 			List<String> committedSingles = new ArrayList<>();
 			List<String> committedLegacyCourses = new ArrayList<>();
 			long now = System.currentTimeMillis();
 
 			try {
-				ensureParentDir(db);
-				try (Connection conn = openWritable(db, effective)) {
-					conn.setAutoCommit(false);
-					try {
-						Map<String, Integer> existingDeletedByKey = new HashMap<>();
-						try (PreparedStatement sel = conn.prepareStatement(
-								"SELECT entry_kind, slot_key, deleted FROM replay_entry");
-								ResultSet rs = sel.executeQuery()) {
-							while (rs.next()) {
-								existingDeletedByKey.put(rs.getString(1) + "\0" + rs.getString(2), rs.getInt(3));
-							}
-						}
-						try (PreparedStatement insert = conn.prepareStatement("""
+				tx = openAndBeginImmediate(db);
+				try (PreparedStatement check = tx.conn().prepareStatement(
+						"SELECT deleted FROM replay_entry WHERE entry_kind = ? AND slot_key = ?");
+						PreparedStatement insert = tx.conn().prepareStatement("""
 								INSERT INTO replay_entry
 								(entry_kind, slot_key, kind, rule_id, deleted, format, payload, blob_sha256, updated_at,
 								 course_hashes, course_ln, course_lnmode, course_constraints, slot_index)
 								VALUES (?, ?, ?, ?, 0, 1, ?, ?, ?, NULL, NULL, NULL, NULL, ?)
 								""")) {
-							for (ImportCandidate cand : validCandidates) {
-								Integer existingDeleted = existingDeletedByKey.get(cand.entryKind() + "\0" + cand.slotKey());
-								if (existingDeleted != null) {
-									if (existingDeleted != 0) {
-										skippedTombstoned++;
-									} else {
-										skippedExisting++;
-									}
-									continue;
-								}
-								insert.setString(1, cand.entryKind());
-								insert.setString(2, cand.slotKey());
-								insert.setInt(3, cand.kind());
-								insert.setString(4, effective.id());
-								insert.setBytes(5, cand.payload());
-								insert.setString(6, cand.sha256());
-								insert.setLong(7, now);
-								if (cand.slotIndex() != null) {
-									insert.setInt(8, cand.slotIndex());
-								} else {
-									insert.setNull(8, Types.INTEGER);
-								}
-								insert.executeUpdate();
-								existingDeletedByKey.put(cand.entryKind() + "\0" + cand.slotKey(), 0);
-								if (ENTRY_KIND_SINGLE.equals(cand.entryKind())) {
-									committedSingles.add(cand.slotKey());
-								} else if (ENTRY_KIND_COURSE_LEGACY.equals(cand.entryKind())) {
-									committedLegacyCourses.add(cand.slotKey());
-								}
-								imported++;
+					for (ImportCandidate cand : batch) {
+						check.setString(1, cand.entryKind());
+						check.setString(2, cand.slotKey());
+						Integer existingDeleted = null;
+						try (ResultSet rs = check.executeQuery()) {
+							if (rs.next()) {
+								existingDeleted = rs.getInt(1);
 							}
 						}
-						conn.commit();
-					} catch (SQLException | RuntimeException e) {
-						rollbackQuietly(conn, e);
-						throw e;
+						if (existingDeleted != null) {
+							if (existingDeleted != 0) {
+								batchSkippedTombstoned++;
+							} else {
+								batchSkippedExisting++;
+							}
+							continue;
+						}
+						insert.setString(1, cand.entryKind());
+						insert.setString(2, cand.slotKey());
+						insert.setInt(3, cand.kind());
+						insert.setString(4, effective.id());
+						insert.setBytes(5, cand.payload());
+						insert.setString(6, cand.sha256());
+						insert.setLong(7, now);
+						insert.setInt(8, cand.slotIndex());
+						insert.executeUpdate();
+						if (ENTRY_KIND_SINGLE.equals(cand.entryKind())) {
+							committedSingles.add(cand.slotKey());
+						} else if (ENTRY_KIND_COURSE_LEGACY.equals(cand.entryKind())) {
+							committedLegacyCourses.add(cand.slotKey());
+						}
+						batchImported++;
 					}
 				}
-				String newHeader = PlayDataAccessor.readRollbackHeaderStamp(db);
+				commitAndClose(tx);
+				String preHeader = tx.preWriteHeader();
+				tx = null;
+
+				String postHeader = PlayDataAccessor.readRollbackHeaderStamp(db);
 				synchronized (indexLock) {
 					RuleIndex idx = ruleIndices.get(effective);
 					idx.generation++;
-					idx.lastKnownDbHeader = newHeader;
 					DbIndexSnapshot cur = idx.snapshot;
-					if (cur != null) {
-						idx.snapshot = cur.withImportedBatch(idx.generation, newHeader,
+					if (cur != null && cur.dbHeader() != null
+							&& preHeader != null && preHeader.equals(cur.dbHeader())
+							&& postHeader != null) {
+						idx.snapshot = cur.withImportedBatch(idx.generation, postHeader,
 								committedSingles, committedLegacyCourses);
+						idx.lastKnownDbHeader = postHeader;
+					} else {
+						idx.snapshot = null;
+						idx.lastKnownDbHeader = null;
 					}
 				}
-				return new ImportReport(imported, skippedExisting, skippedTombstoned, skippedForeignOrInvalid);
+				counts[0] += batchImported;
+				counts[1] += batchSkippedExisting;
+				counts[2] += batchSkippedTombstoned;
+				return true;
 			} catch (SQLException | IOException | RuntimeException e) {
-				Logger.getGlobal().log(Level.WARNING, "Failed to import legacy replays into " + db, e);
-				return new ImportReport(0, skippedExisting, skippedTombstoned, skippedForeignOrInvalid);
+				abortTx(tx, db, e);
+				Logger.getGlobal().log(Level.WARNING, "Failed to import legacy replay batch into " + db, e);
+				return false;
 			}
 		}
 	}
 
 	/**
-	 * For canonical single-song stems matching {@code [C|H]<64-hex>[_<slot>]}, verifies non-blank {@code rd.sha256}
-	 * matches the stem hash and returns the parsed slot index (default {@code 0}). Returns {@code -1} on SHA mismatch
-	 * or invalid slot index, and {@code null} for non-64-hex custom stems.
+	 * Strictly validates canonical single-song stems {@code ^(?:[CH])?([0-9a-fA-F]{64})(?:_([1-3]))?$},
+	 * rejecting non-canonical names ({@code shared.brd}, {@code _0}, {@code _4.._9}) and SHA mismatches.
 	 */
-	private static Integer validateSingleStemAndSlot(String stem, ReplayData rd) {
-		Matcher m = SINGLE_STEM_PATTERN.matcher(stem);
+	private static int validateImportSingleStem(String stem, ReplayData rd) {
+		Matcher m = IMPORT_SINGLE_STEM_PATTERN.matcher(stem);
 		if (!m.matches()) {
-			return null;
+			return -1;
 		}
 		String stemSha = m.group(1);
 		if (rd.sha256 != null && !rd.sha256.isBlank() && !stemSha.equalsIgnoreCase(rd.sha256)) {
 			return -1;
 		}
 		String idxGroup = m.group(2);
-		if (idxGroup == null) {
-			return 0;
-		}
-		try {
-			int parsed = Integer.parseInt(idxGroup);
-			return parsed >= 0 ? parsed : -1;
-		} catch (NumberFormatException e) {
+		return idxGroup == null ? 0 : Integer.parseInt(idxGroup);
+	}
+
+	/**
+	 * Strictly validates legacy course stems ({@code [C|H]<10*N hex>[_<2-digit constraints>][_<1..3>]})
+	 * and verifies each stage's non-blank {@code sha256} prefix matches the corresponding 10-char stem slice.
+	 */
+	private static int validateImportCourseLegacyStem(String stem, ReplayData[] arr) {
+		if (stem == null || stem.isEmpty() || arr == null || arr.length == 0) {
 			return -1;
 		}
+		String[] parts = stem.split("_", -1);
+		String head = parts[0];
+		int slotIndex;
+		if (parts.length == 1) {
+			slotIndex = 0;
+		} else if (parts.length == 2) {
+			String seg1 = parts[1];
+			if (COURSE_SLOT_SEGMENT.matcher(seg1).matches()) {
+				slotIndex = Integer.parseInt(seg1);
+			} else if (COURSE_CONSTRAINT_SEGMENT.matcher(seg1).matches()) {
+				slotIndex = 0;
+			} else {
+				return -1;
+			}
+		} else if (parts.length == 3) {
+			if (!COURSE_CONSTRAINT_SEGMENT.matcher(parts[1]).matches()
+					|| !COURSE_SLOT_SEGMENT.matcher(parts[2]).matches()) {
+				return -1;
+			}
+			slotIndex = Integer.parseInt(parts[2]);
+		} else {
+			return -1;
+		}
+
+		int expectedHexLen = arr.length * 10;
+		String hexPart;
+		if (head.length() == expectedHexLen) {
+			hexPart = head;
+		} else if (head.length() == expectedHexLen + 1 && (head.charAt(0) == 'C' || head.charAt(0) == 'H')) {
+			hexPart = head.substring(1);
+		} else {
+			return -1;
+		}
+		for (int i = 0; i < hexPart.length(); i++) {
+			char c = hexPart.charAt(i);
+			boolean hex = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+			if (!hex) {
+				return -1;
+			}
+		}
+		for (int i = 0; i < arr.length; i++) {
+			String stageSha = arr[i].sha256;
+			if (stageSha != null && !stageSha.isBlank()) {
+				if (stageSha.length() < 10) {
+					return -1;
+				}
+				String slice = hexPart.substring(i * 10, (i + 1) * 10);
+				if (!slice.equalsIgnoreCase(stageSha.substring(0, 10))) {
+					return -1;
+				}
+			}
+		}
+		return slotIndex;
 	}
 
 	private static void collectSortedCanonicalBrds(Path dir, Map<String, Path> out, boolean overwriteExisting) {
@@ -1283,7 +1454,8 @@ public final class ReplayStore implements AutoCloseable {
 
 	/**
 	 * Returns a non-null immutable {@link DbIndexSnapshot}, retrying cleanly if a concurrent writer bumped
-	 * {@code generation} before publication. Returns {@code null} ONLY on genuine DB read error or non-regular file.
+	 * {@code generation} before publication. Returns {@code null} ONLY on genuine DB read error, 0-byte DB,
+	 * missing {@code replay_entry} schema, or non-regular file.
 	 */
 	private DbIndexSnapshot loadDbSnapshot(SecondaryScoringRule effective) {
 		RuleIndex idx = ruleIndices.get(effective);
@@ -1320,51 +1492,72 @@ public final class ReplayStore implements AutoCloseable {
 				Logger.getGlobal().log(Level.WARNING, "Replay DB path is not a regular file: " + db);
 				return null;
 			}
+			try {
+				if (Files.size(db) == 0L) {
+					Logger.getGlobal().log(Level.WARNING, "Replay DB file is 0 bytes (corrupt/truncated): " + db);
+					return null;
+				}
+			} catch (IOException e) {
+				Logger.getGlobal().log(Level.WARNING, "Could not stat replay DB file: " + db, e);
+				return null;
+			}
 
 			Set<String> singleLive = new HashSet<>();
 			Set<String> singleTombstones = new HashSet<>();
 			Set<String> singleBlocked = new HashSet<>();
 			Set<String> courseLive = new HashSet<>();
 			Set<String> courseTombstones = new HashSet<>();
+			Set<String> courseBlocked = new HashSet<>();
 			Set<String> courseLegacyLive = new HashSet<>();
 			Set<String> courseLegacyTombstones = new HashSet<>();
+			Set<String> courseLegacyBlocked = new HashSet<>();
 
 			String headerBefore = PlayDataAccessor.readRollbackHeaderStamp(db);
 			try (Connection conn = openReadOnly(db)) {
 				dbIndexLoads.incrementAndGet();
-				if (tableExists(conn, "replay_entry")) {
-					try (PreparedStatement stmt = conn.prepareStatement(
-							"SELECT entry_kind, slot_key, rule_id, deleted FROM replay_entry");
-							ResultSet rs = stmt.executeQuery()) {
-						while (rs.next()) {
-							String entryKind = rs.getString(1);
-							String slotKey = rs.getString(2);
-							String ruleId = rs.getString(3);
-							boolean deleted = rs.getInt(4) != 0;
-							if (slotKey == null) {
-								continue;
+				if (!tableExists(conn, "replay_entry")) {
+					Logger.getGlobal().log(Level.WARNING, "Existing replay DB missing replay_entry table: " + db);
+					return null;
+				}
+				try (PreparedStatement stmt = conn.prepareStatement(
+						"SELECT entry_kind, slot_key, rule_id, deleted FROM replay_entry");
+						ResultSet rs = stmt.executeQuery()) {
+					while (rs.next()) {
+						String entryKind = rs.getString(1);
+						String slotKey = rs.getString(2);
+						String ruleId = rs.getString(3);
+						boolean deleted = rs.getInt(4) != 0;
+						if (slotKey == null) {
+							continue;
+						}
+						RuleIdVerdict verdict = checkRuleIdColumn(ruleId, effective);
+						boolean isBlocked = (effective == SecondaryScoringRule.LR2)
+								? (verdict.check() != RuleIdCheck.OK)
+								: (verdict.check() == RuleIdCheck.FOREIGN_LR2);
+
+						if (ENTRY_KIND_SINGLE.equals(entryKind)) {
+							if (deleted) {
+								singleTombstones.add(slotKey);
+							} else if (isBlocked) {
+								singleBlocked.add(slotKey);
+							} else {
+								singleLive.add(slotKey);
 							}
-							if (ENTRY_KIND_SINGLE.equals(entryKind)) {
-								if (deleted) {
-									singleTombstones.add(slotKey);
-								} else if (effective != SecondaryScoringRule.LR2
-										|| SecondaryScoringRule.LR2.id().equals(ruleId)) {
-									singleLive.add(slotKey);
-								} else {
-									singleBlocked.add(slotKey);
-								}
-							} else if (ENTRY_KIND_COURSE.equals(entryKind)) {
-								if (deleted) {
-									courseTombstones.add(slotKey);
-								} else {
-									courseLive.add(slotKey);
-								}
-							} else if (ENTRY_KIND_COURSE_LEGACY.equals(entryKind)) {
-								if (deleted) {
-									courseLegacyTombstones.add(slotKey);
-								} else {
-									courseLegacyLive.add(slotKey);
-								}
+						} else if (ENTRY_KIND_COURSE.equals(entryKind)) {
+							if (deleted) {
+								courseTombstones.add(slotKey);
+							} else if (isBlocked) {
+								courseBlocked.add(slotKey);
+							} else {
+								courseLive.add(slotKey);
+							}
+						} else if (ENTRY_KIND_COURSE_LEGACY.equals(entryKind)) {
+							if (deleted) {
+								courseLegacyTombstones.add(slotKey);
+							} else if (isBlocked) {
+								courseLegacyBlocked.add(slotKey);
+							} else {
+								courseLegacyLive.add(slotKey);
 							}
 						}
 					}
@@ -1389,8 +1582,10 @@ public final class ReplayStore implements AutoCloseable {
 							Set.copyOf(singleBlocked),
 							Set.copyOf(courseLive),
 							Set.copyOf(courseTombstones),
+							Set.copyOf(courseBlocked),
 							Set.copyOf(courseLegacyLive),
-							Set.copyOf(courseLegacyTombstones));
+							Set.copyOf(courseLegacyTombstones),
+							Set.copyOf(courseLegacyBlocked));
 					idx.lastKnownDbHeader = stableHeader;
 					idx.snapshot = built;
 					return built;
@@ -1409,28 +1604,42 @@ public final class ReplayStore implements AutoCloseable {
 			Logger.getGlobal().log(Level.WARNING, "Replay DB path is not a regular file: " + db);
 			return DbRowResult.ERROR;
 		}
+		try {
+			if (Files.size(db) == 0L) {
+				Logger.getGlobal().log(Level.WARNING, "Replay DB file is 0 bytes (corrupt/truncated): " + db);
+				return DbRowResult.ERROR;
+			}
+		} catch (IOException e) {
+			Logger.getGlobal().log(Level.WARNING, "Could not stat replay DB file: " + db, e);
+			return DbRowResult.ERROR;
+		}
 		try (Connection conn = openReadOnly(db)) {
 			if (!tableExists(conn, "replay_entry")) {
-				return DbRowResult.ABSENT;
+				Logger.getGlobal().log(Level.WARNING, "Existing replay DB missing replay_entry table: " + db);
+				return DbRowResult.ERROR;
 			}
-			try (PreparedStatement stmt = conn.prepareStatement(
-					"SELECT deleted, payload, rule_id FROM replay_entry WHERE entry_kind = ? AND slot_key = ?")) {
-				stmt.setString(1, entryKind);
-				stmt.setString(2, slotKey);
-				try (ResultSet rs = stmt.executeQuery()) {
-					if (!rs.next()) {
-						return DbRowResult.ABSENT;
-					}
-					boolean deleted = rs.getInt(1) != 0;
-					if (deleted) {
-						return DbRowResult.TOMBSTONE;
-					}
-					return new DbRowResult(DbLookupStatus.LIVE, rs.getBytes(2), rs.getString(3));
-				}
-			}
+			return queryDbRow(conn, entryKind, slotKey);
 		} catch (SQLException e) {
 			Logger.getGlobal().log(Level.WARNING, "Failed to read replay row from " + db + " (" + entryKind + ":" + slotKey + ")", e);
 			return DbRowResult.ERROR;
+		}
+	}
+
+	private static DbRowResult queryDbRow(Connection conn, String entryKind, String slotKey) throws SQLException {
+		try (PreparedStatement stmt = conn.prepareStatement(
+				"SELECT deleted, payload, rule_id FROM replay_entry WHERE entry_kind = ? AND slot_key = ?")) {
+			stmt.setString(1, entryKind);
+			stmt.setString(2, slotKey);
+			try (ResultSet rs = stmt.executeQuery()) {
+				if (!rs.next()) {
+					return DbRowResult.ABSENT;
+				}
+				boolean deleted = rs.getInt(1) != 0;
+				if (deleted) {
+					return DbRowResult.TOMBSTONE;
+				}
+				return new DbRowResult(DbLookupStatus.LIVE, rs.getBytes(2), rs.getString(3));
+			}
 		}
 	}
 
@@ -1484,8 +1693,6 @@ public final class ReplayStore implements AutoCloseable {
 				StandardWatchEventKinds.ENTRY_MODIFY
 		};
 		try {
-			// On Windows, FILE_TREE watches profileDir recursively without holding open OS handles on
-			// replay/ or replay_lr2/, allowing wholesale directory rename/replacement without AccessDeniedException.
 			profileWatchKey = profileDir.register(watchService, kinds,
 					com.sun.nio.file.ExtendedWatchEventModifier.FILE_TREE);
 			profileTreeWatch = true;
@@ -1553,7 +1760,6 @@ public final class ReplayStore implements AutoCloseable {
 			if (closed || watchService == null) {
 				return;
 			}
-			// 1) Poll profileDir WatchKey (detects replay/ & replay_lr2/ creation/replacement, tree events, & DB edits).
 			if (profileWatchKey != null) {
 				if (!profileWatchKey.isValid()) {
 					handleProfileOverflowLocked();
@@ -1630,12 +1836,10 @@ public final class ReplayStore implements AutoCloseable {
 					invalidateDbIndexIfExternallyChanged(SecondaryScoringRule.LR2);
 				}
 			} else if (Files.isDirectory(profileDir)) {
-				// profileDir was created after startup: attach watcher and scan everything!
 				handleProfileOverflowLocked();
 				return;
 			}
 
-			// 2) Fallback subdir WatchKeys (only active on platforms without FILE_TREE).
 			if (!profileTreeWatch) {
 				pollLegacySubdirLocked(stdLegacyDir);
 				pollLegacySubdirLocked(lr2LegacyDir);
@@ -1730,6 +1934,7 @@ public final class ReplayStore implements AutoCloseable {
 			}
 			if (liveHeader == null || idx.lastKnownDbHeader == null || !liveHeader.equals(idx.lastKnownDbHeader)) {
 				idx.snapshot = null;
+				idx.lastKnownDbHeader = null;
 			}
 		}
 	}
@@ -1741,10 +1946,8 @@ public final class ReplayStore implements AutoCloseable {
 		Path file = legacy.dir.resolve(stem + ".brd");
 		if (cached != null) {
 			if (isWatcherActive(legacy)) {
-				// Active watcher reported no event for this stem -> 0 stat(), 0 disk reads!
 				return cached.classification();
 			}
-			// Fallback when WatchService is unavailable: verify (mtime, size) before returning cached class.
 			try {
 				if (Files.isRegularFile(file)
 						&& Files.size(file) == cached.size()
@@ -1804,8 +2007,9 @@ public final class ReplayStore implements AutoCloseable {
 			SecondaryScoringRule effective, long archivedAt) throws SQLException {
 		byte[] existingPayload = null;
 		String existingSha = null;
+		String existingRuleId = null;
 		try (PreparedStatement sel = conn.prepareStatement(
-				"SELECT deleted, payload, blob_sha256 FROM replay_entry WHERE entry_kind = ? AND slot_key = ?")) {
+				"SELECT deleted, payload, blob_sha256, rule_id FROM replay_entry WHERE entry_kind = ? AND slot_key = ?")) {
 			sel.setString(1, ENTRY_KIND_SINGLE);
 			sel.setString(2, slotKey);
 			try (ResultSet rs = sel.executeQuery()) {
@@ -1814,12 +2018,10 @@ public final class ReplayStore implements AutoCloseable {
 				}
 				existingPayload = rs.getBytes(2);
 				existingSha = rs.getString(3);
+				existingRuleId = rs.getString(4);
 			}
 		}
-		if (existingPayload == null) {
-			return;
-		}
-		String tag = classifyPreserveTagSingle(existingPayload, effective, expectedSha256, slotKey);
+		String tag = classifyPreserveTagSingle(existingPayload, existingRuleId, effective, expectedSha256, slotKey);
 		if (tag != null) {
 			insertPreservedRow(conn, slotKey, 0, tag, existingPayload,
 					existingSha != null ? existingSha : sha256Hex(existingPayload), archivedAt);
@@ -1829,8 +2031,9 @@ public final class ReplayStore implements AutoCloseable {
 	private void archiveInvalidExistingCourse(Connection conn, CourseSlotKey key, long archivedAt) throws SQLException {
 		byte[] existingPayload = null;
 		String existingSha = null;
+		String existingRuleId = null;
 		try (PreparedStatement sel = conn.prepareStatement(
-				"SELECT deleted, payload, blob_sha256 FROM replay_entry WHERE entry_kind = ? AND slot_key = ?")) {
+				"SELECT deleted, payload, blob_sha256, rule_id FROM replay_entry WHERE entry_kind = ? AND slot_key = ?")) {
 			sel.setString(1, ENTRY_KIND_COURSE);
 			sel.setString(2, key.fullKey());
 			try (ResultSet rs = sel.executeQuery()) {
@@ -1839,20 +2042,31 @@ public final class ReplayStore implements AutoCloseable {
 				}
 				existingPayload = rs.getBytes(2);
 				existingSha = rs.getString(3);
+				existingRuleId = rs.getString(4);
 			}
 		}
-		if (existingPayload == null) {
-			return;
-		}
-		String tag = classifyPreserveTagCourse(existingPayload, key.expectedHashes(), key.fullKey());
+		String tag = classifyPreserveTagCourse(existingPayload, existingRuleId, key.expectedHashes(), key.fullKey());
 		if (tag != null) {
 			insertPreservedRow(conn, key.fullKey(), 1, tag, existingPayload,
 					existingSha != null ? existingSha : sha256Hex(existingPayload), archivedAt);
 		}
 	}
 
-	private static String classifyPreserveTagSingle(byte[] payload, SecondaryScoringRule effective,
+	private static String classifyPreserveTagSingle(byte[] payload, String ruleIdCol, SecondaryScoringRule effective,
 			String expectedSha256, String desc) {
+		RuleIdVerdict colVerdict = checkRuleIdColumn(ruleIdCol, effective);
+		if (colVerdict.check() == RuleIdCheck.UNSUPPORTED) {
+			return "unsupported-" + sanitizeArchiveTag(colVerdict.unsupportedRuleId());
+		}
+		if (colVerdict.check() == RuleIdCheck.FOREIGN_BEATORAJA) {
+			return "foreign-beatoraja";
+		}
+		if (colVerdict.check() == RuleIdCheck.FOREIGN_LR2) {
+			return "foreign-lr2";
+		}
+		if (payload == null) {
+			return "unreadable";
+		}
 		ReplayData raw = readReplayBytes(payload, ReplayData.class, desc);
 		if (raw == null) {
 			return "unreadable";
@@ -1876,7 +2090,18 @@ public final class ReplayStore implements AutoCloseable {
 		return isValidReplay(raw, desc) ? null : "invalid";
 	}
 
-	private static String classifyPreserveTagCourse(byte[] payload, String[] expectedHashes, String desc) {
+	private static String classifyPreserveTagCourse(byte[] payload, String ruleIdCol,
+			String[] expectedHashes, String desc) {
+		RuleIdVerdict colVerdict = checkRuleIdColumn(ruleIdCol, SecondaryScoringRule.BEATORAJA);
+		if (colVerdict.check() == RuleIdCheck.UNSUPPORTED) {
+			return "unsupported-" + sanitizeArchiveTag(colVerdict.unsupportedRuleId());
+		}
+		if (colVerdict.check() == RuleIdCheck.FOREIGN_LR2) {
+			return "foreign-lr2";
+		}
+		if (payload == null) {
+			return "unreadable";
+		}
 		ReplayData[] raw = readReplayBytes(payload, ReplayData[].class, desc);
 		if (raw == null) {
 			return "unreadable";
@@ -1924,18 +2149,33 @@ public final class ReplayStore implements AutoCloseable {
 			} else {
 				stmt.setNull(4, Types.BLOB);
 			}
-			stmt.setString(5, blobSha256);
+			if (blobSha256 != null) {
+				stmt.setString(5, blobSha256);
+			} else {
+				stmt.setNull(5, Types.VARCHAR);
+			}
 			stmt.setLong(6, archivedAt);
 			stmt.executeUpdate();
 		}
 	}
 
 	// =========================================================================
-	// Validation, ownership, SQLite & compression helpers
+	// Validation, ownership, SQLite transaction & compression helpers
 	// =========================================================================
 
 	private static ReplayLoadResult<ReplayData> validateSinglePayload(byte[] payload, SecondaryScoringRule effective,
-			String expectedSha256, String sourceDesc, boolean fromDb) {
+			String expectedSha256, String sourceDesc, boolean fromDb, String dbRuleId) {
+		if (fromDb) {
+			RuleIdVerdict colVerdict = checkRuleIdColumn(dbRuleId, effective);
+			if (colVerdict.check() == RuleIdCheck.UNSUPPORTED) {
+				return ReplayLoadResult.unsupportedRule(colVerdict.unsupportedRuleId());
+			}
+			if (colVerdict.check() != RuleIdCheck.OK) {
+				Logger.getGlobal().warning("Replay DB row rule_id mismatch at " + sourceDesc
+						+ " (expected=" + effective.id() + ", rule_id=" + dbRuleId + ")");
+				return ReplayLoadResult.invalid();
+			}
+		}
 		if (payload == null) {
 			return ReplayLoadResult.invalid();
 		}
@@ -1975,7 +2215,18 @@ public final class ReplayStore implements AutoCloseable {
 	}
 
 	private static ReplayLoadResult<ReplayData[]> validateCoursePayload(byte[] payload, String[] expectedHashes,
-			String sourceDesc) {
+			String sourceDesc, boolean fromDb, String dbRuleId) {
+		if (fromDb) {
+			RuleIdVerdict colVerdict = checkRuleIdColumn(dbRuleId, SecondaryScoringRule.BEATORAJA);
+			if (colVerdict.check() == RuleIdCheck.UNSUPPORTED) {
+				return ReplayLoadResult.unsupportedRule(colVerdict.unsupportedRuleId());
+			}
+			if (colVerdict.check() != RuleIdCheck.OK) {
+				Logger.getGlobal().warning("Course replay DB row rule_id mismatch at " + sourceDesc
+						+ " (rule_id=" + dbRuleId + ")");
+				return ReplayLoadResult.invalid();
+			}
+		}
 		if (payload == null || expectedHashes == null || expectedHashes.length == 0) {
 			return ReplayLoadResult.invalid();
 		}
@@ -2106,30 +2357,117 @@ public final class ReplayStore implements AutoCloseable {
 		return cfg.createConnection("jdbc:sqlite:" + db.toAbsolutePath());
 	}
 
-	private Connection openWritable(Path db, SecondaryScoringRule rule) throws SQLException {
+	/**
+	 * Opens the target SQLite DB, starts an explicit {@code BEGIN IMMEDIATE} transaction (acquiring the
+	 * RESERVED write lock), verifies schema on pre-existing files (refusing 0-byte or schema-less files without
+	 * modifying them), creates tables on brand-new DBs, and captures the exact {@code preWriteHeader} baseline
+	 * inside the lock.
+	 */
+	private WritableTx openAndBeginImmediate(Path db) throws SQLException, IOException {
+		ensureParentDir(db);
+		boolean existedBeforeOpen = Files.exists(db);
+		if (existedBeforeOpen) {
+			if (!Files.isRegularFile(db) || Files.size(db) == 0L) {
+				throw new IOException("Existing replay DB is not a valid non-empty regular file: " + db);
+			}
+		}
 		SQLiteConfig cfg = new SQLiteConfig();
 		cfg.setBusyTimeout(1_000);
-		cfg.setJournalMode(SQLiteConfig.JournalMode.DELETE);
+		if (!existedBeforeOpen) {
+			cfg.setJournalMode(SQLiteConfig.JournalMode.DELETE);
+		}
 		cfg.setSynchronous(SQLiteConfig.SynchronousMode.NORMAL);
-		cfg.setTransactionMode(SQLiteConfig.TransactionMode.IMMEDIATE);
-		Connection conn = cfg.createConnection("jdbc:sqlite:" + db.toAbsolutePath());
+		Connection conn = null;
+		boolean createdNewFile = !existedBeforeOpen;
+		boolean inTx = false;
 		try {
-			RuleIndex idx = ruleIndices.get(rule);
-			if (!idx.schemaInitialized || !tableExists(conn, "replay_entry") || !tableExists(conn, "replay_preserved")) {
-				try (var stmt = conn.createStatement()) {
-					stmt.executeUpdate(CREATE_REPLAY_ENTRY_SQL);
-					stmt.executeUpdate(CREATE_REPLAY_PRESERVED_SQL);
-				}
-				idx.schemaInitialized = true;
+			conn = cfg.createConnection("jdbc:sqlite:" + db.toAbsolutePath());
+			try (Statement st = conn.createStatement()) {
+				st.execute("BEGIN IMMEDIATE");
+				inTx = true;
 			}
-			return conn;
+			boolean hasEntry = tableExists(conn, "replay_entry");
+			boolean hasPreserved = tableExists(conn, "replay_preserved");
+			final String preWriteHeader;
+			if (existedBeforeOpen) {
+				if (!hasEntry || !hasPreserved) {
+					throw new SQLException("Existing replay DB missing required schema: " + db);
+				}
+				preWriteHeader = PlayDataAccessor.readRollbackHeaderStamp(db);
+			} else if (hasEntry && hasPreserved) {
+				// Another instance created and committed the DB right before our BEGIN IMMEDIATE.
+				createdNewFile = false;
+				preWriteHeader = PlayDataAccessor.readRollbackHeaderStamp(db);
+			} else if (hasEntry || hasPreserved) {
+				createdNewFile = false;
+				throw new SQLException("Existing replay DB has partial schema: " + db);
+			} else {
+				preWriteHeader = "absent";
+				try (Statement st = conn.createStatement()) {
+					st.executeUpdate(CREATE_REPLAY_ENTRY_SQL);
+					st.executeUpdate(CREATE_REPLAY_PRESERVED_SQL);
+				}
+			}
+			return new WritableTx(conn, preWriteHeader, createdNewFile);
 		} catch (SQLException | RuntimeException e) {
-			try {
-				conn.close();
-			} catch (SQLException suppressed) {
-				e.addSuppressed(suppressed);
+			if (conn != null) {
+				if (inTx) {
+					rollbackExplicitQuietly(conn, e);
+				}
+				try {
+					conn.close();
+				} catch (SQLException suppressed) {
+					e.addSuppressed(suppressed);
+				}
+			}
+			if (createdNewFile) {
+				cleanupFailedNewDb(db);
 			}
 			throw e;
+		}
+	}
+
+	private static void commitAndClose(WritableTx tx) throws SQLException {
+		try (Statement st = tx.conn().createStatement()) {
+			st.execute("COMMIT");
+		}
+		tx.conn().close();
+	}
+
+	private static void abortTx(WritableTx tx, Path db, Throwable primary) {
+		if (tx == null) {
+			return;
+		}
+		rollbackExplicitQuietly(tx.conn(), primary);
+		try {
+			tx.conn().close();
+		} catch (SQLException suppressed) {
+			if (primary != null) {
+				primary.addSuppressed(suppressed);
+			}
+		}
+		if (tx.createdNewFile()) {
+			cleanupFailedNewDb(db);
+		}
+	}
+
+	private static void rollbackExplicitQuietly(Connection conn, Throwable primary) {
+		try (Statement st = conn.createStatement()) {
+			st.execute("ROLLBACK");
+		} catch (SQLException rb) {
+			if (primary != null) {
+				primary.addSuppressed(rb);
+			}
+		}
+	}
+
+	private static void cleanupFailedNewDb(Path db) {
+		try {
+			if (Files.isRegularFile(db) && Files.size(db) == 0L) {
+				Files.deleteIfExists(db);
+			}
+		} catch (IOException ignored) {
+			// Best-effort cleanup of failed brand-new DB init.
 		}
 	}
 
@@ -2140,14 +2478,6 @@ public final class ReplayStore implements AutoCloseable {
 			try (ResultSet rs = stmt.executeQuery()) {
 				return rs.next();
 			}
-		}
-	}
-
-	private static void rollbackQuietly(Connection conn, Throwable primary) {
-		try {
-			conn.rollback();
-		} catch (SQLException rb) {
-			primary.addSuppressed(rb);
 		}
 	}
 

@@ -1382,6 +1382,7 @@ public final class PlayDataAccessor implements AutoCloseable {
 
 	public boolean exportReplayData(BMSModel model, int lnmode, int index, SecondaryScoringRule rule,
 			Path outputPath, boolean overwrite) {
+		if (bms.player.beatoraja.preview.PreviewGuard.blocks("replay write")) return false;
 		ReplayStore store = getReplayStore();
 		if (store == null || model == null || model.getSHA256() == null) {
 			return false;
@@ -1401,6 +1402,7 @@ public final class PlayDataAccessor implements AutoCloseable {
 
 	public boolean exportReplayData(BMSModel[] models, int lnmode, int index,
 			CourseData.CourseDataConstraint[] constraint, Path outputPath, boolean overwrite) {
+		if (bms.player.beatoraja.preview.PreviewGuard.blocks("replay write")) return false;
 		ReplayStore store = getReplayStore();
 		if (store == null || models == null || models.length == 0) {
 			return false;

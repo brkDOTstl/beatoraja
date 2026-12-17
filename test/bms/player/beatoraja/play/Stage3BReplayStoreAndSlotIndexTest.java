@@ -73,12 +73,14 @@ public final class Stage3BReplayStoreAndSlotIndexTest {
 			verify4_ConcurrencyFailedWriteAndWatchService(Files.createDirectory(root.resolve("s4")));
 			verify5_ColdHotScaleMetricsRuleShaGuardsAndExport(Files.createDirectory(root.resolve("s5")));
 			verify6_IdempotentImportAndZeroTouchLegacy(Files.createDirectory(root.resolve("s6")));
+			verify7_T431_AllSevenRepros(Files.createDirectory(root.resolve("s7_t431")));
 		} finally {
 			deleteTree(root);
 		}
 		System.out.println("Stage3BReplayStoreAndSlotIndexTest passed (4+4 DB split & PreviewGuard, DB error/lock/corrupt vs absent & whitelist, "
 				+ "dual-dir lr2 precedence & full course PK, import/write concurrency & Windows FILE_TREE WatchService recovery, "
-				+ "2000-file cold/hot zero-decompression & SHA/rule guards & export anti-clobber, idempotent zero-touch import)");
+				+ "2000-file cold/hot zero-decompression & SHA/rule guards & export anti-clobber, idempotent zero-touch import, "
+				+ "D2 T431 1-7 exact repros)");
 	}
 
 	// =============================================================================================
@@ -897,8 +899,12 @@ public final class Stage3BReplayStoreAndSlotIndexTest {
 			check(imp.imported() == 0 && imp.skippedForeignOrInvalid() == 1,
 					"S5b importLegacyReplays skips mismatched-SHA .brd as skippedForeignOrInvalid: " + imp);
 
-			// Single replay with mismatched sha256 inside DB -> INVALID / null, and overwriting it archives into replay_preserved (L2)
-			check(pda.wrireReplayData(mismatchedBrd, mg2, 0, 0, SecondaryScoringRule.BEATORAJA), "S5b seed mismatched DB row");
+			// Single replay with mismatched sha256: wrireReplayData rejects pre-commit; raw DB row -> INVALID / null,
+			// and overwriting it with a valid replay archives the corrupted DB row into replay_preserved (L2)!
+			check(!pda.wrireReplayData(mismatchedBrd, mg2, 0, 0, SecondaryScoringRule.BEATORAJA),
+					"S5b wrireReplayData rejects mismatched-SHA single replay pre-commit");
+			seedRawSingleReplayRow(guardProfile.resolve("replay.db"), mg2.getSHA256(), "beatoraja", mismatchedBrd, 0);
+			pda.getReplayStore().refreshIndex();
 			check(pda.inspectReplayData(mg2, 0, 0, SecondaryScoringRule.BEATORAJA).status() == ReplayLoadStatus.INVALID
 					&& pda.readReplayData(mg2, 0, 0, SecondaryScoringRule.BEATORAJA) == null,
 					"S5b mismatched sha256 in DB returns INVALID / null");
@@ -908,25 +914,39 @@ public final class Stage3BReplayStoreAndSlotIndexTest {
 			check(pda.getReplayStore().preservedRowCount(SecondaryScoringRule.BEATORAJA) == presShaBefore + 1,
 					"S5b L2 overwriting SHA-mismatched single DB row archives it into replay_preserved");
 
-			// Course replay with mismatched stage sha256 OR an "lr2"-tagged stage -> INVALID / null
+			// Course replay with mismatched stage sha256 OR an "lr2"-tagged stage: wrireReplayData rejects pre-commit;
+			// raw corrupted DB rows return INVALID / null!
 			BMSModel[] cm = {mg1, mg2};
-			check(pda.wrireReplayData(new ReplayData[]{makeReplay("beatoraja", mg1, 1), makeReplay("beatoraja", mgWrong, 2)},
-					cm, 0, 0, noConstraints), "S5b write mismatched stage sha course");
+			String cmHashes = mg1.getSHA256() + "," + mg2.getSHA256();
+			check(!pda.wrireReplayData(new ReplayData[]{makeReplay("beatoraja", mg1, 1), makeReplay("beatoraja", mgWrong, 2)},
+					cm, 0, 0, noConstraints), "S5b wrireReplayData rejects mismatched stage sha course pre-commit");
+			seedRawCourseReplayRow(guardProfile.resolve("replay.db"),
+					"v1|ln=0|lnmode=0|idx=0|c=|h=" + cmHashes, "beatoraja",
+					new ReplayData[]{makeReplay("beatoraja", mg1, 1), makeReplay("beatoraja", mgWrong, 2)}, cmHashes, 0);
+			pda.getReplayStore().refreshIndex();
 			check(pda.inspectReplayData(cm, 0, 0, noConstraints).status() == ReplayLoadStatus.INVALID
 					&& pda.readReplayData(cm, 0, 0, noConstraints) == null,
 					"S5b mismatched stage sha in course returns INVALID / null");
 
-			check(pda.wrireReplayData(new ReplayData[]{makeReplay("beatoraja", mg1, 1), makeReplay("lr2", mg2, 2)},
-					cm, 0, 1, noConstraints), "S5b write lr2-stage course");
+			check(!pda.wrireReplayData(new ReplayData[]{makeReplay("beatoraja", mg1, 1), makeReplay("lr2", mg2, 2)},
+					cm, 0, 1, noConstraints), "S5b wrireReplayData rejects lr2-stage course pre-commit");
+			seedRawCourseReplayRow(guardProfile.resolve("replay.db"),
+					"v1|ln=0|lnmode=0|idx=1|c=|h=" + cmHashes, "beatoraja",
+					new ReplayData[]{makeReplay("beatoraja", mg1, 1), makeReplay("lr2", mg2, 2)}, cmHashes, 1);
+			pda.getReplayStore().refreshIndex();
 			check(pda.inspectReplayData(cm, 0, 1, noConstraints).status() == ReplayLoadStatus.INVALID
 					&& pda.readReplayData(cm, 0, 1, noConstraints) == null,
 					"S5b lr2-tagged stage in course returns INVALID / null");
 
 			// Foreign "lr2" row in replay.db & foreign "beatoraja"/"pulsus" rows in replay_lr2.db:
-			// never played under the other rule; overwriting archives bad row into replay_preserved, while valid-over-valid creates 0!
+			// wrireReplayData rejects pre-commit; raw bad DB rows never play under the other rule;
+			// overwriting archives bad row into replay_preserved, while valid-over-valid creates 0!
 			BMSModel mg3 = model(hex64(5103), false);
 			BMSModel mg4 = model(hex64(5104), false);
-			check(pda.wrireReplayData(makeReplay("lr2", mg3, 5103), mg3, 0, 0, SecondaryScoringRule.BEATORAJA), "seed foreign lr2 in replay.db");
+			check(!pda.wrireReplayData(makeReplay("lr2", mg3, 5103), mg3, 0, 0, SecondaryScoringRule.BEATORAJA),
+					"S5b wrireReplayData rejects foreign lr2 in replay.db pre-commit");
+			seedRawSingleReplayRow(guardProfile.resolve("replay.db"), mg3.getSHA256(), "lr2", makeReplay("lr2", mg3, 5103), 0);
+			pda.getReplayStore().refreshIndex();
 			check(pda.inspectReplayData(mg3, 0, 0, SecondaryScoringRule.BEATORAJA).status() == ReplayLoadStatus.INVALID,
 					"S5b foreign lr2 row in replay.db is INVALID under BEATORAJA");
 			int presStdBefore = pda.getReplayStore().preservedRowCount(SecondaryScoringRule.BEATORAJA);
@@ -938,8 +958,13 @@ public final class Stage3BReplayStoreAndSlotIndexTest {
 			check(pda.getReplayStore().preservedRowCount(SecondaryScoringRule.BEATORAJA) == presStdBefore + 1,
 					"S5b valid-over-valid overwrite creates 0 extra preserved rows");
 
-			check(pda.wrireReplayData(makeReplay("beatoraja", mg3, 51033), mg3, 0, 0, SecondaryScoringRule.LR2), "seed foreign std in replay_lr2.db");
-			check(pda.wrireReplayData(makeReplay("pulsus", mg4, 51040), mg4, 0, 0, SecondaryScoringRule.LR2), "seed pulsus in replay_lr2.db");
+			check(!pda.wrireReplayData(makeReplay("beatoraja", mg3, 51033), mg3, 0, 0, SecondaryScoringRule.LR2),
+					"S5b wrireReplayData rejects foreign std in replay_lr2.db pre-commit");
+			check(!pda.wrireReplayData(makeReplay("pulsus", mg4, 51040), mg4, 0, 0, SecondaryScoringRule.LR2),
+					"S5b wrireReplayData rejects pulsus in replay_lr2.db pre-commit");
+			seedRawSingleReplayRow(guardProfile.resolve("replay_lr2.db"), mg3.getSHA256(), "beatoraja", makeReplay("beatoraja", mg3, 51033), 0);
+			seedRawSingleReplayRow(guardProfile.resolve("replay_lr2.db"), mg4.getSHA256(), "pulsus", makeReplay("pulsus", mg4, 51040), 0);
+			pda.getReplayStore().refreshIndex();
 			check(pda.inspectReplayData(mg3, 0, 0, SecondaryScoringRule.LR2).status() == ReplayLoadStatus.INVALID,
 					"S5b foreign beatoraja row in replay_lr2.db is INVALID under LR2");
 			check(pda.inspectReplayData(mg4, 0, 0, SecondaryScoringRule.LR2).status() == ReplayLoadStatus.UNSUPPORTED_RULE,
@@ -1097,6 +1122,517 @@ public final class Stage3BReplayStoreAndSlotIndexTest {
 	}
 
 	// =============================================================================================
+	// 7. D2 T431 Dedicated Exact Repro Tests (Findings 1 through 7)
+	// =============================================================================================
+	private static void verify7_T431_AllSevenRepros(Path dir) throws Exception {
+		verify7a_T431_PreCommitValidation(Files.createDirectory(dir.resolve("t431_1")));
+		verify7b_T431_BidirectionalRuleIdMismatch(Files.createDirectory(dir.resolve("t431_2")));
+		verify7c_T431_ZeroByteAndSchemaLessDbError(Files.createDirectory(dir.resolve("t431_3")));
+		verify7d_T431_CrossInstanceNoRefreshRepro(Files.createDirectory(dir.resolve("t431_4")));
+		verify7e_T431_PreviewGuardBlocksExport(Files.createDirectory(dir.resolve("t431_5")));
+		verify7f_T431_StrictStemWhitelistImport(Files.createDirectory(dir.resolve("t431_6")));
+		verify7g_T431_BoundedMultiBatchImport(Files.createDirectory(dir.resolve("t431_7")));
+	}
+
+	private static void verify7a_T431_PreCommitValidation(Path dir) throws Exception {
+		Path players = Files.createDirectory(dir.resolve("players"));
+		Files.createDirectories(players.resolve("p1"));
+		BMSModel m1 = model(hex64(7101), false);
+		BMSModel m2 = model(hex64(7102), false);
+		BMSModel mWrong = model(hex64(7199), false);
+		BMSModel[] course = {m1, m2};
+		CourseDataConstraint[] noConstraints = new CourseDataConstraint[0];
+
+		try (PlayDataAccessor pda = new PlayDataAccessor(playerConfig(players, "p1"))) {
+			check(pda.wrireReplayData(makeReplay("lr2", m1, 71001), m1, 0, 0, SecondaryScoringRule.LR2), "T431-1 seed valid LR2");
+			check(pda.wrireReplayData(makeReplay("beatoraja", m1, 71002), m1, 0, 0, SecondaryScoringRule.BEATORAJA), "T431-1 seed valid STD");
+			check(pda.wrireReplayData(coursePair(m1, m2, 71003), course, 0, 0, noConstraints), "T431-1 seed valid course");
+
+			// (a) Empty-keylog LR2 replay -> rejected pre-commit, original intact, preserved == 0
+			ReplayData emptyLr2 = makeReplay("lr2", m1, 99001);
+			emptyLr2.keylog = new KeyInputLog[0];
+			check(!pda.wrireReplayData(emptyLr2, m1, 0, 0, SecondaryScoringRule.LR2), "T431-1a empty-keylog LR2 rejected");
+			var insLr2 = pda.inspectReplayData(m1, 0, 0, SecondaryScoringRule.LR2);
+			check(insLr2.status() == ReplayLoadStatus.OK && insLr2.data().randomoptionseed == 71001
+					&& insLr2.data().keylog != null && insLr2.data().keylog.length > 0, "T431-1a original LR2 intact");
+			check(pda.getReplayStore().preservedRowCount(SecondaryScoringRule.LR2) == 0, "T431-1a preserved LR2 == 0");
+
+			// (b) Foreign-rule writes (beatoraja->LR2, lr2->BEATORAJA, pulsus->either) -> rejected, originals intact, preserved == 0
+			check(!pda.wrireReplayData(makeReplay("beatoraja", m1, 99002), m1, 0, 0, SecondaryScoringRule.LR2),
+					"T431-1b beatoraja into LR2 rejected");
+			check(!pda.wrireReplayData(makeReplay("lr2", m1, 99003), m1, 0, 0, SecondaryScoringRule.BEATORAJA),
+					"T431-1b lr2 into BEATORAJA rejected");
+			check(!pda.wrireReplayData(makeReplay("pulsus", m1, 99004), m1, 0, 0, SecondaryScoringRule.LR2),
+					"T431-1b pulsus into LR2 rejected");
+			check(!pda.wrireReplayData(makeReplay("pulsus", m1, 99005), m1, 0, 0, SecondaryScoringRule.BEATORAJA),
+					"T431-1b pulsus into BEATORAJA rejected");
+			check(pda.readReplayData(m1, 0, 0, SecondaryScoringRule.LR2).randomoptionseed == 71001, "T431-1b LR2 untouched");
+			check(pda.readReplayData(m1, 0, 0, SecondaryScoringRule.BEATORAJA).randomoptionseed == 71002, "T431-1b STD untouched");
+			check(pda.getReplayStore().preservedRowCount(SecondaryScoringRule.LR2) == 0
+					&& pda.getReplayStore().preservedRowCount(SecondaryScoringRule.BEATORAJA) == 0, "T431-1b preserved == 0");
+
+			// (c) Mismatched rd.sha256 -> rejected, originals untouched
+			check(!pda.wrireReplayData(makeReplay("beatoraja", mWrong, 99006), m1, 0, 0, SecondaryScoringRule.BEATORAJA),
+					"T431-1c mismatched sha STD rejected");
+			check(!pda.wrireReplayData(makeReplay("lr2", mWrong, 99007), m1, 0, 0, SecondaryScoringRule.LR2),
+					"T431-1c mismatched sha LR2 rejected");
+			check(pda.readReplayData(m1, 0, 0, SecondaryScoringRule.BEATORAJA).randomoptionseed == 71002, "T431-1c STD untouched");
+			check(pda.readReplayData(m1, 0, 0, SecondaryScoringRule.LR2).randomoptionseed == 71001, "T431-1c LR2 untouched");
+
+			// (d) Course bad payloads (1 stage, 3 stages, empty keylog stage, "lr2" stage) -> rejected, original course intact
+			check(!pda.wrireReplayData(new ReplayData[]{makeReplay("beatoraja", m1, 99010)}, course, 0, 0, noConstraints),
+					"T431-1d 1-stage course rejected");
+			check(!pda.wrireReplayData(new ReplayData[]{makeReplay("beatoraja", m1, 99011), makeReplay("beatoraja", m2, 99012),
+					makeReplay("beatoraja", m2, 99013)}, course, 0, 0, noConstraints), "T431-1d 3-stage course rejected");
+			ReplayData emptyStage = makeReplay("beatoraja", m2, 99014);
+			emptyStage.keylog = new KeyInputLog[0];
+			check(!pda.wrireReplayData(new ReplayData[]{makeReplay("beatoraja", m1, 99014), emptyStage}, course, 0, 0, noConstraints),
+					"T431-1d empty-keylog course stage rejected");
+			check(!pda.wrireReplayData(new ReplayData[]{makeReplay("beatoraja", m1, 99015), makeReplay("lr2", m2, 99015)},
+					course, 0, 0, noConstraints), "T431-1d lr2 course stage rejected");
+			var insCourse = pda.inspectReplayData(course, 0, 0, noConstraints);
+			check(insCourse.status() == ReplayLoadStatus.OK && insCourse.data().length == 2
+					&& insCourse.data()[0].randomoptionseed == 71003, "T431-1d original course intact");
+			check(pda.getReplayStore().preservedRowCount(SecondaryScoringRule.BEATORAJA) == 0, "T431-1d preserved == 0");
+		}
+
+		// (e) On an empty profile, rejected bad writes create ZERO DB files and keep exists == false
+		Path emptyProfile = Files.createDirectories(players.resolve("empty_bad"));
+		try (PlayDataAccessor pda = new PlayDataAccessor(playerConfig(players, "empty_bad"))) {
+			ReplayData emptyLr2 = makeReplay("lr2", m1, 99020);
+			emptyLr2.keylog = new KeyInputLog[0];
+			check(!pda.wrireReplayData(emptyLr2, m1, 0, 0, SecondaryScoringRule.LR2), "T431-1e bad LR2 rejected");
+			check(!pda.wrireReplayData(makeReplay("lr2", m1, 99021), m1, 0, 0, SecondaryScoringRule.BEATORAJA), "T431-1e bad STD rejected");
+			check(!pda.wrireReplayData(new ReplayData[]{makeReplay("beatoraja", m1, 99022)}, course, 0, 0, noConstraints),
+					"T431-1e bad course rejected");
+			check(!Files.exists(emptyProfile.resolve("replay.db")) && !Files.exists(emptyProfile.resolve("replay_lr2.db")),
+					"T431-1e rejected bad writes create ZERO DB files");
+			check(!pda.existsReplayData(m1, 0, 0, SecondaryScoringRule.LR2)
+					&& !pda.existsReplayData(m1, 0, 0, SecondaryScoringRule.BEATORAJA)
+					&& !pda.existsReplayData(course, 0, 0, noConstraints), "T431-1e exists stays false");
+		}
+	}
+
+	private static void verify7b_T431_BidirectionalRuleIdMismatch(Path dir) throws Exception {
+		Path players = Files.createDirectory(dir.resolve("players"));
+		Path profile = Files.createDirectories(players.resolve("p1"));
+		Path exportDir = Files.createDirectory(dir.resolve("exports"));
+		BMSModel mA = model(hex64(7201), false);
+		BMSModel mB1 = model(hex64(7202), false);
+		BMSModel mB2 = model(hex64(7203), false);
+		BMSModel[] cm = {mB1, mB2};
+		CourseDataConstraint[] noConstraints = new CourseDataConstraint[0];
+
+		// Seed valid legacy .brd files on disk to prove mismatched DB rule_id rows NEVER fall through to legacy .brd!
+		writeLegacyBrd(profile.resolve("replay").resolve(mA.getSHA256() + ".brd"), makeReplay("lr2", mA, 72000));
+		writeLegacyBrd(profile.resolve("replay").resolve(mB1.getSHA256() + ".brd"), makeReplay("beatoraja", mB1, 72010));
+		writeLegacyCourseBrd(profile.resolve("replay").resolve(mB1.getSHA256().substring(0, 10) + mB2.getSHA256().substring(0, 10) + ".brd"),
+				coursePair(mB1, mB2, 72020));
+
+		Path stdDb = profile.resolve("replay.db");
+		Path lr2Db = profile.resolve("replay_lr2.db");
+
+		try (PlayDataAccessor pda = new PlayDataAccessor(playerConfig(players, "p1"))) {
+			// Direction A (replay_lr2.db): valid LR2 payload, mutate rule_id -> 'beatoraja'
+			check(pda.wrireReplayData(makeReplay("lr2", mA, 72001), mA, 0, 0, SecondaryScoringRule.LR2), "T431-2A seed LR2");
+			executeSql(lr2Db, "UPDATE replay_entry SET rule_id = 'beatoraja' WHERE entry_kind = 'SINGLE' AND slot_key = '" + mA.getSHA256() + "'");
+			pda.getReplayStore().refreshIndex();
+
+			Path outA = exportDir.resolve("dirA_should_not_exist.brd");
+			check(!pda.existsReplayData(mA, 0, 0, SecondaryScoringRule.LR2), "T431-2A exists == false (no legacy fallback)");
+			check(pda.inspectReplayData(mA, 0, 0, SecondaryScoringRule.LR2).status() == ReplayLoadStatus.INVALID, "T431-2A inspect == INVALID");
+			check(pda.readReplayData(mA, 0, 0, SecondaryScoringRule.LR2) == null, "T431-2A read == null");
+			check(!pda.exportReplayData(mA, 0, 0, SecondaryScoringRule.LR2, outA) && !Files.exists(outA), "T431-2A export == false & 0 file");
+			pda.deleteReplayData(mA, 0, 0, SecondaryScoringRule.LR2);
+			check("1".equals(querySingleString(lr2Db,
+					"SELECT COUNT(*) FROM replay_entry WHERE entry_kind='SINGLE' AND slot_key='" + mA.getSHA256() + "' AND deleted=0")),
+					"T431-2A delete refuses to delete mismatched row");
+			int presLr2Before = pda.getReplayStore().preservedRowCount(SecondaryScoringRule.LR2);
+			check(pda.wrireReplayData(makeReplay("lr2", mA, 72002), mA, 0, 0, SecondaryScoringRule.LR2), "T431-2A overwrite succeeds");
+			check(pda.getReplayStore().preservedRowCount(SecondaryScoringRule.LR2) == presLr2Before + 1, "T431-2A archived into replay_preserved");
+			check("foreign-beatoraja".equals(querySingleString(lr2Db,
+					"SELECT tag FROM replay_preserved WHERE slot_key='" + mA.getSHA256() + "' ORDER BY id DESC LIMIT 1")),
+					"T431-2A preserved tag == foreign-beatoraja");
+
+			// Direction B1 (replay.db single): valid BEATORAJA payload, mutate rule_id -> 'lr2'
+			check(pda.wrireReplayData(makeReplay("beatoraja", mB1, 72011), mB1, 0, 0, SecondaryScoringRule.BEATORAJA), "T431-2B1 seed STD");
+			executeSql(stdDb, "UPDATE replay_entry SET rule_id = 'lr2' WHERE entry_kind = 'SINGLE' AND slot_key = '" + mB1.getSHA256() + "'");
+			pda.getReplayStore().refreshIndex();
+
+			Path outB1 = exportDir.resolve("dirB1_should_not_exist.brd");
+			check(!pda.existsReplayData(mB1, 0, 0, SecondaryScoringRule.BEATORAJA), "T431-2B1 exists == false (no legacy fallback)");
+			check(pda.inspectReplayData(mB1, 0, 0, SecondaryScoringRule.BEATORAJA).status() == ReplayLoadStatus.INVALID, "T431-2B1 inspect == INVALID");
+			check(pda.readReplayData(mB1, 0, 0, SecondaryScoringRule.BEATORAJA) == null, "T431-2B1 read == null");
+			check(!pda.exportReplayData(mB1, 0, 0, SecondaryScoringRule.BEATORAJA, outB1) && !Files.exists(outB1), "T431-2B1 export == false & 0 file");
+			pda.deleteReplayData(mB1, 0, 0, SecondaryScoringRule.BEATORAJA);
+			check("1".equals(querySingleString(stdDb,
+					"SELECT COUNT(*) FROM replay_entry WHERE entry_kind='SINGLE' AND slot_key='" + mB1.getSHA256() + "' AND deleted=0")),
+					"T431-2B1 delete refuses");
+			int presStdBefore = pda.getReplayStore().preservedRowCount(SecondaryScoringRule.BEATORAJA);
+			check(pda.wrireReplayData(makeReplay("beatoraja", mB1, 72012), mB1, 0, 0, SecondaryScoringRule.BEATORAJA), "T431-2B1 overwrite succeeds");
+			check(pda.getReplayStore().preservedRowCount(SecondaryScoringRule.BEATORAJA) == presStdBefore + 1, "T431-2B1 preserved++");
+			check("foreign-lr2".equals(querySingleString(stdDb,
+					"SELECT tag FROM replay_preserved WHERE slot_key='" + mB1.getSHA256() + "' ORDER BY id DESC LIMIT 1")),
+					"T431-2B1 preserved tag == foreign-lr2");
+
+			// Direction B2 (replay.db single): valid BEATORAJA payload, mutate rule_id -> 'pulsus'
+			check(pda.wrireReplayData(makeReplay("beatoraja", mB2, 72015), mB2, 0, 0, SecondaryScoringRule.BEATORAJA), "T431-2B2 seed STD");
+			executeSql(stdDb, "UPDATE replay_entry SET rule_id = 'pulsus' WHERE entry_kind = 'SINGLE' AND slot_key = '" + mB2.getSHA256() + "'");
+			pda.getReplayStore().refreshIndex();
+
+			Path outB2 = exportDir.resolve("dirB2_should_not_exist.brd");
+			var insPulsus = pda.inspectReplayData(mB2, 0, 0, SecondaryScoringRule.BEATORAJA);
+			check(insPulsus.status() == ReplayLoadStatus.UNSUPPORTED_RULE && "pulsus".equals(insPulsus.unsupportedRule()),
+					"T431-2B2 inspect == UNSUPPORTED_RULE(pulsus): " + insPulsus);
+			check(pda.readReplayData(mB2, 0, 0, SecondaryScoringRule.BEATORAJA) == null, "T431-2B2 read == null");
+			check(!pda.exportReplayData(mB2, 0, 0, SecondaryScoringRule.BEATORAJA, outB2) && !Files.exists(outB2), "T431-2B2 export == false & 0 file");
+			pda.deleteReplayData(mB2, 0, 0, SecondaryScoringRule.BEATORAJA);
+			check("1".equals(querySingleString(stdDb,
+					"SELECT COUNT(*) FROM replay_entry WHERE entry_kind='SINGLE' AND slot_key='" + mB2.getSHA256() + "' AND deleted=0")),
+					"T431-2B2 delete refuses");
+			int presPulsusBefore = pda.getReplayStore().preservedRowCount(SecondaryScoringRule.BEATORAJA);
+			check(pda.wrireReplayData(makeReplay("beatoraja", mB2, 72016), mB2, 0, 0, SecondaryScoringRule.BEATORAJA), "T431-2B2 overwrite succeeds");
+			check(pda.getReplayStore().preservedRowCount(SecondaryScoringRule.BEATORAJA) == presPulsusBefore + 1, "T431-2B2 preserved++");
+			check("unsupported-pulsus".equals(querySingleString(stdDb,
+					"SELECT tag FROM replay_preserved WHERE slot_key='" + mB2.getSHA256() + "' ORDER BY id DESC LIMIT 1")),
+					"T431-2B2 preserved tag == unsupported-pulsus");
+
+			// Direction B3 (replay.db course): valid course payload, mutate rule_id -> 'lr2'
+			check(pda.wrireReplayData(coursePair(mB1, mB2, 72021), cm, 0, 0, noConstraints), "T431-2B3 seed course");
+			executeSql(stdDb, "UPDATE replay_entry SET rule_id = 'lr2' WHERE entry_kind = 'COURSE'");
+			pda.getReplayStore().refreshIndex();
+
+			Path outB3 = exportDir.resolve("dirB3_should_not_exist.brd");
+			check(!pda.existsReplayData(cm, 0, 0, noConstraints), "T431-2B3 existsCourse == false (no legacy fallback)");
+			check(pda.inspectReplayData(cm, 0, 0, noConstraints).status() == ReplayLoadStatus.INVALID, "T431-2B3 inspectCourse == INVALID");
+			check(pda.readReplayData(cm, 0, 0, noConstraints) == null, "T431-2B3 readCourse == null");
+			check(!pda.exportReplayData(cm, 0, 0, noConstraints, outB3) && !Files.exists(outB3), "T431-2B3 exportCourse == false & 0 file");
+			pda.deleteReplayData(cm, 0, 0, noConstraints);
+			check("1".equals(querySingleString(stdDb, "SELECT COUNT(*) FROM replay_entry WHERE entry_kind='COURSE' AND deleted=0")),
+					"T431-2B3 deleteCourse refuses");
+			int presCourseBefore = pda.getReplayStore().preservedRowCount(SecondaryScoringRule.BEATORAJA);
+			check(pda.wrireReplayData(coursePair(mB1, mB2, 72022), cm, 0, 0, noConstraints), "T431-2B3 overwrite course succeeds");
+			check(pda.getReplayStore().preservedRowCount(SecondaryScoringRule.BEATORAJA) == presCourseBefore + 1, "T431-2B3 preserved++");
+			check("foreign-lr2".equals(querySingleString(stdDb,
+					"SELECT tag FROM replay_preserved WHERE kind=1 ORDER BY id DESC LIMIT 1")),
+					"T431-2B3 course preserved tag == foreign-lr2");
+		}
+	}
+
+	private static void verify7c_T431_ZeroByteAndSchemaLessDbError(Path dir) throws Exception {
+		Path players = Files.createDirectory(dir.resolve("players"));
+		Path exportDir = Files.createDirectory(dir.resolve("exports"));
+		BMSModel m = model(hex64(7301), false);
+
+		// Subcase A: 0-byte replay.db and 0-byte replay_lr2.db
+		Path zeroProfile = Files.createDirectories(players.resolve("zero_byte"));
+		writeLegacyBrd(zeroProfile.resolve("replay").resolve(m.getSHA256() + ".brd"), makeReplay("beatoraja", m, 73001));
+		writeLegacyBrd(zeroProfile.resolve("replay_lr2").resolve(m.getSHA256() + ".brd"), makeReplay("lr2", m, 73002));
+		Path zeroStdDb = zeroProfile.resolve("replay.db");
+		Path zeroLr2Db = zeroProfile.resolve("replay_lr2.db");
+		Files.write(zeroStdDb, new byte[0]);
+		Files.write(zeroLr2Db, new byte[0]);
+		String zeroStdDigest = sha256Hex(Files.readAllBytes(zeroStdDb));
+		String zeroLr2Digest = sha256Hex(Files.readAllBytes(zeroLr2Db));
+
+		try (PlayDataAccessor pda = new PlayDataAccessor(playerConfig(players, "zero_byte"))) {
+			for (SecondaryScoringRule rule : SecondaryScoringRule.values()) {
+				Path out = exportDir.resolve("zero_" + rule.id() + ".brd");
+				check(!pda.existsReplayData(m, 0, 0, rule), "T431-3 zero-byte DB exists == false (" + rule + ")");
+				check(pda.inspectReplayData(m, 0, 0, rule).status() == ReplayLoadStatus.INVALID, "T431-3 zero-byte DB inspect == INVALID");
+				check(pda.readReplayData(m, 0, 0, rule) == null, "T431-3 zero-byte DB read == null");
+				check(!pda.exportReplayData(m, 0, 0, rule, out) && !Files.exists(out), "T431-3 zero-byte DB export == false");
+				check(!pda.wrireReplayData(makeReplay(rule.id(), m, 73099), m, 0, 0, rule), "T431-3 zero-byte DB write fails");
+				pda.deleteReplayData(m, 0, 0, rule);
+				check(pda.importLegacyReplays(rule).imported() == 0, "T431-3 zero-byte DB import == 0");
+			}
+		}
+		check(Files.size(zeroStdDb) == 0 && sha256Hex(Files.readAllBytes(zeroStdDb)).equals(zeroStdDigest),
+				"T431-3 zero-byte replay.db byte-for-byte unchanged");
+		check(Files.size(zeroLr2Db) == 0 && sha256Hex(Files.readAllBytes(zeroLr2Db)).equals(zeroLr2Digest),
+				"T431-3 zero-byte replay_lr2.db byte-for-byte unchanged");
+
+		// Subcase B: existing valid SQLite DB with unrelated table CREATE TABLE other(x INT) and NO replay_entry
+		Path noSchemaProfile = Files.createDirectories(players.resolve("no_schema"));
+		writeLegacyBrd(noSchemaProfile.resolve("replay").resolve(m.getSHA256() + ".brd"), makeReplay("beatoraja", m, 73003));
+		writeLegacyBrd(noSchemaProfile.resolve("replay_lr2").resolve(m.getSHA256() + ".brd"), makeReplay("lr2", m, 73004));
+		Path otherStdDb = noSchemaProfile.resolve("replay.db");
+		Path otherLr2Db = noSchemaProfile.resolve("replay_lr2.db");
+		for (Path db : List.of(otherStdDb, otherLr2Db)) {
+			try (Connection conn = DriverManager.getConnection("jdbc:sqlite:" + db);
+					Statement st = conn.createStatement()) {
+				st.execute("CREATE TABLE other(x INT)");
+				st.execute("INSERT INTO other VALUES (42)");
+			}
+		}
+		String otherStdDigest = sha256Hex(Files.readAllBytes(otherStdDb));
+		String otherLr2Digest = sha256Hex(Files.readAllBytes(otherLr2Db));
+
+		try (PlayDataAccessor pda = new PlayDataAccessor(playerConfig(players, "no_schema"))) {
+			for (SecondaryScoringRule rule : SecondaryScoringRule.values()) {
+				Path out = exportDir.resolve("noschema_" + rule.id() + ".brd");
+				check(!pda.existsReplayData(m, 0, 0, rule), "T431-3 schema-less DB exists == false (" + rule + ")");
+				check(pda.inspectReplayData(m, 0, 0, rule).status() == ReplayLoadStatus.INVALID, "T431-3 schema-less DB inspect == INVALID");
+				check(pda.readReplayData(m, 0, 0, rule) == null, "T431-3 schema-less DB read == null");
+				check(!pda.exportReplayData(m, 0, 0, rule, out) && !Files.exists(out), "T431-3 schema-less DB export == false");
+				check(!pda.wrireReplayData(makeReplay(rule.id(), m, 73199), m, 0, 0, rule), "T431-3 schema-less DB write fails");
+				pda.deleteReplayData(m, 0, 0, rule);
+				check(pda.importLegacyReplays(rule).imported() == 0, "T431-3 schema-less DB import == 0");
+			}
+		}
+		check(sha256Hex(Files.readAllBytes(otherStdDb)).equals(otherStdDigest), "T431-3 schema-less replay.db byte-for-byte unchanged");
+		check(sha256Hex(Files.readAllBytes(otherLr2Db)).equals(otherLr2Digest), "T431-3 schema-less replay_lr2.db byte-for-byte unchanged");
+	}
+
+	private static void verify7d_T431_CrossInstanceNoRefreshRepro(Path dir) throws Exception {
+		Path players = Files.createDirectory(dir.resolve("players"));
+		Path profile = Files.createDirectories(players.resolve("shared"));
+		BMSModel m0 = model(hex64(7400), false);
+		BMSModel m1 = model(hex64(7401), false);
+		BMSModel m2 = model(hex64(7402), false);
+		BMSModel m3 = model(hex64(7403), false);
+		BMSModel m4 = model(hex64(7404), false);
+		BMSModel m5 = model(hex64(7405), false);
+		BMSModel m6 = model(hex64(7406), false);
+
+		// 1) A writes m0 & warms exists; B deletes m0 & writes m1; A writes m2 WITHOUT refreshIndex() -> A sees all 3 accurately!
+		try (PlayDataAccessor a = new PlayDataAccessor(playerConfig(players, "shared"));
+				PlayDataAccessor b = new PlayDataAccessor(playerConfig(players, "shared"))) {
+			check(a.wrireReplayData(makeReplay("beatoraja", m0, 74000), m0, 0, 0, SecondaryScoringRule.BEATORAJA), "T431-4 A writes m0");
+			check(a.existsReplayData(m0, 0, 0, SecondaryScoringRule.BEATORAJA)
+					&& !a.existsReplayData(m1, 0, 0, SecondaryScoringRule.BEATORAJA)
+					&& !a.existsReplayData(m2, 0, 0, SecondaryScoringRule.BEATORAJA), "T431-4 A warms exists");
+
+			b.deleteReplayData(m0, 0, 0, SecondaryScoringRule.BEATORAJA);
+			check(b.wrireReplayData(makeReplay("beatoraja", m1, 74001), m1, 0, 0, SecondaryScoringRule.BEATORAJA), "T431-4 B writes m1");
+
+			// Immediately (NO refreshIndex() on A!) A writes m2:
+			check(a.wrireReplayData(makeReplay("beatoraja", m2, 74002), m2, 0, 0, SecondaryScoringRule.BEATORAJA), "T431-4 A writes m2");
+			check(!a.existsReplayData(m0, 0, 0, SecondaryScoringRule.BEATORAJA)
+					&& a.inspectReplayData(m0, 0, 0, SecondaryScoringRule.BEATORAJA).status() == ReplayLoadStatus.MISSING,
+					"T431-4 A immediately sees m0 deleted by B");
+			var insM1 = a.inspectReplayData(m1, 0, 0, SecondaryScoringRule.BEATORAJA);
+			check(a.existsReplayData(m1, 0, 0, SecondaryScoringRule.BEATORAJA)
+					&& insM1.status() == ReplayLoadStatus.OK && insM1.data().randomoptionseed == 74001,
+					"T431-4 A immediately sees m1 written by B");
+			var insM2 = a.inspectReplayData(m2, 0, 0, SecondaryScoringRule.BEATORAJA);
+			check(a.existsReplayData(m2, 0, 0, SecondaryScoringRule.BEATORAJA)
+					&& insM2.status() == ReplayLoadStatus.OK && insM2.data().randomoptionseed == 74002,
+					"T431-4 A immediately sees m2 written by A");
+
+			// 2) Same cross-instance pattern for A deleting m4 after B writes m3:
+			check(a.wrireReplayData(makeReplay("beatoraja", m4, 74004), m4, 0, 0, SecondaryScoringRule.BEATORAJA), "T431-4 A seeds m4");
+			check(a.existsReplayData(m4, 0, 0, SecondaryScoringRule.BEATORAJA)
+					&& !a.existsReplayData(m3, 0, 0, SecondaryScoringRule.BEATORAJA), "T431-4 A warms before B writes m3");
+			check(b.wrireReplayData(makeReplay("beatoraja", m3, 74003), m3, 0, 0, SecondaryScoringRule.BEATORAJA), "T431-4 B writes m3");
+			a.deleteReplayData(m4, 0, 0, SecondaryScoringRule.BEATORAJA);
+			check(!a.existsReplayData(m4, 0, 0, SecondaryScoringRule.BEATORAJA)
+					&& a.inspectReplayData(m4, 0, 0, SecondaryScoringRule.BEATORAJA).status() == ReplayLoadStatus.MISSING,
+					"T431-4 A immediately sees m4 deleted");
+			check(a.existsReplayData(m3, 0, 0, SecondaryScoringRule.BEATORAJA)
+					&& a.readReplayData(m3, 0, 0, SecondaryScoringRule.BEATORAJA).randomoptionseed == 74003,
+					"T431-4 A immediately sees m3 written by B after A's delete");
+
+			// 3) Same cross-instance pattern for A running importLegacyReplays after B writes m6 & deletes m2:
+			writeLegacyBrd(profile.resolve("replay").resolve(m5.getSHA256() + ".brd"), makeReplay("beatoraja", m5, 74005));
+			check(a.existsReplayData(m2, 0, 0, SecondaryScoringRule.BEATORAJA)
+					&& !a.existsReplayData(m6, 0, 0, SecondaryScoringRule.BEATORAJA), "T431-4 A warms before B mutates + A imports");
+			b.deleteReplayData(m2, 0, 0, SecondaryScoringRule.BEATORAJA);
+			check(b.wrireReplayData(makeReplay("beatoraja", m6, 74006), m6, 0, 0, SecondaryScoringRule.BEATORAJA), "T431-4 B writes m6");
+			ReplayStore.ImportReport imp = a.importLegacyReplays(SecondaryScoringRule.BEATORAJA);
+			check(imp.imported() == 1, "T431-4 A imports m5: " + imp);
+			check(!a.existsReplayData(m2, 0, 0, SecondaryScoringRule.BEATORAJA)
+					&& a.inspectReplayData(m2, 0, 0, SecondaryScoringRule.BEATORAJA).status() == ReplayLoadStatus.MISSING,
+					"T431-4 A immediately sees m2 deleted by B after A's import");
+			check(a.existsReplayData(m5, 0, 0, SecondaryScoringRule.BEATORAJA)
+					&& a.readReplayData(m5, 0, 0, SecondaryScoringRule.BEATORAJA).randomoptionseed == 74005,
+					"T431-4 A immediately sees imported m5");
+			check(a.existsReplayData(m6, 0, 0, SecondaryScoringRule.BEATORAJA)
+					&& a.readReplayData(m6, 0, 0, SecondaryScoringRule.BEATORAJA).randomoptionseed == 74006,
+					"T431-4 A immediately sees m6 written by B after A's import");
+		}
+	}
+
+	private static void verify7e_T431_PreviewGuardBlocksExport(Path dir) throws Exception {
+		Path players = Files.createDirectory(dir.resolve("players"));
+		Files.createDirectories(players.resolve("p1"));
+		Path exportDir = Files.createDirectory(dir.resolve("exports"));
+		BMSModel m1 = model(hex64(7501), false);
+		BMSModel m2 = model(hex64(7502), false);
+		BMSModel[] cm = {m1, m2};
+		CourseDataConstraint[] noConstraints = new CourseDataConstraint[0];
+
+		try (PlayDataAccessor pda = new PlayDataAccessor(playerConfig(players, "p1"))) {
+			check(pda.wrireReplayData(makeReplay("beatoraja", m1, 75001), m1, 0, 0, SecondaryScoringRule.BEATORAJA), "T431-5 seed STD");
+			check(pda.wrireReplayData(makeReplay("lr2", m1, 75002), m1, 0, 0, SecondaryScoringRule.LR2), "T431-5 seed LR2");
+			check(pda.wrireReplayData(coursePair(m1, m2, 75003), cm, 0, 0, noConstraints), "T431-5 seed course");
+
+			Path outStdFalse = exportDir.resolve("pg_std_false.brd");
+			Path outStdTrue = exportDir.resolve("pg_std_true.brd");
+			Path outLr2False = exportDir.resolve("pg_lr2_false.brd");
+			Path outLr2True = exportDir.resolve("pg_lr2_true.brd");
+			Path outCourseFalse = exportDir.resolve("pg_course_false.brd");
+			Path outCourseTrue = exportDir.resolve("pg_course_true.brd");
+			Path existingSentinel = exportDir.resolve("pg_existing.brd");
+			Files.writeString(existingSentinel, "KEEP-UNDER-PREVIEW", StandardCharsets.UTF_8);
+			String sentinelDigest = sha256Hex(Files.readAllBytes(existingSentinel));
+
+			boolean anySucceeded = PreviewGuard.call(new PreviewSandbox(), () ->
+					pda.exportReplayData(m1, 0, 0, SecondaryScoringRule.BEATORAJA, outStdFalse, false)
+							|| pda.exportReplayData(m1, 0, 0, SecondaryScoringRule.BEATORAJA, outStdTrue, true)
+							|| pda.exportReplayData(m1, 0, 0, SecondaryScoringRule.LR2, outLr2False, false)
+							|| pda.exportReplayData(m1, 0, 0, SecondaryScoringRule.LR2, outLr2True, true)
+							|| pda.exportReplayData(cm, 0, 0, noConstraints, outCourseFalse, false)
+							|| pda.exportReplayData(cm, 0, 0, noConstraints, outCourseTrue, true)
+							|| pda.exportReplayData(m1, 0, 0, SecondaryScoringRule.BEATORAJA, existingSentinel, true));
+			check(!anySucceeded, "T431-5 PreviewGuard blocks ALL single & course exportReplayData calls");
+			for (Path p : List.of(outStdFalse, outStdTrue, outLr2False, outLr2True, outCourseFalse, outCourseTrue)) {
+				check(!Files.exists(p), "T431-5 PreviewGuard created zero file: " + p);
+			}
+			check(sha256Hex(Files.readAllBytes(existingSentinel)).equals(sentinelDigest),
+					"T431-5 PreviewGuard left existing sentinel file untouched");
+
+			// Outside PreviewGuard: normal exports succeed and round-trip cleanly
+			check(pda.exportReplayData(m1, 0, 0, SecondaryScoringRule.BEATORAJA, outStdFalse), "T431-5 normal STD export succeeds");
+			check(pda.exportReplayData(m1, 0, 0, SecondaryScoringRule.LR2, outLr2False), "T431-5 normal LR2 export succeeds");
+			check(pda.exportReplayData(cm, 0, 0, noConstraints, outCourseFalse), "T431-5 normal course export succeeds");
+			check(invokeReadReplayFile(outStdFalse, ReplayData.class).randomoptionseed == 75001, "T431-5 STD round-trip");
+			check(invokeReadReplayFile(outLr2False, ReplayData.class).randomoptionseed == 75002, "T431-5 LR2 round-trip");
+			check(invokeReadReplayFile(outCourseFalse, ReplayData[].class)[0].randomoptionseed == 75003, "T431-5 course round-trip");
+		}
+	}
+
+	private static void verify7f_T431_StrictStemWhitelistImport(Path dir) throws Exception {
+		Path players = Files.createDirectory(dir.resolve("players"));
+
+		// BEATORAJA strict whitelist
+		Path stdProfile = Files.createDirectories(players.resolve("wl_std"));
+		Path stdDir = Files.createDirectories(stdProfile.resolve("replay"));
+		BMSModel mA = model("aaaaaaaaaa" + hex64(7601).substring(10), false);
+		BMSModel mB = model("bbbbbbbbbb" + hex64(7602).substring(10), false);
+		BMSModel mBad = model("cccccccccc" + hex64(7603).substring(10), false);
+		BMSModel mWrong = model("ffffffffff" + hex64(7699).substring(10), false);
+
+		String h1 = mA.getSHA256().substring(0, 10);
+		String h2 = mB.getSHA256().substring(0, 10);
+		String hWrong = mWrong.getSHA256().substring(0, 10);
+
+		// Invalid canonical single stems (4 -> skippedForeignOrInvalid)
+		writeLegacyBrd(stdDir.resolve("shared.brd"), makeReplay("beatoraja", mBad, 76101));
+		writeLegacyBrd(stdDir.resolve(mBad.getSHA256() + "_0.brd"), makeReplay("beatoraja", mBad, 76102));
+		writeLegacyBrd(stdDir.resolve(mBad.getSHA256() + "_4.brd"), makeReplay("beatoraja", mBad, 76103));
+		writeLegacyBrd(stdDir.resolve(mBad.getSHA256() + "_9.brd"), makeReplay("beatoraja", mBad, 76104));
+		// Non-canonical dotted backup/preserved names (ignored before candidate parsing)
+		writeLegacyBrd(stdDir.resolve(mBad.getSHA256() + ".preserved-1.brd"), makeReplay("beatoraja", mBad, 76105));
+		writeLegacyBrd(stdDir.resolve(mBad.getSHA256() + ".legacy-lr2-backup.brd"), makeReplay("beatoraja", mBad, 76106));
+		// Invalid canonical course stems (5 -> skippedForeignOrInvalid)
+		writeLegacyCourseBrd(stdDir.resolve("badcourse.brd"), coursePair(mA, mB, 76107));
+		writeLegacyCourseBrd(stdDir.resolve(h1 + h2 + "_0.brd"), coursePair(mA, mB, 76108));
+		writeLegacyCourseBrd(stdDir.resolve(h1 + h2 + "_9.brd"), coursePair(mA, mB, 76109));
+		writeLegacyCourseBrd(stdDir.resolve(h1 + h2 + "_123.brd"), coursePair(mA, mB, 76110));
+		writeLegacyCourseBrd(stdDir.resolve(hWrong + h2 + ".brd"), coursePair(mA, mB, 76111));
+		// Valid slots: 2 single (slot 0, slot 3) + 1 valid 2-stage course (slot 2)
+		writeLegacyBrd(stdDir.resolve(mA.getSHA256() + ".brd"), makeReplay("beatoraja", mA, 76201));
+		writeLegacyBrd(stdDir.resolve(mB.getSHA256() + "_3.brd"), makeReplay("beatoraja", mB, 76202));
+		String validCourseStem = h1 + h2 + "_04_2";
+		writeLegacyCourseBrd(stdDir.resolve(validCourseStem + ".brd"), coursePair(mA, mB, 76203));
+
+		Map<Path, String> stdDigests = snapshotAllBrdDigests(stdProfile);
+		try (PlayDataAccessor pda = new PlayDataAccessor(playerConfig(players, "wl_std"))) {
+			ReplayStore.ImportReport imp = pda.importLegacyReplays(SecondaryScoringRule.BEATORAJA);
+			check(imp.imported() == 3 && imp.skippedForeignOrInvalid() == 9
+					&& imp.skippedExisting() == 0 && imp.skippedTombstoned() == 0,
+					"T431-6 STD strict whitelist report exact: " + imp);
+
+			Path stdDb = stdProfile.resolve("replay.db");
+			check("0".equals(querySingleString(stdDb,
+					"SELECT slot_index FROM replay_entry WHERE entry_kind='SINGLE' AND slot_key='" + mA.getSHA256() + "'")),
+					"T431-6 STD slot 0 slot_index == 0");
+			check("3".equals(querySingleString(stdDb,
+					"SELECT slot_index FROM replay_entry WHERE entry_kind='SINGLE' AND slot_key='" + mB.getSHA256() + "_3'")),
+					"T431-6 STD slot 3 slot_index == 3");
+			check("2".equals(querySingleString(stdDb,
+					"SELECT slot_index FROM replay_entry WHERE entry_kind='COURSE_LEGACY' AND slot_key='" + validCourseStem + "'")),
+					"T431-6 STD course slot 2 slot_index == 2");
+			check("3".equals(querySingleString(stdDb, "SELECT COUNT(*) FROM replay_entry")),
+					"T431-6 STD total DB rows == 3");
+		}
+		assertDigestsUnchanged("T431-6 STD all legacy .brd untouched", stdDigests);
+
+		// LR2 strict whitelist
+		Path lr2Profile = Files.createDirectories(players.resolve("wl_lr2"));
+		Path lr2Dir = Files.createDirectories(lr2Profile.resolve("replay_lr2"));
+		BMSModel mL = model(hex64(7650), false);
+		writeLegacyBrd(lr2Dir.resolve("shared.brd"), makeReplay("lr2", mL, 76501));
+		writeLegacyBrd(lr2Dir.resolve(mL.getSHA256() + "_0.brd"), makeReplay("lr2", mL, 76502));
+		writeLegacyBrd(lr2Dir.resolve(mL.getSHA256() + "_9.brd"), makeReplay("lr2", mL, 76503));
+		writeLegacyBrd(lr2Dir.resolve(mL.getSHA256() + "_1.brd"), makeReplay("lr2", mL, 76504));
+
+		Map<Path, String> lr2Digests = snapshotAllBrdDigests(lr2Profile);
+		try (PlayDataAccessor pda = new PlayDataAccessor(playerConfig(players, "wl_lr2"))) {
+			ReplayStore.ImportReport imp = pda.importLegacyReplays(SecondaryScoringRule.LR2);
+			check(imp.imported() == 1 && imp.skippedForeignOrInvalid() == 3
+					&& imp.skippedExisting() == 0 && imp.skippedTombstoned() == 0,
+					"T431-6 LR2 strict whitelist report exact: " + imp);
+			check("1".equals(querySingleString(lr2Profile.resolve("replay_lr2.db"),
+					"SELECT slot_index FROM replay_entry WHERE entry_kind='SINGLE' AND slot_key='" + mL.getSHA256() + "_1'")),
+					"T431-6 LR2 slot 1 slot_index == 1");
+			check(pda.readReplayData(mL, 0, 1, SecondaryScoringRule.LR2).randomoptionseed == 76504,
+					"T431-6 LR2 slot 1 readable");
+		}
+		assertDigestsUnchanged("T431-6 LR2 all legacy .brd untouched", lr2Digests);
+	}
+
+	private static void verify7g_T431_BoundedMultiBatchImport(Path dir) throws Exception {
+		Path players = Files.createDirectory(dir.resolve("players"));
+		Path profile = Files.createDirectories(players.resolve("batch_320"));
+		Path stdDir = Files.createDirectories(profile.resolve("replay"));
+
+		BMSModel[] models = new BMSModel[320];
+		for (int i = 0; i < 320; i++) {
+			models[i] = model(hex64(77_000 + i), false);
+			writeLegacyBrd(stdDir.resolve(models[i].getSHA256() + ".brd"), makeReplay("beatoraja", models[i], 77_000 + i));
+		}
+
+		try (PlayDataAccessor pda = new PlayDataAccessor(playerConfig(players, "batch_320"))) {
+			// Pre-populate 10 live rows (0..9) and 10 tombstoned rows (10..19)
+			for (int i = 0; i < 10; i++) {
+				check(pda.wrireReplayData(makeReplay("beatoraja", models[i], 88_000 + i), models[i], 0, 0, SecondaryScoringRule.BEATORAJA),
+						"T431-7 seed live " + i);
+			}
+			for (int i = 10; i < 20; i++) {
+				pda.deleteReplayData(models[i], 0, 0, SecondaryScoringRule.BEATORAJA);
+			}
+
+			ReplayStore.ImportReport imp1 = pda.importLegacyReplays(SecondaryScoringRule.BEATORAJA);
+			check(imp1.imported() == 300 && imp1.skippedExisting() == 10
+					&& imp1.skippedTombstoned() == 10 && imp1.skippedForeignOrInvalid() == 0,
+					"T431-7 multi-batch 320 import exact: " + imp1);
+
+			for (int i = 0; i < 10; i++) {
+				check(pda.readReplayData(models[i], 0, 0, SecondaryScoringRule.BEATORAJA).randomoptionseed == 88_000 + i,
+						"T431-7 pre-existing slot preserved: " + i);
+			}
+			for (int i = 10; i < 20; i++) {
+				check(!pda.existsReplayData(models[i], 0, 0, SecondaryScoringRule.BEATORAJA)
+						&& pda.inspectReplayData(models[i], 0, 0, SecondaryScoringRule.BEATORAJA).status() == ReplayLoadStatus.MISSING,
+						"T431-7 tombstoned slot stays MISSING: " + i);
+			}
+			for (int i = 20; i < 320; i++) {
+				check(pda.existsReplayData(models[i], 0, 0, SecondaryScoringRule.BEATORAJA)
+						&& pda.readReplayData(models[i], 0, 0, SecondaryScoringRule.BEATORAJA).randomoptionseed == 77_000 + i,
+						"T431-7 newly imported slot readable: " + i);
+			}
+
+			// Re-run import -> 0 imported, 310 skippedExisting, 10 skippedTombstoned
+			ReplayStore.ImportReport imp2 = pda.importLegacyReplays(SecondaryScoringRule.BEATORAJA);
+			check(imp2.imported() == 0 && imp2.skippedExisting() == 310
+					&& imp2.skippedTombstoned() == 10 && imp2.skippedForeignOrInvalid() == 0,
+					"T431-7 idempotent re-import exact: " + imp2);
+		}
+	}
+
+	// =============================================================================================
 	// Helpers
 	// =============================================================================================
 	private static Config playerConfig(Path playersDir, String name) {
@@ -1205,6 +1741,13 @@ public final class Stage3BReplayStoreAndSlotIndexTest {
 		}
 	}
 
+	private static void executeSql(Path dbPath, String sql) throws Exception {
+		try (Connection conn = DriverManager.getConnection("jdbc:sqlite:" + dbPath);
+				Statement stmt = conn.createStatement()) {
+			stmt.executeUpdate(sql);
+		}
+	}
+
 	private static String querySingleString(Path dbPath, String sql) throws Exception {
 		try (Connection conn = DriverManager.getConnection("jdbc:sqlite:" + dbPath);
 				Statement stmt = conn.createStatement();
@@ -1273,6 +1816,87 @@ public final class Stage3BReplayStoreAndSlotIndexTest {
 		try (var stream = Files.walk(root)) {
 			for (Path path : stream.sorted(Comparator.reverseOrder()).toList()) {
 				Files.delete(path);
+			}
+		}
+	}
+
+	private static byte[] gzipReplayJson(Object obj) throws Exception {
+		if (obj instanceof ReplayData rd) {
+			rd.shrink();
+		} else if (obj instanceof ReplayData[] arr) {
+			for (ReplayData rd : arr) {
+				if (rd != null) rd.shrink();
+			}
+		}
+		Json json = new Json();
+		json.setOutputType(OutputType.json);
+		var baos = new java.io.ByteArrayOutputStream();
+		try (var writer = new OutputStreamWriter(new GZIPOutputStream(baos), StandardCharsets.UTF_8)) {
+			writer.write(json.toJson(obj));
+			writer.flush();
+		}
+		return baos.toByteArray();
+	}
+
+	private static void ensureReplayDbSchema(java.sql.Connection conn) throws Exception {
+		try (var st = conn.createStatement()) {
+			st.executeUpdate("""
+					CREATE TABLE IF NOT EXISTS replay_entry (
+					    entry_kind TEXT NOT NULL, slot_key TEXT NOT NULL, kind INTEGER NOT NULL,
+					    rule_id TEXT NOT NULL, deleted INTEGER NOT NULL DEFAULT 0, format INTEGER NOT NULL DEFAULT 1,
+					    payload BLOB, blob_sha256 TEXT, updated_at INTEGER NOT NULL,
+					    course_hashes TEXT, course_ln INTEGER, course_lnmode INTEGER,
+					    course_constraints TEXT, slot_index INTEGER, PRIMARY KEY (entry_kind, slot_key)
+					)""");
+			st.executeUpdate("""
+					CREATE TABLE IF NOT EXISTS replay_preserved (
+					    id INTEGER PRIMARY KEY AUTOINCREMENT, slot_key TEXT NOT NULL, kind INTEGER NOT NULL,
+					    tag TEXT NOT NULL, payload BLOB, blob_sha256 TEXT, archived_at INTEGER NOT NULL
+					)""");
+		}
+	}
+
+	private static void seedRawSingleReplayRow(Path dbPath, String slotKey, String ruleId, ReplayData rd, int slotIndex) throws Exception {
+		Files.createDirectories(dbPath.getParent());
+		byte[] payload = gzipReplayJson(rd);
+		try (var conn = DriverManager.getConnection("jdbc:sqlite:" + dbPath)) {
+			ensureReplayDbSchema(conn);
+			try (var ps = conn.prepareStatement("""
+					INSERT OR REPLACE INTO replay_entry
+					(entry_kind, slot_key, kind, rule_id, deleted, format, payload, blob_sha256, updated_at, slot_index)
+					VALUES ('SINGLE', ?, 0, ?, 0, 1, ?, ?, ?, ?)
+					""")) {
+				ps.setString(1, slotKey);
+				ps.setString(2, ruleId);
+				ps.setBytes(3, payload);
+				ps.setString(4, sha256Hex(payload));
+				ps.setLong(5, System.currentTimeMillis());
+				ps.setInt(6, slotIndex);
+				ps.executeUpdate();
+			}
+		}
+	}
+
+	private static void seedRawCourseReplayRow(Path dbPath, String fullKey, String ruleId, ReplayData[] rd,
+			String hashesJoined, int slotIndex) throws Exception {
+		Files.createDirectories(dbPath.getParent());
+		byte[] payload = gzipReplayJson(rd);
+		try (var conn = DriverManager.getConnection("jdbc:sqlite:" + dbPath)) {
+			ensureReplayDbSchema(conn);
+			try (var ps = conn.prepareStatement("""
+					INSERT OR REPLACE INTO replay_entry
+					(entry_kind, slot_key, kind, rule_id, deleted, format, payload, blob_sha256, updated_at,
+					 course_hashes, course_ln, course_lnmode, course_constraints, slot_index)
+					VALUES ('COURSE', ?, 1, ?, 0, 1, ?, ?, ?, ?, 0, 0, '', ?)
+					""")) {
+				ps.setString(1, fullKey);
+				ps.setString(2, ruleId);
+				ps.setBytes(3, payload);
+				ps.setString(4, sha256Hex(payload));
+				ps.setLong(5, System.currentTimeMillis());
+				ps.setString(6, hashesJoined);
+				ps.setInt(7, slotIndex);
+				ps.executeUpdate();
 			}
 		}
 	}

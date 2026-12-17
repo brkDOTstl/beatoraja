@@ -678,10 +678,13 @@ public final class Stage2DualSwitchAndReplaySplitTest {
 					== PlayDataAccessor.ReplayLoadStatus.MISSING,
 					"BEATORAJA inspect on legacy lr2 returns MISSING");
 
-			// Stage 1 invariant preserved: removed-rule ("pulsus" non-empty & empty keylog) in DB & corrupt legacy .brd STILL UNSUPPORTED_RULE / INVALID
+			// Stage 1 invariant preserved: removed-rule ("pulsus" non-empty & empty keylog) in DB & corrupt legacy .brd STILL UNSUPPORTED_RULE / INVALID;
+			// AND wrireReplayData rejects invalid/unsupported payloads pre-commit without modifying the DB!
 			Path stdSlot1 = replayDir.resolve(model1.getSHA256() + "_1.brd");
-			check(pda.wrireReplayData(makeReplay("pulsus", model1, 601), model1, 0, 1, SecondaryScoringRule.BEATORAJA),
-					"write pulsus replay");
+			check(!pda.wrireReplayData(makeReplay("pulsus", model1, 601), model1, 0, 1, SecondaryScoringRule.BEATORAJA),
+					"wrireReplayData rejects unsupported pulsus replay pre-commit");
+			seedRawSingleReplayRow(profile.resolve("replay.db"), model1.getSHA256() + "_1", "pulsus", makeReplay("pulsus", model1, 601), 1);
+			pda.getReplayStore().refreshIndex();
 			var pulsusRes = pda.inspectReplayData(model1, 0, 1, SecondaryScoringRule.BEATORAJA);
 			check(pulsusRes.status() == PlayDataAccessor.ReplayLoadStatus.UNSUPPORTED_RULE
 					&& "pulsus".equals(pulsusRes.unsupportedRule()), "Stage 1 non-empty pulsus still UNSUPPORTED_RULE");
@@ -689,7 +692,10 @@ public final class Stage2DualSwitchAndReplaySplitTest {
 			emptyPulsus.primaryScoringRuleId = "pulsus";
 			emptyPulsus.sha256 = model1.getSHA256();
 			emptyPulsus.keylog = new KeyInputLog[0];
-			check(pda.wrireReplayData(emptyPulsus, model1, 0, 1, SecondaryScoringRule.BEATORAJA), "write empty pulsus");
+			check(!pda.wrireReplayData(emptyPulsus, model1, 0, 1, SecondaryScoringRule.BEATORAJA),
+					"wrireReplayData rejects empty-keylog pulsus replay pre-commit");
+			seedRawSingleReplayRow(profile.resolve("replay.db"), model1.getSHA256() + "_1", "pulsus", emptyPulsus, 1);
+			pda.getReplayStore().refreshIndex();
 			var emptyPulsusRes = pda.inspectReplayData(model1, 0, 1, SecondaryScoringRule.BEATORAJA);
 			check(emptyPulsusRes.status() == PlayDataAccessor.ReplayLoadStatus.UNSUPPORTED_RULE
 					&& "pulsus".equals(emptyPulsusRes.unsupportedRule()), "Stage 1 empty-keylog pulsus still UNSUPPORTED_RULE");
@@ -1343,8 +1349,10 @@ public final class Stage2DualSwitchAndReplaySplitTest {
 			check(pda.readReplayData(model, 0, 0, SecondaryScoringRule.BEATORAJA).randomoptionseed == 703,
 					"T390-1a: new BEATORAJA DB replay readable in slot 0");
 			// Overwriting an unsupported DB row archives it into replay_preserved
-			check(pda.wrireReplayData(makeReplay("pulsus", model, 704), model, 0, 3, SecondaryScoringRule.BEATORAJA),
-					"T390-1a: seed unsupported DB row on slot 3");
+			check(!pda.wrireReplayData(makeReplay("pulsus", model, 704), model, 0, 3, SecondaryScoringRule.BEATORAJA),
+					"T390-1a: wrireReplayData rejects unsupported pulsus payload");
+			seedRawSingleReplayRow(profile1.resolve("replay.db"), model.getSHA256() + "_3", "pulsus", makeReplay("pulsus", model, 704), 3);
+			pda.getReplayStore().refreshIndex();
 			check(pda.getReplayStore().preservedRowCount(SecondaryScoringRule.BEATORAJA) == 0,
 					"T390-1a: no preserved rows before overwriting unsupported DB row");
 			check(pda.wrireReplayData(makeReplay("beatoraja", model, 705), model, 0, 3, SecondaryScoringRule.BEATORAJA),
@@ -1530,8 +1538,10 @@ public final class Stage2DualSwitchAndReplaySplitTest {
 			emptyRaja.primaryScoringRuleId = "beatoraja";
 			emptyRaja.sha256 = model.getSHA256();
 			emptyRaja.keylog = new KeyInputLog[0];
-			check(pda.wrireReplayData(emptyRaja, model, 0, 2, SecondaryScoringRule.BEATORAJA),
-					"T396-5a: seed empty raja in replay.db");
+			check(!pda.wrireReplayData(emptyRaja, model, 0, 2, SecondaryScoringRule.BEATORAJA),
+					"T396-5a: wrireReplayData rejects empty raja pre-commit");
+			seedRawSingleReplayRow(profile4.resolve("replay.db"), model.getSHA256() + "_2", "beatoraja", emptyRaja, 2);
+			pda.getReplayStore().refreshIndex();
 			check(pda.inspectReplayData(model, 0, 2, SecondaryScoringRule.BEATORAJA).status()
 					== PlayDataAccessor.ReplayLoadStatus.INVALID, "T396-5a: empty raja is INVALID");
 			check(pda.getReplayStore().preservedRowCount(SecondaryScoringRule.BEATORAJA) == 0,
@@ -1552,8 +1562,10 @@ public final class Stage2DualSwitchAndReplaySplitTest {
 			emptyLr2.primaryScoringRuleId = "lr2";
 			emptyLr2.sha256 = model.getSHA256();
 			emptyLr2.keylog = new KeyInputLog[0];
-			check(pda.wrireReplayData(emptyLr2, model, 0, 2, SecondaryScoringRule.LR2),
-					"T396-5b: seed empty LR2 in replay_lr2.db");
+			check(!pda.wrireReplayData(emptyLr2, model, 0, 2, SecondaryScoringRule.LR2),
+					"T396-5b: wrireReplayData rejects empty LR2 pre-commit");
+			seedRawSingleReplayRow(profile4.resolve("replay_lr2.db"), model.getSHA256() + "_2", "lr2", emptyLr2, 2);
+			pda.getReplayStore().refreshIndex();
 			check(pda.inspectReplayData(model, 0, 2, SecondaryScoringRule.LR2).status()
 					== PlayDataAccessor.ReplayLoadStatus.INVALID, "T396-5b: empty LR2 is INVALID");
 			check(pda.getReplayStore().preservedRowCount(SecondaryScoringRule.LR2) == 0,
@@ -1577,11 +1589,15 @@ public final class Stage2DualSwitchAndReplaySplitTest {
 					new ReplayData[]{makeReplay("beatoraja", model, 812), emptyStage2},
 					new ReplayData[]{makeReplay("beatoraja", model, 813), makeReplay("beatoraja", model2, 814), makeReplay("beatoraja", model, 815)}
 			};
+			String course2FullKey = "v1|ln=0|lnmode=0|idx=0|c=|h=" + model.getSHA256() + "," + model2.getSHA256();
 			int preservedBeforeCourse = pda.getReplayStore().preservedRowCount(SecondaryScoringRule.BEATORAJA);
 			for (int c = 0; c < invalidCourseCases.length; c++) {
 				pda.deleteReplayData(course2, 0, 0, noConstraints);
-				check(pda.wrireReplayData(invalidCourseCases[c], course2, 0, 0, noConstraints),
-						"T396-5c(" + c + "): seed invalid course in replay.db");
+				check(!pda.wrireReplayData(invalidCourseCases[c], course2, 0, 0, noConstraints),
+						"T396-5c(" + c + "): wrireReplayData rejects invalid course pre-commit");
+				seedRawCourseReplayRow(profile4.resolve("replay.db"), course2FullKey, "beatoraja",
+						invalidCourseCases[c], model.getSHA256() + "," + model2.getSHA256(), 0);
+				pda.getReplayStore().refreshIndex();
 				check(pda.inspectReplayData(course2, 0, 0, noConstraints).status()
 						== PlayDataAccessor.ReplayLoadStatus.INVALID,
 						"T396-5c(" + c + "): invalid course inspect must return INVALID");
@@ -1685,6 +1701,87 @@ public final class Stage2DualSwitchAndReplaySplitTest {
 				StandardCharsets.UTF_8)) {
 			writer.write(json.prettyPrint(replay));
 			writer.flush();
+		}
+	}
+
+	private static byte[] gzipReplayJson(Object obj) throws Exception {
+		if (obj instanceof ReplayData rd) {
+			rd.shrink();
+		} else if (obj instanceof ReplayData[] arr) {
+			for (ReplayData rd : arr) {
+				if (rd != null) rd.shrink();
+			}
+		}
+		Json json = new Json();
+		json.setOutputType(com.badlogic.gdx.utils.JsonWriter.OutputType.json);
+		var baos = new java.io.ByteArrayOutputStream();
+		try (var writer = new OutputStreamWriter(new GZIPOutputStream(baos), StandardCharsets.UTF_8)) {
+			writer.write(json.toJson(obj));
+			writer.flush();
+		}
+		return baos.toByteArray();
+	}
+
+	private static void ensureReplayDbSchema(java.sql.Connection conn) throws Exception {
+		try (var st = conn.createStatement()) {
+			st.executeUpdate("""
+					CREATE TABLE IF NOT EXISTS replay_entry (
+					    entry_kind TEXT NOT NULL, slot_key TEXT NOT NULL, kind INTEGER NOT NULL,
+					    rule_id TEXT NOT NULL, deleted INTEGER NOT NULL DEFAULT 0, format INTEGER NOT NULL DEFAULT 1,
+					    payload BLOB, blob_sha256 TEXT, updated_at INTEGER NOT NULL,
+					    course_hashes TEXT, course_ln INTEGER, course_lnmode INTEGER,
+					    course_constraints TEXT, slot_index INTEGER, PRIMARY KEY (entry_kind, slot_key)
+					)""");
+			st.executeUpdate("""
+					CREATE TABLE IF NOT EXISTS replay_preserved (
+					    id INTEGER PRIMARY KEY AUTOINCREMENT, slot_key TEXT NOT NULL, kind INTEGER NOT NULL,
+					    tag TEXT NOT NULL, payload BLOB, blob_sha256 TEXT, archived_at INTEGER NOT NULL
+					)""");
+		}
+	}
+
+	private static void seedRawSingleReplayRow(Path dbPath, String slotKey, String ruleId, ReplayData rd, int slotIndex) throws Exception {
+		Files.createDirectories(dbPath.getParent());
+		byte[] payload = gzipReplayJson(rd);
+		try (var conn = DriverManager.getConnection("jdbc:sqlite:" + dbPath)) {
+			ensureReplayDbSchema(conn);
+			try (var ps = conn.prepareStatement("""
+					INSERT OR REPLACE INTO replay_entry
+					(entry_kind, slot_key, kind, rule_id, deleted, format, payload, blob_sha256, updated_at, slot_index)
+					VALUES ('SINGLE', ?, 0, ?, 0, 1, ?, ?, ?, ?)
+					""")) {
+				ps.setString(1, slotKey);
+				ps.setString(2, ruleId);
+				ps.setBytes(3, payload);
+				ps.setString(4, sha256(payload));
+				ps.setLong(5, System.currentTimeMillis());
+				ps.setInt(6, slotIndex);
+				ps.executeUpdate();
+			}
+		}
+	}
+
+	private static void seedRawCourseReplayRow(Path dbPath, String fullKey, String ruleId, ReplayData[] rd,
+			String hashesJoined, int slotIndex) throws Exception {
+		Files.createDirectories(dbPath.getParent());
+		byte[] payload = gzipReplayJson(rd);
+		try (var conn = DriverManager.getConnection("jdbc:sqlite:" + dbPath)) {
+			ensureReplayDbSchema(conn);
+			try (var ps = conn.prepareStatement("""
+					INSERT OR REPLACE INTO replay_entry
+					(entry_kind, slot_key, kind, rule_id, deleted, format, payload, blob_sha256, updated_at,
+					 course_hashes, course_ln, course_lnmode, course_constraints, slot_index)
+					VALUES ('COURSE', ?, 1, ?, 0, 1, ?, ?, ?, ?, 0, 0, '', ?)
+					""")) {
+				ps.setString(1, fullKey);
+				ps.setString(2, ruleId);
+				ps.setBytes(3, payload);
+				ps.setString(4, sha256(payload));
+				ps.setLong(5, System.currentTimeMillis());
+				ps.setString(6, hashesJoined);
+				ps.setInt(7, slotIndex);
+				ps.executeUpdate();
+			}
 		}
 	}
 

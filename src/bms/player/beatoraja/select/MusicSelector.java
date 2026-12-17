@@ -502,12 +502,17 @@ public class MusicSelector extends MainState {
 			ScoreData rival = current.getRivalScore();
 			resource.setRivalScoreData(rival);
 			if (play.mode == BMSPlayerMode.Mode.REPLAY) {
-				// A replay recorded with a scoring rule this build no longer implements is never played back,
-				// never falls through to PLAY and never touches scores or the replay file.
-				final ReplayData stored = main.getPlayDataAccessor().readReplayData(resource.getBMSModel(), config.getLnmode(), play.id);
-				final String unsupported = bms.player.beatoraja.play.PrimaryScoringSelection.unsupportedReplayRule(stored);
-				if (unsupported != null) {
-					final String message = bms.player.beatoraja.play.PrimaryScoringSelection.unsupportedReplayMessage(unsupported);
+				// Existing replays recorded with a removed scoring rule, or existing replays that are
+				// empty/corrupt, are rejected before DECIDE so they never fall through into PLAY or write scores.
+				final var loaded = main.getPlayDataAccessor().inspectReplayData(resource.getBMSModel(), config.getLnmode(), play.id);
+				if (loaded.status() == PlayDataAccessor.ReplayLoadStatus.UNSUPPORTED_RULE) {
+					final String message = bms.player.beatoraja.play.PrimaryScoringSelection.unsupportedReplayMessage(loaded.unsupportedRule());
+					Logger.getGlobal().warning(message + " : " + song.getPath());
+					main.getMessageRenderer().addMessage(message, 3000, Color.ORANGE, 1);
+					return;
+				}
+				if (loaded.status() == PlayDataAccessor.ReplayLoadStatus.INVALID) {
+					final String message = bms.player.beatoraja.play.PrimaryScoringSelection.invalidReplayMessage();
 					Logger.getGlobal().warning(message + " : " + song.getPath());
 					main.getMessageRenderer().addMessage(message, 3000, Color.ORANGE, 1);
 					return;
@@ -623,19 +628,20 @@ public class MusicSelector extends MainState {
 		final Path[] files = Stream.of(songs).map(song -> Paths.get(song.getPath())).toArray(Path[]::new);
 		if (resource.setCourseBMSFiles(files)) {
 			if (mode.mode == BMSPlayerMode.Mode.REPLAY) {
-				final ReplayData[] stored = main.getPlayDataAccessor().readReplayData(
+				final var loaded = main.getPlayDataAccessor().inspectReplayData(
 						resource.getCourseBMSModels(), config.getLnmode(), mode.id,
 						gradeBar.getCourseData().getConstraint());
-				if (stored != null) {
-					for (ReplayData rd : stored) {
-						final String unsupported = bms.player.beatoraja.play.PrimaryScoringSelection.unsupportedReplayRule(rd);
-						if (unsupported != null) {
-							final String message = bms.player.beatoraja.play.PrimaryScoringSelection.unsupportedReplayMessage(unsupported);
-							Logger.getGlobal().warning(message + " : course " + gradeBar.getTitle());
-							main.getMessageRenderer().addMessage(message, 3000, Color.ORANGE, 1);
-							return CourseLoadStatus.REJECTED_REPLAY;
-						}
-					}
+				if (loaded.status() == PlayDataAccessor.ReplayLoadStatus.UNSUPPORTED_RULE) {
+					final String message = bms.player.beatoraja.play.PrimaryScoringSelection.unsupportedReplayMessage(loaded.unsupportedRule());
+					Logger.getGlobal().warning(message + " : course " + gradeBar.getTitle());
+					main.getMessageRenderer().addMessage(message, 3000, Color.ORANGE, 1);
+					return CourseLoadStatus.REJECTED_REPLAY;
+				}
+				if (loaded.status() == PlayDataAccessor.ReplayLoadStatus.INVALID) {
+					final String message = bms.player.beatoraja.play.PrimaryScoringSelection.invalidReplayMessage();
+					Logger.getGlobal().warning(message + " : course " + gradeBar.getTitle());
+					main.getMessageRenderer().addMessage(message, 3000, Color.ORANGE, 1);
+					return CourseLoadStatus.REJECTED_REPLAY;
 				}
 			}
 			if (mode.mode == BMSPlayerMode.Mode.PLAY || mode.mode == BMSPlayerMode.Mode.AUTOPLAY) {

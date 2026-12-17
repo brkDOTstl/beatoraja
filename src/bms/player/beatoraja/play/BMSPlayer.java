@@ -85,6 +85,8 @@ public class BMSPlayer extends MainState {
 	private ReplayData chartReplay;
 	/** Primary scoring rule id of a replay this build cannot play back; non-null bounces straight back to select. */
 	private String unsupportedReplayRule;
+	/** Non-null when an explicit replay load failed validation/length checks; bounces straight back to select. */
+	private String rejectedReplayReason;
 
 	private volatile int playspeed = 100;
 
@@ -175,65 +177,83 @@ public class BMSPlayer extends MainState {
 				// コースモードのリプレイ読み込み
 				if (resource.getCourseReplay().length == 0) {
 					// コースモード1曲目の処理
-					ReplayData[] replays = main.getPlayDataAccessor().readReplayData(resource.getCourseBMSModels(),
+					var loaded = main.getPlayDataAccessor().inspectReplayData(resource.getCourseBMSModels(),
 							config.getLnmode(), autoplay.id, resource.getConstraint());
-					if (replays != null) {
-						for (ReplayData rd : replays) {
-							resource.addCourseReplay(rd);
-							rejectUnsupportedReplay(rd);
+					switch (loaded.status()) {
+						case OK -> {
+							for (ReplayData rd : loaded.data()) {
+								resource.addCourseReplay(rd);
+							}
+							replay = loaded.data()[0];
 						}
-						replay = replays[0];
-					} else {
-						Logger.getGlobal().info("リプレイデータを読み込めなかったため、通常プレイモードに移行");
-						autoplay = BMSPlayerMode.PLAY;
-						resource.setPlayMode(autoplay);
+						case UNSUPPORTED_RULE -> rejectUnsupportedReplayRule(loaded.unsupportedRule());
+						case INVALID -> rejectInvalidReplay();
+						case MISSING -> {
+							Logger.getGlobal().info("リプレイデータを読み込めなかったため、通常プレイモードに移行");
+							autoplay = BMSPlayerMode.PLAY;
+							resource.setPlayMode(autoplay);
+						}
 					}
 				} else {
 					// 2曲目以降の処理
-					for (int i = 0; i < resource.getCourseBMSModels().length; i++) {
-						if (resource.getCourseBMSModels()[i].getMD5().equals(resource.getBMSModel().getMD5())) {
-							replay = resource.getCourseReplay()[i];
-							rejectUnsupportedReplay(replay);
+					ReplayData[] courseReplays = resource.getCourseReplay();
+					if (courseReplays.length != resource.getCourseBMSModels().length) {
+						rejectInvalidReplay();
+					} else {
+						for (int i = 0; i < resource.getCourseBMSModels().length; i++) {
+							if (resource.getCourseBMSModels()[i].getMD5().equals(resource.getBMSModel().getMD5())) {
+								replay = courseReplays[i];
+								if (!rejectUnsupportedReplay(replay) && (replay == null || !replay.validate())) {
+									rejectInvalidReplay();
+								}
+							}
+						}
+						if (replay == null && !isReplayRejected()) {
+							rejectInvalidReplay();
 						}
 					}
 				}
 			} else {
 				// 1曲モードのリプレイ読み込み
-				replay = main.getPlayDataAccessor().readReplayData(model, config.getLnmode(), autoplay.id);
-				if (replay != null && rejectUnsupportedReplay(replay)) {
-					// Stays a REPLAY of the loaded data (never converted to PLAY); render() returns to select.
-				} else if (replay != null) {
-					boolean isReplayPatternPlay = false;
-					if(main.getInputProcessor().getKeyState(1)) {
-						//保存された譜面オプション/Random Seedから譜面再現
-						Logger.getGlobal().info("リプレイ再現モード : 譜面");
-						restoreReplayChart(replay);
-						convertSetting = KeyModeConvert.Setting.fromReplay(replay, KeyModeConvert.Setting.of(config).withoutConvert());
-						isReplayPatternPlay = true;
-					} else if(main.getInputProcessor().getKeyState(2)) {
-						//保存された譜面オプションログから譜面オプション再現
-						Logger.getGlobal().info("リプレイ再現モード : オプション");
-						playinfo.randomoption = replay.randomoption;
-						playinfo.randomoption2 = replay.randomoption2;
-						playinfo.doubleoption = KeyModeConvert.normalizeDoubleOption(replay.doubleoption);
-						convertSetting = KeyModeConvert.Setting.fromReplay(replay, KeyModeConvert.Setting.of(config).withoutConvert());
-						isReplayPatternPlay = true;
+				var loaded = main.getPlayDataAccessor().inspectReplayData(model, config.getLnmode(), autoplay.id);
+				switch (loaded.status()) {
+					case UNSUPPORTED_RULE -> rejectUnsupportedReplayRule(loaded.unsupportedRule());
+					case INVALID -> rejectInvalidReplay();
+					case OK -> {
+						replay = loaded.data();
+						boolean isReplayPatternPlay = false;
+						if(main.getInputProcessor().getKeyState(1)) {
+							//保存された譜面オプション/Random Seedから譜面再現
+							Logger.getGlobal().info("リプレイ再現モード : 譜面");
+							restoreReplayChart(replay);
+							convertSetting = KeyModeConvert.Setting.fromReplay(replay, KeyModeConvert.Setting.of(config).withoutConvert());
+							isReplayPatternPlay = true;
+						} else if(main.getInputProcessor().getKeyState(2)) {
+							//保存された譜面オプションログから譜面オプション再現
+							Logger.getGlobal().info("リプレイ再現モード : オプション");
+							playinfo.randomoption = replay.randomoption;
+							playinfo.randomoption2 = replay.randomoption2;
+							playinfo.doubleoption = KeyModeConvert.normalizeDoubleOption(replay.doubleoption);
+							convertSetting = KeyModeConvert.Setting.fromReplay(replay, KeyModeConvert.Setting.of(config).withoutConvert());
+							isReplayPatternPlay = true;
+						}
+						if(main.getInputProcessor().getKeyState(4)) {
+							//保存されたHSオプションログからHSオプション再現
+							Logger.getGlobal().info("リプレイ再現モード : ハイスピード");
+							HSReplay = replay;
+							isReplayPatternPlay = true;
+						}
+						if(isReplayPatternPlay) {
+							replay = null;
+							autoplay = BMSPlayerMode.PLAY;
+							resource.setPlayMode(autoplay);
+						}
 					}
-					if(main.getInputProcessor().getKeyState(4)) {
-						//保存されたHSオプションログからHSオプション再現
-						Logger.getGlobal().info("リプレイ再現モード : ハイスピード");
-						HSReplay = replay;
-						isReplayPatternPlay = true;
-					}
-					if(isReplayPatternPlay) {
-						replay = null;
+					case MISSING -> {
+						Logger.getGlobal().info("リプレイデータを読み込めなかったため、通常プレイモードに移行");
 						autoplay = BMSPlayerMode.PLAY;
 						resource.setPlayMode(autoplay);
 					}
-				} else {
-					Logger.getGlobal().info("リプレイデータを読み込めなかったため、通常プレイモードに移行");
-					autoplay = BMSPlayerMode.PLAY;
-					resource.setPlayMode(autoplay);
 				}
 			}
 		}
@@ -243,7 +263,9 @@ public class BMSPlayer extends MainState {
 		// RANDOM構文処理
 		if (model.getRandom() != null && model.getRandom().length > 0) {
 			if (autoplay.mode == BMSPlayerMode.Mode.REPLAY) {
-				playinfo.rand = replay.rand;
+				if (replay != null) {
+					playinfo.rand = replay.rand;
+				}
 			} else if (resource.getReplayData().randomoptionseed != -1) {
 				// この処理はMusicResult、QuickRetry時にのみ通る
 				playinfo.rand = resource.getReplayData().rand;
@@ -404,7 +426,7 @@ public class BMSPlayer extends MainState {
 		score = eligibility.updateScore();
 		Logger.getGlobal().info("アシストレベル : " + assist + " - スコア保存 : " + score);
 
-		if (unsupportedReplayRule != null) score = false;
+		if (isReplayRejected()) score = false;
 		resource.setUpdateScore(score);
 		resource.setUpdateCourseScore(resource.isUpdateCourseScore() && score);
 		final int difficulty = resource.getSongdata() != null ? resource.getSongdata().getDifficulty() : 0;
@@ -419,20 +441,46 @@ public class BMSPlayer extends MainState {
 	private boolean rejectUnsupportedReplay(ReplayData rd) {
 		final String unsupported = PrimaryScoringSelection.unsupportedReplayRule(rd);
 		if (unsupported == null) return false;
+		rejectUnsupportedReplayRule(unsupported);
+		return true;
+	}
+
+	private void rejectUnsupportedReplayRule(String ruleId) {
+		if (ruleId == null) return;
 		if (unsupportedReplayRule == null) {
-			unsupportedReplayRule = unsupported;
-			final String message = PrimaryScoringSelection.unsupportedReplayMessage(unsupported);
+			unsupportedReplayRule = ruleId;
+			final String message = PrimaryScoringSelection.unsupportedReplayMessage(ruleId);
+			rejectedReplayReason = message;
 			Logger.getGlobal().warning(message);
 			if (main.getMessageRenderer() != null) {
 				main.getMessageRenderer().addMessage(message, 3000, com.badlogic.gdx.graphics.Color.ORANGE, 1);
 			}
 		}
-		return true;
+	}
+
+	private void rejectInvalidReplay() {
+		if (rejectedReplayReason == null) {
+			final String message = PrimaryScoringSelection.invalidReplayMessage();
+			rejectedReplayReason = message;
+			Logger.getGlobal().warning(message);
+			if (main.getMessageRenderer() != null) {
+				main.getMessageRenderer().addMessage(message, 3000, com.badlogic.gdx.graphics.Color.ORANGE, 1);
+			}
+		}
+	}
+
+	private boolean isReplayRejected() {
+		return unsupportedReplayRule != null || rejectedReplayReason != null;
 	}
 
 	/** Primary scoring rule id of the rejected replay, or {@code null} when the replay (if any) is playable. */
 	String unsupportedReplayRule() {
 		return unsupportedReplayRule;
+	}
+
+	/** Rejection message for an unsupported or invalid replay, or {@code null} when playable. */
+	String rejectedReplayReason() {
+		return rejectedReplayReason;
 	}
 
 	/** Replay modifiers are restored without changing the user's current configuration. */
@@ -650,7 +698,7 @@ public class BMSPlayer extends MainState {
 	@Override
 	public void render() {
 		final PlaySkin skin = (PlaySkin) getSkin();
-		if(skin == null || unsupportedReplayRule != null) {
+		if(skin == null || isReplayRejected()) {
 			main.changeState(MainStateType.MUSICSELECT);
 			return;
 		}

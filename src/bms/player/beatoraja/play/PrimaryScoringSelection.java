@@ -42,6 +42,11 @@ public record PrimaryScoringSelection(SecondaryScoringRule requested, SecondaryS
         return "Replay uses unsupported scoring rule \"" + ruleId + "\" and cannot be played back";
     }
 
+    /** User-facing message for an existing replay file that is corrupt, empty or mismatched in course length. */
+    public static String invalidReplayMessage() {
+        return "Replay data is invalid or could not be loaded";
+    }
+
     static PrimaryScoringSelection resolveReplay(ReplayData replay, BMSModel model, PlayerResource resource) {
         String unsupported = unsupportedReplayRule(replay);
         // Callers reject unsupported replays before play; never report this as a plain beatoraja replay.

@@ -26,6 +26,7 @@ import bms.player.beatoraja.ScoreData.SongTrophy;
 import bms.player.beatoraja.ScoreDatabaseAccessor.ScoreDataCollector;
 import bms.player.beatoraja.ScoreLogDatabaseAccessor.ScoreLog;
 import bms.player.beatoraja.play.BMSPlayerRule;
+import bms.player.beatoraja.play.PrimaryScoringSelection;
 import bms.player.beatoraja.play.SecondaryScoringRule;
 import bms.player.beatoraja.song.SongData;
 
@@ -621,6 +622,101 @@ public final class PlayDataAccessor implements AutoCloseable {
 	public boolean existsReplayData(String[] hash, boolean ln, int lnmode, int index,
 			CourseData.CourseDataConstraint[] constraint) {
 		return Files.exists(Paths.get(this.getReplayDataFilePath(hash, ln, lnmode, index, constraint) + ".brd"));
+	}
+
+	public enum ReplayLoadStatus {
+		OK,
+		MISSING,
+		UNSUPPORTED_RULE,
+		INVALID
+	}
+
+	/**
+	 * Outcome of reading an explicit replay slot. Distinguishes an absent file from an existing file whose
+	 * scoring rule was removed or whose payload failed parsing/validation (or course stage count checks),
+	 * without modifying the underlying {@code .brd} file.
+	 */
+	public record ReplayLoadResult<T>(ReplayLoadStatus status, T data, String unsupportedRule) {
+		static <T> ReplayLoadResult<T> ok(T data) {
+			return new ReplayLoadResult<>(ReplayLoadStatus.OK, data, null);
+		}
+
+		static <T> ReplayLoadResult<T> missing() {
+			return new ReplayLoadResult<>(ReplayLoadStatus.MISSING, null, null);
+		}
+
+		static <T> ReplayLoadResult<T> unsupportedRule(String ruleId) {
+			return new ReplayLoadResult<>(ReplayLoadStatus.UNSUPPORTED_RULE, null, ruleId);
+		}
+
+		static <T> ReplayLoadResult<T> invalid() {
+			return new ReplayLoadResult<>(ReplayLoadStatus.INVALID, null, null);
+		}
+	}
+
+	/**
+	 * Inspects a single-song replay slot, checking {@code primaryScoringRuleId} before {@code ReplayData.validate()}
+	 * so an empty-keylog replay recorded with a removed scoring rule is still flagged as {@code UNSUPPORTED_RULE}.
+	 */
+	public ReplayLoadResult<ReplayData> inspectReplayData(BMSModel model, int lnmode, int index) {
+		if (!existsReplayData(model, lnmode, index)) {
+			return ReplayLoadResult.missing();
+		}
+		Path replayPath = Paths.get(this.getReplayDataFilePath(model, lnmode, index) + ".brd");
+		ReplayData result = readReplayFile(replayPath, ReplayData.class);
+		if (result == null) {
+			return ReplayLoadResult.invalid();
+		}
+		String unsupported = PrimaryScoringSelection.unsupportedReplayRule(result);
+		if (unsupported != null) {
+			return ReplayLoadResult.unsupportedRule(unsupported);
+		}
+		if (!isValidReplay(result, replayPath)) {
+			return ReplayLoadResult.invalid();
+		}
+		return ReplayLoadResult.ok(result);
+	}
+
+	/**
+	 * Inspects a course replay slot, checking every stage's {@code primaryScoringRuleId} before validation and
+	 * requiring the stored replay array length to match {@code models.length} (and be non-empty).
+	 */
+	public ReplayLoadResult<ReplayData[]> inspectReplayData(BMSModel[] models, int lnmode, int index,
+			CourseData.CourseDataConstraint[] constraint) {
+		if (models == null || models.length == 0) {
+			return ReplayLoadResult.invalid();
+		}
+		String[] hashes = new String[models.length];
+		boolean ln = false;
+		for (int i = 0; i < models.length; i++) {
+			hashes[i] = models[i].getSHA256();
+			ln |= models[i].containsUndefinedLongNote();
+		}
+		if (!existsReplayData(hashes, ln, lnmode, index, constraint)) {
+			return ReplayLoadResult.missing();
+		}
+		Path replayPath = Paths.get(this.getReplayDataFilePath(hashes, ln, lnmode, index, constraint) + ".brd");
+		ReplayData[] result = readReplayFile(replayPath, ReplayData[].class);
+		if (result == null) {
+			return ReplayLoadResult.invalid();
+		}
+		for (ReplayData rd : result) {
+			String unsupported = PrimaryScoringSelection.unsupportedReplayRule(rd);
+			if (unsupported != null) {
+				return ReplayLoadResult.unsupportedRule(unsupported);
+			}
+		}
+		if (result.length != models.length) {
+			Logger.getGlobal().warning("コースリプレイの曲数が一致しません : " + replayPath
+					+ " (expected=" + models.length + ", actual=" + result.length + ")");
+			return ReplayLoadResult.invalid();
+		}
+		for (ReplayData rd : result) {
+			if (!isValidReplay(rd, replayPath)) {
+				return ReplayLoadResult.invalid();
+			}
+		}
+		return ReplayLoadResult.ok(result);
 	}
 
 	/**

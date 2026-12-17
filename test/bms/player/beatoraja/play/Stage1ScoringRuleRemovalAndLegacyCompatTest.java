@@ -28,6 +28,8 @@ import bms.model.Mode;
 import bms.player.beatoraja.BMSPlayerMode;
 import bms.player.beatoraja.ClearType;
 import bms.player.beatoraja.Config;
+import bms.player.beatoraja.CourseData;
+import bms.player.beatoraja.CourseData.CourseDataConstraint;
 import bms.player.beatoraja.MainController;
 import bms.player.beatoraja.MainState;
 import bms.player.beatoraja.MessageRenderer;
@@ -44,6 +46,7 @@ import bms.player.beatoraja.pattern.KeyModeConvert;
 import bms.player.beatoraja.select.MusicSelector;
 import bms.player.beatoraja.select.BarManager;
 import bms.player.beatoraja.select.bar.Bar;
+import bms.player.beatoraja.select.bar.GradeBar;
 import bms.player.beatoraja.select.bar.SongBar;
 import bms.player.beatoraja.song.SongData;
 import bms.player.beatoraja.song.SongResource;
@@ -240,6 +243,7 @@ public final class Stage1ScoringRuleRemovalAndLegacyCompatTest {
         KeyboardQueueTestSupport.set(main, MainController.class, "messageRenderer", messages);
         KeyboardQueueTestSupport.set(main, MainController.class, "player", pconfig);
         KeyboardQueueTestSupport.set(main, MainController.class, "config", null);
+        KeyboardQueueTestSupport.set(main, MainController.class, "ircache", new bms.player.beatoraja.ir.RankingDataCache());
 
         var select = KeyboardQueueTestSupport.allocate(TestSelector.class);
         KeyboardQueueTestSupport.set(select, MainState.class, "main", main);
@@ -283,6 +287,143 @@ public final class Stage1ScoringRuleRemovalAndLegacyCompatTest {
             modeField.setAccessible(true);
             check(modeField.get(select) == BMSPlayerMode.REPLAY_1, "selector never falls back to PLAY for " + removed);
         }
+
+        // Empty-keylog removed-rule replays (#leads #233): inspectReplayData catches primaryScoringRuleId BEFORE
+        // ReplayData.validate() drops the empty keylog, so readChart still blocks before DECIDE with exact rule notice.
+        for (String removed : new String[]{"pulsus", "angolmois"}) {
+            var emptyRemoved = new ReplayData();
+            emptyRemoved.primaryScoringRuleId = removed;
+            emptyRemoved.sha256 = model.getSHA256();
+            emptyRemoved.keylog = new KeyInputLog[0];
+            check(playdata.wrireReplayData(emptyRemoved, model, 0, 0), "empty-keylog removed replay written: " + removed);
+            Path brd = singleBrd(players);
+            String digest = sha256(Files.readAllBytes(brd));
+            check(playdata.readReplayData(model, 0, 0) == null, "legacy readReplayData returns null on empty keylog");
+            var inspected = playdata.inspectReplayData(model, 0, 0);
+            check(inspected.status() == PlayDataAccessor.ReplayLoadStatus.UNSUPPORTED_RULE
+                    && removed.equals(inspected.unsupportedRule()), "inspectReplayData identifies removed rule: " + inspected);
+            messages.clear();
+            select.selectSong(BMSPlayerMode.REPLAY_1);
+
+            readChart.invoke(select, song, current); // must NOT reach changeState(DECIDE)
+
+            check(messages.messages.size() == 1
+                            && messages.messages.get(0).equals(PrimaryScoringSelection.unsupportedReplayMessage(removed)),
+                    "empty-keylog removed rule warning for " + removed + ": " + messages.messages);
+            check(sha256(Files.readAllBytes(brd)).equals(digest), "empty-keylog .brd untouched for " + removed);
+            check(playdata.readScoreData(model, 0) == null && playdata.readPlayerData().getPlaycount() == 0,
+                    "zero scores written for empty-keylog " + removed);
+        }
+
+        // Empty-keylog standard replay & corrupt .brd bytes (#leads #233): rejected before DECIDE with invalid warning.
+        var emptyStd = new ReplayData();
+        emptyStd.primaryScoringRuleId = "beatoraja";
+        emptyStd.sha256 = model.getSHA256();
+        emptyStd.keylog = new KeyInputLog[0];
+        check(playdata.wrireReplayData(emptyStd, model, 0, 0), "empty-keylog standard replay written");
+        Path emptyStdBrd = singleBrd(players);
+        String emptyStdDigest = sha256(Files.readAllBytes(emptyStdBrd));
+        check(playdata.inspectReplayData(model, 0, 0).status() == PlayDataAccessor.ReplayLoadStatus.INVALID,
+                "empty-keylog standard replay is INVALID");
+        messages.clear();
+        select.selectSong(BMSPlayerMode.REPLAY_1);
+        readChart.invoke(select, song, current);
+        check(messages.messages.size() == 1
+                        && messages.messages.get(0).equals(PrimaryScoringSelection.invalidReplayMessage()),
+                "empty-keylog standard replay warning: " + messages.messages);
+        check(sha256(Files.readAllBytes(emptyStdBrd)).equals(emptyStdDigest), "empty-keylog standard .brd untouched");
+
+        Files.writeString(emptyStdBrd, "not-valid-gzip-bytes", StandardCharsets.UTF_8);
+        String corruptDigest = sha256(Files.readAllBytes(emptyStdBrd));
+        check(playdata.inspectReplayData(model, 0, 0).status() == PlayDataAccessor.ReplayLoadStatus.INVALID,
+                "corrupt .brd is INVALID");
+        messages.clear();
+        select.selectSong(BMSPlayerMode.REPLAY_1);
+        readChart.invoke(select, song, current);
+        check(messages.messages.size() == 1
+                        && messages.messages.get(0).equals(PrimaryScoringSelection.invalidReplayMessage()),
+                "corrupt .brd warning: " + messages.messages);
+        check(sha256(Files.readAllBytes(emptyStdBrd)).equals(corruptDigest), "corrupt .brd untouched");
+        Files.deleteIfExists(emptyStdBrd);
+
+        // Course replay e2e (#leads #233 & #234): 2-song course with empty-keylog pulsus on stage 2 + lengths 0/1/3 vs 2.
+        Path chart2 = songs.resolve("gate2.bms");
+        Files.writeString(chart2, "#PLAYER 1\n#TITLE Replay Gate 2\n#ARTIST t\n#BPM 130\n#PLAYLEVEL 2\n#TOTAL 200\n"
+                + "#WAV01 hit.wav\n#00111:01\n#00113:01\n", StandardCharsets.UTF_8);
+        BMSModel model2 = resource.loadBMSModel(chart2, 0);
+        check(model2 != null && model2.getSHA256() != null, "second course chart decodes");
+        var song2 = new SongData();
+        song2.setTitle("Replay Gate 2");
+        song2.setSha256(model2.getSHA256());
+        song2.setMd5(model2.getMD5());
+        song2.setPath(chart2.toString());
+        var courseData = new CourseData();
+        courseData.setName("Stage1Course");
+        courseData.setSong(new SongData[]{song, song2});
+        courseData.setConstraint(new CourseDataConstraint[0]);
+        var gradeBar = new GradeBar(courseData);
+        BMSModel[] courseModels = new BMSModel[]{model, model2};
+        Method readCourse = MusicSelector.class.getDeclaredMethod("_readCourse", BMSPlayerMode.class, GradeBar.class);
+        readCourse.setAccessible(true);
+
+        // (i) 2-song course where stage 2 has removed rule "pulsus" AND empty keylog -> REJECTED_REPLAY + rule warning.
+        var courseEmptyPulsus = new ReplayData();
+        courseEmptyPulsus.primaryScoringRuleId = "pulsus";
+        courseEmptyPulsus.sha256 = model2.getSHA256();
+        courseEmptyPulsus.keylog = new KeyInputLog[0];
+        check(playdata.wrireReplayData(new ReplayData[]{withId(replay("beatoraja"), model), courseEmptyPulsus},
+                courseModels, 0, 0, courseData.getConstraint()), "course empty-keylog pulsus replay written");
+        Path courseBrd = singleBrd(players);
+        String courseDigest = sha256(Files.readAllBytes(courseBrd));
+        var courseInspect = playdata.inspectReplayData(courseModels, 0, 0, courseData.getConstraint());
+        check(courseInspect.status() == PlayDataAccessor.ReplayLoadStatus.UNSUPPORTED_RULE
+                && "pulsus".equals(courseInspect.unsupportedRule()), "course inspect detects empty-keylog pulsus: " + courseInspect);
+        messages.clear();
+        Object courseResult = readCourse.invoke(select, BMSPlayerMode.REPLAY_1, gradeBar);
+        check("REJECTED_REPLAY".equals(String.valueOf(courseResult)),
+                "course empty-keylog pulsus must return REJECTED_REPLAY, got " + courseResult);
+        check(messages.messages.size() == 1
+                        && messages.messages.get(0).equals(PrimaryScoringSelection.unsupportedReplayMessage("pulsus")),
+                "course empty-keylog pulsus warning: " + messages.messages);
+        check(sha256(Files.readAllBytes(courseBrd)).equals(courseDigest), "course empty-keylog pulsus .brd untouched");
+
+        // (ii) 2-song course with mismatched replay array lengths 0, 1, 3 (all valid beatoraja entries) -> REJECTED_REPLAY.
+        for (int len : new int[]{0, 1, 3}) {
+            ReplayData[] arr = new ReplayData[len];
+            for (int i = 0; i < len; i++) {
+                arr[i] = withId(replay("beatoraja"), i == 0 ? model : model2);
+            }
+            check(playdata.wrireReplayData(arr, courseModels, 0, 0, courseData.getConstraint()),
+                    "course length-" + len + " replay written");
+            String lenDigest = sha256(Files.readAllBytes(courseBrd));
+            var lenInspect = playdata.inspectReplayData(courseModels, 0, 0, courseData.getConstraint());
+            check(lenInspect.status() == PlayDataAccessor.ReplayLoadStatus.INVALID,
+                    "course length " + len + " must be INVALID, got " + lenInspect);
+            messages.clear();
+            Object lenResult = readCourse.invoke(select, BMSPlayerMode.REPLAY_1, gradeBar);
+            check("REJECTED_REPLAY".equals(String.valueOf(lenResult)),
+                    "course length " + len + " must return REJECTED_REPLAY, got " + lenResult);
+            check(messages.messages.size() == 1
+                            && messages.messages.get(0).equals(PrimaryScoringSelection.invalidReplayMessage()),
+                    "course length " + len + " warning: " + messages.messages);
+            check(sha256(Files.readAllBytes(courseBrd)).equals(lenDigest), "course length " + len + " .brd untouched");
+        }
+
+        // (iii) 2-song course with exact length 2 valid beatoraja replays -> OK & reaches changeState(DECIDE) with 0 warnings.
+        check(playdata.wrireReplayData(
+                new ReplayData[]{withId(replay("beatoraja"), model), withId(replay("beatoraja"), model2)},
+                courseModels, 0, 0, courseData.getConstraint()), "course length-2 replay written");
+        check(playdata.inspectReplayData(courseModels, 0, 0, courseData.getConstraint()).status()
+                == PlayDataAccessor.ReplayLoadStatus.OK, "course length 2 must be OK");
+        messages.clear();
+        try {
+            readCourse.invoke(select, BMSPlayerMode.REPLAY_1, gradeBar);
+            throw new AssertionError("valid length-2 course replay must reach changeState(DECIDE)");
+        } catch (InvocationTargetException e) {
+            check(reachedChangeState(e.getCause()), "valid length-2 course replay failed before changeState: " + e.getCause());
+        }
+        check(messages.messages.isEmpty(), "no warning for valid length-2 course replay");
+        Files.deleteIfExists(courseBrd);
 
         // Supported replays proceed to changeState(DECIDE). The real MainController has no state here, so
         // reaching it is observable as a failure inside MainController.changeState.
@@ -399,6 +540,26 @@ public final class Stage1ScoringRuleRemovalAndLegacyCompatTest {
             throw new AssertionError("render() must leave PLAY for a rejected replay");
         } catch (RuntimeException e) {
             check(reachedChangeState(e), "render() returns to MUSICSELECT on the first frame: " + e);
+        }
+
+        // Invalid replay (empty keylog / corrupt / mismatched course length) also bounces straight back to MUSICSELECT.
+        Method rejectInvalid = BMSPlayer.class.getDeclaredMethod("rejectInvalidReplay");
+        rejectInvalid.setAccessible(true);
+        var invalidPlayer = KeyboardQueueTestSupport.allocate(BMSPlayer.class);
+        KeyboardQueueTestSupport.set(invalidPlayer, MainState.class, "main", main);
+        KeyboardQueueTestSupport.set(invalidPlayer, MainState.class, "skin", KeyboardQueueTestSupport.allocate(PlaySkin.class));
+        messages.clear();
+        rejectInvalid.invoke(invalidPlayer);
+        check(PrimaryScoringSelection.invalidReplayMessage().equals(invalidPlayer.rejectedReplayReason()),
+                "invalid replay rejection message recorded: " + invalidPlayer.rejectedReplayReason());
+        check(messages.messages.size() == 1
+                        && messages.messages.get(0).equals(PrimaryScoringSelection.invalidReplayMessage()),
+                "one invalid replay warning: " + messages.messages);
+        try {
+            invalidPlayer.render();
+            throw new AssertionError("render() must leave PLAY for an invalid replay");
+        } catch (RuntimeException e) {
+            check(reachedChangeState(e), "render() returns to MUSICSELECT for invalid replay: " + e);
         }
     }
 

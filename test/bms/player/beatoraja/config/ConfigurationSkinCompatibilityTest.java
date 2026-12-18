@@ -427,7 +427,13 @@ public final class ConfigurationSkinCompatibilityTest {
         var skin = new KeyConfigurationSkin(header());
         var plain = new Probe(); plain.setDrawCondition(new int[]{SkinProperty.OPTION_KEYCONFIG_WAITING_INPUT});
         skin.add(plain);
-        view.setSkin(skin);
+        var emptyKeySkin = new KeyConfigurationSkin(header());
+        view.setSkin(emptyKeySkin);
+        view.tryDefaultKeyLayout(() -> null);
+        check(view.getSkin() == emptyKeySkin, "missing fallback keeps legacy view");
+        view.tryDefaultKeyLayout(() -> skin);
+        check(view.getSkin() == skin, "empty custom key skin uses bundled layout");
+        view.tryDefaultKeyLayout(() -> { throw new AssertionError("custom layout must win"); });
         check(!view.skinDrawsShortcuts() && !view.drawsSkin(), "plain skin hidden in shortcut editor");
         var editorSkin = new KeyConfigurationSkin(header());
         var editor = new Probe(); editor.setDrawCondition(new int[]{SkinProperty.OPTION_KEYCONFIG_SHORTCUT_EDITOR});

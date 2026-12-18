@@ -27,11 +27,11 @@ local function main()
 	skin.image = {{id = "white", src = "palette", x = 0, y = 0, w = 1, h = 1}}
 	skin.imageset, skin.value, skin.text, skin.slider, skin.destination = {}, {}, {}, {}, {}
 
-	-- Mocha-Repository dark palette (same as the skin configuration screen)
+	-- Match the game menu's dark surface, mint selection and warm capture state.
 	local c = {
-		bg = {33, 26, 23}, panel = {45, 36, 32}, field = {59, 47, 41},
-		line = {96, 76, 65}, text = {244, 232, 222}, muted = {203, 185, 171},
-		accent = {233, 185, 143}, well = {38, 30, 27}, wait = {120, 62, 50}
+		bg = {11, 16, 26}, panel = {18, 25, 37}, field = {35, 48, 67},
+		line = {52, 68, 89}, text = {242, 246, 252}, muted = {177, 192, 212},
+		accent = {100, 235, 206}, well = {25, 35, 50}, wait = {80, 50, 31}
 	}
 	-- Destinations placed while `view` is set also need those options
 	-- (3115: shortcut editor, -3115: key config, 900: list view, 901: controller view).
@@ -129,7 +129,7 @@ local function main()
 	-- Controller view: click a key to select it, click it again to assign from any device
 	view = {-3115, 901}
 	rect(listX, 70, listW, 572, c.panel)
-	local kc = {white = {222, 210, 198}, black = {24, 19, 17}, ink = {33, 26, 23}, waiting = {214, 96, 74}}
+	local kc = {white = {217, 228, 242}, black = {6, 11, 18}, ink = {18, 26, 40}, waiting = {255, 190, 108}}
 	-- One key. m: mode option (3100-3106), n: key number = row in the mode (1-), see docs/keyconfig-skin.md
 	local function key(m, n, x, y, w, h, body, ink, lines, caption)
 		local k, id = n - 1, "key-" .. m .. "-" .. n

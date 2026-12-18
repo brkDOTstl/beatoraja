@@ -4,6 +4,9 @@ import bms.player.beatoraja.input.keyboard.KeyBoardInputProcesseor;
 import bms.player.beatoraja.input.keyboard.KeyboardShortcut;
 
 import bms.player.beatoraja.skin.SkinHeader;
+import bms.player.beatoraja.skin.Skin;
+import bms.player.beatoraja.skin.SkinCatalog;
+import bms.player.beatoraja.skin.SkinLoader;
 import bms.player.beatoraja.skin.SkinProperty;
 import bms.player.beatoraja.skin.SkinType;
 import bms.player.beatoraja.skin.SystemFontFactory;
@@ -160,6 +163,14 @@ public class KeyConfiguration extends MainState {
 		cursorButton = 0;
 		setMode(0);
 		loadSkin(SkinType.KEY_CONFIG);
+		// Some themes supply a valid KEY_CONFIG document with no drawing instructions.
+		// Use the bundled controller view for this visit only, keeping the user's selection intact.
+		SkinConfig configured = config.getSkinConfig(SkinType.KEY_CONFIG, PlaySide.P1);
+		if (getSkin() instanceof KeyConfigurationSkin keySkin && !keySkin.drawsKeyConfiguration()
+				&& configured != null && !SkinCatalog.samePath(configured.getPath(), SkinConfig.Default.KEYCONFIG.path)) {
+			tryDefaultKeyLayout(() -> SkinLoader.loadPracticePreview(this, SkinType.KEY_CONFIG,
+					SkinConfig.getDefault(SkinType.KEY_CONFIG.getId())));
+		}
 		if(getSkin() == null) {
 			SkinHeader header = new SkinHeader();
 			header.setSourceResolution(Resolution.HD);
@@ -349,6 +360,16 @@ public class KeyConfiguration extends MainState {
 		}
 		if (drawsLegacyView()) {
 			drawLegacyView(keys, keysa);
+		}
+	}
+
+	void tryDefaultKeyLayout(java.util.function.Supplier<Skin> load) {
+		if (!drawsLegacyView()) return;
+		var candidate = load.get();
+		if (candidate instanceof KeyConfigurationSkin keys && keys.drawsKeyConfiguration()) {
+			setSkin(candidate);
+		} else if (candidate != null && candidate != getSkin()) {
+			candidate.dispose();
 		}
 	}
 

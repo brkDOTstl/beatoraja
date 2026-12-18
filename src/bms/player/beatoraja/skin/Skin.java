@@ -280,12 +280,75 @@ public class Skin {
 	private final Matrix4 laneTransform = new Matrix4();
 	private final Matrix4 judgeTransform = new Matrix4();
 	private Matrix4 visualTransform;
+	private TextureRegion darkPixel;
+	private final Rectangle[] darkRegions = {new Rectangle(), new Rectangle()};
+	private int darkRegionCount;
+	private int pendingDark;
+
+	/**
+	 * DARK is a lane background. Drawing it at the SkinNote slot covers the judge line,
+	 * key beams and LIFT artwork on skins that draw those first. Prepare one continuous
+	 * rect per side from the lane geometry (the group height may only be a measure line).
+	 */
+	private void prepareDark(bms.player.beatoraja.play.PlaySkin skin, MainState state, CoreVisualSettings settings) {
+		pendingDark = 0;
+		int level = settings.get(CoreVisualSettings.Tune.DARK);
+		if (level == 0 || !(state instanceof BMSPlayer player) || !player.isPlayerReady()) return;
+		Rectangle[] lanes = skin.getLaneRegion();
+		if (lanes == null || lanes.length == 0) return;
+		int sides = player.getMode() != null && player.getMode().player == 2 && lanes.length % 2 == 0 ? 2 : 1;
+		darkRegionCount = 0;
+		for (int side = 0; side < sides; side++) {
+			float left = Float.POSITIVE_INFINITY, bottom = Float.POSITIVE_INFINITY;
+			float right = Float.NEGATIVE_INFINITY, top = Float.NEGATIVE_INFINITY;
+			for (int i = side * lanes.length / sides; i < (side + 1) * lanes.length / sides; i++) {
+				Rectangle lane = lanes[i];
+				if (lane == null || lane.width <= 0 || lane.height <= 0) continue;
+				left = Math.min(left, lane.x);
+				right = Math.max(right, lane.x + lane.width);
+				bottom = Math.min(bottom, lane.y);
+				top = Math.max(top, lane.y + lane.height);
+			}
+			if (left >= right || bottom >= top) continue;
+			var renderer = player.getLanerender(side);
+			if (renderer != null && renderer.isEnableLift()) bottom += (top - bottom) * renderer.getLiftRegion();
+			if (bottom < top) darkRegions[darkRegionCount++].set(left, bottom, right - left, top - bottom);
+		}
+		if (darkRegionCount != 0) pendingDark = level;
+	}
+
+	private void drawDark() {
+		int level = pendingDark;
+		pendingDark = 0;
+		if (darkPixel == null) {
+			var pixel = new com.badlogic.gdx.graphics.Pixmap(1, 1, com.badlogic.gdx.graphics.Pixmap.Format.RGBA8888);
+			try {
+				pixel.setColor(Color.WHITE);
+				pixel.fill();
+				darkPixel = new TextureRegion(new Texture(pixel));
+			} finally {
+				pixel.dispose();
+			}
+		}
+		renderer.setType(SkinObjectRenderer.TYPE_NORMAL);
+		renderer.setBlend(0);
+		renderer.setColor(0f, 0f, 0f, level == 1 ? .5f : 1f);
+		try {
+			for (int i = 0; i < darkRegionCount; i++) {
+				Rectangle rect = darkRegions[i];
+				renderer.draw(darkPixel, rect.x, rect.y, rect.width, rect.height);
+			}
+		} finally {
+			renderer.setColor(Color.WHITE);
+		}
+	}
 
 	/** Transform registered playfield objects together, including clip rectangles. Never edit skin data. */
 	private void beginPlayfieldTransform(SpriteBatch sprite, MainState state) {
 		if (!(this instanceof bms.player.beatoraja.play.PlaySkin play)) return;
 		CoreVisualSettings visual = SkinObject.activeVisualSettings(state);
 		if (visual == null) return;
+		prepareDark(play, state, visual);
 		int jx = visual.get(CoreVisualSettings.Tune.JUDGE_X);
 		int jy = visual.get(CoreVisualSettings.Tune.JUDGE_Y);
 		if (!visual.movesLane() && jx == 0 && jy == 0) return;
@@ -310,6 +373,7 @@ public class Skin {
 	private void endPlayfieldTransform(SpriteBatch sprite) {
 		if (visualTransform != null && visualTransform != baseTransform) sprite.setTransformMatrix(baseTransform);
 		visualTransform = null;
+		pendingDark = 0;
 	}
 	private final OrthographicCamera scissorCamera = new OrthographicCamera();
 	
@@ -458,6 +522,13 @@ public class Skin {
 	}
 
 	private void drawObject(SkinObject obj) {
+		if (pendingDark != 0 && obj.laneElement) {
+			if (visualTransform != null && visualTransform != laneTransform) {
+				renderer.sprite.setTransformMatrix(laneTransform);
+				visualTransform = laneTransform;
+			}
+			drawDark();
+		}
 		if (visualTransform != null) {
 			Matrix4 next = obj.getVisualGroup() == SkinVisualGroup.JUDGE ? judgeTransform :
 					obj.laneElement ? laneTransform : baseTransform;
@@ -546,6 +617,10 @@ public class Skin {
 	}
 
 	public void dispose() {
+		if (darkPixel != null) {
+			disposeResource(darkPixel.getTexture());
+			darkPixel = null;
+		}
 		if (textInput != null) {
 			disposeResource(textInput::dispose);
 			textInput = null;

@@ -649,27 +649,35 @@ public final class InGameMenuWave3ControlsAndVisualsTest {
 
 		// 2. PLAY mode: unbound digits 1-7 / 8-9 / 0 fire configured actions; bound digit MUST NOT fire hotkey!
 		Wave3PlayFixture fx = new Wave3PlayFixture(BMSPlayerMode.PLAY, false);
-		// The default digit layout opens visual adjustments, with the old toggles still assignable.
+		// Default digits show one line of feedback, never taking focus away from the chart.
 		boolean auto = fx.playerConfig.isNotesDisplayTimingAutoAdjust();
 		pressControlDigit(fx, ControlKeys.NUM0);
 		checkEq(!auto, fx.playerConfig.isNotesDisplayTimingAutoAdjust(), "0 toggles calibration");
 		check(!fx.main.isHotkeyMenuOpen(), "0 is independent of the shortcut panel");
-		pressControlDigit(fx, ControlKeys.NUM1);
-		check(fx.main.isHotkeyMenuOpen(), "1 opens lane position controls");
+		setControlKey(fx.input, ControlKeys.NUM1, true, 1000L);
+		fx.control.input();
+		check(!fx.main.isHotkeyMenuOpen() && !fx.input.isLiveMenuInput(), "1 never captures the chart");
+		check(fx.main.getHotkeyMenuController().hintAt(System.nanoTime()).contains("轨道位置"), "one-line lane feedback");
 		checkEq(PlayHotkeyAction.ADJUST_LANE_POSITION, fx.main.getHotkeyMenuController().getAdjustment(), "position group");
 		pressControlDigit(fx, ControlKeys.RIGHT);
 		checkEq(2, fx.playerConfig.getCoreVisualSettings().get(CoreVisualSettings.Tune.LANE_X), "right moves lane");
+		setControlKey(fx.input, ControlKeys.NUM1, false, Long.MIN_VALUE);
+		fx.control.input();
+		pressControlDigit(fx, ControlKeys.RIGHT);
+		checkEq(2, fx.playerConfig.getCoreVisualSettings().get(CoreVisualSettings.Tune.LANE_X), "release ends adjustment");
+		check(fx.main.getHotkeyMenuController().hintAt(System.nanoTime() + 2_000_000_000L) == null, "hint expires on release");
 		float coverBefore = fx.laneRenderer.getLanecover();
 		setControlKey(fx.input, ControlKeys.NUM2, true, 5000L);
 		pressControlDigit(fx, ControlKeys.UP);
 		setControlKey(fx.input, ControlKeys.NUM2, false, Long.MIN_VALUE);
 		checkEq(101, fx.playerConfig.getCoreVisualSettings().get(CoreVisualSettings.Tune.LANE_HEIGHT), "same poll hotkey and arrow");
 		checkFloat(coverBefore, fx.laneRenderer.getLanecover(), "adjusting scale never adjusts SUDDEN+");
-		pressControlDigit(fx, ControlKeys.NUM7);
+		setControlKey(fx.input, ControlKeys.NUM7, true, 6000L);
 		pressControlDigit(fx, ControlKeys.LEFT);
 		checkEq(95, fx.playerConfig.getCoreVisualSettings().get(CoreVisualSettings.Tune.BEAM_ALPHA), "7 edits beam opacity");
-		pressControlDigit(fx, ControlKeys.NUM7);
-		check(!fx.main.isHotkeyMenuOpen(), "same group returns to play");
+		setControlKey(fx.input, ControlKeys.NUM7, false, Long.MIN_VALUE);
+		fx.control.input();
+		check(!fx.main.isHotkeyMenuOpen(), "digit adjustment never opens a floating panel");
 		pressControlDigit(fx, ControlKeys.NUM5);
 		checkEq(1, fx.playerConfig.getCoreVisualSettings().get(CoreVisualSettings.Tune.DARK), "DARK cycles separately");
 		bindAlternateActions(fx.playerConfig.getPlayHotkeys());
@@ -1121,7 +1129,7 @@ public final class InGameMenuWave3ControlsAndVisualsTest {
 
 	// ---- Fixtures & Helpers --------------------------------------------------------------------
 
-	private static final class Wave3PlayFixture {
+	static final class Wave3PlayFixture {
 		final Config config = new Config();
 		final PlayerConfig playerConfig = new PlayerConfig();
 		final MainController main;

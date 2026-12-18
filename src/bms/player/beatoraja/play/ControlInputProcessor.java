@@ -225,23 +225,47 @@ public final class ControlInputProcessor {
 		this.nanoClock = clock != null ? clock : System::nanoTime;
 	}
 
-	private void handlePlayHotkeys(BMSPlayerInputProcessor input) {
-		if (player.getSkin() != null && player.getSkin().isTextInputActive()) return;
-		if (player.main.getInGameMenuState().isOpen()) return;
+	private int heldAdjustment = -1;
+
+	/** Returns whether the arrow keys are consumed by an in-play adjustment. */
+	private boolean handlePlayHotkeys(BMSPlayerInputProcessor input) {
 		var config = player.resource.getPlayerConfig();
-		if (config == null || !config.getPlayHotkeys().isEnabled()) return;
+		if ((player.getSkin() != null && player.getSkin().isTextInputActive())
+				|| player.main.getInGameMenuState().isOpen()
+				|| config == null || !config.getPlayHotkeys().isEnabled()) {
+			if (heldAdjustment >= 0) player.main.getHotkeyMenuController().clearHint();
+			heldAdjustment = -1;
+			return false;
+		}
 		boolean speedKeys = autoplay.mode == BMSPlayerMode.Mode.AUTOPLAY
 				|| autoplay.mode == BMSPlayerMode.Mode.REPLAY;
 		for (int digit = 0; digit < DIGIT_CONTROL_KEYS.length; digit++) {
 			if (speedKeys && digit >= 1 && digit <= 4) continue;
 			ControlKeys key = DIGIT_CONTROL_KEYS[digit];
 			if (!input.getControlKeyState(key) || input.isActivePlayKey(key.keycode, false)) continue;
-			if (input.isControlKeyPressed(key)) {
-				PlayHotkeyAction action = config.getPlayHotkeys().getAction(digit);
-				if (action != PlayHotkeyAction.NONE) player.executePlayHotkey(action);
+			if (!input.isControlKeyPressed(key)) continue;
+			PlayHotkeyAction action = config.getPlayHotkeys().getAction(digit);
+			if (action == PlayHotkeyAction.NONE || !player.executePlayHotkey(action)) continue;
+			if (action.isAdjustment()) {
+				heldAdjustment = digit;
+			} else {
+				var tips = player.main.getHotkeyMenuController();
+				long now = nanoClock.getAsLong();
+				tips.endAdjustment(now);
+				tips.updateHint(action, now);
+				heldAdjustment = -1;
 			}
 		}
-		if (player.main.isHotkeyMenuOpen()) player.main.getHotkeyMenuController().applyArrowInput(input);
+		if (heldAdjustment < 0) return false;
+		var tips = player.main.getHotkeyMenuController();
+		long now = nanoClock.getAsLong();
+		if (!input.getControlKeyState(DIGIT_CONTROL_KEYS[heldAdjustment])) {
+			tips.endAdjustment(now);
+			heldAdjustment = -1;
+			return false;
+		}
+		tips.applyArrowInput(input, now);
+		return true;
 	}
 
 	public void input() {
@@ -251,8 +275,9 @@ public final class ControlInputProcessor {
 		// 各種コントロール入力判定
 		if (enableControl) {
 			boolean wasLive = input.isLiveMenuInput();
-			if (side == 0) handlePlayHotkeys(input);
-			final boolean liveMenuOpen = wasLive || input.isLiveMenuInput();
+			boolean adjusting = side == 0 && handlePlayHotkeys(input);
+			if (adjusting) cursorpressed = input.getControlKeyState(ControlKeys.UP) || input.getControlKeyState(ControlKeys.DOWN);
+			final boolean liveMenuOpen = adjusting || wasLive || input.isLiveMenuInput();
 			if (enableCursor && side == 0 && !liveMenuOpen) {
 				if (input.getControlKeyState(ControlKeys.UP)) {
 					if (!cursorpressed) {

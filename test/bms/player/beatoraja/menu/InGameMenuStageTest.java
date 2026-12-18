@@ -12,6 +12,18 @@ import com.badlogic.gdx.Gdx;
 import com.badlogic.gdx.backends.lwjgl3.Lwjgl3Application;
 import com.badlogic.gdx.backends.lwjgl3.Lwjgl3ApplicationConfiguration;
 import com.badlogic.gdx.math.Vector2;
+import com.badlogic.gdx.math.Rectangle;
+import com.badlogic.gdx.graphics.Color;
+import com.badlogic.gdx.graphics.Pixmap;
+import com.badlogic.gdx.graphics.Texture;
+import com.badlogic.gdx.graphics.g2d.SpriteBatch;
+import com.badlogic.gdx.graphics.g2d.TextureRegion;
+import bms.player.beatoraja.BMSPlayerMode;
+import bms.player.beatoraja.play.BMSPlayer;
+import bms.player.beatoraja.play.PlaySkin;
+import bms.player.beatoraja.skin.CoreVisualSettings;
+import bms.player.beatoraja.skin.SkinImage;
+import bms.player.beatoraja.skin.SkinProperty;
 import com.badlogic.gdx.scenes.scene2d.Actor;
 import com.badlogic.gdx.scenes.scene2d.Group;
 import com.badlogic.gdx.scenes.scene2d.Stage;
@@ -115,12 +127,76 @@ public final class InGameMenuStageTest extends ApplicationAdapter {
 			check(controller.getCurrentView() == InGameMenuController.View.ROOT && state.isOpen(), "bad return");
 			state.close();
 			overlay.drawEscAbortProgress(.55f, 1000);
+			checkLaneBackdrop();
 		} catch (Exception ex) {
 			throw new AssertionError(ex);
 		} finally {
 			if (overlay != null) overlay.dispose();
 			Gdx.app.exit();
 		}
+	}
+
+	/** A skin may draw a lifted judge line and key lights before notes. DARK belongs below them. */
+	private void checkLaneBackdrop() throws Exception {
+		var fx = new InGameMenuWave3ControlsAndVisualsTest.Wave3PlayFixture(BMSPlayerMode.PLAY, false);
+		BMSPlayer player = fx.player;
+		PlaySkin skin = new PlaySkin(fx.playSkin.header);
+		skin.setLaneRegion(new Rectangle[]{new Rectangle(420, 90, 100, 500), new Rectangle(526, 90, 100, 500)});
+		player.setSkin(skin);
+		fx.laneRenderer.setEnableLift(true);
+		fx.laneRenderer.setLiftRegion(.2f);
+		Pixmap pixel = new Pixmap(1, 1, Pixmap.Format.RGBA8888);
+		pixel.setColor(Color.WHITE);
+		pixel.fill();
+		Texture texture = new Texture(pixel);
+		pixel.dispose();
+		TextureRegion sample = new TextureRegion(texture);
+		SpriteBatch batch = new SpriteBatch();
+		HotkeyMenuOverlay hints = new HotkeyMenuOverlay(fx.main, fx.main.getHotkeyMenuController(), overlay);
+		try {
+			int[][] boxes = {
+				{420, 90, 206, 500, 80, 110, 140, 0},
+				{420, 90, 206, 100, 245, 200, 110, SkinProperty.OFFSET_LIFT},
+				{420, 190, 206, 14, 60, 130, 255, SkinProperty.OFFSET_LIFT},
+				{450, 285, 42, 15, 255, 255, 255, SkinProperty.OFFSET_NOTES_1P}
+			};
+			for (int[] d : boxes) {
+				var image = new SkinImage(new TextureRegion[]{sample}, 0, 0);
+				image.setDestination(0, d[0], d[1], d[2], d[3], 0, 255, d[4], d[5], d[6], 0, 0, 0, 0, 0, 0, 0, 0, 0, d[7]);
+				skin.add(image);
+			}
+			skin.prepare(player);
+			batch.getProjectionMatrix().setToOrtho2D(0, 0, 1280, 720);
+			int[] expected = new int[3];
+			for (int level = 0; level <= 2; level++) {
+				fx.playerConfig.getCoreVisualSettings().set(CoreVisualSettings.Tune.DARK, level);
+				fx.timer.update();
+				batch.begin();
+				skin.drawAllObjects(batch, player);
+				batch.end();
+				int[] colors = {sampleRgb(444, 150), sampleRgb(444, 196), sampleRgb(465, 290)};
+				if (level == 0) expected = colors;
+				check(colors[0] != 0 && colors[1] != 0 && colors[2] != 0, "foreground lost");
+				check(java.util.Arrays.equals(colors, expected), "DARK changed LIFT, judge line or note pixels");
+				check(sampleRgb(505, 400) == sampleRgb(523, 400), "gap visible in the dark layer");
+				check((level == 2) == (sampleRgb(505, 400) == 0), "opaque dark mode only at level 2");
+			}
+			player.executePlayHotkey(PlayHotkeyAction.ADJUST_NOTE_SIZE);
+			hints.drawHint(System.nanoTime());
+			check(!fx.main.isHotkeyMenuOpen() && !fx.input.isLiveMenuInput(), "inline feedback captured input");
+		} finally {
+			hints.dispose();
+			batch.dispose();
+			player.setSkin(null);
+			texture.dispose();
+		}
+	}
+
+	private static int sampleRgb(int x, int y) {
+		var sample = Pixmap.createFromFrameBuffer(x * Gdx.graphics.getBackBufferWidth() / 1280,
+				y * Gdx.graphics.getBackBufferHeight() / 720, 1, 1);
+		try { return sample.getPixel(0, 0) >>> 8; }
+		finally { sample.dispose(); }
 	}
 
 	private static void addVisible(Actor actor, List<Actor> out) {

@@ -4,6 +4,9 @@ import java.util.Locale;
 import java.util.Objects;
 
 import com.badlogic.gdx.Gdx;
+import com.badlogic.gdx.graphics.Color;
+import com.badlogic.gdx.graphics.g2d.GlyphLayout;
+import com.badlogic.gdx.math.Matrix4;
 import com.badlogic.gdx.scenes.scene2d.Actor;
 import com.badlogic.gdx.scenes.scene2d.InputEvent;
 import com.badlogic.gdx.scenes.scene2d.InputListener;
@@ -33,7 +36,8 @@ public final class HotkeyMenuOverlay implements Disposable {
 	private final Table contentFrame = new Table();
 	private ScrollPane activeScrollPane;
 	private HotkeyMenuController.Tab lastBuiltTab;
-	private PlayHotkeyAction lastAdjustment;
+	private final GlyphLayout hintLayout = new GlyphLayout();
+	private final Matrix4 hintProjection = new Matrix4();
 	private int lastViewportWidth;
 	private int lastViewportHeight;
 	private boolean disposed;
@@ -73,6 +77,32 @@ public final class HotkeyMenuOverlay implements Disposable {
 		controller.markDirty();
 	}
 
+	/** In-play digit feedback has no input processor, backdrop, or interactive panel. */
+	public void drawHint(long now) {
+		if (disposed || Gdx.graphics == null) return;
+		String text = controller.hintAt(now);
+		if (text == null) return;
+		int width = Gdx.graphics.getWidth(), height = Gdx.graphics.getHeight();
+		if (width < 96 || height < 64) return;
+		float scale = InGameMenuOverlay.displayScale(width, height);
+		float w = width / scale, h = height / scale;
+		var batch = stage.getBatch();
+		var font = theme.body;
+		hintLayout.setText(font, text, 0, text.length(), MenuTheme.TEXT, w - 64, Align.left, false, "…");
+		float x = Math.round((w - hintLayout.width) / 2f);
+		batch.setProjectionMatrix(hintProjection.setToOrtho2D(0, 0, w, h));
+		batch.begin();
+		try {
+			batch.setColor(1, 1, 1, .87f);
+			theme.panel.draw(batch, x - 18, h - 56, hintLayout.width + 36, 38);
+			batch.setColor(Color.WHITE);
+			font.draw(batch, hintLayout, x, Math.round(h - 37f + hintLayout.height * .5f));
+		} finally {
+			batch.setColor(Color.WHITE);
+			batch.end();
+		}
+	}
+
 	public void draw() {
 		if (disposed || Gdx.graphics == null || !main.isHotkeyMenuOpen()) {
 			return;
@@ -96,7 +126,7 @@ public final class HotkeyMenuOverlay implements Disposable {
 
 	private void clampToViewport(float viewportWidth, float viewportHeight) {
 		final float targetW = Math.min(HotkeyMenuController.DEFAULT_PANEL_WIDTH, Math.max(300f, viewportWidth - 20f));
-		final float targetH = Math.min(controller.getAdjustment() == null ? 514f : 246f, viewportHeight - 20f);
+		final float targetH = Math.min(514f, viewportHeight - 20f);
 		controller.setPanelSize(targetW, targetH);
 		controller.clampToViewport(viewportWidth, viewportHeight);
 		root.setSize(controller.getPanelWidth(), controller.getPanelHeight());
@@ -105,11 +135,9 @@ public final class HotkeyMenuOverlay implements Disposable {
 
 	private void rebuild() {
 		final HotkeyMenuController.Tab tab = controller.getActiveTab();
-		PlayHotkeyAction adjustment = controller.getAdjustment();
 		clampToViewport(stage.getWidth(), stage.getHeight());
-		final float savedScrollY = (activeScrollPane != null && tab == lastBuiltTab && adjustment == lastAdjustment) ? activeScrollPane.getScrollY() : 0f;
+		final float savedScrollY = (activeScrollPane != null && tab == lastBuiltTab) ? activeScrollPane.getScrollY() : 0f;
 		lastBuiltTab = tab;
-		lastAdjustment = adjustment;
 
 		contentFrame.clearChildren();
 		contentFrame.defaults().growX().spaceBottom(5f);
@@ -120,7 +148,7 @@ public final class HotkeyMenuOverlay implements Disposable {
 		titleBar.pad(6f, 8f, 6f, 6f);
 		titleBar.setTouchable(Touchable.enabled);
 
-		final Label titleLabel = new Label(adjustment == null ? "快捷键菜单" : adjustment.label(), theme.title);
+		final Label titleLabel = new Label("快捷键菜单", theme.title);
 		titleLabel.setEllipsis(true);
 		final Label modeLabel = new Label("通用设置", theme.accent);
 		final TextButton closeButton = button("×", theme.quiet, controller::closeMenu);
@@ -172,30 +200,20 @@ public final class HotkeyMenuOverlay implements Disposable {
 		});
 		contentFrame.add(titleBar).growX().row();
 
-		if (adjustment == null) {
-			Table tabs = new Table();
-			tabs.defaults().height(32f).spaceRight(5f).uniformX().growX();
-			for (var t : HotkeyMenuController.Tab.values()) {
-				tabs.add(button(t.label(), t == tab ? theme.focusAction : theme.quiet, () -> controller.setActiveTab(t)));
-			}
-			contentFrame.add(tabs).growX().row();
+		Table tabs = new Table();
+		tabs.defaults().height(32f).spaceRight(5f).uniformX().growX();
+		for (var t : HotkeyMenuController.Tab.values()) {
+			tabs.add(button(t.label(), t == tab ? theme.focusAction : theme.quiet, () -> controller.setActiveTab(t)));
 		}
+		contentFrame.add(tabs).growX().row();
 
 		final Table body = new Table();
 		body.top().left().pad(4f, 0f, 4f, 6f);
 		body.defaults().growX().spaceBottom(6f);
-		if (adjustment != null) {
-			Table group = sectionTable();
-			addAdjustment(group, adjustment);
-			body.add(group).row();
-			body.add(button("全部快捷设置", theme.quiet, () -> controller.setActiveTab(HotkeyMenuController.Tab.VISUAL)))
-					.height(28f).row();
-		} else {
-			switch (tab) {
-				case VISUAL -> buildVisualBody(body);
-				case PLAY_TUNING -> buildPlayTuningBody(body);
-				case HOTKEYS -> buildHotkeysBody(body);
-			}
+		switch (tab) {
+			case VISUAL -> buildVisualBody(body);
+			case PLAY_TUNING -> buildPlayTuningBody(body);
+			case HOTKEYS -> buildHotkeysBody(body);
 		}
 
 		final ScrollPane scroll = new ScrollPane(body, theme.scroll);
@@ -216,7 +234,7 @@ public final class HotkeyMenuOverlay implements Disposable {
 			statusLabel.setWrap(true);
 			footer.add(statusLabel).growX().left().spaceBottom(3f).row();
 		}
-		final Label hint = new Label(adjustment == null ? "拖动标题栏移动    ·    ESC 关闭" : "左右调整第一项，上下调整第二项    ·    ESC 关闭", theme.faint);
+		final Label hint = new Label("按住数字键配合方向键调节    ·    ESC 关闭", theme.faint);
 		hint.setWrap(true);
 		footer.add(hint).growX().left();
 		contentFrame.add(footer).growX().spaceBottom(0f);

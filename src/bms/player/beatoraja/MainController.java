@@ -368,6 +368,7 @@ public final class MainController {
 			bms.player.beatoraja.skin.lua.LuaCallDiagnostics.stateChanging();
 			finishSkinAdjustment(false);
 			hotkeyMenuOpen = false;
+			if (hotkeyMenuController != null) hotkeyMenuController.clearHint();
 			if (inGameMenuState != null) {
 				inGameMenuState.onStateChanged();
 			}
@@ -1119,6 +1120,11 @@ public final class MainController {
 				}
 				return;
 			}
+		}
+		if (!hotkeyMenuOpen && !menuOpen && hotkeyMenuOverlay != null
+				&& current instanceof BMSPlayer playing && playing.getState() == BMSPlayer.STATE_PLAY
+				&& !playing.isEscAbortHolding()) {
+			hotkeyMenuOverlay.drawHint(System.nanoTime());
 		}
 		if (current instanceof BMSPlayer play && play.isEscAbortHolding() && inGameMenuOverlay != null) {
 			final long abortMs = EscHoldTracker.normalizeAbortDurationMs(

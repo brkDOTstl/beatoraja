@@ -79,6 +79,10 @@ public final class HotkeyMenuController {
 	private final MainController main;
 	private Tab activeTab = Tab.VISUAL;
 	private PlayHotkeyAction adjustment;
+	private String hint;
+	private long hintUntil;
+	private int lastX, lastY;
+	private long nextRepeat;
 	private String statusMessage = "";
 	private boolean statusError;
 	private boolean dirty = true;
@@ -124,7 +128,7 @@ public final class HotkeyMenuController {
 	}
 
 	public void onOpened() {
-		adjustment = null;
+		clearHint();
 		clearStatus();
 		dirty = true;
 	}
@@ -133,14 +137,54 @@ public final class HotkeyMenuController {
 
 	public void selectAdjustment(PlayHotkeyAction action) {
 		if (action == null || !action.isAdjustment()) return;
-		if (main.isHotkeyMenuOpen() && adjustment == action) {
-			main.closeHotkeyMenu();
-			return;
-		}
-		if (!main.isHotkeyMenuOpen()) main.toggleHotkeyMenu();
 		adjustment = action;
-		activeTab = Tab.VISUAL;
-		clearStatus();
+		lastX = lastY = 0;
+		nextRepeat = 0;
+		updateHint(action, System.nanoTime());
+	}
+
+	public void endAdjustment(long now) {
+		if (adjustment != null) {
+			adjustment = null;
+			hintUntil = now + 850_000_000L;
+		}
+	}
+
+	public void clearHint() {
+		adjustment = null;
+		hint = null;
+		hintUntil = 0;
+	}
+
+	public String hintAt(long now) {
+		return adjustment != null || now - hintUntil < 0 ? hint : null;
+	}
+
+	private String axes(CoreVisualSettings visual, Tune x, Tune y) {
+		return "← →  " + x.format(visual.get(x)) + "      ↑ ↓  " + y.format(visual.get(y));
+	}
+
+	public void updateHint(PlayHotkeyAction action, long now) {
+		CoreVisualSettings v = getCoreVisualSettings();
+		PlayerConfig p = main.getPlayerConfig();
+		if (p == null) return;
+		hint = switch (action) {
+			case ADJUST_LANE_POSITION -> "轨道位置    " + axes(v, Tune.LANE_X, Tune.LANE_Y);
+			case ADJUST_LANE_SCALE -> "轨道缩放    " + axes(v, Tune.LANE_WIDTH, Tune.LANE_HEIGHT);
+			case ADJUST_JUDGE_POSITION -> "判定位置    " + axes(v, Tune.JUDGE_X, Tune.JUDGE_Y);
+			case ADJUST_NOTE_SIZE -> "音符大小    " + axes(v, Tune.NOTE_WIDTH, Tune.NOTE_HEIGHT);
+			case ADJUST_BOMB -> "爆炸    ← → 不透明度 " + Math.round(v.getBombAlpha() * 100)
+					+ "%    ↑ ↓ 大小 " + Math.round(v.getBombScale() * 100) + "%";
+			case ADJUST_BEAM -> "键光    ← → 不透明度 " + v.get(Tune.BEAM_ALPHA)
+					+ "%    ↑ ↓ 高度 " + v.get(Tune.BEAM_HEIGHT) + "%";
+			case CYCLE_DARK -> "DARK    " + Tune.DARK.format(v.get(Tune.DARK));
+			case JUDGE_TIMING_MINUS, JUDGE_TIMING_PLUS -> "判定偏移    " + p.getJudgetiming() + " ms";
+			case TOGGLE_AUTO_JUDGE_CALIBRATION -> "自动校准    " +
+					(p.isNotesDisplayTimingAutoAdjust() ? getAutoJudgeCalibrationModeLabel() : "关");
+			case TOGGLE_HOTKEY_MENU, NONE -> null;
+			default -> action.label();
+		};
+		hintUntil = now + 1_050_000_000L;
 		dirty = true;
 	}
 
@@ -154,6 +198,10 @@ public final class HotkeyMenuController {
 
 	/** Held note bindings win over arrows. Key repeat never writes a profile on the render loop. */
 	public void applyArrowInput(BMSPlayerInputProcessor input) {
+		applyArrowInput(input, System.nanoTime());
+	}
+
+	public void applyArrowInput(BMSPlayerInputProcessor input, long now) {
 		if (adjustment == null || input == null) return;
 		var left = ControlKeys.LEFT;
 		var right = ControlKeys.RIGHT;
@@ -161,7 +209,12 @@ public final class HotkeyMenuController {
 		var down = ControlKeys.DOWN;
 		int dx = arrow(input, right) - arrow(input, left);
 		int dy = arrow(input, up) - arrow(input, down);
+		boolean fresh = dx != lastX || dy != lastY;
+		lastX = dx;
+		lastY = dy;
 		if (dx == 0 && dy == 0) return;
+		if (!fresh && now - nextRepeat < 0) return;
+		nextRepeat = now + (fresh ? 280_000_000L : 48_000_000L);
 		CoreVisualSettings s = getCoreVisualSettings();
 		switch (adjustment) {
 			case ADJUST_LANE_POSITION -> { s.step(Tune.LANE_X, dx); s.step(Tune.LANE_Y, dy); }
@@ -175,13 +228,12 @@ public final class HotkeyMenuController {
 			case ADJUST_BEAM -> { s.step(Tune.BEAM_ALPHA, dx); s.step(Tune.BEAM_HEIGHT, dy); }
 			default -> { return; }
 		}
-		clearStatus();
-		dirty = true;
+		updateHint(adjustment, now);
 	}
 
 	private static int arrow(BMSPlayerInputProcessor input,
 			ControlKeys key) {
-		return !input.isActivePlayKey(key.keycode) && input.isControlKeyPressed(key) ? 1 : 0;
+		return input.getControlKeyState(key) && !input.isActivePlayKey(key.keycode) ? 1 : 0;
 	}
 
 	public void closeMenu() {

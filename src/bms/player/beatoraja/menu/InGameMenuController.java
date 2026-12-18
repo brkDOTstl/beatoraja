@@ -752,9 +752,12 @@ public final class InGameMenuController {
 
 	/**
 	 * Reset to Inherit (恢复跟随).
-	 * <p>When {@link #explicitEditTarget} is selected, ONLY clears that explicit tier (never cascading
-	 * upward to parent MODE/GLOBAL tiers or affecting sibling skins). When automatic ({@code null}),
-	 * clears the active {@link ResolvedSetting#sourceTier()}.
+	 * <p>Strictly clears ONLY the key's actual displayed save target resolved by
+	 * {@link #resolveEffectiveWriteTarget(PlaySettingKey, ResolvedSetting, String)} — both when an
+	 * explicit edit target is selected and when automatic mode ({@code explicitEditTarget == null})
+	 * routes saves to {@code SKIN} or {@code SESSION} via {@code defaultSaveTarget}. If that target
+	 * tier has no override for {@code key}, this is a safe no-op and NEVER silently clears parent
+	 * {@code MODE}/{@code GLOBAL} tiers or affects sibling skins.
 	 */
 	public boolean resetToInherit(PlaySettingKey key) {
 		if (key == null || main.getPlayerConfig() == null) {
@@ -764,28 +767,14 @@ public final class InGameMenuController {
 		final Mode mode = getActiveMode();
 		final String skinPath = getActiveSkinPath();
 		final ResolvedSetting<Object> resolved = resolver.resolve(key, mode, skinPath);
-
-		final SettingTier tierToClear;
-		if (explicitEditTarget != null) {
-			if (!key.allows(explicitEditTarget)) {
-				setStatus("「" + labelFor(key) + "」不支持「" + tierLabel(explicitEditTarget)
-						+ "」层（仅支持：" + allowedTiersLabel(key) + "）", true);
-				dirty = true;
-				return false;
-			}
-			if (explicitEditTarget == SettingTier.SKIN && (skinPath == null || !isSkinOverrideEnabled())) {
-				setStatus("单皮肤覆盖未开启，未修改上级配置", true);
-				dirty = true;
-				return false;
-			}
-			tierToClear = explicitEditTarget;
-		} else {
-			tierToClear = resolved.sourceTier();
-			if (tierToClear == SettingTier.DEFAULT || !key.allows(tierToClear)) {
-				setStatus("「" + labelFor(key) + "」已处于默认继承状态", false);
-				dirty = true;
-				return false;
-			}
+		final SettingTier tierToClear = resolveEffectiveWriteTarget(key, resolved, skinPath);
+		if (tierToClear == null) {
+			return false;
+		}
+		if (tierToClear == SettingTier.DEFAULT || !key.allows(tierToClear)) {
+			setStatus("「" + labelFor(key) + "」已处于默认继承状态", false);
+			dirty = true;
+			return false;
 		}
 
 		final boolean changed = resolver.resetToInherit(key, tierToClear, mode, skinPath);

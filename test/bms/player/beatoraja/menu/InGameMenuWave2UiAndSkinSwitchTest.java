@@ -1160,6 +1160,60 @@ public final class InGameMenuWave2UiAndSkinSwitchTest {
 			checkFloat(0.35f, fx.playerConfig.getMode7().getPlayconfig().getLift(), "MODE LIFT untouched (0.35)");
 			checkFloat(0.42f, (Float) fx.playerConfig.getHierarchicalSettings().getGlobal().get(PlaySettingKey.LIFT),
 					"GLOBAL LIFT untouched (0.42)");
+
+			// 6. Auto mode (explicitEditTarget == null) with defaultSaveTarget == SKIN (#leads #433):
+			//    GLOBAL HISPEED=2.45, MODE HISPEED=1.55, Skin A override enabled with NO HISPEED override.
+			//    Row displays source=MODE, saveTarget=SKIN -> clicking resetToInherit TWICE must be a safe no-op
+			//    and NEVER clear MODE (1.55) or GLOBAL (2.45) or change sibling Skin B!
+			fx.resolver().set(PlaySettingKey.HISPEED, 2.45f, SettingTier.GLOBAL, Mode.BEAT_7K, null);
+			fx.resolver().set(PlaySettingKey.HISPEED, 1.55f, SettingTier.MODE, Mode.BEAT_7K, null);
+			check(fx.controller.setSkinOverrideEnabled(true), "re-enable Skin A override for auto-mode check");
+			check(fx.controller.setDefaultSaveTarget(SettingTier.SKIN), "set defaultSaveTarget=SKIN");
+			fx.controller.setExplicitEditTarget(null);
+
+			SettingRow hsAutoSkinRow = findSettingRow(fx.controller.getSettingRows(), PlaySettingKey.HISPEED);
+			checkEq(SettingTier.MODE, hsAutoSkinRow.sourceTier(), "auto-SKIN HISPEED sourceTier == MODE");
+			checkEq(SettingTier.SKIN, hsAutoSkinRow.saveTarget(), "auto-SKIN HISPEED saveTarget == SKIN");
+
+			check(!fx.controller.resetToInherit(PlaySettingKey.HISPEED), "auto-SKIN resetToInherit #1 is no-op");
+			check(!fx.controller.resetToInherit(PlaySettingKey.HISPEED), "auto-SKIN resetToInherit #2 is no-op");
+			checkFloat(1.55f, (Float) fx.resolver().effectiveValue(PlaySettingKey.HISPEED, Mode.BEAT_7K, SKIN_B_PATH),
+					"Skin B HISPEED stays 1.55");
+			checkFloat(1.55f, fx.playerConfig.getMode7().getPlayconfig().getHispeed(), "MODE HISPEED stays 1.55");
+			checkFloat(2.45f, (Float) fx.playerConfig.getHierarchicalSettings().getGlobal().get(PlaySettingKey.HISPEED),
+					"GLOBAL HISPEED stays 2.45");
+
+			// When Skin A DOES have a SKIN override (2.10), #1 clears ONLY Skin A (back to 1.55) and #2 is no-op!
+			fx.resolver().set(PlaySettingKey.HISPEED, 2.10f, SettingTier.SKIN, Mode.BEAT_7K, SKIN_A_PATH);
+			check(fx.controller.resetToInherit(PlaySettingKey.HISPEED), "auto-SKIN resetToInherit clears Skin A override");
+			checkFloat(1.55f, (Float) fx.resolver().effectiveValue(PlaySettingKey.HISPEED, Mode.BEAT_7K, SKIN_A_PATH),
+					"Skin A falls back to MODE 1.55");
+			check(!fx.controller.resetToInherit(PlaySettingKey.HISPEED), "auto-SKIN resetToInherit #2 after clear is no-op");
+			checkFloat(1.55f, (Float) fx.resolver().effectiveValue(PlaySettingKey.HISPEED, Mode.BEAT_7K, SKIN_B_PATH),
+					"Skin B HISPEED still 1.55");
+			checkFloat(2.45f, (Float) fx.playerConfig.getHierarchicalSettings().getGlobal().get(PlaySettingKey.HISPEED),
+					"GLOBAL HISPEED still 2.45");
+
+			// 7. Auto mode (explicitEditTarget == null) with defaultSaveTarget == SESSION:
+			//    Row displays source=MODE, saveTarget=SESSION -> resetToInherit ONLY clears SESSION, NEVER MODE/GLOBAL!
+			check(fx.controller.setDefaultSaveTarget(SettingTier.SESSION), "set defaultSaveTarget=SESSION");
+			SettingRow hsAutoSessionRow = findSettingRow(fx.controller.getSettingRows(), PlaySettingKey.HISPEED);
+			checkEq(SettingTier.MODE, hsAutoSessionRow.sourceTier(), "auto-SESSION HISPEED sourceTier == MODE");
+			checkEq(SettingTier.SESSION, hsAutoSessionRow.saveTarget(), "auto-SESSION HISPEED saveTarget == SESSION");
+
+			check(!fx.controller.resetToInherit(PlaySettingKey.HISPEED), "auto-SESSION resetToInherit #1 is no-op");
+			check(!fx.controller.resetToInherit(PlaySettingKey.HISPEED), "auto-SESSION resetToInherit #2 is no-op");
+			checkFloat(1.55f, fx.playerConfig.getMode7().getPlayconfig().getHispeed(), "MODE HISPEED stays 1.55 under auto-SESSION");
+			checkFloat(2.45f, (Float) fx.playerConfig.getHierarchicalSettings().getGlobal().get(PlaySettingKey.HISPEED),
+					"GLOBAL HISPEED stays 2.45 under auto-SESSION");
+
+			fx.resolver().set(PlaySettingKey.HISPEED, 2.85f, SettingTier.SESSION, Mode.BEAT_7K, SKIN_A_PATH);
+			check(fx.controller.resetToInherit(PlaySettingKey.HISPEED), "auto-SESSION resetToInherit clears SESSION override");
+			checkFloat(1.55f, (Float) fx.resolver().effectiveValue(PlaySettingKey.HISPEED, Mode.BEAT_7K, SKIN_A_PATH),
+					"Skin A returns to MODE 1.55 after SESSION clear");
+			check(!fx.controller.resetToInherit(PlaySettingKey.HISPEED), "auto-SESSION resetToInherit #2 after clear is no-op");
+			checkFloat(2.45f, (Float) fx.playerConfig.getHierarchicalSettings().getGlobal().get(PlaySettingKey.HISPEED),
+					"GLOBAL HISPEED still 2.45 after SESSION clear");
 		} finally {
 			deleteTree(tempDir);
 		}

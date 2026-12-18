@@ -109,11 +109,13 @@ public final class PlayerProfileSwitchHelper {
 			problems.add("target player does not exist: " + targetId);
 			return new SwitchResult(false, fromId, targetId, null, problems);
 		}
-		PlayerConfig target = PlayerConfig.readPlayerConfig(config.getPlayerpath(), targetId, config.getControllerBackend());
-		if (target == null) {
-			problems.add("could not load target player " + targetId);
+		PlayerConfig.StrictLoadResult loaded = PlayerConfig.readPlayerConfigStrict(
+				config.getPlayerpath(), targetId, config.getControllerBackend());
+		if (!loaded.isOk()) {
+			problems.add("could not load target player " + targetId + ": " + loaded.error());
 			return new SwitchResult(false, fromId, targetId, null, problems);
 		}
+		PlayerConfig target = loaded.player();
 		if (!targetId.equals(target.getId())) {
 			problems.add("loaded profile id " + target.getId() + " != " + targetId);
 			return new SwitchResult(false, fromId, targetId, null, problems);
@@ -144,6 +146,12 @@ public final class PlayerProfileSwitchHelper {
 		if (result == null || !result.ok()) {
 			return new CommitResult(CommitStatus.FAILED, activeId, null,
 					List.of("cannot commit a failed profile switch"));
+		}
+		final PlayerConfig.StrictLoadResult recheck = PlayerConfig.readPlayerConfigStrict(
+				config.getPlayerpath(), result.toId(), config.getControllerBackend());
+		if (!recheck.isOk()) {
+			return new CommitResult(CommitStatus.FAILED, activeId, null,
+					List.of("target player became unreadable before commit: " + recheck.error()));
 		}
 		final Path targetPath = configPath != null ? configPath : DEFAULT_SYSTEM_CONFIG_PATH;
 		final List<String> problems = new ArrayList<>();
@@ -240,6 +248,12 @@ public final class PlayerProfileSwitchHelper {
 		if (result == null || !result.ok()) {
 			return new CommitResult(CommitStatus.FAILED, activeId, null,
 					List.of("cannot commit a failed profile switch"));
+		}
+		final PlayerConfig.StrictLoadResult recheck = PlayerConfig.readPlayerConfigStrict(
+				config.getPlayerpath(), result.toId(), config.getControllerBackend());
+		if (!recheck.isOk()) {
+			return new CommitResult(CommitStatus.FAILED, activeId, null,
+					List.of("target player became unreadable before commit: " + recheck.error()));
 		}
 		final List<String> problems = new ArrayList<>();
 		if (!writeConfigWithPlayerName(config, result.toId(), configPath != null ? configPath : DEFAULT_SYSTEM_CONFIG_PATH, problems)) {

@@ -642,7 +642,11 @@ public final class MainController {
 		final PlayerProfileSwitchHelper.CommitResult staged = PlayerProfileSwitchHelper.stageForNextLaunch(
 				config, prepared, effectiveSystemConfigPath());
 		if (!staged.isSuccess()) {
-			return staged;
+			return new PlayerProfileSwitchHelper.CommitResult(
+					PlayerProfileSwitchHelper.CommitStatus.FAILED,
+					activeId,
+					pendingPlayerSwitchId,
+					staged.problems());
 		}
 		pendingPlayerSwitchId = prepared.toId();
 		if (inGameMenuState != null) {

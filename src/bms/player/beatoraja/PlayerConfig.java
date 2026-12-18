@@ -22,6 +22,8 @@ import bms.model.Mode;
 
 import com.badlogic.gdx.math.MathUtils;
 import com.badlogic.gdx.utils.Json;
+import com.badlogic.gdx.utils.JsonReader;
+import com.badlogic.gdx.utils.JsonValue;
 import com.badlogic.gdx.utils.JsonWriter;
 import com.badlogic.gdx.utils.SerializationException;
 
@@ -1661,6 +1663,58 @@ public final class PlayerConfig {
 		player.validate();
 		player.resolveScoringSwitches();
 		return player;
+	}
+
+	/** Result of a strict, side-effect-free profile load used by player switching. */
+	public record StrictLoadResult(PlayerConfig player, String error) {
+		public boolean isOk() {
+			return player != null && error == null;
+		}
+	}
+
+	/**
+	 * Strictly loads an existing player profile without falling back to defaults or creating backup files.
+	 * Supports both {@code config_player.json} and legacy {@code config.json}. Leaves regular startup
+	 * {@link #readPlayerConfig(String, String, ControllerBackend)} fallback behaviour completely unchanged.
+	 */
+	public static StrictLoadResult readPlayerConfigStrict(String playerpath, String playerid, ControllerBackend backend) {
+		Path directory = getPlayerDirectory(playerpath, playerid);
+		if (directory == null || !Files.isDirectory(directory)) {
+			return new StrictLoadResult(null, "invalid or missing player directory for " + playerid);
+		}
+		final Path path = directory.resolve(configpath);
+		final Path pathOld = directory.resolve(configpath_old);
+		final Path source;
+		if (Files.exists(path)) {
+			source = path;
+		} else if (Files.exists(pathOld)) {
+			source = pathOld;
+		} else {
+			return new StrictLoadResult(null, "missing player config file in " + directory);
+		}
+		try {
+			if (!Files.isRegularFile(source) || Files.size(source) > MAX_PLAYER_CONFIG_FILE_SIZE) {
+				return new StrictLoadResult(null, "player config is not a regular file or exceeds limit: " + source.getFileName());
+			}
+			final String raw = Files.readString(source, StandardCharsets.UTF_8);
+			final JsonValue root = new JsonReader().parse(raw);
+			if (root == null || !root.isObject()) {
+				return new StrictLoadResult(null, "player config root must be a JSON object: " + source.getFileName());
+			}
+			final Json json = new Json();
+			json.setIgnoreUnknownFields(true);
+			final PlayerConfig loaded = json.readValue(PlayerConfig.class, root);
+			if (loaded == null) {
+				return new StrictLoadResult(null, "deserialized null player config: " + source.getFileName());
+			}
+			loaded.setId(playerid);
+			loaded.selectControllerBackend(backend);
+			loaded.validate();
+			loaded.resolveScoringSwitches();
+			return new StrictLoadResult(loaded, null);
+		} catch (IOException | RuntimeException e) {
+			return new StrictLoadResult(null, "failed to parse " + source.getFileName() + ": " + e.getMessage());
+		}
 	}
 
 	public static void write(String playerpath, PlayerConfig player) {

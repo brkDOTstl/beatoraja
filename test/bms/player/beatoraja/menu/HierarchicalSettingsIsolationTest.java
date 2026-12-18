@@ -837,6 +837,89 @@ public final class HierarchicalSettingsIsolationTest {
 			checkEq(null, main.getPendingPlayerSwitchId(), "pendingPlayerSwitchId cleared");
 			check(Files.readString(sysConfigPath, StandardCharsets.UTF_8).contains("\"alice\""),
 					"persisted config_sys.json restored to alice after cancel");
+
+			// 5. Corrupt target JSON (unmatched brace) MUST fail strictly at prepare, create NO config_backup.json,
+			//    and preserve existing pending switch, config_sys.json, active player, and Alice's SESSION draft!
+			Files.createDirectories(tempRoot.resolve("carol"));
+			PlayerConfig carol = new PlayerConfig();
+			carol.setId("carol");
+			carol.setName("Carol");
+			check(PlayerConfig.writeWithResult(tempRoot.toString(), carol), "wrote valid carol");
+			PlayerProfileSwitchHelper.SwitchResult prepCarol = main.preparePlayerProfileSwitch("carol");
+			check(prepCarol.ok(), "prepare alice->carol ok");
+			check(main.requestPlayerProfileSwitch(prepCarol).isSuccess(), "stage valid pending=carol");
+			checkEq("carol", main.getPendingPlayerSwitchId(), "pendingPlayerSwitchId == carol before corrupt bob test");
+
+			Path bobConfigPath = tempRoot.resolve("bob").resolve("config_player.json");
+			byte[] validBobBytes = Files.readAllBytes(bobConfigPath);
+			Files.writeString(bobConfigPath, "{\"id\":\"bob\",\"name\":\"Broken\"", StandardCharsets.UTF_8);
+
+			PlayerProfileSwitchHelper.SwitchResult badBobPrep = main.preparePlayerProfileSwitch("bob");
+			check(!badBobPrep.ok(), "corrupt bob JSON MUST fail prepare strictly");
+			check(badBobPrep.target() == null, "corrupt bob target is null");
+			check(!Files.exists(tempRoot.resolve("bob").resolve("config_backup.json")),
+					"strict switch load MUST NOT create config_backup.json in bob/");
+			PlayerProfileSwitchHelper.CommitResult badBobCommit = main.requestPlayerProfileSwitch(badBobPrep);
+			checkEq(PlayerProfileSwitchHelper.CommitStatus.FAILED, badBobCommit.status(), "commit of failed badBobPrep fails");
+			checkEq("carol", badBobCommit.pendingPlayerId(), "failed commit preserves prior pending=carol in CommitResult");
+			checkEq("carol", main.getPendingPlayerSwitchId(), "failed commit preserves main.pendingPlayerSwitchId=carol");
+			check(Files.readString(sysConfigPath, StandardCharsets.UTF_8).contains("\"carol\""),
+					"config_sys.json untouched on corrupt target");
+			checkEq("alice", config.getPlayername(), "live config stays alice");
+			checkFloat(0.77f, (Float) rAlice.effectiveValue(PlaySettingKey.LIFT, Mode.BEAT_7K, null),
+					"Alice SESSION draft 0.77 preserved on corrupt bob");
+
+			// 6. Post-prepare invalidation: bob valid at prepare, then corrupted (and deleted) BEFORE commit -> commit MUST fail!
+			Files.write(bobConfigPath, validBobBytes);
+			PlayerProfileSwitchHelper.SwitchResult validBobPrep = main.preparePlayerProfileSwitch("bob");
+			check(validBobPrep.ok(), "re-prepared valid bob ok");
+			Files.writeString(bobConfigPath, "{\"id\":\"bob\",", StandardCharsets.UTF_8);
+			PlayerProfileSwitchHelper.CommitResult postCorruptCommit = main.requestPlayerProfileSwitch(validBobPrep);
+			checkEq(PlayerProfileSwitchHelper.CommitStatus.FAILED, postCorruptCommit.status(),
+					"post-prepare corruption MUST block commit");
+			check(!main.commitPlayerProfileSwitch(validBobPrep), "commitPlayerProfileSwitch returns false after post-prepare corruption");
+			checkEq("carol", main.getPendingPlayerSwitchId(), "prior pending=carol preserved after post-prepare corruption");
+			check(Files.readString(sysConfigPath, StandardCharsets.UTF_8).contains("\"carol\""),
+					"config_sys.json stays carol after post-prepare corruption");
+			check(!Files.exists(tempRoot.resolve("bob").resolve("config_backup.json")),
+					"post-prepare recheck MUST NOT create config_backup.json");
+
+			Files.deleteIfExists(bobConfigPath);
+			PlayerProfileSwitchHelper.CommitResult postDeleteCommit = main.requestPlayerProfileSwitch(validBobPrep);
+			checkEq(PlayerProfileSwitchHelper.CommitStatus.FAILED, postDeleteCommit.status(),
+					"post-prepare deleted config MUST block commit");
+			checkEq("carol", main.getPendingPlayerSwitchId(), "prior pending=carol preserved after post-prepare deletion");
+			checkFloat(0.77f, (Float) rAlice.effectiveValue(PlaySettingKey.LIFT, Mode.BEAT_7K, null),
+					"Alice SESSION draft 0.77 still intact");
+
+			// 7. Valid legacy config.json profile (no config_player.json) succeeds cleanly!
+			Files.createDirectories(tempRoot.resolve("dave"));
+			Files.writeString(tempRoot.resolve("dave").resolve("config.json"),
+					"{\"name\":\"LegacyDave\",\"judgetiming\":14}", StandardCharsets.UTF_8);
+			PlayerProfileSwitchHelper.SwitchResult legacyPrep = main.preparePlayerProfileSwitch("dave");
+			check(legacyPrep.ok(), "valid legacy config.json profile prepares ok: " + legacyPrep.problems());
+			checkEq("dave", legacyPrep.target().getId(), "legacy target id == dave");
+			checkEq("LegacyDave", legacyPrep.target().getName(), "legacy target name loaded");
+			checkEq(14, legacyPrep.target().getJudgetiming(), "legacy target judgetiming loaded");
+			PlayerProfileSwitchHelper.CommitResult legacyCommit = main.requestPlayerProfileSwitch(legacyPrep);
+			checkEq(PlayerProfileSwitchHelper.CommitStatus.PENDING_RESTART, legacyCommit.status(),
+					"valid legacy config.json stages PENDING_RESTART");
+			checkEq("dave", main.getPendingPlayerSwitchId(), "pendingPlayerSwitchId == dave");
+			check(Files.readString(sysConfigPath, StandardCharsets.UTF_8).contains("\"dave\""),
+					"config_sys.json updated to dave");
+
+			// 8. Corrupt legacy config.json fails strictly without modifying pending=dave
+			Files.createDirectories(tempRoot.resolve("badlegacy"));
+			Files.writeString(tempRoot.resolve("badlegacy").resolve("config.json"), "{broken", StandardCharsets.UTF_8);
+			PlayerProfileSwitchHelper.SwitchResult badLegacyPrep = main.preparePlayerProfileSwitch("badlegacy");
+			check(!badLegacyPrep.ok(), "corrupt legacy config.json fails strictly");
+			checkEq("dave", main.getPendingPlayerSwitchId(), "pending=dave preserved after corrupt legacy attempt");
+
+			// 9. Regular startup PlayerConfig.readPlayerConfig STILL preserves legacy fallback on corrupt JSON
+			Files.writeString(bobConfigPath, "{\"id\":\"bob\",", StandardCharsets.UTF_8);
+			PlayerConfig startupFallback = PlayerConfig.readPlayerConfig(tempRoot.toString(), "bob", config.getControllerBackend());
+			check(startupFallback != null && "bob".equals(startupFallback.getId()),
+					"regular startup readPlayerConfig fallback remains intact");
 		} finally {
 			deleteTree(tempRoot);
 		}

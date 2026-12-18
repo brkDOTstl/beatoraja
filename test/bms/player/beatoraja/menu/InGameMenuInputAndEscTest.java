@@ -148,6 +148,33 @@ public final class InGameMenuInputAndEscTest {
 			checkEq(EscHoldTracker.Action.SHORT_RELEASE, tracker.update(false, tNext + 100 * MS_TO_NS, threshold), "next short press works");
 		}
 
+		// 3b. Cross-sample threshold release (D2 finding #3): 0ms down, 1495ms held, 1505ms first observed release -> LONG_ABORT once, NEVER SHORT_RELEASE
+		{
+			EscHoldTracker tracker = new EscHoldTracker();
+			long t0 = 75_000L * MS_TO_NS;
+			checkEq(EscHoldTracker.Action.NONE, tracker.update(true, t0, 1500L), "cross-sample down at 0ms");
+			checkEq(EscHoldTracker.Action.NONE, tracker.update(true, t0 + 1495L * MS_TO_NS, 1500L), "cross-sample still held at 1495ms");
+			checkEq(EscHoldTracker.Action.LONG_ABORT, tracker.update(false, t0 + 1505L * MS_TO_NS, 1500L),
+					"cross-sample release at 1505ms emits LONG_ABORT, NOT SHORT_RELEASE");
+			checkEq(EscHoldTracker.Action.NONE, tracker.update(false, t0 + 1520L * MS_TO_NS, 1500L), "no duplicate abort after release");
+			check(!tracker.isHoldingForAbort() && !tracker.isAbortFired(), "tracker clean after cross-sample abort");
+
+			// Exact threshold release at 1500ms also emits LONG_ABORT once
+			long t1 = t0 + 5000L * MS_TO_NS;
+			checkEq(EscHoldTracker.Action.NONE, tracker.update(true, t1, 1500L), "exact boundary down");
+			checkEq(EscHoldTracker.Action.NONE, tracker.update(true, t1 + 1499L * MS_TO_NS, 1500L), "1499ms held");
+			checkEq(EscHoldTracker.Action.LONG_ABORT, tracker.update(false, t1 + 1500L * MS_TO_NS, 1500L), "1500ms release emits LONG_ABORT");
+			checkEq(EscHoldTracker.Action.NONE, tracker.update(false, t1 + 1510L * MS_TO_NS, 1500L), "idle after exact boundary abort");
+
+			// Focus-loss suppression STILL wins across the 1495ms -> 1505ms boundary
+			long t2 = t1 + 5000L * MS_TO_NS;
+			checkEq(EscHoldTracker.Action.NONE, tracker.update(true, t2, 1500L), "focus-loss boundary down");
+			checkEq(EscHoldTracker.Action.NONE, tracker.update(true, t2 + 1495L * MS_TO_NS, 1500L), "focus-loss 1495ms held");
+			tracker.onFocusLost();
+			checkEq(EscHoldTracker.Action.NONE, tracker.update(false, t2 + 1505L * MS_TO_NS, 1500L),
+					"focus loss suppresses cross-sample abort/menu on 1505ms release");
+		}
+
 		// 4. Non-play mode (allowLongAbort = false): SHORT_PRESS once on press edge, NONE on hold/release
 		{
 			EscHoldTracker tracker = new EscHoldTracker();

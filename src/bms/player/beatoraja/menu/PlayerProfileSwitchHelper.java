@@ -1,5 +1,12 @@
 package bms.player.beatoraja.menu;
 
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.AtomicMoveNotSupportedException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -8,30 +15,39 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 
+import com.badlogic.gdx.utils.Json;
+import com.badlogic.gdx.utils.JsonWriter.OutputType;
+
 import bms.model.Mode;
 import bms.player.beatoraja.Config;
 import bms.player.beatoraja.PlayConfig;
 import bms.player.beatoraja.PlayModeConfig;
 import bms.player.beatoraja.PlayerConfig;
 import bms.player.beatoraja.SkinConfig;
+import bms.player.beatoraja.preview.PreviewGuard;
 
 /**
  * Atomic player-profile switch support (切玩家不得串档).
  * <p>
- * A switch is two steps so the caller can tear down per-player services between them:
+ * A switch is two steps so failures never corrupt the active profile or discard its in-memory SESSION draft:
  * <ol>
- * <li>{@link #prepare}: drops A's SESSION tier, flushes A to its own {@code config_player.json}, loads B fresh
- * from disk (never reusing any A object) and verifies that A and B share no mutable state. Nothing global
- * changes; on failure A stays fully active.</li>
- * <li>{@link #commit}: points {@code config_sys.json} at B ({@code playername}).</li>
+ * <li>{@link #prepare}: validates {@code targetId}, loads B fresh from disk, verifies zero shared mutable
+ * objects between A and B, and flushes A's persistent state to its own {@code config_player.json} WITHOUT
+ * discarding A's in-memory SESSION draft. On any failure A and {@code config} remain untouched.</li>
+ * <li>{@link #stageForNextLaunch} (for a live {@code MainController} whose final IR/score services require
+ * restart) writes a cloned {@code config_sys.json} pointing at B while keeping the live process 100%
+ * consistent on A and returning {@link CommitStatus#PENDING_RESTART}; or {@link #commit} /
+ * {@link #commitToPath} (for offline/bootstrap callers) verifies the disk write before updating
+ * {@code config.playername}.</li>
  * </ol>
- * Every per-player object held elsewhere must then be rebuilt from B (see {@link #REBIND_CHECKLIST}).
  */
 public final class PlayerProfileSwitchHelper {
 
+	public static final Path DEFAULT_SYSTEM_CONFIG_PATH = Paths.get("config_sys.json");
+
 	/**
-	 * Per-player references that must be rebuilt after {@link #commit} (MainController/MusicSelector at
-	 * {@code f63b326f}). Rebuilding the whole {@code MainController} (or restarting the game process) covers all.
+	 * Per-player references that must be rebuilt when activating a new profile (MainController/MusicSelector).
+	 * Rebuilding the whole {@code MainController} (or restarting the game process) covers all.
 	 */
 	public static final List<String> REBIND_CHECKLIST = Collections.unmodifiableList(Arrays.asList(
 			"MainController.player (L97) / getPlayerConfig()",
@@ -51,15 +67,35 @@ public final class PlayerProfileSwitchHelper {
 		}
 	}
 
+	/** Commit outcome status for live or offline player switches. */
+	public enum CommitStatus {
+		APPLIED_IMMEDIATELY,
+		PENDING_RESTART,
+		FAILED
+	}
+
+	/** Explicit commit result distinguishing immediate apply, safe pending restart, and failure. */
+	public record CommitResult(CommitStatus status, String activePlayerId, String pendingPlayerId, List<String> problems) {
+		public CommitResult {
+			Objects.requireNonNull(status, "status");
+			problems = List.copyOf(problems);
+		}
+
+		public boolean isSuccess() {
+			return status == CommitStatus.APPLIED_IMMEDIATELY || status == CommitStatus.PENDING_RESTART;
+		}
+
+		public boolean isRestartRequired() {
+			return status == CommitStatus.PENDING_RESTART;
+		}
+	}
+
 	private PlayerProfileSwitchHelper() {
 	}
 
 	/**
-	 * Flushes {@code current} and loads {@code targetId} fresh. Does not modify {@code config}.
-	 *
-	 * @param config   system config (player path, controller backend)
-	 * @param current  active profile (A); its SESSION tier is discarded
-	 * @param targetId profile to activate (B)
+	 * Validates {@code targetId}, loads B fresh, verifies isolation, and flushes {@code current} to disk
+	 * without modifying {@code config} or discarding {@code current}'s in-memory SESSION draft.
 	 */
 	public static SwitchResult prepare(Config config, PlayerConfig current, String targetId) {
 		Objects.requireNonNull(config, "config");
@@ -73,14 +109,6 @@ public final class PlayerProfileSwitchHelper {
 			problems.add("target player does not exist: " + targetId);
 			return new SwitchResult(false, fromId, targetId, null, problems);
 		}
-		if (current != null) {
-			// SESSION is per run and per profile: it must never survive into another profile or back into A.
-			current.getHierarchicalSettings().clearSession();
-			if (!PlayerConfig.writeWithResult(config.getPlayerpath(), current)) {
-				problems.add("could not save current player " + fromId + "; switch aborted");
-				return new SwitchResult(false, fromId, targetId, null, problems);
-			}
-		}
 		PlayerConfig target = PlayerConfig.readPlayerConfig(config.getPlayerpath(), targetId, config.getControllerBackend());
 		if (target == null) {
 			problems.add("could not load target player " + targetId);
@@ -88,21 +116,137 @@ public final class PlayerProfileSwitchHelper {
 		}
 		if (!targetId.equals(target.getId())) {
 			problems.add("loaded profile id " + target.getId() + " != " + targetId);
+			return new SwitchResult(false, fromId, targetId, null, problems);
 		}
 		if (current != null) {
 			problems.addAll(verifyIsolation(current, target));
+			if (!problems.isEmpty()) {
+				return new SwitchResult(false, fromId, targetId, null, problems);
+			}
+			// SESSION is transient in HierarchicalSettingsConfig so writing current never persists SESSION,
+			// while keeping current's in-memory SESSION draft intact if flushing or subsequent commit fails.
+			if (!PlayerConfig.writeWithResult(config.getPlayerpath(), current)) {
+				problems.add("could not save current player " + fromId + "; switch aborted");
+				return new SwitchResult(false, fromId, targetId, null, problems);
+			}
 		}
-		return new SwitchResult(problems.isEmpty(), fromId, targetId, problems.isEmpty() ? target : null, problems);
+		return new SwitchResult(true, fromId, targetId, target, problems);
 	}
 
-	/** Makes {@code result.toId()} the active player in {@code config_sys.json}. */
-	public static void commit(Config config, SwitchResult result) {
+	/**
+	 * Stages {@code result.toId()} into {@code configPath} for the next process launch WITHOUT mutating
+	 * the live {@code config.playername} or discarding the current player's in-memory SESSION draft.
+	 * Use this from a live {@code MainController} where final per-player services require a safe restart.
+	 */
+	public static CommitResult stageForNextLaunch(Config config, SwitchResult result, Path configPath) {
 		Objects.requireNonNull(config, "config");
+		final String activeId = config.getPlayername();
 		if (result == null || !result.ok()) {
-			throw new IllegalStateException("cannot commit a failed profile switch");
+			return new CommitResult(CommitStatus.FAILED, activeId, null,
+					List.of("cannot commit a failed profile switch"));
+		}
+		final Path targetPath = configPath != null ? configPath : DEFAULT_SYSTEM_CONFIG_PATH;
+		final List<String> problems = new ArrayList<>();
+		if (!writeConfigWithPlayerName(config, result.toId(), targetPath, problems)) {
+			return new CommitResult(CommitStatus.FAILED, activeId, null, problems);
+		}
+		return new CommitResult(CommitStatus.PENDING_RESTART, activeId, result.toId(), List.of());
+	}
+
+	/**
+	 * Writes {@code config} with {@code nextPlayerName} atomically to {@code configPath} using a cloned
+	 * copy so live {@code config} is NEVER mutated. Returns {@code false} on any write error or preview block.
+	 */
+	public static boolean writeConfigWithPlayerName(Config config, String nextPlayerName, Path configPath, List<String> problemsOut) {
+		if (config == null) {
+			if (problemsOut != null) problemsOut.add("config must not be null");
+			return false;
+		}
+		if (!PlayerConfig.isValidPlayerId(nextPlayerName)) {
+			if (problemsOut != null) problemsOut.add("invalid player name: " + nextPlayerName);
+			return false;
+		}
+		if (PreviewGuard.blocks("config write")) {
+			if (problemsOut != null) problemsOut.add("config write blocked by preview guard");
+			return false;
+		}
+		final Path targetPath = configPath != null ? configPath : DEFAULT_SYSTEM_CONFIG_PATH;
+		try {
+			final Json json = new Json();
+			json.setUsePrototypes(false);
+			json.setOutputType(OutputType.json);
+			final Config copy = json.fromJson(Config.class, json.toJson(config));
+			if (copy == null) {
+				if (problemsOut != null) problemsOut.add("failed to clone system config");
+				return false;
+			}
+			copy.setPlayername(nextPlayerName);
+			copy.validate();
+			final byte[] payload = json.prettyPrint(copy).getBytes(StandardCharsets.UTF_8);
+			writeAtomically(targetPath, payload);
+			return true;
+		} catch (IOException | RuntimeException e) {
+			if (problemsOut != null) {
+				problemsOut.add("could not write system config " + targetPath + ": " + e.getMessage());
+			}
+			return false;
+		}
+	}
+
+	private static void writeAtomically(Path target, byte[] bytes) throws IOException {
+		final Path abs = target.toAbsolutePath();
+		final Path parent = abs.getParent();
+		if (parent != null) {
+			Files.createDirectories(parent);
+		}
+		final Path tmp = Files.createTempFile(parent != null ? parent : Paths.get("."), ".config_sys_", ".tmp");
+		boolean moved = false;
+		try {
+			Files.write(tmp, bytes);
+			try {
+				Files.move(tmp, abs, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+			} catch (AtomicMoveNotSupportedException e) {
+				Files.move(tmp, abs, StandardCopyOption.REPLACE_EXISTING);
+			}
+			moved = true;
+		} finally {
+			if (!moved) {
+				try {
+					Files.deleteIfExists(tmp);
+				} catch (IOException ignored) {
+				}
+			}
+		}
+	}
+
+	/**
+	 * Offline/bootstrap commit: writes {@code config_sys.json} first and updates {@code config.playername}
+	 * only after the write succeeds. Throws {@link IllegalStateException} if persistence fails.
+	 */
+	public static void commit(Config config, SwitchResult result) {
+		final CommitResult committed = commitToPath(config, result, DEFAULT_SYSTEM_CONFIG_PATH);
+		if (!committed.isSuccess()) {
+			throw new IllegalStateException("profile switch commit failed: " + String.join("; ", committed.problems()));
+		}
+	}
+
+	/**
+	 * Offline/bootstrap commit to an explicit {@code configPath}. Updates {@code config.playername}
+	 * strictly after verifying the atomic write succeeded; on failure {@code config} is untouched.
+	 */
+	public static CommitResult commitToPath(Config config, SwitchResult result, Path configPath) {
+		Objects.requireNonNull(config, "config");
+		final String activeId = config.getPlayername();
+		if (result == null || !result.ok()) {
+			return new CommitResult(CommitStatus.FAILED, activeId, null,
+					List.of("cannot commit a failed profile switch"));
+		}
+		final List<String> problems = new ArrayList<>();
+		if (!writeConfigWithPlayerName(config, result.toId(), configPath != null ? configPath : DEFAULT_SYSTEM_CONFIG_PATH, problems)) {
+			return new CommitResult(CommitStatus.FAILED, activeId, null, problems);
 		}
 		config.setPlayername(result.toId());
-		Config.write(config);
+		return new CommitResult(CommitStatus.APPLIED_IMMEDIATELY, result.toId(), null, List.of());
 	}
 
 	/**

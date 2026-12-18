@@ -272,26 +272,41 @@ public final class SettingsResolver {
 	}
 
 	/**
-	 * Reset to Default (恢复默认): clears the SESSION and the (mode, skin) SKIN value, then stores the built-in
-	 * default at the tier that receives changes ({@link ResolvedSetting#saveTarget()} after clearing).
+	 * Reset to Default (恢复默认) for the key's current {@link ResolvedSetting#saveTarget()} tier.
+	 * <p>
+	 * Unlike the old behaviour, this NEVER clears a skin override only to overwrite parent MODE/GLOBAL
+	 * tiers or affect sibling skins, and NEVER deletes disabled skin overrides.
 	 *
-	 * @return tier the default was written to
+	 * @return tier the built-in default was written to
 	 */
 	public SettingTier resetToDefault(PlaySettingKey key, Mode mode, String skinPath) {
 		Objects.requireNonNull(key, "key");
 		final Mode m = HierarchicalSettingsConfig.canonicalMode(mode);
-		undoSession(key, m);
-		if (key.allows(SettingTier.SKIN)) {
-			SkinSettingsOverride o = h().findSkin(m, skinPath);
-			if (o != null) o.getValues().remove(key);
+		final SettingTier target = resolve(key, m, skinPath).saveTarget();
+		return resetToDefault(key, target, m, skinPath);
+	}
+
+	/**
+	 * Reset to Default (恢复默认) strictly on {@code targetTier}.
+	 * <p>
+	 * Only writes {@code key.defaultValue()} to {@code targetTier} (clearing transient SESSION when
+	 * resetting a persistent tier so the reset takes effect immediately). Parent tiers, sibling skins,
+	 * and disabled skin overrides are NEVER modified or deleted.
+	 *
+	 * @return {@code targetTier}
+	 * @throws IllegalArgumentException if {@code targetTier} is null, {@link SettingTier#DEFAULT}, or not writable for {@code key}
+	 */
+	public SettingTier resetToDefault(PlaySettingKey key, SettingTier targetTier, Mode mode, String skinPath) {
+		Objects.requireNonNull(key, "key");
+		if (targetTier == null || targetTier == SettingTier.DEFAULT || !key.allows(targetTier)) {
+			throw new IllegalArgumentException(key + " cannot reset to default at " + targetTier);
 		}
-		SettingTier target = resolve(key, m, skinPath).saveTarget();
-		if (target == SettingTier.SESSION || target == SettingTier.SKIN) {
-			// Default-save redirection must not leave the persistent tiers on the old value.
-			target = key.isPlayConfigKey() && !h().isModeFollowingGlobal(m, key) ? SettingTier.MODE : SettingTier.GLOBAL;
+		final Mode m = HierarchicalSettingsConfig.canonicalMode(mode);
+		if (targetTier != SettingTier.SESSION) {
+			undoSession(key, m);
 		}
-		set(key, key.defaultValue(), target, m, skinPath);
-		return target;
+		set(key, key.defaultValue(), targetTier, m, skinPath);
+		return targetTier;
 	}
 
 	// ---- presets -------------------------------------------------------------------------------

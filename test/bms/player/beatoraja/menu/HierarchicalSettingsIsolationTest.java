@@ -1,6 +1,8 @@
 package bms.player.beatoraja.menu;
 
 import java.io.IOException;
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
@@ -11,11 +13,19 @@ import java.util.List;
 
 import com.badlogic.gdx.utils.Json;
 
+import bms.model.BMSModel;
 import bms.model.Mode;
 import bms.player.beatoraja.Config;
+import bms.player.beatoraja.MainController;
 import bms.player.beatoraja.PlayConfig;
 import bms.player.beatoraja.PlayerConfig;
+import bms.player.beatoraja.PlayerResource;
+import bms.player.beatoraja.SkinConfig;
 import bms.player.beatoraja.input.controller.ControllerBackend;
+import bms.player.beatoraja.play.BMSPlayer;
+import bms.player.beatoraja.play.LaneRenderer;
+import bms.player.beatoraja.skin.SkinType;
+import sun.misc.Unsafe;
 
 /**
  * Headless Wave 1 (W1-B) regression suite covering:
@@ -40,10 +50,13 @@ public final class HierarchicalSettingsIsolationTest {
 		testWriteBackIsolationAndBattle2P();
 		testJsonPersistenceAndSessionDropOnRestart();
 		testPlayerProfileSwitchIsolation();
+		testMainControllerPendingSwitchAndFailurePreservesSession();
+		testRealBmsPlayerSessionLifecycleAcrossSongsAndMenus();
 		System.out.println("HierarchicalSettingsIsolationTest PASSED (" + passedSections
-				+ " sections: legacy compat, 4-tier resolution & metadata, 3 presets, "
+				+ " sections: legacy compat, 4-tier resolution & sibling-safe resetToDefault, 3 presets, "
 				+ "HARD writeback isolation + BATTLE 2P, JSON round-trip dropping SESSION, "
-				+ "HARD player switch A->B->A isolation)");
+				+ "A->B->A player switch, MainController zero-split-brain pending switch, "
+				+ "real BMSPlayer SESSION lifecycle across finish/fail/retry/menu)");
 	}
 
 	private static void testLegacyJsonCompatibility() throws Exception {
@@ -234,14 +247,71 @@ public final class HierarchicalSettingsIsolationTest {
 		checkFloat(0.45f, (Float) resolver.effectiveValue(PlaySettingKey.LANECOVER, Mode.BEAT_7K, SKIN_A),
 				"undoSession(mode) restores SKIN tier");
 
-		// 5. resetToDefault clears SESSION & SKIN and writes built-in default to persistent target
-		resolver.set(PlaySettingKey.LANECOVER, 0.66f, SettingTier.SESSION, Mode.BEAT_7K, SKIN_A);
-		resolver.resetToDefault(PlaySettingKey.LANECOVER, Mode.BEAT_7K, SKIN_A);
-		ResolvedSetting<Object> afterReset = resolver.resolve(PlaySettingKey.LANECOVER, Mode.BEAT_7K, SKIN_A);
-		checkFloat((Float) PlaySettingKey.LANECOVER.defaultValue(), (Float) afterReset.effectiveValue(),
-				"resetToDefault restores built-in default 0.2");
-		check(!afterReset.hasSessionOverride() && !afterReset.hasSkinOverride(),
-				"resetToDefault clears SESSION and SKIN overrides");
+		// 5. Scoped resetToDefault protects sibling skins, parent MODE/GLOBAL, and disabled skin overrides (D2 finding #1)
+		{
+			// 5a. Skin A has SKIN 0.65, Skin B follows MODE 0.35 -> resetToDefault on Skin A ONLY resets Skin A to 0.20
+			PlayerConfig p1 = new PlayerConfig();
+			SettingsResolver r1 = new SettingsResolver(p1);
+			HierarchicalSettingsConfig h1 = p1.getHierarchicalSettings();
+			r1.set(PlaySettingKey.LANECOVER, 0.35f, SettingTier.MODE, Mode.BEAT_7K, null);
+			h1.setSkinOverrideEnabled(Mode.BEAT_7K, SKIN_A, true);
+			r1.set(PlaySettingKey.LANECOVER, 0.65f, SettingTier.SKIN, Mode.BEAT_7K, SKIN_A);
+			checkEq(SettingTier.SKIN, r1.resetToDefault(PlaySettingKey.LANECOVER, Mode.BEAT_7K, SKIN_A),
+					"resetToDefault on Skin A targets SKIN tier");
+			checkFloat(0.20f, (Float) r1.effectiveValue(PlaySettingKey.LANECOVER, Mode.BEAT_7K, SKIN_A),
+					"Skin A reset to built-in default 0.20");
+			checkFloat(0.35f, (Float) r1.effectiveValue(PlaySettingKey.LANECOVER, Mode.BEAT_7K, SKIN_B),
+					"sibling Skin B MUST stay on MODE 0.35");
+			checkFloat(0.35f, p1.getPlayConfig(Mode.BEAT_7K).getPlayconfig().getLanecover(),
+					"MODE PlayConfig MUST stay 0.35");
+
+			// 5b. Skin A has SKIN 0.65, MODE follows GLOBAL 0.42, Skin B follows GLOBAL -> resetToDefault on Skin A MUST NOT touch GLOBAL or Skin B
+			PlayerConfig p2 = new PlayerConfig();
+			SettingsResolver r2 = new SettingsResolver(p2);
+			HierarchicalSettingsConfig h2 = p2.getHierarchicalSettings();
+			h2.setModeFollowsGlobal(Mode.BEAT_7K, PlaySettingKey.LANECOVER, true);
+			r2.set(PlaySettingKey.LANECOVER, 0.42f, SettingTier.GLOBAL, Mode.BEAT_7K, null);
+			h2.setSkinOverrideEnabled(Mode.BEAT_7K, SKIN_A, true);
+			r2.set(PlaySettingKey.LANECOVER, 0.65f, SettingTier.SKIN, Mode.BEAT_7K, SKIN_A);
+			checkEq(SettingTier.SKIN, r2.resetToDefault(PlaySettingKey.LANECOVER, Mode.BEAT_7K, SKIN_A),
+					"resetToDefault on Skin A under GLOBAL targets SKIN tier");
+			checkFloat(0.20f, (Float) r2.effectiveValue(PlaySettingKey.LANECOVER, Mode.BEAT_7K, SKIN_A),
+					"Skin A reset to 0.20");
+			checkFloat(0.42f, (Float) r2.effectiveValue(PlaySettingKey.LANECOVER, Mode.BEAT_7K, SKIN_B),
+					"sibling Skin B MUST stay on GLOBAL 0.42");
+			checkFloat(0.42f, (Float) h2.getGlobal().get(PlaySettingKey.LANECOVER),
+					"GLOBAL MUST stay 0.42");
+
+			// 5c. Disabled skin override (0.65) is NOT deleted when resetting MODE to default
+			PlayerConfig p3 = new PlayerConfig();
+			SettingsResolver r3 = new SettingsResolver(p3);
+			HierarchicalSettingsConfig h3 = p3.getHierarchicalSettings();
+			r3.set(PlaySettingKey.LANECOVER, 0.35f, SettingTier.MODE, Mode.BEAT_7K, null);
+			r3.set(PlaySettingKey.LANECOVER, 0.65f, SettingTier.SKIN, Mode.BEAT_7K, SKIN_A);
+			h3.setSkinOverrideEnabled(Mode.BEAT_7K, SKIN_A, false);
+			checkEq(SettingTier.MODE, r3.resetToDefault(PlaySettingKey.LANECOVER, Mode.BEAT_7K, SKIN_A),
+					"disabled Skin A resolves saveTarget=MODE");
+			checkFloat(0.20f, (Float) r3.effectiveValue(PlaySettingKey.LANECOVER, Mode.BEAT_7K, SKIN_A),
+					"MODE reset to 0.20");
+			h3.setSkinOverrideEnabled(Mode.BEAT_7K, SKIN_A, true);
+			checkFloat(0.65f, (Float) r3.effectiveValue(PlaySettingKey.LANECOVER, Mode.BEAT_7K, SKIN_A),
+					"disabled Skin A stored value 0.65 preserved and restored on re-enable");
+
+			// 5d. Explicit 4-arg targetTier overload: resetting SESSION leaves SKIN/MODE/GLOBAL untouched; resetting MODE clears SESSION but preserves SKIN
+			r1.set(PlaySettingKey.LANECOVER, 0.71f, SettingTier.SKIN, Mode.BEAT_7K, SKIN_A);
+			r1.set(PlaySettingKey.LANECOVER, 0.88f, SettingTier.SESSION, Mode.BEAT_7K, SKIN_A);
+			checkEq(SettingTier.SESSION, r1.resetToDefault(PlaySettingKey.LANECOVER, SettingTier.SESSION, Mode.BEAT_7K, SKIN_A),
+					"explicit SESSION reset");
+			checkFloat(0.20f, (Float) r1.effectiveValue(PlaySettingKey.LANECOVER, Mode.BEAT_7K, SKIN_A), "SESSION now 0.20");
+			r1.undoSession(PlaySettingKey.LANECOVER, Mode.BEAT_7K);
+			checkFloat(0.71f, (Float) r1.effectiveValue(PlaySettingKey.LANECOVER, Mode.BEAT_7K, SKIN_A),
+					"SKIN A 0.71 untouched by SESSION reset");
+			checkEq(SettingTier.MODE, r1.resetToDefault(PlaySettingKey.LANECOVER, SettingTier.MODE, Mode.BEAT_7K, SKIN_A),
+					"explicit MODE reset");
+			checkFloat(0.20f, (Float) r1.effectiveValue(PlaySettingKey.LANECOVER, Mode.BEAT_7K, SKIN_B), "Skin B sees MODE 0.20");
+			checkFloat(0.71f, (Float) r1.effectiveValue(PlaySettingKey.LANECOVER, Mode.BEAT_7K, SKIN_A),
+					"Skin A explicit 0.71 untouched by MODE reset");
+		}
 
 		passedSections++;
 	}
@@ -563,9 +633,7 @@ public final class HierarchicalSettingsIsolationTest {
 
 	private static void testPlayerProfileSwitchIsolation() throws Exception {
 		Path tempRoot = Files.createTempDirectory("hierarchical-switch-");
-		Path sysConfigPath = Path.of("config_sys.json");
-		boolean sysConfigExisted = Files.exists(sysConfigPath);
-		byte[] originalSysConfig = sysConfigExisted ? Files.readAllBytes(sysConfigPath) : null;
+		Path sysConfigPath = tempRoot.resolve("config_sys.json");
 		try {
 			Config config = new Config();
 			config.setPlayerpath(tempRoot.toString());
@@ -585,7 +653,7 @@ public final class HierarchicalSettingsIsolationTest {
 			alice.getHierarchicalSettings().setSkinOverrideEnabled(Mode.BEAT_7K, SKIN_A, true);
 			rA.set(PlaySettingKey.LIFT, 0.15f, SettingTier.SKIN, Mode.BEAT_7K, SKIN_A);
 			rA.savePreset(0, "AlicePreset", Mode.BEAT_7K, SKIN_A);
-			// Active transient SESSION on Alice that MUST be dropped on switch!
+			// Active transient SESSION on Alice: preserved in-memory during prepare, NEVER persisted to disk
 			rA.set(PlaySettingKey.LANECOVER, 0.77f, SettingTier.SESSION, Mode.BEAT_7K, SKIN_A);
 			check(PlayerConfig.writeWithResult(tempRoot.toString(), alice), "wrote Alice profile");
 
@@ -603,13 +671,14 @@ public final class HierarchicalSettingsIsolationTest {
 			rBInit.savePreset(0, "BobPreset", Mode.BEAT_7K, SKIN_B);
 			check(PlayerConfig.writeWithResult(tempRoot.toString(), bobInit), "wrote Bob profile");
 
-			// 1. Switch A -> B via prepare + commit
+			// 1. Switch A -> B via prepare + commitToPath (isolated temp config_sys.json, zero repo writes!)
 			PlayerProfileSwitchHelper.SwitchResult toB = PlayerProfileSwitchHelper.prepare(config, alice, "bob");
 			check(toB.ok(), "prepare A->B ok: " + toB.problems());
 			checkEq("alice", toB.fromId(), "fromId == alice");
 			checkEq("bob", toB.toId(), "toId == bob");
 			check(toB.problems().isEmpty(), "zero switch problems");
-			check(!alice.getHierarchicalSettings().hasSessionValues(), "Alice SESSION cleared on prepare");
+			check(alice.getHierarchicalSettings().hasSessionValues(),
+					"Alice in-memory SESSION draft preserved during prepare (never lost before commit!)");
 
 			PlayerConfig bob = toB.target();
 			check(bob != null, "loaded Bob target non-null");
@@ -618,11 +687,13 @@ public final class HierarchicalSettingsIsolationTest {
 			check(!PlayerProfileSwitchHelper.verifyIsolation(bob, bob).isEmpty(),
 					"verifyIsolation(B, B) detects shared instance");
 
-			PlayerProfileSwitchHelper.commit(config, toB);
+			PlayerProfileSwitchHelper.CommitResult committedB = PlayerProfileSwitchHelper.commitToPath(config, toB, sysConfigPath);
+			check(committedB.isSuccess(), "commitToPath A->B succeeded");
+			checkEq(PlayerProfileSwitchHelper.CommitStatus.APPLIED_IMMEDIATELY, committedB.status(), "offline commit status");
 			checkEq("bob", config.getPlayername(), "config.playername updated to bob");
-			check(Files.exists(sysConfigPath), "config_sys.json written by commit");
+			check(Files.exists(sysConfigPath), "temp config_sys.json written by commitToPath");
 			String persistedSys = Files.readString(sysConfigPath, StandardCharsets.UTF_8);
-			check(persistedSys.contains("\"bob\""), "config_sys.json persists playername=bob");
+			check(persistedSys.contains("\"bob\""), "temp config_sys.json persists playername=bob");
 
 			// Verify Bob's exact loaded state (zero Alice bleed)
 			SettingsResolver rB = new SettingsResolver(bob);
@@ -642,13 +713,13 @@ public final class HierarchicalSettingsIsolationTest {
 			rB.savePreset(0, "BobMutated", Mode.BEAT_7K, SKIN_A);
 			rB.set(PlaySettingKey.LANECOVER, 0.91f, SettingTier.SESSION, Mode.BEAT_7K, SKIN_A);
 
-			// 3. Switch B -> A via prepare + commit
+			// 3. Switch B -> A via prepare + commitToPath
 			PlayerProfileSwitchHelper.SwitchResult toA = PlayerProfileSwitchHelper.prepare(config, bob, "alice");
 			check(toA.ok(), "prepare B->A ok: " + toA.problems());
 			PlayerConfig aliceReloaded = toA.target();
 			check(PlayerProfileSwitchHelper.verifyIsolation(bob, aliceReloaded).isEmpty(), "verifyIsolation(B, A') EMPTY");
 			check(PlayerProfileSwitchHelper.verifyIsolation(alice, aliceReloaded).isEmpty(), "A' is a fresh instance");
-			PlayerProfileSwitchHelper.commit(config, toA);
+			check(PlayerProfileSwitchHelper.commitToPath(config, toA, sysConfigPath).isSuccess(), "commitToPath B->A succeeded");
 			checkEq("alice", config.getPlayername(), "config.playername restored to alice");
 
 			// Verify Alice reloaded cleanly with ZERO Bob contamination and ZERO stale Alice SESSION!
@@ -656,38 +727,244 @@ public final class HierarchicalSettingsIsolationTest {
 			checkEq(800, aliceReloaded.getEscAbortPressDuration(), "Alice escAbortPressDuration == 800");
 			checkEq(320, rAReloaded.effectiveValue(PlaySettingKey.DURATION, Mode.BEAT_7K, SKIN_A), "Alice GLOBAL duration == 320");
 			checkFloat(0.25f, (Float) rAReloaded.effectiveValue(PlaySettingKey.LANECOVER, Mode.BEAT_7K, SKIN_A),
-					"Alice MODE lanecover == 0.25 (stale 0.77 session dropped, Bob 0.52 absent)");
+					"Alice MODE lanecover == 0.25 (stale 0.77 session dropped on disk, Bob 0.52 absent)");
 			checkFloat(0.15f, (Float) rAReloaded.effectiveValue(PlaySettingKey.LIFT, Mode.BEAT_7K, SKIN_A),
 					"Alice SKIN_A lift == 0.15 (Bob 0.49 absent)");
 			checkEq("AlicePreset", aliceReloaded.getHierarchicalSettings().getPreset(0).getName(), "Alice preset intact");
 			check(!aliceReloaded.getHierarchicalSettings().hasSessionValues(), "Alice reloaded with ZERO stale SESSION");
 
-			// 4. Invalid and missing player IDs rejected cleanly without touching config or active profile
+			// 4. Invalid and missing player IDs rejected cleanly without touching config or active profile SESSION draft
+			rAReloaded.set(PlaySettingKey.LIFT, 0.66f, SettingTier.SESSION, Mode.BEAT_7K, SKIN_A);
 			for (String badId : new String[] { null, "", "../escape", "nonexistent_player" }) {
 				PlayerProfileSwitchHelper.SwitchResult bad = PlayerProfileSwitchHelper.prepare(config, aliceReloaded, badId);
 				check(!bad.ok(), "bad id rejected: " + badId);
 				check(bad.target() == null, "bad id target is null");
 				check(!bad.problems().isEmpty(), "bad id reports problem");
 				checkEq("alice", config.getPlayername(), "config.playername unchanged on failed switch");
-
-				boolean threwCommit = false;
-				try {
-					PlayerProfileSwitchHelper.commit(config, bad);
-				} catch (IllegalStateException expected) {
-					threwCommit = true;
-				}
-				check(threwCommit, "commit rejects failed SwitchResult");
+				checkFloat(0.66f, (Float) rAReloaded.effectiveValue(PlaySettingKey.LIFT, Mode.BEAT_7K, SKIN_A),
+						"active profile SESSION draft preserved on failed prepare: " + badId);
+				check(!PlayerProfileSwitchHelper.commitToPath(config, bad, sysConfigPath).isSuccess(),
+						"commitToPath rejects failed SwitchResult");
 			}
 			checkEq(800, aliceReloaded.getEscAbortPressDuration(), "active profile Alice intact after rejected switches");
 		} finally {
-			if (sysConfigExisted) {
-				Files.write(sysConfigPath, originalSysConfig);
-			} else {
-				Files.deleteIfExists(sysConfigPath);
-			}
 			deleteTree(tempRoot);
 		}
 		passedSections++;
+	}
+
+	private static void testMainControllerPendingSwitchAndFailurePreservesSession() throws Exception {
+		Path tempRoot = Files.createTempDirectory("maincontroller-switch-");
+		Path sysConfigPath = tempRoot.resolve("config_sys.json");
+		Path unwritableDirPath = tempRoot.resolve("unwritable_dir_as_file");
+		Files.createDirectories(unwritableDirPath);
+		try {
+			Files.createDirectories(tempRoot.resolve("alice"));
+			Files.createDirectories(tempRoot.resolve("bob"));
+
+			Config config = new Config();
+			config.setPlayerpath(tempRoot.toString());
+			config.setPlayername("alice");
+
+			PlayerConfig alice = new PlayerConfig();
+			alice.setId("alice");
+			alice.setName("Alice");
+			SettingsResolver rAlice = new SettingsResolver(alice);
+			rAlice.set(PlaySettingKey.LIFT, 0.16f, SettingTier.MODE, Mode.BEAT_7K, null);
+			check(PlayerConfig.writeWithResult(tempRoot.toString(), alice), "wrote alice");
+
+			PlayerConfig bob = new PlayerConfig();
+			bob.setId("bob");
+			bob.setName("Bob");
+			SettingsResolver rBob = new SettingsResolver(bob);
+			rBob.set(PlaySettingKey.LIFT, 0.42f, SettingTier.MODE, Mode.BEAT_7K, null);
+			check(PlayerConfig.writeWithResult(tempRoot.toString(), bob), "wrote bob");
+
+			// Active in-memory SESSION draft on Alice that must survive failed switch attempts
+			rAlice.set(PlaySettingKey.LIFT, 0.77f, SettingTier.SESSION, Mode.BEAT_7K, null);
+
+			MainController main = allocate(MainController.class);
+			setField(main, MainController.class, "config", config);
+			setField(main, MainController.class, "player", alice);
+			invokePackageMethod(main, MainController.class, "setSystemConfigPathForTest",
+					new Class<?>[] { Path.class }, unwritableDirPath);
+
+			// 1. Failing disk write MUST return FAILED / false, NEVER split-brain, NEVER drop Alice's SESSION draft
+			PlayerProfileSwitchHelper.SwitchResult prep = main.preparePlayerProfileSwitch("bob");
+			check(prep.ok(), "prepare alice->bob ok");
+			PlayerProfileSwitchHelper.CommitResult failedCommit = main.requestPlayerProfileSwitch(prep);
+			checkEq(PlayerProfileSwitchHelper.CommitStatus.FAILED, failedCommit.status(), "unwritable config_sys fails cleanly");
+			check(!failedCommit.isSuccess(), "failedCommit.isSuccess() == false");
+			check(!main.commitPlayerProfileSwitch(prep), "commitPlayerProfileSwitch returns false on IO failure");
+			checkEq("alice", config.getPlayername(), "live config.playername stays alice on IO failure");
+			checkEq("alice", main.getPlayerConfig().getId(), "getPlayerConfig() stays alice on IO failure");
+			checkEq("alice", main.createSettingsResolver().player().getId(), "createSettingsResolver() stays alice on IO failure");
+			checkEq(null, main.getPendingPlayerSwitchId(), "pendingPlayerSwitchId stays null on IO failure");
+			checkFloat(0.77f, (Float) rAlice.effectiveValue(PlaySettingKey.LIFT, Mode.BEAT_7K, null),
+					"Alice SESSION draft 0.77 preserved after commit IO failure");
+
+			// 2. Valid temp config_sys.json path -> PENDING_RESTART with ZERO split-brain
+			invokePackageMethod(main, MainController.class, "setSystemConfigPathForTest",
+					new Class<?>[] { Path.class }, sysConfigPath);
+			PlayerProfileSwitchHelper.CommitResult staged = main.requestPlayerProfileSwitch(prep);
+			checkEq(PlayerProfileSwitchHelper.CommitStatus.PENDING_RESTART, staged.status(), "staged as PENDING_RESTART");
+			check(staged.isSuccess() && staged.isRestartRequired(), "staged isSuccess & isRestartRequired");
+			checkEq("alice", staged.activePlayerId(), "activePlayerId stays alice");
+			checkEq("bob", staged.pendingPlayerId(), "pendingPlayerId is bob");
+			// Consistency invariant (D2 finding #2): ALL live accessors remain consistently alice!
+			checkEq("alice", config.getPlayername(), "live config.playername remains alice (no split-brain)");
+			checkEq("alice", main.getPlayerConfig().getId(), "live getPlayerConfig().getId() remains alice");
+			checkEq("alice", main.createSettingsResolver().player().getId(), "live createSettingsResolver() remains alice");
+			checkEq("bob", main.getPendingPlayerSwitchId(), "pendingPlayerSwitchId == bob");
+			check(Files.readString(sysConfigPath, StandardCharsets.UTF_8).contains("\"bob\""),
+					"persisted temp config_sys.json points next launch to bob");
+
+			// 3. Shutdown saveConfigAndReportPlayerResult() saves Alice to Alice's folder AND keeps next-launch config_sys on bob!
+			rAlice.set(PlaySettingKey.LANECOVER, 0.33f, SettingTier.MODE, Mode.BEAT_7K, null);
+			check(main.saveConfigAndReportPlayerResult(), "shutdown saveConfig succeeded");
+			checkEq("alice", config.getPlayername(), "live config still alice after shutdown save");
+			check(Files.readString(sysConfigPath, StandardCharsets.UTF_8).contains("\"bob\""),
+					"shutdown saveConfig preserves pending next-launch playername=bob on disk");
+			PlayerConfig aliceDisk = PlayerConfig.readPlayerConfig(tempRoot.toString(), "alice", config.getControllerBackend());
+			PlayerConfig bobDisk = PlayerConfig.readPlayerConfig(tempRoot.toString(), "bob", config.getControllerBackend());
+			checkFloat(0.33f, aliceDisk.getPlayConfig(Mode.BEAT_7K).getPlayconfig().getLanecover(),
+					"Alice's 0.33 saved to Alice's own profile");
+			checkFloat(0.42f, bobDisk.getPlayConfig(Mode.BEAT_7K).getPlayconfig().getLift(),
+					"Bob's profile untouched by Alice's shutdown save");
+
+			// 4. Cancel pending switch restores config_sys.json back to alice
+			check(main.cancelPendingPlayerProfileSwitch(), "cancel pending switch ok");
+			checkEq(null, main.getPendingPlayerSwitchId(), "pendingPlayerSwitchId cleared");
+			check(Files.readString(sysConfigPath, StandardCharsets.UTF_8).contains("\"alice\""),
+					"persisted config_sys.json restored to alice after cancel");
+		} finally {
+			deleteTree(tempRoot);
+		}
+		passedSections++;
+	}
+
+	private static void testRealBmsPlayerSessionLifecycleAcrossSongsAndMenus() throws Exception {
+		// Exact D2 finding #4 reproduction using headless BMSPlayer instances (no GL/window)
+		PlayerConfig player = new PlayerConfig();
+		player.setId("session_lifecycle");
+		SkinConfig play7Skin = new SkinConfig(SKIN_A);
+		player.getSkin()[SkinType.PLAY_7KEYS.getId()] = play7Skin;
+		SettingsResolver resolver = new SettingsResolver(player);
+		resolver.set(PlaySettingKey.LIFT, 0.16f, SettingTier.MODE, Mode.BEAT_7K, null);
+		player.getHierarchicalSettings().setDefaultSaveTarget(SettingTier.SESSION);
+
+		MainController main = allocate(MainController.class);
+		setField(main, MainController.class, "player", player);
+
+		// Case A: Normal finish (STATE_FINISHED) -> menu open/close during same play keeps SESSION; saveConfig(0) + shutdown + dispose clears SESSION for Song 2
+		BMSPlayer song1 = createHeadlessBmsPlayer(main, player, Mode.BEAT_7K, BMSPlayer.STATE_PLAY);
+		PlayConfig song1Play = (PlayConfig) invokePackageMethod(song1, BMSPlayer.class, "resolvePlayConfig", new Class<?>[] { int.class }, 0);
+		attachHeadlessLaneRenderer(song1, song1Play);
+		checkFloat(0.16f, song1Play.getLift(), "Song 1 starts with MODE LIFT 0.16");
+
+		// Simulate in-play adjustment to 0.81 and menu open/close cycles within the SAME play
+		song1Play.setLift(0.81f);
+		resolver.set(PlaySettingKey.LIFT, 0.81f, SettingTier.SESSION, Mode.BEAT_7K, SKIN_A);
+		song1.toggleInGameMenu();
+		check(main.getInGameMenuState().isLivePlayMenu(), "Song 1 opened LIVE_PLAY_MENU");
+		checkFloat(0.81f, (Float) resolver.effectiveValue(PlaySettingKey.LIFT, Mode.BEAT_7K, SKIN_A),
+				"opening menu MUST NOT clear same-play SESSION");
+		song1.toggleInGameMenu();
+		check(!main.getInGameMenuState().isOpen(), "Song 1 closed LIVE_PLAY_MENU");
+		checkFloat(0.81f, (Float) resolver.effectiveValue(PlaySettingKey.LIFT, Mode.BEAT_7K, SKIN_A),
+				"closing menu MUST NOT clear same-play SESSION");
+
+		// Finish Song 1: saveConfig(0) -> shutdown() -> dispose()
+		setField(song1, BMSPlayer.class, "state", BMSPlayer.STATE_FINISHED);
+		invokePackageMethod(song1, BMSPlayer.class, "saveConfig", new Class<?>[] { int.class }, 0);
+		checkFloat(0.16f, player.getPlayConfig(Mode.BEAT_7K).getPlayconfig().getLift(),
+				"saveConfig(0) MUST NOT leak SESSION 0.81 into MODE");
+		song1.shutdown();
+		song1.dispose();
+
+		// Song 2 on same PlayerConfig MUST NOT inherit Song 1's SESSION 0.81!
+		BMSPlayer song2 = createHeadlessBmsPlayer(main, player, Mode.BEAT_7K, BMSPlayer.STATE_PRELOAD);
+		PlayConfig song2Play = (PlayConfig) invokePackageMethod(song2, BMSPlayer.class, "resolvePlayConfig", new Class<?>[] { int.class }, 0);
+		check(!player.getHierarchicalSettings().hasSessionValues(), "hasSessionValues == false after Song 1 exit");
+		checkFloat(0.16f, song2Play.getLift(), "Song 2 resolves clean MODE LIFT 0.16 (NOT stale 0.81)");
+		checkFloat(0.16f, player.getPlayConfig(Mode.BEAT_7K).getPlayconfig().getLift(), "MODE LIFT remains 0.16");
+
+		// Case B: Failed/aborted play (STATE_FAILED) -> saveConfig(0) -> shutdown() -> next song starts clean
+		attachHeadlessLaneRenderer(song2, song2Play);
+		song2Play.setLift(0.72f);
+		setField(song2, BMSPlayer.class, "state", BMSPlayer.STATE_FAILED);
+		invokePackageMethod(song2, BMSPlayer.class, "saveConfig", new Class<?>[] { int.class }, 0);
+		check(player.getHierarchicalSettings().hasSessionValues(), "saveConfig(0) wrote 0.72 to SESSION before exit");
+		song2.shutdown();
+		check(!player.getHierarchicalSettings().hasSessionValues(), "shutdown() clears SESSION after failed play");
+
+		// Case C: Pre-set SESSION on Select for Song 3 BEFORE MainController disposes old Song 2 -> old Song 2 dispose() MUST NOT wipe Song 3's fresh SESSION!
+		resolver.set(PlaySettingKey.LIFT, 0.55f, SettingTier.SESSION, Mode.BEAT_7K, SKIN_A);
+		song2.dispose();
+		check(player.getHierarchicalSettings().hasSessionValues(),
+				"already-shutdown Song 2 dispose() MUST NOT wipe Song 3 pre-set SESSION");
+		BMSPlayer song3 = createHeadlessBmsPlayer(main, player, Mode.BEAT_7K, BMSPlayer.STATE_PRELOAD);
+		PlayConfig song3Play = (PlayConfig) invokePackageMethod(song3, BMSPlayer.class, "resolvePlayConfig", new Class<?>[] { int.class }, 0);
+		checkFloat(0.55f, song3Play.getLift(), "Song 3 receives its own pre-set SESSION 0.55");
+
+		// Case D: Quick Retry (PLAY -> PLAY where dispose() runs directly before new BMSPlayer) clears Song 3's SESSION
+		song3.dispose();
+		check(!player.getHierarchicalSettings().hasSessionValues(), "quick-retry dispose() clears previous attempt SESSION");
+		BMSPlayer retry = createHeadlessBmsPlayer(main, player, Mode.BEAT_7K, BMSPlayer.STATE_PRELOAD);
+		PlayConfig retryPlay = (PlayConfig) invokePackageMethod(retry, BMSPlayer.class, "resolvePlayConfig", new Class<?>[] { int.class }, 0);
+		checkFloat(0.16f, retryPlay.getLift(), "quick-retry starts fresh at MODE 0.16");
+		retry.dispose();
+
+		passedSections++;
+	}
+
+	private static BMSPlayer createHeadlessBmsPlayer(MainController main, PlayerConfig player, Mode mode, int state) throws Exception {
+		BMSModel model = new BMSModel();
+		model.setMode(mode);
+		PlayerResource resource = allocate(PlayerResource.class);
+		setField(resource, PlayerResource.class, "pconfig", player);
+		setField(resource, PlayerResource.class, "model", model);
+
+		BMSPlayer bmsPlayer = allocate(BMSPlayer.class);
+		setField(bmsPlayer, bms.player.beatoraja.MainState.class, "main", main);
+		setField(bmsPlayer, bms.player.beatoraja.MainState.class, "resource", resource);
+		setField(bmsPlayer, BMSPlayer.class, "model", model);
+		setField(bmsPlayer, BMSPlayer.class, "state", state);
+		setField(bmsPlayer, BMSPlayer.class, "players", java.lang.reflect.Array.newInstance(
+				Class.forName("bms.player.beatoraja.play.BMSPlayer$PlayerProperty"), 1));
+		return bmsPlayer;
+	}
+
+	private static void attachHeadlessLaneRenderer(BMSPlayer bmsPlayer, PlayConfig playConfig) throws Exception {
+		LaneRenderer lr = allocate(LaneRenderer.class);
+		setField(lr, LaneRenderer.class, "playconfig", playConfig);
+		Class<?> ppClass = Class.forName("bms.player.beatoraja.play.BMSPlayer$PlayerProperty");
+		Object pp = allocate(ppClass);
+		setField(pp, ppClass, "lanerender", lr);
+		Field playersField = BMSPlayer.class.getDeclaredField("players");
+		playersField.setAccessible(true);
+		Object[] players = (Object[]) playersField.get(bmsPlayer);
+		players[0] = pp;
+	}
+
+	@SuppressWarnings("unchecked")
+	private static <T> T allocate(Class<T> type) throws Exception {
+		Field f = Unsafe.class.getDeclaredField("theUnsafe");
+		f.setAccessible(true);
+		Unsafe unsafe = (Unsafe) f.get(null);
+		return (T) unsafe.allocateInstance(type);
+	}
+
+	private static void setField(Object target, Class<?> owner, String name, Object value) throws Exception {
+		Field f = owner.getDeclaredField(name);
+		f.setAccessible(true);
+		f.set(target, value);
+	}
+
+	private static Object invokePackageMethod(Object target, Class<?> owner, String name, Class<?>[] paramTypes, Object... args) throws Exception {
+		Method m = owner.getDeclaredMethod(name, paramTypes);
+		m.setAccessible(true);
+		return m.invoke(target, args);
 	}
 
 	private static void deleteTree(Path root) throws IOException {

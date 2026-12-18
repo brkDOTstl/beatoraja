@@ -129,10 +129,18 @@ public final class EscHoldTracker {
 
 		if (!escPressed && wasDown) {
 			wasDown = false;
-			final boolean fireShort = armed && !abortFired;
+			final boolean wasArmed = armed && !abortFired;
 			armed = false;
+			if (wasArmed && allowLongAbort) {
+				final long thresholdMs = abortDurationMs > 0L ? abortDurationMs : DEFAULT_ABORT_DURATION_MS;
+				final long elapsedNanos = Math.max(0L, nowNanos - pressStartNanos);
+				if (elapsedNanos >= thresholdMs * 1_000_000L) {
+					abortFired = false;
+					return Action.LONG_ABORT;
+				}
+			}
 			abortFired = false;
-			return fireShort ? Action.SHORT_RELEASE : Action.NONE;
+			return wasArmed ? Action.SHORT_RELEASE : Action.NONE;
 		}
 
 		return Action.NONE;

@@ -103,6 +103,7 @@ public class BMSPlayer extends MainState {
     private String activeSkinKey;
     private PlayConfig playSettingsStart;
     private PlayConfig battleSettingsStart;
+    private boolean sessionCleared;
     private LaneRenderer battleLaneRenderer;
 
 	static final int TIME_MARGIN = 5000;
@@ -1755,8 +1756,28 @@ public class BMSPlayer extends MainState {
 		}
 	}
 
+	private void clearPlaySessionOnce() {
+		if (sessionCleared) {
+			return;
+		}
+		sessionCleared = true;
+		final PlayerConfig config = resource != null ? resource.getPlayerConfig() : null;
+		final BMSModel effectiveModel = model != null ? model : (resource != null ? resource.getBMSModel() : null);
+		if (config != null && effectiveModel != null && effectiveModel.getMode() != null) {
+			final SettingsResolver resolver = settingsResolver != null ? settingsResolver : new SettingsResolver(config);
+			resolver.undoSession(effectiveModel.getMode());
+		}
+	}
+
+	@Override
+	public void shutdown() {
+		clearPlaySessionOnce();
+		super.shutdown();
+	}
+
 	@Override
 	public void dispose() {
+		clearPlaySessionOnce();
 		if (main != null) {
 			main.closeInGameMenuOnPlayExit();
 		}

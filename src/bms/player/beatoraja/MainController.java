@@ -87,6 +87,8 @@ public final class MainController {
 	private Runnable inGameMenuRenderer;
 	private Consumer<InGameMenuState.PrePlayNavAction> inGameMenuNavListener;
 	private boolean inGameMenuAdjustMode;
+	private String pendingPlayerSwitchId;
+	private Path systemConfigPathOverride;
 	private MusicDecide decide;
 	private MusicSelector selector;
 	private MusicResult result;
@@ -594,18 +596,84 @@ public final class MainController {
 		return new SettingsResolver(player);
 	}
 
+	private Path effectiveSystemConfigPath() {
+		return systemConfigPathOverride != null ? systemConfigPathOverride : PlayerProfileSwitchHelper.DEFAULT_SYSTEM_CONFIG_PATH;
+	}
+
+	/** Package-private test hook so tests write system config into an isolated temp path, never repo root. */
+	void setSystemConfigPathForTest(Path path) {
+		this.systemConfigPathOverride = path;
+	}
+
+	public String getPendingPlayerSwitchId() {
+		return pendingPlayerSwitchId;
+	}
+
 	public PlayerProfileSwitchHelper.SwitchResult preparePlayerProfileSwitch(String targetPlayerId) {
 		return PlayerProfileSwitchHelper.prepare(config, player, targetPlayerId);
 	}
 
-	public boolean commitPlayerProfileSwitch(PlayerProfileSwitchHelper.SwitchResult prepared) {
-		if (prepared == null || !prepared.ok()) {
-			return false;
+	/**
+	 * Stages a validated profile switch for the next process launch.
+	 * <p>
+	 * Because {@code MainController} holds final per-player services (IR/review/favorite sync, score DB,
+	 * selector caches), this keeps the live process 100% consistent on the current player ({@code config},
+	 * {@code getPlayerConfig()}, and {@code createSettingsResolver()} all remain on the current player) and
+	 * returns {@link PlayerProfileSwitchHelper.CommitStatus#PENDING_RESTART} once {@code config_sys.json} is
+	 * atomically updated on disk. On any write/validation failure it returns {@code FAILED} without modifying
+	 * {@code config}, {@code pendingPlayerSwitchId}, or the active player's in-memory SESSION draft.
+	 */
+	public PlayerProfileSwitchHelper.CommitResult requestPlayerProfileSwitch(PlayerProfileSwitchHelper.SwitchResult prepared) {
+		final String activeId = player != null ? player.getId() : (config != null ? config.getPlayername() : null);
+		if (config == null || player == null || prepared == null || !prepared.ok()) {
+			return new PlayerProfileSwitchHelper.CommitResult(
+					PlayerProfileSwitchHelper.CommitStatus.FAILED,
+					activeId,
+					pendingPlayerSwitchId,
+					List.of("invalid or failed prepared profile switch"));
 		}
+		if (prepared.fromId() != null && !prepared.fromId().equals(player.getId())) {
+			return new PlayerProfileSwitchHelper.CommitResult(
+					PlayerProfileSwitchHelper.CommitStatus.FAILED,
+					activeId,
+					pendingPlayerSwitchId,
+					List.of("active player changed since prepare: expected " + prepared.fromId() + ", actual " + player.getId()));
+		}
+		final PlayerProfileSwitchHelper.CommitResult staged = PlayerProfileSwitchHelper.stageForNextLaunch(
+				config, prepared, effectiveSystemConfigPath());
+		if (!staged.isSuccess()) {
+			return staged;
+		}
+		pendingPlayerSwitchId = prepared.toId();
 		if (inGameMenuState != null) {
 			inGameMenuState.close();
 		}
-		PlayerProfileSwitchHelper.commit(config, prepared);
+		return new PlayerProfileSwitchHelper.CommitResult(
+				PlayerProfileSwitchHelper.CommitStatus.PENDING_RESTART,
+				activeId,
+				pendingPlayerSwitchId,
+				List.of());
+	}
+
+	/**
+	 * Convenience boolean wrapper over {@link #requestPlayerProfileSwitch}.
+	 * Returns {@code true} only when the next-launch switch was durably staged on disk; live in-process
+	 * state remains consistently bound to the current player until restart (check {@link #getPendingPlayerSwitchId()}).
+	 */
+	public boolean commitPlayerProfileSwitch(PlayerProfileSwitchHelper.SwitchResult prepared) {
+		return requestPlayerProfileSwitch(prepared).isSuccess();
+	}
+
+	/** Cancels a staged pending switch and restores {@code config_sys.json} to the active player. */
+	public boolean cancelPendingPlayerProfileSwitch() {
+		if (pendingPlayerSwitchId == null) {
+			return true;
+		}
+		final String activeId = player != null ? player.getId() : (config != null ? config.getPlayername() : null);
+		if (!PlayerProfileSwitchHelper.writeConfigWithPlayerName(config, activeId, effectiveSystemConfigPath(), null)) {
+			return false;
+		}
+		pendingPlayerSwitchId = null;
 		return true;
 	}
 
@@ -1108,7 +1176,13 @@ public final class MainController {
 	}
 
 	public boolean saveConfigAndReportPlayerResult() {
-		Config.write(config);
+		if (pendingPlayerSwitchId != null) {
+			PlayerProfileSwitchHelper.writeConfigWithPlayerName(config, pendingPlayerSwitchId, effectiveSystemConfigPath(), null);
+		} else if (systemConfigPathOverride != null) {
+			PlayerProfileSwitchHelper.writeConfigWithPlayerName(config, config.getPlayername(), systemConfigPathOverride, null);
+		} else {
+			Config.write(config);
+		}
 		boolean saved = PlayerConfig.writeWithResult(config.getPlayerpath(), player);
 		if (saved) Logger.getGlobal().info("設定情報を保存");
 		return saved;

@@ -142,14 +142,8 @@ public class FloatPropertyFactory {
 	private static FloatProperty createLanecover(int side) {
 		return (state) -> {
 			if (state instanceof BMSPlayer player && player.isPlayerReady() && player.getLanerender() != null) {
-				final PlayConfig pc = player.getLanerender(side).getPlayConfig();
-				if (pc.isEnablelanecover()) {
-					float lane = pc.getLanecover();
-					if (pc.isEnablelift()) {
-						return Math.min(lane, Math.max(0f, 1f - pc.getLift()));
-					}
-					return lane;
-				}
+				final var lane = player.getLanerender(side);
+				return lane != null ? lane.getFullLaneLanecover() : 0f;
 			}
 			return 0;
 		};

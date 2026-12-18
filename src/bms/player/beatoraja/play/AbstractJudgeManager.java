@@ -557,6 +557,7 @@ public abstract class AbstractJudgeManager {
 			final BMSPlayerMode autoplay = main.resource.getPlayMode();
 			if (autoplay.mode == BMSPlayerMode.Mode.PLAY || autoplay.mode == BMSPlayerMode.Mode.PRACTICE) {
 				final int calMode = player.getAutoJudgeCalibrationMode();
+				autoJudgeCalibrator.useMode(calMode);
 				if (calMode == PlayerConfig.AUTO_JUDGE_CALIBRATION_BEATORAJA) {
 					if (judge <= 2 && mfast >= -150000 && mfast <= 150000) {
 						final int next = player.getJudgetiming()
@@ -564,7 +565,10 @@ public abstract class AbstractJudgeManager {
 						player.setJudgetiming(Math.max(PlayerConfig.JUDGETIMING_MIN,
 								Math.min(PlayerConfig.JUDGETIMING_MAX, next)));
 					}
-				} else if (calMode != PlayerConfig.AUTO_JUDGE_CALIBRATION_OFF) {
+				} else if (calMode == PlayerConfig.AUTO_JUDGE_CALIBRATION_LR2) {
+					player.setJudgetiming(autoJudgeCalibrator.recordLr2Hit(judge, mfast, player.getJudgetiming(),
+							main.timer.getNowMicroTime()));
+				} else if (calMode == PlayerConfig.AUTO_JUDGE_CALIBRATION_IIDX) {
 					player.setJudgetiming(autoJudgeCalibrator.recordHit(judge, mfast, player.getJudgetiming()));
 				}
 			}

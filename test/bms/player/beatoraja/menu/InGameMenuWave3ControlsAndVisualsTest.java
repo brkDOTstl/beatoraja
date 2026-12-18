@@ -142,6 +142,34 @@ public final class InGameMenuWave3ControlsAndVisualsTest {
 			check(legacy != null, "legacy profile loaded");
 			checkEq(1000, legacy.getEscAbortPressDuration(), "legacy JSON without escAbortPressDuration loads as 1000");
 
+			// Stock profiles have no hierarchicalSettings and use a remaining-lane cover.
+			Path old = Files.createDirectories(tempDir.resolve("stock"));
+			Files.writeString(old.resolve("config_player.json"),
+					"""
+					{"mode7":{"playconfig":{"enablelift":true,"lift":0.2,"enablelanecover":true,"lanecover":0.25}}}
+					""");
+			var stock = PlayerConfig.readPlayerConfig(tempDir.toString(), "stock");
+			var strict = PlayerConfig.readPlayerConfigStrict(tempDir.toString(), "stock", ControllerBackend.JINPUT);
+			check(strict.isOk(), "strict loader accepts stock profile");
+			for (var profile : new PlayerConfig[]{stock, strict.player()}) {
+				checkFloat(.20f, profile.getMode7().getPlayconfig().getLanecover(), "stock cover migrated once");
+				checkFloat(.20f, profile.getMode7().getBattle2PPlayconfig().getLanecover(), "first battle inherits migrated 1P");
+			}
+			check(PlayerConfig.writeWithResult(tempDir.toString(), stock), "stock round trip saved");
+			var reload = PlayerConfig.readPlayerConfig(tempDir.toString(), "stock");
+			checkFloat(.20f, reload.getMode7().getPlayconfig().fullLaneCoverAmount(), "new profile skips second conversion");
+			PlayConfig standalone = new PlayConfig();
+			standalone.setLanecover(.25f);
+			standalone.setLift(.20f);
+			standalone.setEnablelift(true);
+			var restored = standalone.clone();
+			restored.normalizeLaneCover(true);
+			var json = new Json();
+			restored = json.fromJson(PlayConfig.class, json.toJson(restored));
+			restored.normalizeLaneCover(true);
+			checkFloat(.20f, restored.getLanecover(), "replay units round-trip");
+			checkFloat(.25f, standalone.getLanecover(), "raw legacy replay unchanged");
+
 			// Explicit custom values 1800 and 750 preserved verbatim!
 			for (int custom : new int[] { 1800, 750 }) {
 				String id = "custom" + custom;
@@ -462,10 +490,55 @@ public final class InGameMenuWave3ControlsAndVisualsTest {
 		checkFloat(0.20f, sliderProp.get(fx.player),
 				"FloatPropertyFactory(SLIDER_LANECOVER) returns S_full directly without double-multiplying (1-L)");
 
+		// Interactive edits must persist the compensated pair at the same layer, never in the parent.
+		var r = fx.main.createSettingsResolver();
+		Mode mode = Mode.BEAT_7K;
+		var layer = SettingTier.MODE;
+		r.set(PlaySettingKey.ENABLE_LIFT, true, layer, mode, null);
+		r.set(PlaySettingKey.ENABLE_LANECOVER, true, layer, mode, null);
+		r.set(PlaySettingKey.LIFT, .10f, layer, mode, null);
+		r.set(PlaySettingKey.LANECOVER, .20f, layer, mode, null);
+		for (float[] pair : new float[][]{{.15f,.15f}, {.50f,0f}, {.15f,.35f}}) {
+			r.adjust(PlaySettingKey.LIFT, pair[0], SettingTier.SESSION, mode, null);
+			var config = r.resolvePlayConfig(mode, null);
+			checkFloat(pair[1], config.getLanecover(), "same-layer S compensation");
+			fx.player.refreshAllLivePlaySettingsFromMenu();
+			checkFloat(pair[1], lr.getLanecover(), "profile refresh never consumes S twice");
+			checkFloat(.20f, fx.playerConfig.getMode7().getPlayconfig().getLanecover(), "parent S unchanged");
+		}
+		r.undoSession(mode);
+		fx.player.refreshAllLivePlaySettingsFromMenu();
+		checkFloat(.20f, lr.getLanecover(), "undo both trial values");
+		var toggle = LaneRenderer.class.getDeclaredMethod("toggleCoverFromStart");
+		toggle.setAccessible(true);
+		toggle.invoke(lr);
+		lr.setLiftRegion(.15f);
+		toggle.invoke(lr);
+		checkFloat(.15f, lr.getLanecover(), "adjusting LIFT behind hidden cover preserves window");
+
 		// 4. Schema v1 -> v2 migration
 		checkEq(2, HierarchicalSettingsConfig.CURRENT_SCHEMA_VERSION, "CURRENT_SCHEMA_VERSION == 2");
 		Json json = new Json();
 		json.setIgnoreUnknownFields(true);
+
+		PlayerConfig scoped = new PlayerConfig();
+		var layers = scoped.getHierarchicalSettings();
+		layers.setSchemaVersion(1);
+		var mode7 = scoped.getMode7().getPlayconfig();
+		mode7.setLift(.20f);
+		mode7.setEnablelift(true);
+		var skinLayer = layers.getOrCreateSkin(Mode.BEAT_7K, "skin/local.json").getValues();
+		skinLayer.set(PlaySettingKey.LANECOVER, .50f);
+		var baseline = layers.getGlobal();
+		baseline.set(PlaySettingKey.LANECOVER, .30f);
+		baseline.set(PlaySettingKey.LIFT, .50f);
+		baseline.set(PlaySettingKey.ENABLE_LIFT, true);
+		layers.getPreset(0).setValues(baseline.copy());
+		scoped.validate();
+		scoped.validate();
+		checkFloat(.40f, (Float)skinLayer.get(PlaySettingKey.LANECOVER), "skin inherits lift, migrates its own S once");
+		checkFloat(.15f, (Float)baseline.get(PlaySettingKey.LANECOVER), "global cover converted once");
+		checkFloat(.15f, (Float)layers.getPreset(0).getValues().get(PlaySettingKey.LANECOVER), "preset cover converted once");
 
 		// Case 4a: schemaVersion=1 with enableLift=true, lift=0.2, enableLanecover=true, lanecover=0.25 -> migrates ONCE to 0.20 & schemaVersion=2!
 		String v1DualJson = """
@@ -542,19 +615,30 @@ public final class InGameMenuWave3ControlsAndVisualsTest {
 
 	// ---- Section 5 -----------------------------------------------------------------------------
 
+	private static void bindAlternateActions(PlayHotkeyConfig hotkeys) {
+		hotkeys.setAction(0, PlayHotkeyAction.TOGGLE_HOTKEY_MENU);
+		hotkeys.setAction(1, PlayHotkeyAction.TOGGLE_LANECOVER);
+		hotkeys.setAction(2, PlayHotkeyAction.TOGGLE_LIFT);
+		hotkeys.setAction(3, PlayHotkeyAction.TOGGLE_HIDDEN);
+		hotkeys.setAction(4, PlayHotkeyAction.TOGGLE_AUTO_JUDGE_CALIBRATION);
+		hotkeys.setAction(5, PlayHotkeyAction.CYCLE_TRANSLUCENT_LANECOVER);
+		hotkeys.setAction(6, PlayHotkeyAction.TOGGLE_NO_BLINK);
+		hotkeys.setAction(7, PlayHotkeyAction.TOGGLE_PGREAT_FIX);
+	}
+
 	private static void testSection5ConfigurablePlayHotkeysAndReplaySpeedPriority() throws Exception {
 		// 1. Default PlayHotkeyConfig slots & JSON round-trip
 		PlayHotkeyConfig hk = new PlayHotkeyConfig();
-		checkEq(PlayHotkeyAction.TOGGLE_LANECOVER, hk.getAction(1), "default 1 = TOGGLE_LANECOVER");
-		checkEq(PlayHotkeyAction.TOGGLE_LIFT, hk.getAction(2), "default 2 = TOGGLE_LIFT");
-		checkEq(PlayHotkeyAction.TOGGLE_HIDDEN, hk.getAction(3), "default 3 = TOGGLE_HIDDEN");
-		checkEq(PlayHotkeyAction.TOGGLE_AUTO_JUDGE_CALIBRATION, hk.getAction(4), "default 4 = TOGGLE_AUTO_JUDGE_CALIBRATION");
-		checkEq(PlayHotkeyAction.CYCLE_TRANSLUCENT_LANECOVER, hk.getAction(5), "default 5 = CYCLE_TRANSLUCENT_LANECOVER");
-		checkEq(PlayHotkeyAction.TOGGLE_NO_BLINK, hk.getAction(6), "default 6 = TOGGLE_NO_BLINK");
-		checkEq(PlayHotkeyAction.TOGGLE_PGREAT_FIX, hk.getAction(7), "default 7 = TOGGLE_PGREAT_FIX");
+		checkEq(PlayHotkeyAction.ADJUST_LANE_POSITION, hk.getAction(1), "default 1 = ADJUST_LANE_POSITION");
+		checkEq(PlayHotkeyAction.ADJUST_LANE_SCALE, hk.getAction(2), "default 2 = ADJUST_LANE_SCALE");
+		checkEq(PlayHotkeyAction.ADJUST_JUDGE_POSITION, hk.getAction(3), "default 3 = ADJUST_JUDGE_POSITION");
+		checkEq(PlayHotkeyAction.ADJUST_NOTE_SIZE, hk.getAction(4), "default 4 = ADJUST_NOTE_SIZE");
+		checkEq(PlayHotkeyAction.CYCLE_DARK, hk.getAction(5), "default 5 = CYCLE_DARK");
+		checkEq(PlayHotkeyAction.ADJUST_BOMB, hk.getAction(6), "default 6 = ADJUST_BOMB");
+		checkEq(PlayHotkeyAction.ADJUST_BEAM, hk.getAction(7), "default 7 = ADJUST_BEAM");
 		checkEq(PlayHotkeyAction.JUDGE_TIMING_MINUS, hk.getAction(8), "default 8 = JUDGE_TIMING_MINUS");
 		checkEq(PlayHotkeyAction.JUDGE_TIMING_PLUS, hk.getAction(9), "default 9 = JUDGE_TIMING_PLUS");
-		checkEq(PlayHotkeyAction.TOGGLE_HOTKEY_MENU, hk.getAction(0), "default 0 = TOGGLE_HOTKEY_MENU");
+		checkEq(PlayHotkeyAction.TOGGLE_AUTO_JUDGE_CALIBRATION, hk.getAction(0), "default 0 = TOGGLE_AUTO_JUDGE_CALIBRATION");
 
 		hk.setAction(1, PlayHotkeyAction.LIFT_UP);
 		Json json = new Json();
@@ -565,6 +649,30 @@ public final class InGameMenuWave3ControlsAndVisualsTest {
 
 		// 2. PLAY mode: unbound digits 1-7 / 8-9 / 0 fire configured actions; bound digit MUST NOT fire hotkey!
 		Wave3PlayFixture fx = new Wave3PlayFixture(BMSPlayerMode.PLAY, false);
+		// The default digit layout opens visual adjustments, with the old toggles still assignable.
+		boolean auto = fx.playerConfig.isNotesDisplayTimingAutoAdjust();
+		pressControlDigit(fx, ControlKeys.NUM0);
+		checkEq(!auto, fx.playerConfig.isNotesDisplayTimingAutoAdjust(), "0 toggles calibration");
+		check(!fx.main.isHotkeyMenuOpen(), "0 is independent of the shortcut panel");
+		pressControlDigit(fx, ControlKeys.NUM1);
+		check(fx.main.isHotkeyMenuOpen(), "1 opens lane position controls");
+		checkEq(PlayHotkeyAction.ADJUST_LANE_POSITION, fx.main.getHotkeyMenuController().getAdjustment(), "position group");
+		pressControlDigit(fx, ControlKeys.RIGHT);
+		checkEq(2, fx.playerConfig.getCoreVisualSettings().get(CoreVisualSettings.Tune.LANE_X), "right moves lane");
+		float coverBefore = fx.laneRenderer.getLanecover();
+		setControlKey(fx.input, ControlKeys.NUM2, true, 5000L);
+		pressControlDigit(fx, ControlKeys.UP);
+		setControlKey(fx.input, ControlKeys.NUM2, false, Long.MIN_VALUE);
+		checkEq(101, fx.playerConfig.getCoreVisualSettings().get(CoreVisualSettings.Tune.LANE_HEIGHT), "same poll hotkey and arrow");
+		checkFloat(coverBefore, fx.laneRenderer.getLanecover(), "adjusting scale never adjusts SUDDEN+");
+		pressControlDigit(fx, ControlKeys.NUM7);
+		pressControlDigit(fx, ControlKeys.LEFT);
+		checkEq(95, fx.playerConfig.getCoreVisualSettings().get(CoreVisualSettings.Tune.BEAM_ALPHA), "7 edits beam opacity");
+		pressControlDigit(fx, ControlKeys.NUM7);
+		check(!fx.main.isHotkeyMenuOpen(), "same group returns to play");
+		pressControlDigit(fx, ControlKeys.NUM5);
+		checkEq(1, fx.playerConfig.getCoreVisualSettings().get(CoreVisualSettings.Tune.DARK), "DARK cycles separately");
+		bindAlternateActions(fx.playerConfig.getPlayHotkeys());
 		// Bind NUM_2 to FUNCTION key to prove active-play-key protection blocks hotkey 2!
 		fx.playerConfig.getMode7().getKeyboardConfig().setFunction(Keys.NUM_2);
 		fx.input.setKeyboardConfig(fx.playerConfig.getMode7().getKeyboardConfig());
@@ -607,6 +715,7 @@ public final class InGameMenuWave3ControlsAndVisualsTest {
 		// 3. AUTOPLAY & REPLAY: digits 1-4 ALWAYS drive replay speed (25/50/200/300%) and NEVER fire play hotkeys 1-4; 5-9 & 0 still work!
 		for (BMSPlayerMode speedMode : new BMSPlayerMode[] { BMSPlayerMode.AUTOPLAY, BMSPlayerMode.REPLAY_1 }) {
 			Wave3PlayFixture rfx = new Wave3PlayFixture(speedMode, false);
+			bindAlternateActions(rfx.playerConfig.getPlayHotkeys());
 			boolean rLc = rfx.laneRenderer.isEnableLanecover();
 			boolean rLift = rfx.laneRenderer.isEnableLift();
 			boolean rHid = rfx.laneRenderer.isEnableHidden();
@@ -669,6 +778,17 @@ public final class InGameMenuWave3ControlsAndVisualsTest {
 		}
 		checkEq(10, jt, "BAD/POOR and >200ms outliers never shift judgetiming");
 		checkEq(0, calFilter.getSampleCount(), "ignored hits contribute 0 samples");
+
+		var lr2 = new AutoJudgeCalibrator();
+		int cursor = 125;
+		for (int i = 0; i < 10; i++) cursor = lr2.recordLr2Hit(3, -20_000L, cursor, 42);
+		checkEq(126, cursor, "ten hits including BAD move exactly 1 ms");
+		for (int i = 0; i < 10; i++) cursor = lr2.recordLr2Hit(1, -20_000L, cursor, 42);
+		checkEq(126, cursor, "at most one LR2 step per frame");
+		for (int i = 0; i < 10; i++) cursor = lr2.recordLr2Hit(1, +20_000L, cursor, 43);
+		checkEq(125, cursor, "opposite sign, next frame");
+		lr2.useMode(PlayerConfig.AUTO_JUDGE_CALIBRATION_IIDX);
+		checkEq(0, lr2.getSampleCount(), "reset on estimator switch");
 
 		// 4. PlayerConfig.validate() & PlaySettingKey.JUDGETIMING preserve +150ms and -180ms without +-99ms clamp!
 		PlayerConfig pc = new PlayerConfig();
@@ -752,6 +872,24 @@ public final class InGameMenuWave3ControlsAndVisualsTest {
 
 		// 3. HARD INVARIANT: bombAlpha=0 & bombScale=0.5 hides/shrinks BOMB while ALL HOLD/HCN stay 100% UNTOUCHED!
 		CoreVisualSettings vis = fx.playerConfig.getCoreVisualSettings();
+		for (int side : new int[]{0, 1}) for (int key : new int[]{0, 1, 9, 10, 23, 99}) {
+			for (int tid : new int[]{SkinPropertyMapper.keyOnTimerId(side, key), SkinPropertyMapper.keyOffTimerId(side, key)}) {
+				check(SkinPropertyMapper.isKeyBeamTimerId(tid), "beam timer " + tid);
+				check(!SkinPropertyMapper.isBombTimerId(tid) && !SkinPropertyMapper.isHoldOrHcnTimerId(tid), "distinct beam");
+				fx.timer.setTimerOn(tid);
+				var beam = makeDestImage(dummyRegion, tid, 60f, 80f, 40f, 100f, 0);
+				beam.setVisualGroup(SkinVisualGroupClassifier.classify(beam, fx.playSkin));
+				checkEq(SkinVisualGroup.KEY_BEAM, beam.getVisualGroup(), "beam classification");
+				vis.set(CoreVisualSettings.Tune.BEAM_ALPHA, 40);
+				vis.set(CoreVisualSettings.Tune.BEAM_HEIGHT, 125);
+				beam.prepare(0L, fx.player);
+				checkFloat(.40f, beam.getColor().a, "beam alpha");
+				checkFloat(125, beam.region.height, "beam height");
+				beam.prepare(0L, fx.player);
+				checkFloat(125, beam.region.height, "no frame accumulation");
+			}
+		}
+		vis.resetToDefaults();
 		vis.setBombAlpha(0f);
 		vis.setBombScale(0.5f);
 		vis.setHoldAlpha(1.0f);

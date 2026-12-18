@@ -26,7 +26,7 @@ final class MenuTheme implements Disposable {
 			SURFACE = Color.valueOf("121925"), SUBTLE = Color.valueOf("192332"),
 			ACTIVE = Color.valueOf("1d393f"), RULE = Color.valueOf("2b3545");
 
-	enum Symbol { PLAY, RETRY, STOP, MIXER, LAYERS, PRESET, USER, POWER, BACK, NEXT, CLOSE, GRIP, SOUND }
+	enum Symbol { PLAY, RETRY, STOP, MIXER, LAYERS, PRESET, USER, POWER, BACK, NEXT, CLOSE, GRIP, SOUND, KEYS }
 
 	final BitmapFont body, headline, small;
 	final Label.LabelStyle title, normal, emphasis, secondary, faint, accent, hint, error;
@@ -207,12 +207,22 @@ final class MenuTheme implements Disposable {
 			case NEXT -> p.line(9, 5, 16, 12, 9, 19);
 			case CLOSE -> { p.line(6, 6, 18, 18); p.line(6, 18, 18, 6); }
 			case GRIP -> { for (int i : new int[]{8, 15}) for (int j : new int[]{5, 12, 19}) p.dot(i, j); }
+			case KEYS -> {
+				p.line(2, 5, 22, 5, 22, 19, 2, 19, 2, 5);
+				for (int i = 6; i <= 18; i += 4) { p.dot(i, 9); p.dot(i, 12); }
+				p.line(8, 16, 16, 16);
+			}
 			case SOUND -> { p.line(3, 10, 3, 14); p.line(8, 6, 8, 18); p.line(13, 3, 13, 21);
 				p.line(18, 7, 18, 17); p.line(22, 10, 22, 14); }
 		}
 	}
 
 	@Override public void dispose() {
-		if (atlas != null) atlas.dispose();
+		if (atlas != null) {
+			atlas.dispose();
+			body.dispose();
+			headline.dispose();
+			small.dispose();
+		}
 	}
 }

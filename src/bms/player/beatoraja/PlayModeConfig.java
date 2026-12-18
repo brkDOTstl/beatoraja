@@ -31,6 +31,11 @@ public final class PlayModeConfig {
         if (battle2PPlayconfig == null) battle2PPlayconfig = playconfig.clone();
         return battle2PPlayconfig;
     }
+
+    /** Validation must not create a 2P snapshot before the 1P settings have been loaded. */
+    PlayConfig existingBattle2PPlayconfig() {
+        return battle2PPlayconfig;
+    }
     /**
      * キーボード設定
      */

@@ -51,7 +51,10 @@ public final class PlayerConfig {
 	public static final int ESC_ABORT_PRESS_DURATION_DEFAULT = 1000;
 	public static final int AUTO_JUDGE_CALIBRATION_OFF = 0;
 	public static final int AUTO_JUDGE_CALIBRATION_BEATORAJA = 1;
+	/** Compatibility value for the original experimental windowed estimator. */
 	public static final int AUTO_JUDGE_CALIBRATION_LR2_IIDX = 2;
+	public static final int AUTO_JUDGE_CALIBRATION_IIDX = AUTO_JUDGE_CALIBRATION_LR2_IIDX;
+	public static final int AUTO_JUDGE_CALIBRATION_LR2 = 3;
 	public static final int EXTRA_NOTE_DEPTH_MIN = 0;
 	public static final int EXTRA_NOTE_DEPTH_MAX = 100;
 	public static final int MAX_REQUEST_COUNT_MIN = 0;
@@ -129,7 +132,7 @@ public final class PlayerConfig {
 	 * ディスプレイ表示タイミング自動調整
 	 */
 	private boolean notesDisplayTimingAutoAdjust = false;
-	private int autoJudgeCalibrationMode = AUTO_JUDGE_CALIBRATION_LR2_IIDX;
+	private int autoJudgeCalibrationMode = AUTO_JUDGE_CALIBRATION_BEATORAJA;
 
     /**
      * 選曲時のモードフィルター
@@ -1036,7 +1039,7 @@ public final class PlayerConfig {
 
 	public void setAutoJudgeCalibrationMode(int autoJudgeCalibrationMode) {
 		this.autoJudgeCalibrationMode = MathUtils.clamp(
-				autoJudgeCalibrationMode, AUTO_JUDGE_CALIBRATION_OFF, AUTO_JUDGE_CALIBRATION_LR2_IIDX);
+				autoJudgeCalibrationMode, AUTO_JUDGE_CALIBRATION_OFF, AUTO_JUDGE_CALIBRATION_LR2);
 	}
 
 	public bms.player.beatoraja.menu.PlayHotkeyConfig getPlayHotkeys() {
@@ -1493,55 +1496,24 @@ public final class PlayerConfig {
 
 		escAbortPressDuration = sanitizeEscAbortPressDuration(escAbortPressDuration);
 		autoJudgeCalibrationMode = MathUtils.clamp(
-				autoJudgeCalibrationMode, AUTO_JUDGE_CALIBRATION_OFF, AUTO_JUDGE_CALIBRATION_LR2_IIDX);
+				autoJudgeCalibrationMode, AUTO_JUDGE_CALIBRATION_OFF, AUTO_JUDGE_CALIBRATION_LR2);
 		getPlayHotkeys().validate();
 		getCoreVisualSettings().validate();
 		final bms.player.beatoraja.menu.HierarchicalSettingsConfig hs = getHierarchicalSettings();
 		hs.validate();
-		if (hs.getSchemaVersion() == 1) {
-			migrateDualLiftLanecoverToFullLane();
-			hs.setSchemaVersion(bms.player.beatoraja.menu.HierarchicalSettingsConfig.CURRENT_SCHEMA_VERSION);
-		} else {
-			clampDualLiftLanecoverInBounds();
+		final boolean legacy = hs.getSchemaVersion() == 1;
+		final var resolver = new bms.player.beatoraja.menu.SettingsResolver(this);
+		if (legacy) resolver.migrateRelativeCoverLayers();
+		if (legacy || hs.getSchemaVersion() == bms.player.beatoraja.menu.HierarchicalSettingsConfig.CURRENT_SCHEMA_VERSION) {
+			for (PlayModeConfig pmc : new PlayModeConfig[] { mode5, mode7, mode10, mode14, mode9, mode24, mode24double }) {
+				if (pmc == null) continue;
+				pmc.getPlayconfig().normalizeLaneCover(legacy);
+				PlayConfig second = pmc.existingBattle2PPlayconfig();
+				if (second != null) second.normalizeLaneCover(legacy);
+			}
+			if (legacy) hs.setSchemaVersion(bms.player.beatoraja.menu.HierarchicalSettingsConfig.CURRENT_SCHEMA_VERSION);
 		}
-		// Keep legacy per-mode PlayConfig equal to the inherited value for modes that follow GLOBAL.
-		new bms.player.beatoraja.menu.SettingsResolver(this).materializeModesFollowingGlobal();
-	}
-
-	private void clampDualLiftLanecoverInBounds() {
-		for (PlayModeConfig pmc : new PlayModeConfig[] { mode5, mode7, mode10, mode14, mode9, mode24, mode24double }) {
-			if (pmc == null) continue;
-			clampPlayConfigDualLiftLanecover(pmc.getPlayconfig());
-			clampPlayConfigDualLiftLanecover(pmc.getBattle2PPlayconfig());
-		}
-	}
-
-	private static void clampPlayConfigDualLiftLanecover(PlayConfig pc) {
-		if (pc == null || !pc.isEnablelift() || !pc.isEnablelanecover()) {
-			return;
-		}
-		final float maxCover = Math.max(0f, 1f - MathUtils.clamp(pc.getLift(), 0f, 1f));
-		if (pc.getLanecover() > maxCover) {
-			pc.setLanecover(maxCover);
-		}
-	}
-
-	private void migrateDualLiftLanecoverToFullLane() {
-		for (PlayModeConfig pmc : new PlayModeConfig[] { mode5, mode7, mode10, mode14, mode9, mode24, mode24double }) {
-			if (pmc == null) continue;
-			migratePlayConfigDualLiftLanecover(pmc.getPlayconfig());
-			migratePlayConfigDualLiftLanecover(pmc.getBattle2PPlayconfig());
-		}
-	}
-
-	private static void migratePlayConfigDualLiftLanecover(PlayConfig pc) {
-		if (pc == null || !pc.isEnablelift() || !pc.isEnablelanecover()) {
-			return;
-		}
-		final float lift = MathUtils.clamp(pc.getLift(), 0f, 1f);
-		final float maxCover = Math.max(0f, 1f - lift);
-		final float migrated = MathUtils.clamp(pc.getLanecover() * maxCover, 0f, maxCover);
-		pc.setLanecover(migrated);
+		resolver.materializeModesFollowingGlobal();
 	}
 
 	private static BarSorter[] sanitizeBarSorters(BarSorter[] sorters) {
@@ -1697,6 +1669,20 @@ public final class PlayerConfig {
 		return l.toArray(new String[l.size()]);
 	}
 
+	private static PlayerConfig decodePlayerConfig(JsonValue root) {
+		Json json = new Json();
+		json.setIgnoreUnknownFields(true);
+		PlayerConfig loaded = json.readValue(PlayerConfig.class, root);
+		if (loaded != null && root != null) {
+			JsonValue layers = root.get("hierarchicalSettings");
+			if (layers == null || !layers.has("schemaVersion")) {
+				// Stock profiles predate the settings hierarchy and use relative cover values.
+				loaded.getHierarchicalSettings().setSchemaVersion(1);
+			}
+		}
+		return loaded;
+	}
+
 	public static PlayerConfig readPlayerConfig(String playerpath, String playerid) {
         return readPlayerConfig(playerpath, playerid, ControllerBackend.JINPUT);
     }
@@ -1716,9 +1702,7 @@ public final class PlayerConfig {
 					throw new SerializationException("file is not regular or exceeds " + MAX_PLAYER_CONFIG_FILE_SIZE + " bytes");
 				}
 				try (Reader reader = Files.newBufferedReader(path, StandardCharsets.UTF_8)) {
-				Json json = new Json();
-				json.setIgnoreUnknownFields(true);
-				PlayerConfig loaded = json.fromJson(PlayerConfig.class, reader);
+				PlayerConfig loaded = decodePlayerConfig(new JsonReader().parse(reader));
 				if (loaded == null) {
 					throw new SerializationException("root value is null");
 				}
@@ -1735,9 +1719,7 @@ public final class PlayerConfig {
 					throw new SerializationException("file is not regular or exceeds " + MAX_PLAYER_CONFIG_FILE_SIZE + " bytes");
 				}
 				try (Reader reader = Files.newBufferedReader(path_old, StandardCharsets.UTF_8)) {
-				Json json = new Json();
-				json.setIgnoreUnknownFields(true);
-				PlayerConfig loaded = json.fromJson(PlayerConfig.class, reader);
+				PlayerConfig loaded = decodePlayerConfig(new JsonReader().parse(reader));
 				if (loaded == null) {
 					throw new SerializationException("root value is null");
 				}
@@ -1790,9 +1772,7 @@ public final class PlayerConfig {
 			if (root == null || !root.isObject()) {
 				return new StrictLoadResult(null, "player config root must be a JSON object: " + source.getFileName());
 			}
-			final Json json = new Json();
-			json.setIgnoreUnknownFields(true);
-			final PlayerConfig loaded = json.readValue(PlayerConfig.class, root);
+			final PlayerConfig loaded = decodePlayerConfig(root);
 			if (loaded == null) {
 				return new StrictLoadResult(null, "deserialized null player config: " + source.getFileName());
 			}

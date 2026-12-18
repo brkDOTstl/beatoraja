@@ -257,26 +257,26 @@ public class LaneRenderer implements Disposable {
 	}
 
 	public float getFullLaneLanecover() {
-		if (!playconfig.isEnablelanecover()) {
-			return 0f;
-		}
-		final float cover = MathUtils.clamp(playconfig.getLanecover(), 0f, 1f);
-		if (!playconfig.isEnablelift()) {
-			return cover;
-		}
-		final float lift = MathUtils.clamp(playconfig.getLift(), 0f, 1f);
-		return Math.min(cover, Math.max(0f, 1f - lift));
+		return playconfig.fullLaneCoverAmount();
 	}
 
 	private double resolveSpeedTargetBpm() {
 		return playconfig.isEnableHispeedAutoAdjust() && nowbpm > 0 ? nowbpm : basebpm;
 	}
 
+	private boolean coverHiddenWithStart;
+
+	void toggleCoverFromStart() {
+		boolean wasEnabled = isEnableLanecover();
+		setEnableLanecover(!wasEnabled);
+		coverHiddenWithStart = wasEnabled;
+	}
+
 	public void setLiftRegion(float liftRegion) {
 		final float prevLift = MathUtils.clamp(playconfig.getLift(), 0f, 1f);
 		final float nextLift = MathUtils.clamp(liftRegion, 0f, 1f);
 		playconfig.setLift(nextLift);
-		if (playconfig.isEnablelift() && playconfig.isEnablelanecover()) {
+		if (playconfig.isEnablelift() && (playconfig.isEnablelanecover() || coverHiddenWithStart)) {
 			final float prevCover = MathUtils.clamp(playconfig.getLanecover(), 0f, 1f);
 			final float maxCover = Math.max(0f, 1f - nextLift);
 			final float nextCover = MathUtils.clamp(prevCover - (nextLift - prevLift), 0f, maxCover);
@@ -316,12 +316,14 @@ public class LaneRenderer implements Disposable {
 				? Math.max(0f, 1f - MathUtils.clamp(playconfig.getLift(), 0f, 1f))
 				: 1f;
 		playconfig.setLanecover(MathUtils.clamp(lanecover, 0f, maxCover));
+		playconfig.normalizeLaneCover(false);
 		if (basebpm > 0) {
 			resetHispeed(basebpm);
 		}
 	}
 
 	public void setEnableLanecover(boolean b) {
+		coverHiddenWithStart = false;
 		playconfig.setEnablelanecover(b);
 		if (b && playconfig.isEnablelift()) {
 			final float maxCover = Math.max(0f, 1f - MathUtils.clamp(playconfig.getLift(), 0f, 1f));

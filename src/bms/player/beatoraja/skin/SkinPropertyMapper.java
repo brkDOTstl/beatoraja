@@ -190,6 +190,15 @@ public class SkinPropertyMapper {
 		return isHoldTimerId(timerId) || isHcnTimerId(timerId);
 	}
 
+	public static boolean isKeyBeamTimerId(int timerId) {
+		return (timerId >= TIMER_KEYON_1P_SCRATCH && timerId <= TIMER_KEYON_2P_KEY9)
+				|| (timerId >= TIMER_KEYOFF_1P_SCRATCH && timerId <= TIMER_KEYOFF_2P_KEY9)
+				|| (timerId >= TIMER_KEYON_1P_KEY10 && timerId <= TIMER_KEYON_1P_KEY99)
+				|| (timerId >= TIMER_KEYON_2P_KEY10 && timerId <= TIMER_KEYON_2P_KEY99)
+				|| (timerId >= TIMER_KEYOFF_1P_KEY10 && timerId <= TIMER_KEYOFF_1P_KEY99)
+				|| (timerId >= TIMER_KEYOFF_2P_KEY10 && timerId <= TIMER_KEYOFF_2P_KEY99);
+	}
+
 	public static boolean isJudgeTimerId(int timerId) {
 		return timerId == TIMER_JUDGE_1P
 				|| timerId == TIMER_JUDGE_2P

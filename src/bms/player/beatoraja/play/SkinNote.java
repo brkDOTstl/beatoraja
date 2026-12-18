@@ -24,6 +24,8 @@ public class SkinNote extends SkinObject {
 	private long time;
 	private long microtime;
 	private boolean hasMicrotime;
+	private TextureRegion darkPixel;
+	private int dark;
 
 	public SkinNote(SkinSource[] note, SkinSource[][] longnote, SkinSource[] minenote) {
 		setSources(note, longnote, minenote);
@@ -45,7 +47,7 @@ public class SkinNote extends SkinObject {
 	public void setLaneRegion(Rectangle[] region, float[] scale, int[] dstnote2, Skin skin) {
 		for(int i = 0;i < lanes.length;i++) {
 			lanes[i].setDestination(0,region[i].x, region[i].y, region[i].width, region[i].height, 0, 255, 255, 255, 255, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
-			lanes[i].scale =  scale[i];
+			lanes[i].scale = lanes[i].baselineScale = scale[i];
 			lanes[i].dstnote2 =  dstnote2[i];
 		}
 	}
@@ -64,12 +66,40 @@ public class SkinNote extends SkinObject {
 		this.microtime = state.timer.getNowMicroTime();
 		this.hasMicrotime = true;
 		super.prepare(time, state);
-		for(SkinLane lane : lanes) {
+		CoreVisualSettings settings = activeVisualSettings(state);
+		dark = settings == null ? 0 : settings.get(CoreVisualSettings.Tune.DARK);
+		float w = settings == null ? 1 : settings.get(CoreVisualSettings.Tune.NOTE_WIDTH) * .01f;
+		float h = settings == null ? 1 : settings.get(CoreVisualSettings.Tune.NOTE_HEIGHT) * .01f;
+		for (SkinLane lane : lanes) {
 			lane.prepare(time, state);
+			if (dark != 0) lane.darkBounds.set(lane.region);
+			lane.region.x += lane.region.width * (1f - w) * .5f;
+			lane.region.width *= w;
+			lane.scale = lane.baselineScale * h;
 		}
 	}
 
 	public void draw(SkinObjectRenderer sprite) {
+		if (dark != 0) {
+			if (darkPixel == null) {
+				Pixmap pixel = new Pixmap(1, 1, Pixmap.Format.RGBA8888);
+				try {
+					pixel.setColor(Color.WHITE);
+					pixel.fill();
+					darkPixel = new TextureRegion(new Texture(pixel));
+				} finally {
+					pixel.dispose();
+				}
+			}
+			sprite.setType(SkinObjectRenderer.TYPE_NORMAL);
+			sprite.setBlend(0);
+			sprite.setColor(0, 0, 0, dark == 1 ? .5f : 1f);
+			for (SkinLane lane : lanes) {
+				Rectangle bounds = lane.darkBounds;
+				sprite.draw(darkPixel, bounds.x, bounds.y, bounds.width, bounds.height);
+			}
+			sprite.setColor(Color.WHITE);
+		}
 		if (hasMicrotime && microtime / 1000L == time) {
 			renderer.drawLaneMicro(sprite, microtime, lanes, this.getOffsets(), getOffsetCenter());
 		} else {
@@ -90,6 +120,10 @@ public class SkinNote extends SkinObject {
 	
 	@Override
 	public void dispose() {
+		if (darkPixel != null) {
+			darkPixel.getTexture().dispose();
+			darkPixel = null;
+		}
 		if (lanes != null) {
 			disposeAll(lanes);
 			lanes = null;
@@ -111,6 +145,8 @@ public class SkinNote extends SkinObject {
 		SkinSource minenote;
 
 		float scale;
+		float baselineScale;
+		final Rectangle darkBounds = new Rectangle();
 		int dstnote2;
 
 		/**

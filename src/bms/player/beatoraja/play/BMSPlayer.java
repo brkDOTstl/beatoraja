@@ -403,7 +403,9 @@ public class BMSPlayer extends MainState {
 		if(HSReplay != null && HSReplay.config != null) {
 			//保存されたHSオプションログからHSオプション再現（プロフィール本体は上書きしない）
 			restoredHSReplayConfig = HSReplay.config.clone();
-            restoredBattle2PConfig = HSReplay.config2P != null ? HSReplay.config2P.clone() : HSReplay.config.clone();
+			restoredHSReplayConfig.normalizeLaneCover(true);
+			restoredBattle2PConfig = HSReplay.config2P != null ? HSReplay.config2P.clone() : HSReplay.config.clone();
+			restoredBattle2PConfig.normalizeLaneCover(true);
 		}
 
 		Logger.getGlobal().info("ゲージ設定");
@@ -1561,6 +1563,11 @@ public class BMSPlayer extends MainState {
 		if (action == null || action == PlayHotkeyAction.NONE) {
 			return false;
 		}
+		if (action.isAdjustment()) {
+			if (main == null || state != STATE_PLAY) return false;
+			main.getHotkeyMenuController().selectAdjustment(action);
+			return true;
+		}
 		if (action == PlayHotkeyAction.TOGGLE_HOTKEY_MENU) {
 			return toggleHotkeyMenu();
 		}
@@ -1568,6 +1575,13 @@ public class BMSPlayer extends MainState {
 		final LaneRenderer lanerender = getLanerender(0);
 		final boolean noSpeed = hasNoSpeedConstraint();
 		switch (action) {
+			case CYCLE_DARK -> {
+				if (pconfig == null) return false;
+				var settings = pconfig.getCoreVisualSettings();
+				var dark = bms.player.beatoraja.skin.CoreVisualSettings.Tune.DARK;
+				settings.set(dark, (settings.get(dark) + 1) % 3);
+				return true;
+			}
 			case TOGGLE_LANECOVER -> {
 				if (lanerender == null || noSpeed) return false;
 				lanerender.setEnableLanecover(!lanerender.isEnableLanecover());
@@ -1616,6 +1630,7 @@ public class BMSPlayer extends MainState {
 			case TOGGLE_AUTO_JUDGE_CALIBRATION -> {
 				if (pconfig == null) return false;
 				pconfig.setNotesDisplayTimingAutoAdjust(!pconfig.isNotesDisplayTimingAutoAdjust());
+				if (getAutoJudgeCalibrator() != null) getAutoJudgeCalibrator().reset();
 				return true;
 			}
 			case JUDGE_TIMING_MINUS -> {
@@ -1766,6 +1781,10 @@ public class BMSPlayer extends MainState {
 		}
 		final Object value = resolver.resolve(key, model.getMode(), activeSkinKey).effectiveValue();
 		lanerender.syncLivePlayConfigKey(key, value);
+		if (key == PlaySettingKey.LIFT || key == PlaySettingKey.ENABLE_LIFT) {
+			lanerender.syncLivePlayConfigKey(PlaySettingKey.LANECOVER,
+					resolver.effectiveValue(PlaySettingKey.LANECOVER, model.getMode(), activeSkinKey));
+		}
 		if (control != null) {
 			control.syncLiveControlConfig(lanerender.getPlayConfig());
 		}
@@ -1789,7 +1808,7 @@ public class BMSPlayer extends MainState {
 		}
 		final boolean noSpeed = hasNoSpeedConstraint();
 		for (PlaySettingKey key : PlaySettingKey.values()) {
-			if (!key.isPlayConfigKey() || key.applyTiming() != ApplyTiming.IMMEDIATE) {
+			if (!key.isPlayConfigKey() || key.applyTiming() != ApplyTiming.IMMEDIATE || key == PlaySettingKey.LANECOVER) {
 				continue;
 			}
 			if (noSpeed && isNoSpeedConstrainedKey(key)) {
@@ -1801,8 +1820,14 @@ public class BMSPlayer extends MainState {
 				key.write(playSettingsStart, key.read(lanerender.getPlayConfig()));
 			}
 		}
-		if (playSettingsStart != null && !noSpeed) {
-			playSettingsStart.setHispeed(lanerender.getHispeed());
+		if (!noSpeed) {
+			// Loading a complete profile must not apply the interactive LIFT delta twice.
+			lanerender.syncLivePlayConfigKey(PlaySettingKey.LANECOVER,
+					resolver.effectiveValue(PlaySettingKey.LANECOVER, model.getMode(), activeSkinKey));
+			if (playSettingsStart != null) {
+				playSettingsStart.setLanecover(lanerender.getLanecover());
+				playSettingsStart.setHispeed(lanerender.getHispeed());
+			}
 		}
 		if (control != null) {
 			control.syncLiveControlConfig(lanerender.getPlayConfig());

@@ -121,10 +121,13 @@ public class BMControllerInputProcessor extends BMSPlayerInputDevice {
 		this.buttons = controllerConfig.getKeyAssign().clone();
 		this.start = controllerConfig.getStart();
 		this.select = controllerConfig.getSelect();
-		this.function = controllerConfig.getFunction();
-		if (this.function < 0) {
+		int nextFunction = controllerConfig.getFunction();
+		// A device may be probed without a receiver. Only release a binding we held.
+		if (function != nextFunction && function >= 0 && function < buttonstate.length
+				&& buttonstate[function] && bmsPlayerInputProcessor != null) {
 			bmsPlayerInputProcessor.functionChanged(controlSide, false);
 		}
+		this.function = nextFunction;
 		this.duration = controllerConfig.getDuration();
 		this.jkoc = controllerConfig.getJKOC();
 

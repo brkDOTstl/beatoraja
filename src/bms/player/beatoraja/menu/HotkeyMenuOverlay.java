@@ -1,19 +1,9 @@
 package bms.player.beatoraja.menu;
 
-import java.nio.file.Files;
-import java.nio.file.Path;
-import java.util.ArrayList;
-import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
 
 import com.badlogic.gdx.Gdx;
-import com.badlogic.gdx.graphics.Color;
-import com.badlogic.gdx.graphics.Pixmap;
-import com.badlogic.gdx.graphics.Texture;
-import com.badlogic.gdx.graphics.g2d.BitmapFont;
-import com.badlogic.gdx.graphics.g2d.TextureRegion;
-import com.badlogic.gdx.graphics.g2d.freetype.FreeTypeFontGenerator;
 import com.badlogic.gdx.scenes.scene2d.Actor;
 import com.badlogic.gdx.scenes.scene2d.InputEvent;
 import com.badlogic.gdx.scenes.scene2d.InputListener;
@@ -24,110 +14,46 @@ import com.badlogic.gdx.scenes.scene2d.ui.ScrollPane;
 import com.badlogic.gdx.scenes.scene2d.ui.Table;
 import com.badlogic.gdx.scenes.scene2d.ui.TextButton;
 import com.badlogic.gdx.scenes.scene2d.utils.ChangeListener;
-import com.badlogic.gdx.scenes.scene2d.utils.Drawable;
-import com.badlogic.gdx.scenes.scene2d.utils.TextureRegionDrawable;
 import com.badlogic.gdx.utils.Align;
 import com.badlogic.gdx.utils.Disposable;
 import com.badlogic.gdx.utils.viewport.ScreenViewport;
 
-import bms.player.beatoraja.Config;
 import bms.player.beatoraja.MainController;
 import bms.player.beatoraja.skin.CoreVisualSettings;
-import bms.player.beatoraja.skin.SystemFontFactory;
+import bms.player.beatoraja.skin.CoreVisualSettings.Tune;
 
-/**
- * Compact, draggable, non-blocking LibGDX Scene2D floating overlay for the Hotkey Menu
- * ({@code 快捷键菜单}).
- *
- * <p>Kept self-contained and cleanly decoupled from {@code InGameMenuOverlay} so it never blocks
- * the playfield and can be independently themed.
- */
+/** A separate draggable panel for engine-wide controls, independent of the selected skin's options. */
 public final class HotkeyMenuOverlay implements Disposable {
-
-	private static final Color COLOR_BORDER = Color.valueOf("3b566eff");
-	private static final Color COLOR_BG = Color.valueOf("141c24ee");
-	private static final Color COLOR_TITLE_BG = Color.valueOf("1d2e3ef5");
-	private static final Color COLOR_SECTION_BG = Color.valueOf("1b2733ee");
-	private static final Color COLOR_ROW_BG = Color.valueOf("1f2c39d8");
-
 	private final MainController main;
 	private final HotkeyMenuController controller;
-	private final Stage stage;
-	private final BitmapFont font;
-	private final Texture pixel;
-	private final TextureRegionDrawable whiteDrawable;
-
-	private final Label.LabelStyle titleStyle;
-	private final Label.LabelStyle bodyStyle;
-	private final Label.LabelStyle mutedStyle;
-	private final Label.LabelStyle accentStyle;
-	private final Label.LabelStyle successStyle;
-	private final Label.LabelStyle warnStyle;
-	private final Label.LabelStyle errorStyle;
-
-	private final TextButton.TextButtonStyle buttonStyle;
-	private final TextButton.TextButtonStyle primaryButtonStyle;
-	private final TextButton.TextButtonStyle compactButtonStyle;
-	private final ScrollPane.ScrollPaneStyle scrollStyle;
-
-	private final Table root;
-	private final Table contentFrame;
+	private final Stage stage = new Stage(new ScreenViewport());
+	private final MenuTheme theme;
+	private final boolean ownsTheme;
+	private final Table root = new Table();
+	private final Table contentFrame = new Table();
 	private ScrollPane activeScrollPane;
 	private HotkeyMenuController.Tab lastBuiltTab;
+	private PlayHotkeyAction lastAdjustment;
 	private int lastViewportWidth;
 	private int lastViewportHeight;
 	private boolean disposed;
 
 	public HotkeyMenuOverlay(MainController main, HotkeyMenuController controller) {
-		this.main = Objects.requireNonNull(main, "main");
-		this.controller = Objects.requireNonNull(controller, "controller");
-		this.stage = new Stage(new ScreenViewport());
+		this(main, controller, null);
+	}
 
-		final Config config = main.getConfig();
-		this.font = createMenuFont(config != null ? config.getSystemfontpath() : null);
-
-		final Pixmap pixmap = new Pixmap(1, 1, Pixmap.Format.RGBA8888);
-		try {
-			pixmap.setColor(Color.WHITE);
-			pixmap.fill();
-			this.pixel = new Texture(pixmap);
-		} finally {
-			pixmap.dispose();
-		}
-		this.whiteDrawable = new TextureRegionDrawable(new TextureRegion(pixel));
-
-		this.titleStyle = new Label.LabelStyle(font, Color.WHITE);
-		this.bodyStyle = new Label.LabelStyle(font, Color.valueOf("e8eef5"));
-		this.mutedStyle = new Label.LabelStyle(font, Color.valueOf("9ab0c4"));
-		this.accentStyle = new Label.LabelStyle(font, Color.valueOf("6ad3ff"));
-		this.successStyle = new Label.LabelStyle(font, Color.valueOf("72f09a"));
-		this.warnStyle = new Label.LabelStyle(font, Color.valueOf("ffb85c"));
-		this.errorStyle = new Label.LabelStyle(font, Color.valueOf("ff7373"));
-
-		this.buttonStyle = makeButtonStyle("253340", "364b5e", "1a252f", "1a2229", Color.WHITE, Color.valueOf("6f8090"));
-		this.primaryButtonStyle = makeButtonStyle("29577a", "36709c", "1d405b", "1c2b38", Color.WHITE, Color.valueOf("8aa0b2"));
-		this.compactButtonStyle = makeButtonStyle("2a3947", "3d5469", "1e2933", "1a2229", Color.valueOf("e8eef5"), Color.valueOf("627280"));
-
-		final Drawable track = whiteDrawable.tint(Color.valueOf("18222b"));
-		final Drawable knob = whiteDrawable.tint(Color.valueOf("4f6a82"));
-		track.setMinWidth(7f);
-		knob.setMinWidth(7f);
-		knob.setMinHeight(20f);
-		this.scrollStyle = new ScrollPane.ScrollPaneStyle(null, null, null, track, knob);
-
-		this.root = new Table();
-		this.root.setFillParent(false);
-		this.root.setBackground(whiteDrawable.tint(COLOR_BORDER));
-		this.root.pad(1.5f);
-
-		this.contentFrame = new Table();
-		this.contentFrame.setBackground(whiteDrawable.tint(COLOR_BG));
-		this.contentFrame.top().left();
-		this.root.add(contentFrame).grow();
-
-		this.root.setSize(controller.getPanelWidth(), controller.getPanelHeight());
-		this.root.setPosition(controller.getPanelX(), controller.getPanelY());
-		this.stage.addActor(root);
+	public HotkeyMenuOverlay(MainController main, HotkeyMenuController controller, InGameMenuOverlay menu) {
+		this.main = Objects.requireNonNull(main);
+		this.controller = Objects.requireNonNull(controller);
+		this.ownsTheme = menu == null;
+		this.theme = ownsTheme ? InGameMenuOverlay.createTheme(main) : menu.theme();
+		root.setBackground(theme.rim);
+		root.pad(1f);
+		contentFrame.setBackground(theme.panel);
+		contentFrame.pad(10f);
+		contentFrame.top().left();
+		root.add(contentFrame).grow();
+		stage.addActor(root);
 	}
 
 	public Stage stage() {
@@ -140,8 +66,10 @@ public final class HotkeyMenuOverlay implements Disposable {
 		}
 		lastViewportWidth = width;
 		lastViewportHeight = height;
-		stage.getViewport().update(width, height, true);
-		clampToViewport(width, height);
+		ScreenViewport vp = (ScreenViewport)stage.getViewport();
+		vp.setUnitsPerPixel(1f / InGameMenuOverlay.displayScale(width, height));
+		vp.update(width, height, true);
+		clampToViewport(vp.getWorldWidth(), vp.getWorldHeight());
 		controller.markDirty();
 	}
 
@@ -155,11 +83,7 @@ public final class HotkeyMenuOverlay implements Disposable {
 			return;
 		}
 		if (w != lastViewportWidth || h != lastViewportHeight) {
-			lastViewportWidth = w;
-			lastViewportHeight = h;
-			stage.getViewport().update(w, h, true);
-			clampToViewport(w, h);
-			controller.markDirty();
+			resize(w, h);
 		}
 		final HotkeyMenuController.Tab tab = controller.getActiveTab();
 		if (controller.consumeDirty() || tab != lastBuiltTab) {
@@ -172,7 +96,7 @@ public final class HotkeyMenuOverlay implements Disposable {
 
 	private void clampToViewport(float viewportWidth, float viewportHeight) {
 		final float targetW = Math.min(HotkeyMenuController.DEFAULT_PANEL_WIDTH, Math.max(300f, viewportWidth - 20f));
-		final float targetH = Math.min(HotkeyMenuController.DEFAULT_PANEL_HEIGHT, Math.max(260f, viewportHeight - 20f));
+		final float targetH = Math.min(controller.getAdjustment() == null ? 514f : 246f, viewportHeight - 20f);
 		controller.setPanelSize(targetW, targetH);
 		controller.clampToViewport(viewportWidth, viewportHeight);
 		root.setSize(controller.getPanelWidth(), controller.getPanelHeight());
@@ -181,22 +105,25 @@ public final class HotkeyMenuOverlay implements Disposable {
 
 	private void rebuild() {
 		final HotkeyMenuController.Tab tab = controller.getActiveTab();
-		final float savedScrollY = (activeScrollPane != null && tab == lastBuiltTab) ? activeScrollPane.getScrollY() : 0f;
+		PlayHotkeyAction adjustment = controller.getAdjustment();
+		clampToViewport(stage.getWidth(), stage.getHeight());
+		final float savedScrollY = (activeScrollPane != null && tab == lastBuiltTab && adjustment == lastAdjustment) ? activeScrollPane.getScrollY() : 0f;
 		lastBuiltTab = tab;
+		lastAdjustment = adjustment;
 
 		contentFrame.clearChildren();
 		contentFrame.defaults().growX().spaceBottom(5f);
 
 		// 1. Draggable title bar
 		final Table titleBar = new Table();
-		titleBar.setBackground(whiteDrawable.tint(COLOR_TITLE_BG));
+		titleBar.add(theme.icon(MenuTheme.Symbol.GRIP, MenuTheme.MUTED)).size(18f).spaceRight(6f);
 		titleBar.pad(6f, 8f, 6f, 6f);
 		titleBar.setTouchable(Touchable.enabled);
 
-		final Label titleLabel = new Label("快捷键菜单（拖动移动）", titleStyle);
+		final Label titleLabel = new Label(adjustment == null ? "快捷键菜单" : adjustment.label(), theme.title);
 		titleLabel.setEllipsis(true);
-		final Label modeLabel = new Label("[" + controller.getActiveMode().name() + "]", accentStyle);
-		final TextButton closeButton = button("×", compactButtonStyle, controller::closeMenu);
+		final Label modeLabel = new Label("通用设置", theme.accent);
+		final TextButton closeButton = button("×", theme.quiet, controller::closeMenu);
 
 		titleBar.add(titleLabel).growX().left().minWidth(0f).spaceRight(6f);
 		titleBar.add(modeLabel).right().spaceRight(6f);
@@ -245,47 +172,51 @@ public final class HotkeyMenuOverlay implements Disposable {
 		});
 		contentFrame.add(titleBar).growX().row();
 
-		// 2. Tab bar
-		final Table tabs = new Table();
-		tabs.pad(0f, 8f, 0f, 8f);
-		tabs.defaults().height(26f).spaceRight(4f).growX();
-		for (HotkeyMenuController.Tab t : HotkeyMenuController.Tab.values()) {
-			tabs.add(button(t.label(), t == tab ? primaryButtonStyle : buttonStyle, () -> {
-				controller.setActiveTab(t);
-				rebuild();
-			}));
+		if (adjustment == null) {
+			Table tabs = new Table();
+			tabs.defaults().height(32f).spaceRight(5f).uniformX().growX();
+			for (var t : HotkeyMenuController.Tab.values()) {
+				tabs.add(button(t.label(), t == tab ? theme.focusAction : theme.quiet, () -> controller.setActiveTab(t)));
+			}
+			contentFrame.add(tabs).growX().row();
 		}
-		contentFrame.add(tabs).growX().row();
 
-		// 3. Scrollable content body
 		final Table body = new Table();
-		body.top().left().pad(4f, 8f, 4f, 8f);
-		body.defaults().growX().spaceBottom(5f);
-
-		switch (tab) {
-			case VISUAL -> buildVisualBody(body);
-			case PLAY_TUNING -> buildPlayTuningBody(body);
-			case HOTKEYS -> buildHotkeysBody(body);
+		body.top().left().pad(4f, 0f, 4f, 6f);
+		body.defaults().growX().spaceBottom(6f);
+		if (adjustment != null) {
+			Table group = sectionTable();
+			addAdjustment(group, adjustment);
+			body.add(group).row();
+			body.add(button("全部快捷设置", theme.quiet, () -> controller.setActiveTab(HotkeyMenuController.Tab.VISUAL)))
+					.height(28f).row();
+		} else {
+			switch (tab) {
+				case VISUAL -> buildVisualBody(body);
+				case PLAY_TUNING -> buildPlayTuningBody(body);
+				case HOTKEYS -> buildHotkeysBody(body);
+			}
 		}
 
-		final ScrollPane scroll = new ScrollPane(body, scrollStyle);
+		final ScrollPane scroll = new ScrollPane(body, theme.scroll);
 		scroll.setScrollingDisabled(true, false);
 		scroll.setFadeScrollBars(false);
+		scroll.setSmoothScrolling(false);
 		scroll.setOverscroll(false, false);
-		contentFrame.add(scroll).grow().minHeight(100f).row();
+		contentFrame.add(scroll).grow().minHeight(80f).row();
 		activeScrollPane = scroll;
 
 		// 4. Footer status + close hint
 		final Table footer = new Table();
-		footer.setBackground(whiteDrawable.tint(COLOR_SECTION_BG));
+		footer.setBackground(theme.section);
 		footer.pad(6f, 8f, 6f, 8f);
 		final String status = controller.getStatusMessage();
 		if (status != null && !status.isEmpty()) {
-			final Label statusLabel = new Label(status, controller.isStatusError() ? errorStyle : successStyle);
+			final Label statusLabel = new Label(status, controller.isStatusError() ? theme.error : theme.accent);
 			statusLabel.setWrap(true);
 			footer.add(statusLabel).growX().left().spaceBottom(3f).row();
 		}
-		final Label hint = new Label("游玩中保持实时判定与长条不断 · 按 0 或 ESC 关闭", mutedStyle);
+		final Label hint = new Label(adjustment == null ? "拖动标题栏移动    ·    ESC 关闭" : "左右调整第一项，上下调整第二项    ·    ESC 关闭", theme.faint);
 		hint.setWrap(true);
 		footer.add(hint).growX().left();
 		contentFrame.add(footer).growX().spaceBottom(0f);
@@ -301,97 +232,116 @@ public final class HotkeyMenuOverlay implements Disposable {
 		stage.setScrollFocus(scroll);
 	}
 
+	private void addTune(Table parent, Tune t) {
+		int value = controller.getCoreVisualSettings().get(t);
+		addSteppedRow(parent, t.label, t.format(value),
+				() -> controller.stepVisual(t, -1), () -> controller.stepVisual(t, 1));
+	}
+
+	private void addAdjustment(Table parent, PlayHotkeyAction action) {
+		switch (action) {
+			case ADJUST_LANE_POSITION -> { addTune(parent, Tune.LANE_X); addTune(parent, Tune.LANE_Y); }
+			case ADJUST_LANE_SCALE -> { addTune(parent, Tune.LANE_WIDTH); addTune(parent, Tune.LANE_HEIGHT); }
+			case ADJUST_JUDGE_POSITION -> { addTune(parent, Tune.JUDGE_X); addTune(parent, Tune.JUDGE_Y); }
+			case ADJUST_NOTE_SIZE -> { addTune(parent, Tune.NOTE_WIDTH); addTune(parent, Tune.NOTE_HEIGHT); }
+			case ADJUST_BOMB -> {
+				CoreVisualSettings v = controller.getCoreVisualSettings();
+				addSteppedRow(parent, "爆炸不透明度", pct(v.getBombAlpha()),
+						() -> controller.stepBombAlpha(-1), () -> controller.stepBombAlpha(1));
+				addSteppedRow(parent, "爆炸大小", pct(v.getBombScale()),
+						() -> controller.stepBombScale(-1), () -> controller.stepBombScale(1));
+			}
+			case ADJUST_BEAM -> { addTune(parent, Tune.BEAM_ALPHA); addTune(parent, Tune.BEAM_HEIGHT); }
+			default -> throw new IllegalArgumentException("No adjustable axes for " + action);
+		}
+	}
+
 	private void buildVisualBody(Table body) {
-		final CoreVisualSettings v = controller.getCoreVisualSettings();
-
-		final Table group = sectionTable();
-		group.add(new Label("核心视觉分组（SkinPropertyMapper 自动分组）", accentStyle)).left().row();
-
-		addSteppedRow(group, "爆炸透明度 (BOMB Alpha)", pct(v.getBombAlpha()),
-				() -> { controller.stepBombAlpha(-1); rebuild(); },
-				() -> { controller.stepBombAlpha(1); rebuild(); });
-		addSteppedRow(group, "爆炸大小 (BOMB Scale)", pct(v.getBombScale()),
-				() -> { controller.stepBombScale(-1); rebuild(); },
-				() -> { controller.stepBombScale(1); rebuild(); });
-		addSteppedRow(group, "长条透明度 (HOLD，独立)", pct(v.getHoldAlpha()),
-				() -> { controller.stepHoldAlpha(-1); rebuild(); },
-				() -> { controller.stepHoldAlpha(1); rebuild(); });
-		addSteppedRow(group, "长条大小 (HOLD，独立)", pct(v.getHoldScale()),
-				() -> { controller.stepHoldScale(-1); rebuild(); },
-				() -> { controller.stepHoldScale(1); rebuild(); });
+		CoreVisualSettings v = controller.getCoreVisualSettings();
+		Table group = sectionTable();
+		group.add(new Label("轨道与音符", theme.accent)).left().row();
+		addAdjustment(group, PlayHotkeyAction.ADJUST_LANE_POSITION);
+		addAdjustment(group, PlayHotkeyAction.ADJUST_LANE_SCALE);
+		addAdjustment(group, PlayHotkeyAction.ADJUST_NOTE_SIZE);
+		addTune(group, Tune.DARK);
+		group.add(new Label("判定与特效", theme.accent)).padTop(8).left().row();
+		addAdjustment(group, PlayHotkeyAction.ADJUST_JUDGE_POSITION);
+		addTune(group, Tune.JUDGE_ALPHA);
+		addAdjustment(group, PlayHotkeyAction.ADJUST_BOMB);
+		addAdjustment(group, PlayHotkeyAction.ADJUST_BEAM);
+		addSteppedRow(group, "长条特效不透明度", pct(v.getHoldAlpha()),
+				() -> { controller.stepHoldAlpha(-1); },
+				() -> { controller.stepHoldAlpha(1); });
+		addSteppedRow(group, "长条特效大小", pct(v.getHoldScale()),
+				() -> { controller.stepHoldScale(-1); },
+				() -> { controller.stepHoldScale(1); });
 
 		// Translucent lane cover row with quick 50%/100% toggle
 		final Table lcRow = rowTable();
-		final Label lcLabel = new Label("半透明遮挡 (Lane Cover)", bodyStyle);
+		final Label lcLabel = new Label("上挡板不透明度", theme.secondary);
 		lcLabel.setEllipsis(true);
 		lcRow.add(lcLabel).growX().left().minWidth(0f).spaceRight(4f);
-		lcRow.add(button("-", compactButtonStyle, () -> { controller.stepLaneCoverAlpha(-1); rebuild(); })).size(24f, 24f);
-		final Label lcVal = new Label(pct(v.getLaneCoverAlpha()), bodyStyle);
+		lcRow.add(button("-", theme.quiet, () -> { controller.stepLaneCoverAlpha(-1); })).size(27f, 26f);
+		final Label lcVal = new Label(pct(v.getLaneCoverAlpha()), theme.secondary);
 		lcVal.setAlignment(Align.center);
 		lcRow.add(lcVal).width(46f);
-		lcRow.add(button("+", compactButtonStyle, () -> { controller.stepLaneCoverAlpha(1); rebuild(); })).size(24f, 24f);
-		lcRow.add(button(v.getLaneCoverAlpha() > 0.75f ? "50%" : "100%", buttonStyle, () -> {
+		lcRow.add(button("+", theme.quiet, () -> { controller.stepLaneCoverAlpha(1); })).size(24f, 24f);
+		lcRow.add(button(v.getLaneCoverAlpha() > 0.75f ? "50%" : "100%", theme.quiet, () -> {
 			controller.toggleTranslucentLaneCover();
-			rebuild();
 		})).size(44f, 24f).padLeft(4f);
 		group.add(lcRow).growX().row();
 
 		addToggleRow(group, "NO BLINK（关闭判定闪烁）", v.isNoBlink(), () -> {
 			controller.toggleNoBlink();
-			rebuild();
 		});
 		addToggleRow(group, "PGREAT FIX（固定 PGREAT）", v.isPgreatFix(), () -> {
 			controller.togglePgreatFix();
-			rebuild();
 		});
 
-		group.add(button("恢复核心视觉默认", buttonStyle, () -> {
+		group.add(button("恢复画面默认值", theme.quiet, () -> {
 			controller.resetVisualDefaults();
-			rebuild();
 		})).height(26f).padTop(4f).row();
 		body.add(group).growX().row();
 	}
 
 	private void buildPlayTuningBody(Table body) {
 		final Table judgeGroup = sectionTable();
-		judgeGroup.add(new Label("判定偏移与自动校准（无 ±99ms 上限）", accentStyle)).left().row();
+		judgeGroup.add(new Label("判定偏移与校准", theme.accent)).left().row();
 
 		final int jt = controller.getJudgeTimingMs();
 		final String jtText = (jt > 0 ? "+" : "") + jt + " ms";
 		final Table jtRow = rowTable();
-		jtRow.add(new Label("判定偏移", bodyStyle)).growX().left();
-		jtRow.add(button("-5", compactButtonStyle, () -> { controller.stepJudgeTiming(-5); rebuild(); })).size(32f, 24f);
-		jtRow.add(button("-1", compactButtonStyle, () -> { controller.stepJudgeTiming(-1); rebuild(); })).size(28f, 24f);
-		final Label jtVal = new Label(jtText, accentStyle);
+		jtRow.add(new Label("判定偏移", theme.secondary)).growX().left();
+		jtRow.add(button("-5", theme.quiet, () -> { controller.stepJudgeTiming(-5); })).size(32f, 24f);
+		jtRow.add(button("-1", theme.quiet, () -> { controller.stepJudgeTiming(-1); })).size(28f, 24f);
+		final Label jtVal = new Label(jtText, theme.accent);
 		jtVal.setAlignment(Align.center);
 		jtRow.add(jtVal).width(66f);
-		jtRow.add(button("+1", compactButtonStyle, () -> { controller.stepJudgeTiming(1); rebuild(); })).size(28f, 24f);
-		jtRow.add(button("+5", compactButtonStyle, () -> { controller.stepJudgeTiming(5); rebuild(); })).size(32f, 24f);
+		jtRow.add(button("+1", theme.quiet, () -> { controller.stepJudgeTiming(1); })).size(28f, 24f);
+		jtRow.add(button("+5", theme.quiet, () -> { controller.stepJudgeTiming(5); })).size(32f, 24f);
 		judgeGroup.add(jtRow).growX().row();
 
 		addToggleRow(judgeGroup, "自动判定校准开关", controller.isAutoJudgeTimingEnabled(), () -> {
 			controller.toggleAutoJudgeTiming();
-			rebuild();
 		});
 
 		final Table algoRow = rowTable();
-		algoRow.add(new Label("校准算法", bodyStyle)).growX().left();
-		algoRow.add(button("<", compactButtonStyle, () -> { controller.cycleAutoJudgeCalibrationMode(-1); rebuild(); })).size(24f, 24f);
-		final Label algoVal = new Label(controller.getAutoJudgeCalibrationModeLabel(), bodyStyle);
+		algoRow.add(new Label("校准算法", theme.secondary)).growX().left();
+		algoRow.add(button("<", theme.quiet, () -> { controller.cycleAutoJudgeCalibrationMode(-1); })).size(24f, 24f);
+		final Label algoVal = new Label(controller.getAutoJudgeCalibrationModeLabel(), theme.secondary);
 		algoVal.setAlignment(Align.center);
 		algoVal.setEllipsis(true);
 		algoRow.add(algoVal).width(138f);
-		algoRow.add(button(">", compactButtonStyle, () -> { controller.cycleAutoJudgeCalibrationMode(1); rebuild(); })).size(24f, 24f);
+		algoRow.add(button(">", theme.quiet, () -> { controller.cycleAutoJudgeCalibrationMode(1); })).size(24f, 24f);
 		judgeGroup.add(algoRow).growX().row();
 
 		final HotkeyMenuController.CalibratorStatus cal = controller.getCalibratorStatus();
 		final Table calRow = rowTable();
-		final Label calLabel = new Label(cal.summary(), cal.available() ? accentStyle : mutedStyle);
+		final Label calLabel = new Label(cal.summary(), cal.available() ? theme.accent : theme.faint);
 		calLabel.setWrap(true);
 		calRow.add(calLabel).growX().left().spaceRight(6f);
-		final TextButton resetCal = button("重置", compactButtonStyle, () -> {
+		final TextButton resetCal = button("重置", theme.quiet, () -> {
 			controller.resetAutoJudgeCalibrator();
-			rebuild();
 		});
 		resetCal.setDisabled(!cal.available());
 		calRow.add(resetCal).size(48f, 24f);
@@ -399,60 +349,58 @@ public final class HotkeyMenuOverlay implements Disposable {
 		body.add(judgeGroup).growX().row();
 
 		final Table coverGroup = sectionTable();
-		coverGroup.add(new Label("遮挡快捷微调（与 ESC 菜单共享存储）", accentStyle)).left().row();
+		coverGroup.add(new Label("挡板高度", theme.accent)).left().row();
 		addCoverRow(coverGroup, "SUDDEN+", controller.isLaneCoverEnabled(), controller.getLaneCover(),
-				() -> { controller.toggleLaneCover(); rebuild(); },
-				() -> { controller.stepLaneCover(-1); rebuild(); },
-				() -> { controller.stepLaneCover(1); rebuild(); });
+				() -> { controller.toggleLaneCover(); },
+				() -> { controller.stepLaneCover(-1); },
+				() -> { controller.stepLaneCover(1); });
 		addCoverRow(coverGroup, "LIFT", controller.isLiftEnabled(), controller.getLift(),
-				() -> { controller.toggleLift(); rebuild(); },
-				() -> { controller.stepLift(-1); rebuild(); },
-				() -> { controller.stepLift(1); rebuild(); });
+				() -> { controller.toggleLift(); },
+				() -> { controller.stepLift(-1); },
+				() -> { controller.stepLift(1); });
 		addCoverRow(coverGroup, "HIDDEN", controller.isHiddenEnabled(), controller.getHidden(),
-				() -> { controller.toggleHidden(); rebuild(); },
-				() -> { controller.stepHidden(-1); rebuild(); },
-				() -> { controller.stepHidden(1); rebuild(); });
+				() -> { controller.toggleHidden(); },
+				() -> { controller.stepHidden(-1); },
+				() -> { controller.stepHidden(1); });
 		body.add(coverGroup).growX().row();
 	}
 
 	private void buildHotkeysBody(Table body) {
 		final Table group = sectionTable();
-		group.add(new Label("游玩数字热键配置 (1-7 / 8-9 / 0)", accentStyle)).left().row();
+		group.add(new Label("数字键绑定", theme.accent)).left().row();
 		addToggleRow(group, "启用游玩数字热键", controller.isPlayHotkeysEnabled(), () -> {
 			controller.togglePlayHotkeysEnabled();
-			rebuild();
 		});
 
 		for (HotkeyMenuController.HotkeySlotRow row : controller.getHotkeySlotRows()) {
 			final int digit = row.digit();
 			final Table line = rowTable();
-			final Label keyLbl = new Label(row.keyLabel(), bodyStyle);
+			final Label keyLbl = new Label(row.keyLabel(), theme.secondary);
 			line.add(keyLbl).width(68f).left();
-			line.add(button("<", compactButtonStyle, () -> { controller.stepHotkeyAction(digit, -1); rebuild(); })).size(24f, 24f);
-			final Label actLbl = new Label(row.actionLabel(), row.hasConflict() ? warnStyle : bodyStyle);
+			line.add(button("<", theme.quiet, () -> { controller.stepHotkeyAction(digit, -1); })).size(24f, 24f);
+			final Label actLbl = new Label(row.actionLabel(), row.hasConflict() ? theme.hint : theme.secondary);
 			actLbl.setAlignment(Align.center);
 			actLbl.setEllipsis(true);
 			line.add(actLbl).growX().minWidth(0f);
-			line.add(button(">", compactButtonStyle, () -> { controller.stepHotkeyAction(digit, 1); rebuild(); })).size(24f, 24f);
+			line.add(button(">", theme.quiet, () -> { controller.stepHotkeyAction(digit, 1); })).size(24f, 24f);
 			if (row.hasConflict()) {
 				line.row();
-				final Label badge = new Label("[!] " + row.conflictBadge() + "（游玩按键/倍速优先）", warnStyle);
+				final Label badge = new Label("[!] " + row.conflictBadge() + "（游玩按键/倍速优先）", theme.hint);
 				badge.setWrap(true);
 				line.add(badge).colspan(4).growX().left().padTop(2f);
 			}
 			group.add(line).growX().row();
 		}
 
-		group.add(button("恢复默认热键映射", buttonStyle, () -> {
+		group.add(button("恢复默认热键映射", theme.quiet, () -> {
 			controller.resetHotkeysToDefaults();
-			rebuild();
 		})).height(26f).padTop(4f).row();
 		body.add(group).growX().row();
 	}
 
 	private Table sectionTable() {
 		final Table t = new Table();
-		t.setBackground(whiteDrawable.tint(COLOR_SECTION_BG));
+		t.setBackground(theme.section);
 		t.pad(7f);
 		t.defaults().growX().spaceBottom(4f);
 		return t;
@@ -460,7 +408,7 @@ public final class HotkeyMenuOverlay implements Disposable {
 
 	private Table rowTable() {
 		final Table t = new Table();
-		t.setBackground(whiteDrawable.tint(COLOR_ROW_BG));
+		t.setBackground(theme.panel);
 		t.pad(4f, 6f, 4f, 6f);
 		t.defaults().space(3f);
 		return t;
@@ -468,55 +416,42 @@ public final class HotkeyMenuOverlay implements Disposable {
 
 	private void addSteppedRow(Table parent, String label, String valueText, Runnable dec, Runnable inc) {
 		final Table row = rowTable();
-		final Label lbl = new Label(label, bodyStyle);
+		final Label lbl = new Label(label, theme.secondary);
 		lbl.setEllipsis(true);
-		final Label val = new Label(valueText, bodyStyle);
+		final Label val = new Label(valueText, theme.secondary);
 		val.setAlignment(Align.center);
 		row.add(lbl).growX().left().minWidth(0f).spaceRight(4f);
-		row.add(button("-", compactButtonStyle, dec)).size(24f, 24f);
-		row.add(val).width(52f);
-		row.add(button("+", compactButtonStyle, inc)).size(24f, 24f);
+		row.add(button("-", theme.quiet, dec)).size(24f, 24f);
+		row.add(val).width(75f);
+		row.add(button("+", theme.quiet, inc)).size(24f, 24f);
 		parent.add(row).growX().row();
 	}
 
 	private void addToggleRow(Table parent, String label, boolean on, Runnable toggle) {
 		final Table row = rowTable();
-		final Label lbl = new Label(label, bodyStyle);
+		final Label lbl = new Label(label, theme.secondary);
 		lbl.setEllipsis(true);
 		row.add(lbl).growX().left().minWidth(0f).spaceRight(6f);
-		row.add(button(on ? "开" : "关", on ? primaryButtonStyle : compactButtonStyle, toggle)).size(54f, 24f);
+		row.add(button(on ? "开" : "关", on ? theme.focusAction : theme.quiet, toggle)).size(54f, 24f);
 		parent.add(row).growX().row();
 	}
 
 	private void addCoverRow(Table parent, String name, boolean enabled, float value,
 			Runnable toggle, Runnable dec, Runnable inc) {
 		final Table row = rowTable();
-		row.add(new Label(name, bodyStyle)).width(78f).left();
-		row.add(button(enabled ? "开" : "关", enabled ? primaryButtonStyle : compactButtonStyle, toggle)).size(42f, 24f);
+		row.add(new Label(name, theme.secondary)).width(78f).left();
+		row.add(button(enabled ? "开" : "关", enabled ? theme.focusAction : theme.quiet, toggle)).size(42f, 24f);
 		row.add().growX();
-		row.add(button("-", compactButtonStyle, dec)).size(24f, 24f);
-		final Label val = new Label(String.format(Locale.ROOT, "%.1f%%", value * 100f), bodyStyle);
+		row.add(button("-", theme.quiet, dec)).size(24f, 24f);
+		final Label val = new Label(String.format(Locale.ROOT, "%.1f%%", value * 100f), theme.secondary);
 		val.setAlignment(Align.center);
 		row.add(val).width(56f);
-		row.add(button("+", compactButtonStyle, inc)).size(24f, 24f);
+		row.add(button("+", theme.quiet, inc)).size(24f, 24f);
 		parent.add(row).growX().row();
 	}
 
 	private static String pct(float v) {
 		return Math.round(v * 100f) + "%";
-	}
-
-	private TextButton.TextButtonStyle makeButtonStyle(
-			String upHex, String overHex, String downHex, String disabledHex, Color fontColor, Color disabledColor) {
-		final TextButton.TextButtonStyle style = new TextButton.TextButtonStyle();
-		style.up = whiteDrawable.tint(Color.valueOf(upHex));
-		style.over = whiteDrawable.tint(Color.valueOf(overHex));
-		style.down = whiteDrawable.tint(Color.valueOf(downHex));
-		style.disabled = whiteDrawable.tint(Color.valueOf(disabledHex));
-		style.font = font;
-		style.fontColor = fontColor;
-		style.disabledFontColor = disabledColor;
-		return style;
 	}
 
 	private static TextButton button(String text, TextButton.TextButtonStyle style, Runnable action) {
@@ -532,85 +467,10 @@ public final class HotkeyMenuOverlay implements Disposable {
 		return btn;
 	}
 
-	private static String[] discoverSystemCjkFallbackFonts() {
-		final List<String> candidates = new ArrayList<>();
-		final String os = System.getProperty("os.name", "").toLowerCase(Locale.ROOT);
-		if (os.contains("win")) {
-			final String winDir = System.getenv("WINDIR");
-			final Path fontsDir = Path.of(winDir != null && !winDir.isBlank() ? winDir : "C:\\Windows", "Fonts");
-			for (String name : new String[] {
-					"msyh.ttc", "msyh.ttf", "Deng.ttf", "simhei.ttf", "simsun.ttc",
-					"YuGothM.ttc", "meiryo.ttc", "malgun.ttf", "NotoSansSC-VF.ttf" }) {
-				addReadableFont(candidates, fontsDir.resolve(name));
-			}
-		} else if (os.contains("mac")) {
-			for (String p : new String[] {
-					"/System/Library/Fonts/PingFang.ttc",
-					"/System/Library/Fonts/Hiragino Sans GB.ttc",
-					"/System/Library/Fonts/STHeiti Medium.ttc",
-					"/Library/Fonts/Arial Unicode.ttf" }) {
-				addReadableFont(candidates, Path.of(p));
-			}
-		} else {
-			for (String p : new String[] {
-					"/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
-					"/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
-					"/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",
-					"/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc" }) {
-				addReadableFont(candidates, Path.of(p));
-			}
-		}
-		return candidates.toArray(String[]::new);
-	}
-
-	private static void addReadableFont(List<String> out, Path path) {
-		try {
-			if (Files.isRegularFile(path) && Files.isReadable(path)) {
-				out.add(path.toAbsolutePath().toString());
-			}
-		} catch (SecurityException ignored) {
-		}
-	}
-
-	private static BitmapFont createMenuFont(String fontPath) {
-		final String[] cjkFallbacks = discoverSystemCjkFallbackFonts();
-		if (fontPath != null && !fontPath.isBlank() && Gdx.files != null) {
-			try {
-				final FreeTypeFontGenerator.FreeTypeFontParameter param = new FreeTypeFontGenerator.FreeTypeFontParameter();
-				param.size = 15;
-				param.incremental = true;
-				final BitmapFont generated = SystemFontFactory.createFont(Gdx.files.internal(fontPath), param, cjkFallbacks);
-				if (generated != null) {
-					return generated;
-				}
-			} catch (RuntimeException e) {
-				java.util.logging.Logger.getGlobal().warning("Hotkey menu font unavailable: " + fontPath + " (" + e.getMessage() + ")");
-			}
-		}
-		if (cjkFallbacks.length > 0 && Gdx.files != null) {
-			try {
-				final FreeTypeFontGenerator.FreeTypeFontParameter param = new FreeTypeFontGenerator.FreeTypeFontParameter();
-				param.size = 15;
-				param.incremental = true;
-				final BitmapFont generated = SystemFontFactory.createFont(Gdx.files.absolute(cjkFallbacks[0]), param, cjkFallbacks);
-				if (generated != null) {
-					return generated;
-				}
-			} catch (RuntimeException e) {
-				java.util.logging.Logger.getGlobal().warning("Fallback CJK hotkey menu font unavailable: " + e.getMessage());
-			}
-		}
-		return new BitmapFont();
-	}
-
-	@Override
-	public void dispose() {
-		if (disposed) {
-			return;
-		}
+	@Override public void dispose() {
+		if (disposed) return;
 		disposed = true;
 		stage.dispose();
-		font.dispose();
-		pixel.dispose();
+		if (ownsTheme) theme.dispose();
 	}
 }

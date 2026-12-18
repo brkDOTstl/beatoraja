@@ -162,10 +162,7 @@ public class IntegerPropertyFactory {
 		lanecover2(NUMBER_LANECOVER2, (state) -> {
 			if (state instanceof BMSPlayer bp && bp.isPlayerReady()) {
 				LaneRenderer laneRenderer = bp.getLanerender(1);
-				if (laneRenderer.isEnableLift() && laneRenderer.isEnableLanecover()) {
-					return Math.round(Math.min(laneRenderer.getLanecover(), Math.max(0f, 1f - laneRenderer.getLiftRegion())) * 1000f);
-				}
-				return Math.round((1.0f - laneRenderer.getLiftRegion()) * laneRenderer.getLanecover() * 1000f);
+				return Math.round(laneRenderer.getFullLaneLanecover() * 1000f);
 			}
 			return Integer.MIN_VALUE;
 		}),

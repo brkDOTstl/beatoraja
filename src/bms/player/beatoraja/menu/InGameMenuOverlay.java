@@ -78,12 +78,7 @@ public final class InGameMenuOverlay implements Disposable {
 		this.main = Objects.requireNonNull(main, "main");
 		this.controller = Objects.requireNonNull(controller, "controller");
 		stage = new Stage(new ScreenViewport());
-		Config config = main.getConfig();
-		String face = config != null ? config.getSystemfontpath() : null;
-		String[] fallbacks = discoverSystemCjkFallbackFonts();
-		float scale = displayScale(Gdx.graphics.getWidth(), Gdx.graphics.getHeight());
-		theme = new MenuTheme(createMenuFont(face, 17, fallbacks, scale), createMenuFont(face, 24, fallbacks, scale),
-				createMenuFont(face, 14, fallbacks, scale));
+		theme = createTheme(main);
 		dim = theme.solid.tint(Color.valueOf("04081388"));
 		divider = theme.solid.tint(RULE);
 		activeStrip = theme.round(5, Color.valueOf("12393226"));
@@ -145,7 +140,18 @@ public final class InGameMenuOverlay implements Disposable {
 		}
 	}
 
-	private static float displayScale(int width, int height) {
+	static MenuTheme createTheme(MainController main) {
+		Config config = main.getConfig();
+		String face = config != null ? config.getSystemfontpath() : null;
+		String[] fallbacks = discoverSystemCjkFallbackFonts();
+		float scale = displayScale(Gdx.graphics.getWidth(), Gdx.graphics.getHeight());
+		return new MenuTheme(createMenuFont(face, 17, fallbacks, scale), createMenuFont(face, 24, fallbacks, scale),
+				createMenuFont(face, 14, fallbacks, scale));
+	}
+
+	MenuTheme theme() { return theme; }
+
+	static float displayScale(int width, int height) {
 		return Math.max(1f, Math.min(2.5f, Math.min(width / 1600f, height / 900f)));
 	}
 
@@ -480,6 +486,7 @@ public final class InGameMenuOverlay implements Disposable {
 				case PLAY_SETTINGS -> Symbol.MIXER;
 				case SKIN_SETTINGS -> Symbol.LAYERS;
 				case PRESETS -> Symbol.PRESET;
+				case HOTKEY_SETTINGS -> Symbol.KEYS;
 				case PLAYER_PROFILE -> Symbol.USER;
 				case QUIT_GAME -> Symbol.POWER;
 			};
@@ -720,8 +727,5 @@ public final class InGameMenuOverlay implements Disposable {
 		disposed = true;
 		stage.dispose();
 		theme.dispose();
-		theme.body.dispose();
-		theme.small.dispose();
-		theme.headline.dispose();
 	}
 }

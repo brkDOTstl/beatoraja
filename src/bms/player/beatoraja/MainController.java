@@ -465,10 +465,8 @@ public final class MainController {
 				} else {
 					Gdx.input.setInputProcessor(new InputMultiplexer(liveFilter, input.getSkinMouseInput(), input.getKeyBoardInputProcesseor()));
 				}
-			} else if (current != null && current.getStage() != null) {
-				Gdx.input.setInputProcessor(new InputMultiplexer(hotkeyMenuOverlay.stage(), input.getSkinMouseInput(), current.getStage(), input.getKeyBoardInputProcesseor()));
 			} else {
-				Gdx.input.setInputProcessor(new InputMultiplexer(hotkeyMenuOverlay.stage(), input.getSkinMouseInput(), input.getKeyBoardInputProcesseor()));
+				Gdx.input.setInputProcessor(new InputMultiplexer(hotkeyMenuOverlay.stage(), input.getKeyBoardInputProcesseor()));
 			}
 		} else if (current != null && current.getStage() != null) {
 			Gdx.input.setInputProcessor(new InputMultiplexer(input.getSkinMouseInput(), current.getStage(), input.getKeyBoardInputProcesseor()));
@@ -633,7 +631,7 @@ public final class MainController {
 	}
 
 	public boolean isPrePlayMenuHoldActive() {
-		return inGameMenuState != null && inGameMenuState.isPrePlayHoldActive();
+		return hotkeyMenuOpen || (inGameMenuState != null && inGameMenuState.isPrePlayHoldActive());
 	}
 
 	public void setInGameMenuHooks(
@@ -906,7 +904,7 @@ public final class MainController {
 		if (Gdx.graphics != null) {
 			inGameMenuOverlay = new InGameMenuOverlay(this, inGameMenuController);
 			setInGameMenuHooks(inGameMenuOverlay.stage(), inGameMenuOverlay::draw, inGameMenuController::handleNavAction);
-			hotkeyMenuOverlay = new HotkeyMenuOverlay(this, hotkeyMenuController);
+			hotkeyMenuOverlay = new HotkeyMenuOverlay(this, hotkeyMenuController, inGameMenuOverlay);
 		}
 		if (bmsfile != null) {
 			if(resource.setBMSFile(bmsfile, auto)) {
@@ -1114,6 +1112,13 @@ public final class MainController {
 		}
 		if (hotkeyMenuOpen && hotkeyMenuOverlay != null) {
 			hotkeyMenuOverlay.draw();
+			if (!isHotkeyMenuLivePlay()) {
+				if (input.isControlKeyPressed(ControlKeys.ESCAPE)) {
+					closeHotkeyMenu();
+					consumeEscAfterModalClose();
+				}
+				return;
+			}
 		}
 		if (current instanceof BMSPlayer play && play.isEscAbortHolding() && inGameMenuOverlay != null) {
 			final long abortMs = EscHoldTracker.normalizeAbortDurationMs(
@@ -1148,7 +1153,7 @@ public final class MainController {
 		if(time > prevtime) {
 		    prevtime = time;
             current.input();
-            final boolean menuStillOpen = inGameMenuState != null && inGameMenuState.isOpen();
+            final boolean menuStillOpen = hotkeyMenuOpen || (inGameMenuState != null && inGameMenuState.isOpen());
             // event - move pressed
             if (input.isMousePressed()) {
                 input.setMousePressed();

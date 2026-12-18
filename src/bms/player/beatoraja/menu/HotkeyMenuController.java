@@ -17,10 +17,12 @@ import bms.player.beatoraja.PlaySide;
 import bms.player.beatoraja.PlayerConfig;
 import bms.player.beatoraja.PlayerResource;
 import bms.player.beatoraja.input.BMSPlayerInputProcessor;
+import bms.player.beatoraja.input.keyboard.KeyBoardInputProcesseor.ControlKeys;
 import bms.player.beatoraja.play.AutoJudgeCalibrator;
 import bms.player.beatoraja.play.BMSPlayer;
 import bms.player.beatoraja.preview.PreviewGuard;
 import bms.player.beatoraja.skin.CoreVisualSettings;
+import bms.player.beatoraja.skin.CoreVisualSettings.Tune;
 import bms.player.beatoraja.skin.SkinType;
 
 /**
@@ -34,9 +36,9 @@ import bms.player.beatoraja.skin.SkinType;
 public final class HotkeyMenuController {
 
 	public enum Tab {
-		VISUAL("核心视觉"),
-		PLAY_TUNING("微调与校准"),
-		HOTKEYS("游玩热键");
+		VISUAL("画面"),
+		PLAY_TUNING("判定与挡板"),
+		HOTKEYS("快捷键");
 
 		private final String label;
 
@@ -76,6 +78,7 @@ public final class HotkeyMenuController {
 
 	private final MainController main;
 	private Tab activeTab = Tab.VISUAL;
+	private PlayHotkeyAction adjustment;
 	private String statusMessage = "";
 	private boolean statusError;
 	private boolean dirty = true;
@@ -94,7 +97,8 @@ public final class HotkeyMenuController {
 	}
 
 	public void setActiveTab(Tab tab) {
-		if (tab != null && tab != activeTab) {
+		if (tab != null && (tab != activeTab || adjustment != null)) {
+			adjustment = null;
 			activeTab = tab;
 			clearStatus();
 			dirty = true;
@@ -120,8 +124,64 @@ public final class HotkeyMenuController {
 	}
 
 	public void onOpened() {
+		adjustment = null;
 		clearStatus();
 		dirty = true;
+	}
+
+	public PlayHotkeyAction getAdjustment() { return adjustment; }
+
+	public void selectAdjustment(PlayHotkeyAction action) {
+		if (action == null || !action.isAdjustment()) return;
+		if (main.isHotkeyMenuOpen() && adjustment == action) {
+			main.closeHotkeyMenu();
+			return;
+		}
+		if (!main.isHotkeyMenuOpen()) main.toggleHotkeyMenu();
+		adjustment = action;
+		activeTab = Tab.VISUAL;
+		clearStatus();
+		dirty = true;
+	}
+
+	public boolean stepVisual(Tune key, int delta) {
+		if (key == null || delta == 0) return false;
+		CoreVisualSettings settings = getCoreVisualSettings();
+		settings.step(key, delta);
+		dirty = true;
+		return persistPlayerConfig(key.label + "    " + key.format(settings.get(key)));
+	}
+
+	/** Held note bindings win over arrows. Key repeat never writes a profile on the render loop. */
+	public void applyArrowInput(BMSPlayerInputProcessor input) {
+		if (adjustment == null || input == null) return;
+		var left = ControlKeys.LEFT;
+		var right = ControlKeys.RIGHT;
+		var up = ControlKeys.UP;
+		var down = ControlKeys.DOWN;
+		int dx = arrow(input, right) - arrow(input, left);
+		int dy = arrow(input, up) - arrow(input, down);
+		if (dx == 0 && dy == 0) return;
+		CoreVisualSettings s = getCoreVisualSettings();
+		switch (adjustment) {
+			case ADJUST_LANE_POSITION -> { s.step(Tune.LANE_X, dx); s.step(Tune.LANE_Y, dy); }
+			case ADJUST_LANE_SCALE -> { s.step(Tune.LANE_WIDTH, dx); s.step(Tune.LANE_HEIGHT, dy); }
+			case ADJUST_JUDGE_POSITION -> { s.step(Tune.JUDGE_X, dx); s.step(Tune.JUDGE_Y, dy); }
+			case ADJUST_NOTE_SIZE -> { s.step(Tune.NOTE_WIDTH, dx); s.step(Tune.NOTE_HEIGHT, dy); }
+			case ADJUST_BOMB -> {
+				s.setBombAlpha(round2(s.getBombAlpha() + dx * ALPHA_STEP));
+				s.setBombScale(round2(s.getBombScale() + dy * SCALE_STEP));
+			}
+			case ADJUST_BEAM -> { s.step(Tune.BEAM_ALPHA, dx); s.step(Tune.BEAM_HEIGHT, dy); }
+			default -> { return; }
+		}
+		clearStatus();
+		dirty = true;
+	}
+
+	private static int arrow(BMSPlayerInputProcessor input,
+			ControlKeys key) {
+		return !input.isActivePlayKey(key.keycode) && input.isControlKeyPressed(key) ? 1 : 0;
 	}
 
 	public void closeMenu() {
@@ -320,11 +380,18 @@ public final class HotkeyMenuController {
 		return setAutoJudgeTimingEnabled(!isAutoJudgeTimingEnabled());
 	}
 
+	private void clearTimingWindow() {
+		if (main.getCurrentState() instanceof BMSPlayer play && play.getAutoJudgeCalibrator() != null) {
+			play.getAutoJudgeCalibrator().reset();
+		}
+	}
+
 	public boolean setAutoJudgeTimingEnabled(boolean enabled) {
 		if (main.getPlayerConfig() == null) {
 			return false;
 		}
 		final SettingsResolver resolver = main.createSettingsResolver();
+		clearTimingWindow();
 		resolver.set(PlaySettingKey.AUTO_JUDGETIMING, enabled, SettingTier.GLOBAL, getActiveMode(), getActiveSkinPath());
 		dirty = true;
 		return persistPlayerConfig("自动判定校准 = " + (enabled ? "开" : "关"));
@@ -332,14 +399,15 @@ public final class HotkeyMenuController {
 
 	public int getAutoJudgeCalibrationMode() {
 		final PlayerConfig player = main.getPlayerConfig();
-		return player != null ? player.getAutoJudgeCalibrationMode() : PlayerConfig.AUTO_JUDGE_CALIBRATION_LR2_IIDX;
+		return player != null ? player.getAutoJudgeCalibrationMode() : PlayerConfig.AUTO_JUDGE_CALIBRATION_BEATORAJA;
 	}
 
 	public String getAutoJudgeCalibrationModeLabel() {
 		return switch (getAutoJudgeCalibrationMode()) {
 			case PlayerConfig.AUTO_JUDGE_CALIBRATION_OFF -> "关闭";
 			case PlayerConfig.AUTO_JUDGE_CALIBRATION_BEATORAJA -> "Beatoraja 原版";
-			default -> "LR2 / IIDX 滑动均值";
+			case PlayerConfig.AUTO_JUDGE_CALIBRATION_LR2 -> "LR2";
+			default -> "IIDX 风格（近似）";
 		};
 	}
 
@@ -348,9 +416,9 @@ public final class HotkeyMenuController {
 			return false;
 		}
 		final int[] modes = {
-				PlayerConfig.AUTO_JUDGE_CALIBRATION_LR2_IIDX,
-				PlayerConfig.AUTO_JUDGE_CALIBRATION_BEATORAJA,
-				PlayerConfig.AUTO_JUDGE_CALIBRATION_OFF
+				PlayerConfig.AUTO_JUDGE_CALIBRATION_LR2,
+				PlayerConfig.AUTO_JUDGE_CALIBRATION_IIDX,
+				PlayerConfig.AUTO_JUDGE_CALIBRATION_BEATORAJA
 		};
 		final int cur = getAutoJudgeCalibrationMode();
 		int idx = 0;
@@ -370,6 +438,7 @@ public final class HotkeyMenuController {
 			return false;
 		}
 		player.setAutoJudgeCalibrationMode(mode);
+		clearTimingWindow();
 		dirty = true;
 		return persistPlayerConfig("自动校准算法 = " + getAutoJudgeCalibrationModeLabel());
 	}
@@ -618,7 +687,7 @@ public final class HotkeyMenuController {
 		if (target == SettingTier.SKIN && player.getHierarchicalSettings().activeSkin(mode, skinPath) == null) {
 			target = SettingTier.MODE;
 		}
-		resolver.set(key, value, target, mode, skinPath);
+		resolver.adjust(key, value, target, mode, skinPath);
 		if (main.getCurrentState() instanceof BMSPlayer play) {
 			play.applyLivePlaySettingFromMenu(key);
 		}

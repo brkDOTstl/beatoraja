@@ -225,13 +225,34 @@ public final class ControlInputProcessor {
 		this.nanoClock = clock != null ? clock : System::nanoTime;
 	}
 
+	private void handlePlayHotkeys(BMSPlayerInputProcessor input) {
+		if (player.getSkin() != null && player.getSkin().isTextInputActive()) return;
+		if (player.main.getInGameMenuState().isOpen()) return;
+		var config = player.resource.getPlayerConfig();
+		if (config == null || !config.getPlayHotkeys().isEnabled()) return;
+		boolean speedKeys = autoplay.mode == BMSPlayerMode.Mode.AUTOPLAY
+				|| autoplay.mode == BMSPlayerMode.Mode.REPLAY;
+		for (int digit = 0; digit < DIGIT_CONTROL_KEYS.length; digit++) {
+			if (speedKeys && digit >= 1 && digit <= 4) continue;
+			ControlKeys key = DIGIT_CONTROL_KEYS[digit];
+			if (!input.getControlKeyState(key) || input.isActivePlayKey(key.keycode, false)) continue;
+			if (input.isControlKeyPressed(key)) {
+				PlayHotkeyAction action = config.getPlayHotkeys().getAction(digit);
+				if (action != PlayHotkeyAction.NONE) player.executePlayHotkey(action);
+			}
+		}
+		if (player.main.isHotkeyMenuOpen()) player.main.getHotkeyMenuController().applyArrowInput(input);
+	}
+
 	public void input() {
         if (battle2PControls != null) battle2PControls.input();
 		final LaneRenderer lanerender = player.getLanerender(side);
 		final BMSPlayerInputProcessor input = player.main.getInputProcessor();
 		// 各種コントロール入力判定
 		if (enableControl) {
-			final boolean liveMenuOpen = input.isLiveMenuInput();
+			boolean wasLive = input.isLiveMenuInput();
+			if (side == 0) handlePlayHotkeys(input);
+			final boolean liveMenuOpen = wasLive || input.isLiveMenuInput();
 			if (enableCursor && side == 0 && !liveMenuOpen) {
 				if (input.getControlKeyState(ControlKeys.UP)) {
 					if (!cursorpressed) {
@@ -253,17 +274,17 @@ public final class ControlInputProcessor {
 				input.resetScroll();
 			}
 			if ((startPressed(input) && !selectPressed(input))
-					|| (player.resource.getPlayerConfig().isWindowHold() && player.timer.isTimerOn(TIMER_PLAY) && !player.isNoteEnd())) {
+					|| (!functionPressed(input) && player.resource.getPlayerConfig().isWindowHold() && player.timer.isTimerOn(TIMER_PLAY) && !player.isNoteEnd())) {
 				if ((autoplay.mode == BMSPlayerMode.Mode.PLAY || autoplay.mode == BMSPlayerMode.Mode.PRACTICE) && startpressed) {
 					processStart.run();
 				} else if ((autoplay.mode == BMSPlayerMode.Mode.PLAY || autoplay.mode == BMSPlayerMode.Mode.PRACTICE) && !startpressed) {
 					Arrays.fill(hschanged, true);
 				}
 				// show-hide lane cover by double-press START
-				if (!startpressed) {
+				if (!startpressed && startPressed(input)) {
 					long stime = System.currentTimeMillis();
 					if (stime < startpressedtime + 500) {
-						lanerender.setEnableLanecover(!lanerender.isEnableLanecover());
+						lanerender.toggleCoverFromStart();
 						startpressedtime = 0;
 					} else {
 						startpressedtime = stime;
@@ -320,32 +341,6 @@ public final class ControlInputProcessor {
 					hiddenScratchStartTiming = Long.MIN_VALUE;
 				}
 				functionpressed = false;
-			}
-			// Configurable play hotkeys 1-7 / 8-9 / 0 (side 0 only; active play keys & replay 1-4 take priority)
-			if (side == 0) {
-				final boolean textActive = player.getSkin() != null && player.getSkin().isTextInputActive();
-				final boolean modalEscOpen = player.main != null && player.main.getInGameMenuState() != null
-						&& player.main.getInGameMenuState().isModalMenu();
-				final var pconfig = player.resource != null ? player.resource.getPlayerConfig() : null;
-				if (!textActive && !modalEscOpen && pconfig != null && pconfig.getPlayHotkeys().isEnabled()) {
-					final boolean replaySpeedMode = autoplay.mode == BMSPlayerMode.Mode.AUTOPLAY
-							|| autoplay.mode == BMSPlayerMode.Mode.REPLAY;
-					for (int digit = 0; digit < DIGIT_CONTROL_KEYS.length; digit++) {
-						final ControlKeys ck = DIGIT_CONTROL_KEYS[digit];
-						if (input.isActivePlayKey(ck.keycode, false)) {
-							continue;
-						}
-						if (replaySpeedMode && digit >= 1 && digit <= 4) {
-							continue;
-						}
-						if (input.isControlKeyPressed(ck)) {
-							final PlayHotkeyAction action = pconfig.getPlayHotkeys().getAction(digit);
-							if (action != PlayHotkeyAction.NONE) {
-								player.executePlayHotkey(action);
-							}
-						}
-					}
-				}
 			}
 		}
 		long now = System.currentTimeMillis();

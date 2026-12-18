@@ -276,6 +276,41 @@ public class Skin {
 	
 	private SkinObjectRenderer renderer;
 	private final Matrix4 transform = new Matrix4();
+	private final Matrix4 baseTransform = new Matrix4();
+	private final Matrix4 laneTransform = new Matrix4();
+	private final Matrix4 judgeTransform = new Matrix4();
+	private Matrix4 visualTransform;
+
+	/** Transform registered playfield objects together, including clip rectangles. Never edit skin data. */
+	private void beginPlayfieldTransform(SpriteBatch sprite, MainState state) {
+		if (!(this instanceof bms.player.beatoraja.play.PlaySkin play)) return;
+		CoreVisualSettings visual = SkinObject.activeVisualSettings(state);
+		if (visual == null) return;
+		int jx = visual.get(CoreVisualSettings.Tune.JUDGE_X);
+		int jy = visual.get(CoreVisualSettings.Tune.JUDGE_Y);
+		if (!visual.movesLane() && jx == 0 && jy == 0) return;
+		Rectangle[] lanes = play.getLaneRegion();
+		float left = Float.POSITIVE_INFINITY, right = Float.NEGATIVE_INFINITY, bottom = Float.POSITIVE_INFINITY;
+		if (lanes != null) for (Rectangle lane : lanes) {
+			if (lane == null || lane.width <= 0) continue;
+			left = Math.min(left, lane.x);
+			right = Math.max(right, lane.x + lane.width);
+			bottom = Math.min(bottom, lane.y);
+		}
+		float cx = left <= right ? (left + right) * .5f : width * .5f;
+		float cy = left <= right ? bottom : 0;
+		visualTransform = baseTransform.set(sprite.getTransformMatrix());
+		laneTransform.set(baseTransform)
+				.translate(cx + visual.get(CoreVisualSettings.Tune.LANE_X), cy + visual.get(CoreVisualSettings.Tune.LANE_Y), 0)
+				.scale(visual.get(CoreVisualSettings.Tune.LANE_WIDTH) * .01f, visual.get(CoreVisualSettings.Tune.LANE_HEIGHT) * .01f, 1)
+				.translate(-cx, -cy, 0);
+		judgeTransform.set(laneTransform).translate(jx, jy, 0);
+	}
+
+	private void endPlayfieldTransform(SpriteBatch sprite) {
+		if (visualTransform != null && visualTransform != baseTransform) sprite.setTransformMatrix(baseTransform);
+		visualTransform = null;
+	}
 	private final OrthographicCamera scissorCamera = new OrthographicCamera();
 	
 	private long nextpreparetime;
@@ -283,9 +318,11 @@ public class Skin {
 
 	public void drawAllObjects(SpriteBatch sprite, MainState state) {
 		ensureRenderer(sprite, state);
+		beginPlayfieldTransform(sprite, state);
 		try {
 			drawAllObjectsInBatch(state);
 		} finally {
+			endPlayfieldTransform(sprite);
 			renderer.restoreNormalBlend();
 		}
 	}
@@ -385,9 +422,11 @@ public class Skin {
 
 	public void drawAllObjectsSafely(SpriteBatch sprite, MainState state) {
 		ensureRenderer(sprite, state);
+		beginPlayfieldTransform(sprite, state);
 		try {
 			drawAllObjectsSafelyInBatch(state);
 		} finally {
+			endPlayfieldTransform(sprite);
 			renderer.restoreNormalBlend();
 		}
 	}
@@ -419,6 +458,14 @@ public class Skin {
 	}
 
 	private void drawObject(SkinObject obj) {
+		if (visualTransform != null) {
+			Matrix4 next = obj.getVisualGroup() == SkinVisualGroup.JUDGE ? judgeTransform :
+					obj.laneElement ? laneTransform : baseTransform;
+			if (next != visualTransform) {
+				renderer.sprite.setTransformMatrix(next);
+				visualTransform = next;
+			}
+		}
 		if (!obj.hasClip()) {
 			obj.draw(renderer);
 			return;

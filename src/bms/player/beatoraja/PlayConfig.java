@@ -60,6 +60,9 @@ public class PlayConfig implements Cloneable {
 	 * レーンカバー表示量(0-1)
 	 */
 	private float lanecover = 0.2f;
+	// Replays embed a PlayConfig without the surrounding player profile's schema.
+	// An unmarked standalone value uses the original fraction of the remaining lane.
+	private boolean fullLaneCover;
 	/**
 	 * レーンカバー使用
 	 */
@@ -168,6 +171,25 @@ public class PlayConfig implements Cloneable {
 
 	public void setLanecover(float lanecover) {
 		this.lanecover = lanecover;
+	}
+
+	/** Actual fraction of the unlifted track covered by SUDDEN+, for sliders and Lua. */
+	public float fullLaneCoverAmount() {
+		if (!enablelanecover) return 0f;
+		float cover = MathUtils.clamp(lanecover, 0f, 1f);
+		if (!enablelift) return cover;
+		float remaining = 1f - MathUtils.clamp(lift, 0f, 1f);
+		return fullLaneCover ? Math.min(cover, remaining) : cover * remaining;
+	}
+
+	/** Convert legacy data once. Already absolute values only need bounds checking. */
+	public void normalizeLaneCover(boolean legacyInput) {
+		if (enablelift && enablelanecover) {
+			float remaining = 1f - MathUtils.clamp(lift, 0f, 1f);
+			if (legacyInput && !fullLaneCover) lanecover *= remaining;
+			lanecover = MathUtils.clamp(lanecover, 0f, remaining);
+		}
+		fullLaneCover = true;
 	}
 
 	public boolean isEnablelanecover() {

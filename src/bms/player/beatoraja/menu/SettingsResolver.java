@@ -215,7 +215,51 @@ public final class SettingsResolver {
 		}
 	}
 
-	/** Undo Session (撤销本次) for every key of {@code mode} plus the player-wide session. */
+	/**
+	 * Apply an interactive edit. SUDDEN+ and LIFT use full-track units and belong to the
+	 * same edit target. Bulk loads and preset restoration already contain the final pair.
+	 */
+	public boolean adjust(PlaySettingKey key, Object value, SettingTier tier, Mode mode, String skinPath) {
+		if (key != PlaySettingKey.LIFT && key != PlaySettingKey.LANECOVER) {
+			return set(key, value, tier, mode, skinPath);
+		}
+		Object normalized = key.normalize(value);
+		if (normalized == null) return false;
+		float amount = (Float) normalized;
+		Mode m = HierarchicalSettingsConfig.canonicalMode(mode);
+		if (!Boolean.TRUE.equals(valueAt(PlaySettingKey.ENABLE_LIFT, tier, m, skinPath))
+				|| !Boolean.TRUE.equals(valueAt(PlaySettingKey.ENABLE_LANECOVER, tier, m, skinPath))) {
+			return set(key, amount, tier, m, skinPath);
+		}
+		float lift = (Float) valueAt(PlaySettingKey.LIFT, tier, m, skinPath);
+		if (key == PlaySettingKey.LANECOVER) {
+			return set(key, Math.min(1f - lift, amount), tier, m, skinPath);
+		}
+		float cover = (Float) valueAt(PlaySettingKey.LANECOVER, tier, m, skinPath);
+		if (!set(key, amount, tier, m, skinPath)) return false;
+		float adjusted = Math.max(0, Math.min(1f - amount, cover + lift - amount));
+		if (!PlaySettingKey.LANECOVER.sameValue(cover, adjusted)) {
+			set(PlaySettingKey.LANECOVER, adjusted, tier, m, skinPath);
+		}
+		return true;
+	}
+
+	// Never derive a parent setting from a lower-level override or a one-song trial.
+	private Object valueAt(PlaySettingKey key, SettingTier tier, Mode mode, String path) {
+		if (tier == SettingTier.SESSION) return effectiveValue(key, mode, path);
+		if (tier == SettingTier.SKIN) {
+			var override = h().activeSkin(mode, path);
+			Object value = override != null ? override.getValues().get(key) : null;
+			if (value != null) return value;
+		}
+		if (tier != SettingTier.GLOBAL && !h().isModeFollowingGlobal(mode, key)) {
+			return key.read(player.getPlayConfig(mode).getPlayconfig());
+		}
+		Object global = h().getGlobal().get(key);
+		return global != null ? global : key.defaultValue();
+	}
+
+	/** Undo temporary edits for this mode and for the current player. */
 	public boolean undoSession(Mode mode) {
 		final HierarchicalSettingsConfig h = h();
 		boolean changed = false;
@@ -419,6 +463,33 @@ public final class SettingsResolver {
 		for (PlaySettingKey key : PlaySettingKey.values()) {
 			if (key.isPlayConfigKey()) materializeModesFollowingGlobal(key);
 		}
+	}
+
+	/** Upgrade each stored ratio in its own scope. Do not create overrides when a value is inherited. */
+	public void migrateRelativeCoverLayers() {
+		if (h().getSchemaVersion() != 1) return;
+		normalizeLayerCover(h().getGlobal(), null);
+		for (SkinSettingsOverride skin : h().getSkins()) {
+			normalizeLayerCover(skin.getValues(), Mode.valueOf(skin.getMode()));
+		}
+		for (int i = 0; i < HierarchicalSettingsConfig.PRESET_COUNT; i++) {
+			normalizeLayerCover(h().getPreset(i).getValues(), null);
+		}
+	}
+
+	private void normalizeLayerCover(PlaySettingsLayer layer, Mode mode) {
+		Object raw = layer.get(PlaySettingKey.LANECOVER);
+		if (!(raw instanceof Float cover)) return;
+		if (!Boolean.TRUE.equals(legacyLayerValue(layer, PlaySettingKey.ENABLE_LIFT, mode))
+				|| !Boolean.TRUE.equals(legacyLayerValue(layer, PlaySettingKey.ENABLE_LANECOVER, mode))) return;
+		float lift = (Float) legacyLayerValue(layer, PlaySettingKey.LIFT, mode);
+		layer.set(PlaySettingKey.LANECOVER, cover * (1f - lift));
+	}
+
+	private Object legacyLayerValue(PlaySettingsLayer layer, PlaySettingKey key, Mode mode) {
+		Object value = layer.get(key);
+		if (value != null) return value;
+		return mode == null ? key.defaultValue() : valueAt(key, SettingTier.MODE, mode, null);
 	}
 
 	private void materializeModesFollowingGlobal(PlaySettingKey key) {

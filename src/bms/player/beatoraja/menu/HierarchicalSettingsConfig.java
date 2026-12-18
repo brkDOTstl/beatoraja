@@ -31,9 +31,8 @@ import bms.model.Mode;
  */
 public final class HierarchicalSettingsConfig {
 	/**
-	 * Schema of the stored values. {@code 1} = Wave 1 semantics: {@code lanecover}/{@code lift}/{@code hidden} keep the
-	 * legacy remaining-lane meaning of {@code PlayConfig}. A future schema (e.g. full-lane LIFT / SUDDEN+) must bump this
-	 * and migrate explicitly; profiles with a higher, unknown schema are left untouched.
+	 * Version 1 stores the cover relative to the lane height left after LIFT.
+	 * Version 2 uses the full lane. Future versions must not be migrated as version 1.
 	 */
 	public static final int CURRENT_SCHEMA_VERSION = 2;
 	public static final int PRESET_COUNT = 3;

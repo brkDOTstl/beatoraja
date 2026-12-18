@@ -5,27 +5,22 @@ import java.util.Arrays;
 /**
  * JSON-serializable per-player configuration for in-play digit hotkeys {@code 0..9}.
  *
- * <p>Default mapping:
- * {@code 1=TOGGLE_LANECOVER}, {@code 2=TOGGLE_LIFT}, {@code 3=TOGGLE_HIDDEN},
- * {@code 4=TOGGLE_AUTO_JUDGE_CALIBRATION}, {@code 5=CYCLE_TRANSLUCENT_LANECOVER},
- * {@code 6=TOGGLE_NO_BLINK}, {@code 7=TOGGLE_PGREAT_FIX},
- * {@code 8=JUDGE_TIMING_MINUS}, {@code 9=JUDGE_TIMING_PLUS}, {@code 0=TOGGLE_HOTKEY_MENU}.
+ * <p>Changing defaults never overwrites an explicitly stored action.
  */
 public final class PlayHotkeyConfig {
-
 	public static final int SLOT_COUNT = 10;
 
 	private static final PlayHotkeyAction[] DEFAULT_ACTIONS = {
-			PlayHotkeyAction.TOGGLE_HOTKEY_MENU,            // 0
-			PlayHotkeyAction.TOGGLE_LANECOVER,              // 1
-			PlayHotkeyAction.TOGGLE_LIFT,                   // 2
-			PlayHotkeyAction.TOGGLE_HIDDEN,                 // 3
-			PlayHotkeyAction.TOGGLE_AUTO_JUDGE_CALIBRATION, // 4
-			PlayHotkeyAction.CYCLE_TRANSLUCENT_LANECOVER,   // 5
-			PlayHotkeyAction.TOGGLE_NO_BLINK,               // 6
-			PlayHotkeyAction.TOGGLE_PGREAT_FIX,             // 7
-			PlayHotkeyAction.JUDGE_TIMING_MINUS,            // 8
-			PlayHotkeyAction.JUDGE_TIMING_PLUS              // 9
+			PlayHotkeyAction.TOGGLE_AUTO_JUDGE_CALIBRATION, // 0
+			PlayHotkeyAction.ADJUST_LANE_POSITION, // 1
+			PlayHotkeyAction.ADJUST_LANE_SCALE, // 2
+			PlayHotkeyAction.ADJUST_JUDGE_POSITION, // 3
+			PlayHotkeyAction.ADJUST_NOTE_SIZE, // 4
+			PlayHotkeyAction.CYCLE_DARK, // 5
+			PlayHotkeyAction.ADJUST_BOMB, // 6
+			PlayHotkeyAction.ADJUST_BEAM, // 7
+			PlayHotkeyAction.JUDGE_TIMING_MINUS, // 8
+			PlayHotkeyAction.JUDGE_TIMING_PLUS // 9
 	};
 
 	private boolean enabled = true;

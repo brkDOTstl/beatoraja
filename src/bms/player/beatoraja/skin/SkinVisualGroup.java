@@ -8,6 +8,7 @@ public enum SkinVisualGroup {
 	NONE,
 	BOMB,
 	HOLD,
+	KEY_BEAM,
 	LANE_COVER,
 	JUDGE
 }

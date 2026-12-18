@@ -90,7 +90,8 @@ public final class InGameMenuController {
 		SKIN_SETTINGS,
 		PRESETS,
 		PLAYER_PROFILE,
-		QUIT_GAME
+		QUIT_GAME,
+		HOTKEY_SETTINGS
 	}
 
 	public record RootAction(RootActionId id, String label, boolean enabled, String hint) {
@@ -413,6 +414,7 @@ public final class InGameMenuController {
 			actions.add(new RootAction(RootActionId.PLAY_SETTINGS, "游玩设置", true, "4层设置"));
 			actions.add(new RootAction(RootActionId.SKIN_SETTINGS, "皮肤设置", canSkin,
 					canSkin ? "可拖动浮窗" : "当前不可切换"));
+			actions.add(new RootAction(RootActionId.HOTKEY_SETTINGS, "快捷键菜单", true, ""));
 			actions.add(new RootAction(RootActionId.PRESETS, "自定义预设 (1-3)", true, ""));
 			actions.add(new RootAction(RootActionId.PLAYER_PROFILE, "切换玩家", true, pendingHint));
 		} else if (current instanceof MusicSelector) {
@@ -420,6 +422,7 @@ public final class InGameMenuController {
 			actions.add(new RootAction(RootActionId.PLAY_SETTINGS, "游玩设置", true, "4层设置"));
 			actions.add(new RootAction(RootActionId.SKIN_SETTINGS, "皮肤设置", canSkin,
 					canSkin ? "可拖动浮窗" : "当前不可切换"));
+			actions.add(new RootAction(RootActionId.HOTKEY_SETTINGS, "快捷键菜单", true, ""));
 			actions.add(new RootAction(RootActionId.PRESETS, "自定义预设 (1-3)", true, ""));
 			actions.add(new RootAction(RootActionId.PLAYER_PROFILE, "切换玩家", true, pendingHint));
 			actions.add(new RootAction(RootActionId.QUIT_GAME, "退出游戏", true, ""));
@@ -428,6 +431,7 @@ public final class InGameMenuController {
 			actions.add(new RootAction(RootActionId.PLAY_SETTINGS, "游玩设置", true, "4层设置"));
 			actions.add(new RootAction(RootActionId.SKIN_SETTINGS, "皮肤设置", canSkin,
 					canSkin ? "可拖动浮窗" : "当前不可切换"));
+			actions.add(new RootAction(RootActionId.HOTKEY_SETTINGS, "快捷键菜单", true, ""));
 			actions.add(new RootAction(RootActionId.PRESETS, "自定义预设 (1-3)", true, ""));
 			actions.add(new RootAction(RootActionId.PLAYER_PROFILE, "切换玩家", true, pendingHint));
 			actions.add(new RootAction(RootActionId.QUIT_GAME, "退出游戏", true, ""));
@@ -479,6 +483,10 @@ public final class InGameMenuController {
 			}
 			case PLAYER_PROFILE -> {
 				openView(View.PLAYER_PROFILE);
+				return true;
+			}
+			case HOTKEY_SETTINGS -> {
+				main.toggleHotkeyMenu();
 				return true;
 			}
 			case QUIT_GAME -> {
@@ -700,11 +708,11 @@ public final class InGameMenuController {
 		if (nextValue == null) {
 			return false;
 		}
-		final boolean changed = resolver.set(key, nextValue, target, mode, skinPath);
+		final boolean changed = resolver.adjust(key, nextValue, target, mode, skinPath);
 		if (changed) {
 			applyLiveIfImmediate(key);
 			if (target.isPersistent() && !persistPlayerConfig()) {
-				setStatus("「" + labelFor(key) + "」已在内存中更新为 " + formatSettingValue(key, nextValue)
+				setStatus("「" + labelFor(key) + "」已在内存中更新为 " + formatSettingValue(key, resolver.effectiveValue(key, mode, skinPath))
 						+ "，但保存到磁盘失败（请检查玩家目录权限）", true);
 				dirty = true;
 				return false;

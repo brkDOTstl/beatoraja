@@ -32,6 +32,9 @@ public final class SkinVisualGroupClassifier {
 		if (SkinPropertyMapper.isBombTimerId(timerId)) {
 			return SkinVisualGroup.BOMB;
 		}
+		if (SkinPropertyMapper.isKeyBeamTimerId(timerId)) {
+			return SkinVisualGroup.KEY_BEAM;
+		}
 		// LANE_COVER (strictly excludes HIDDEN cover / SkinHidden / OFFSET_HIDDEN_COVER)
 		if (skin instanceof PlaySkin ps && obj == ps.laneCover) {
 			return SkinVisualGroup.LANE_COVER;
@@ -72,6 +75,18 @@ public final class SkinVisualGroupClassifier {
 				continue;
 			}
 			obj.setVisualGroup(classify(obj, skin));
+			obj.laneElement = obj.getVisualGroup() != SkinVisualGroup.NONE
+					|| obj instanceof bms.player.beatoraja.play.SkinNote
+					|| obj instanceof bms.player.beatoraja.play.SkinHidden;
+			if (!obj.laneElement && obj.getOffsetID() != null) {
+				for (int offset : obj.getOffsetID()) {
+					if (offset == SkinProperty.OFFSET_LIFT || offset == SkinProperty.OFFSET_NOTES_1P
+							|| offset == SkinProperty.OFFSET_HIDDEN_COVER || offset == SkinProperty.OFFSET_LIFT_OBSOLETE) {
+						obj.laneElement = true;
+						break;
+					}
+				}
+			}
 			if (obj instanceof SkinJudge judge) {
 				for (int i = 0; i < 7; i++) {
 					final SkinImage jImg = judge.getJudge(i);

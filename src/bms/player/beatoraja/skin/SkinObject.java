@@ -136,6 +136,8 @@ public abstract class SkinObject extends DisposableObject {
 	private TextureRegion tmpImage = new TextureRegion();
 	private SkinVisualGroup visualGroup = SkinVisualGroup.NONE;
 	private float peakDstAlpha = -1f;
+	private float judgeOpacity = 1f;
+	boolean laneElement;
 	
 	public SkinObjectDestination[] getAllDestination() {
 		return dst;
@@ -661,12 +663,16 @@ public abstract class SkinObject extends DisposableObject {
 			return;
 		}
 		final CoreVisualSettings visual = activeVisualSettings(state);
-		if (visual == null || visual.isDefault()) {
+		if (visual == null) {
 			return;
 		}
 		switch (visualGroup) {
 			case BOMB -> applyAlphaAndCenterScale(visual.getBombAlpha(), visual.getBombScale());
 			case HOLD -> applyAlphaAndCenterScale(visual.getHoldAlpha(), visual.getHoldScale());
+			case KEY_BEAM -> {
+				applyAlphaAndCenterScale(visual.get(CoreVisualSettings.Tune.BEAM_ALPHA) * .01f, 1f);
+				region.height *= visual.get(CoreVisualSettings.Tune.BEAM_HEIGHT) * .01f;
+			}
 			case LANE_COVER -> {
 				final float alpha = visual.getLaneCoverAlpha();
 				if (alpha <= 0.0001f) {
@@ -681,9 +687,9 @@ public abstract class SkinObject extends DisposableObject {
 				}
 			}
 			case JUDGE -> {
-				if (visual.isNoBlink()) {
-					stabilizeBlinkAlpha();
-				}
+				judgeOpacity = visual.get(CoreVisualSettings.Tune.JUDGE_ALPHA) * .01f;
+				applyAlphaAndCenterScale(judgeOpacity, 1f);
+				if (visual.isNoBlink()) stabilizeBlinkAlpha();
 			}
 			default -> {
 			}
@@ -733,6 +739,7 @@ public abstract class SkinObject extends DisposableObject {
 			}
 			peakDstAlpha = peak;
 		}
+		if (visualGroup == SkinVisualGroup.JUDGE) peak *= judgeOpacity;
 		if (peak > 0f && color.a < peak) {
 			color.a = peak;
 		}

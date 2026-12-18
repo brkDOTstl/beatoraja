@@ -101,33 +101,52 @@ public final class SkinJudge extends SkinObject {
             return;
         }
 		super.prepare(time, state);
-		
+
+		final CoreVisualSettings visual = activeVisualSettings(state);
+		final boolean noBlink = visual != null && visual.isNoBlink();
+		final boolean pgreatFix = visual != null && visual.isPgreatFix();
+
         final Gauge gauge = ((BMSPlayer)state).getGauge(player == 1 ? 1 : 0).getGauge();
         
-        if(judgenow == 0 && gauge.isMax()) {
-        	nowJudge = judge[6] != null ? judge[6] : judge[0];
-        	nowCount = count[6] != null ? count[6] : count[0];
-        } else {
-        	nowJudge = judge[judgenow];
-        	nowCount = judgenow < 3 ? count[judgenow] : null;        	
-        }
-        
-        if(nowJudge != null) {
-        	nowJudge.prepare(time, state);
-        } else {
-        	draw = false;
-        	return;
-        }
-        
-    	if(nowJudge.draw) {
-            if(nowCount != null) {
-            	nowCount.prepare(time, state, ((BMSPlayer)state).getJudgeManager().getNowCombo(player), nowJudge.region.x, nowJudge.region.y);
-            	nowJudge.region.x += shift ? -nowCount.getLength() / 2 : 0;
-            }        		
-    	} else {
-        	draw = false;
-        	return;    		
-    	}
+		if (judgenow == 0) {
+			if (pgreatFix) {
+				nowJudge = judge[0] != null ? judge[0] : judge[6];
+				nowCount = count[0] != null ? count[0] : count[6];
+			} else if (gauge.isMax()) {
+				nowJudge = judge[6] != null ? judge[6] : judge[0];
+				nowCount = count[6] != null ? count[6] : count[0];
+			} else {
+				nowJudge = judge[0];
+				nowCount = count[0];
+			}
+		} else {
+			nowJudge = judge[judgenow];
+			nowCount = judgenow < 3 ? count[judgenow] : null;
+		}
+
+		final boolean forceStatic = noBlink || (judgenow == 0 && pgreatFix);
+		if (nowJudge != null) {
+			nowJudge.prepare(time, state, 0f, 0f, forceStatic);
+			if (forceStatic) {
+				nowJudge.stabilizeBlinkAlpha();
+			}
+		} else {
+			draw = false;
+			return;
+		}
+
+		if (nowJudge.draw) {
+			if (nowCount != null) {
+				nowCount.prepare(time, state, ((BMSPlayer)state).getJudgeManager().getNowCombo(player), nowJudge.region.x, nowJudge.region.y, forceStatic);
+				if (forceStatic) {
+					nowCount.stabilizeBlinkAlpha();
+				}
+				nowJudge.region.x += shift ? -nowCount.getLength() / 2 : 0;
+			}
+		} else {
+			draw = false;
+			return;
+		}
 	}
 
     @Override

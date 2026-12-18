@@ -99,9 +99,9 @@ public final class HierarchicalSettingsIsolationTest {
 
 			PlayerConfig loaded = PlayerConfig.readPlayerConfig(tempRoot.toString(), "legacy1", ControllerBackend.JINPUT);
 			check(loaded != null, "legacy player config loaded");
-			checkEq(1500, loaded.getEscAbortPressDuration(), "legacy JSON defaults escAbortPressDuration=1500");
+			checkEq(1000, loaded.getEscAbortPressDuration(), "legacy JSON defaults escAbortPressDuration=1000");
 			checkEq(HierarchicalSettingsConfig.CURRENT_SCHEMA_VERSION,
-					loaded.getHierarchicalSettings().getSchemaVersion(), "schemaVersion defaults to 1");
+					loaded.getHierarchicalSettings().getSchemaVersion(), "schemaVersion defaults to CURRENT_SCHEMA_VERSION");
 			checkEq(SettingTier.MODE, loaded.getHierarchicalSettings().getDefaultSaveTarget(),
 					"defaultSaveTarget defaults to MODE");
 
@@ -125,8 +125,8 @@ public final class HierarchicalSettingsIsolationTest {
 							"legacy player key mismatch for " + key + ": expected=" + expected + ", actual=" + actual);
 				}
 			}
-			checkEq(1500, resolver.effectiveValue(PlaySettingKey.ESC_ABORT_PRESS_DURATION, Mode.BEAT_7K, null),
-					"resolved ESC_ABORT_PRESS_DURATION == 1500");
+			checkEq(1000, resolver.effectiveValue(PlaySettingKey.ESC_ABORT_PRESS_DURATION, Mode.BEAT_7K, null),
+					"resolved ESC_ABORT_PRESS_DURATION == 1000");
 		} finally {
 			deleteTree(tempRoot);
 		}

@@ -271,6 +271,7 @@ public class Skin {
 		
 		prepareduration = state.main.getConfig().getPrepareFramePerSecond() > 0 ? 1000000 / state.main.getConfig().getPrepareFramePerSecond() : 1;
 		nextpreparetime = -1;
+		SkinVisualGroupClassifier.classifySkin(this);
 	}
 	
 	private SkinObjectRenderer renderer;

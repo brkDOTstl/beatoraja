@@ -38,6 +38,7 @@ public final class SkinSlider extends SkinObject {
 	 * slider値反映先
 	 */	
 	private final FloatWriter writer;
+	private final int sliderType;
 
 	private TextureRegion currentImage;
 	private float currentValue;
@@ -46,6 +47,7 @@ public final class SkinSlider extends SkinObject {
 		source = new SkinSourceImage(image, timer ,cycle);
 		this.direction = angle;
 		this.range = range;
+		this.sliderType = type;
 		ref = FloatPropertyFactory.getRateProperty(type);
 		writer = changeable ? FloatPropertyFactory.getRateWriter(type) : null;
 	}
@@ -58,6 +60,7 @@ public final class SkinSlider extends SkinObject {
 		source = new SkinSourceImage(image, timer ,cycle);
 		this.direction = angle;
 		this.range = range;
+		this.sliderType = -1;
 		this.ref = ref;
 		this.writer = writer;
 	}
@@ -66,6 +69,7 @@ public final class SkinSlider extends SkinObject {
 		source = new SkinSourceImage(image, timer ,cycle);
 		this.direction = angle;
 		this.range = range;
+		this.sliderType = type;
 		ref = new RateProperty(type, min, max);
 		writer = null;
 	}
@@ -74,6 +78,7 @@ public final class SkinSlider extends SkinObject {
 		source = new SkinSourceImage(image, timer ,cycle);
 		this.direction = angle;
 		this.range = range;
+		this.sliderType = type;
 		ref = FloatPropertyFactory.getRateProperty(type);
 		writer = changeable ? FloatPropertyFactory.getRateWriter(type) : null;
 	}
@@ -82,6 +87,7 @@ public final class SkinSlider extends SkinObject {
 		source = new SkinSourceImage(image, timer ,cycle);
 		this.direction = angle;
 		this.range = range;
+		this.sliderType = -1;
 		this.ref = ref;
 		this.writer = writer;
 	}
@@ -90,8 +96,13 @@ public final class SkinSlider extends SkinObject {
 		source = new SkinSourceImage(image, timer ,cycle);
 		this.direction = angle;
 		this.range = range;
+		this.sliderType = type;
 		ref = new RateProperty(type, min, max);
 		writer = null;
+	}
+
+	public int getSliderType() {
+		return sliderType;
 	}
 
 	public boolean validate() {

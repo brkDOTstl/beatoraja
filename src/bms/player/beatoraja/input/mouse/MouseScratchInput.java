@@ -132,6 +132,11 @@ public class MouseScratchInput {
             mouseScratchChanged[control[1]] = false;
         }
 
+        if (control.length > 2 && control[2] >= 0 && mouseScratchChanged[control[2]]) {
+            this.bmsPlayerInputProcessor.functionChanged(mouseScratchState[control[2]]);
+            mouseScratchChanged[control[2]] = false;
+        }
+
         for (int i=0; i<keys.length; i++) {
             if (keys[i] >= 0) {
                 this.bmsPlayerInputProcessor.setAnalogState(i, true, getMouseAnalogValue(keys[i]));
@@ -143,7 +148,7 @@ public class MouseScratchInput {
         MouseScratchConfig msconfig = config.getMouseScratchConfig();
         this.keys = msconfig.getKeyAssign().clone();
         this.duration = config.getDuration();
-        this.control = new int[] { msconfig.getStart(), msconfig.getSelect() };
+        this.control = new int[] { msconfig.getStart(), msconfig.getSelect(), msconfig.getFunction() };
 
         this.mouseScratchEnabled = msconfig.isMouseScratchEnabled();
         if (Gdx.input instanceof PollingLwjgl3Input input) input.setMouseScratchEnabled(mouseScratchEnabled);

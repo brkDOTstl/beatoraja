@@ -42,6 +42,10 @@ public class BMControllerInputProcessor extends BMSPlayerInputDevice {
 	 */
 	private int select = BMKeys.BUTTON_10;
 	/**
+	 * ファンクションキーアサイン
+	 */
+	private int function = -1;
+	/**
 	 * 各AXIS値(-1.0 - 1.0)
 	 */
 	private float[] axis = new float[AXIS_LENGTH];
@@ -73,6 +77,7 @@ public class BMControllerInputProcessor extends BMSPlayerInputDevice {
         if (controlSide != side) {
             bmsPlayerInputProcessor.startChanged(controlSide, false);
             bmsPlayerInputProcessor.setSelectPressed(controlSide, false);
+            bmsPlayerInputProcessor.functionChanged(controlSide, false);
             controlSide = side;
         }
     }
@@ -116,6 +121,10 @@ public class BMControllerInputProcessor extends BMSPlayerInputDevice {
 		this.buttons = controllerConfig.getKeyAssign().clone();
 		this.start = controllerConfig.getStart();
 		this.select = controllerConfig.getSelect();
+		this.function = controllerConfig.getFunction();
+		if (this.function < 0) {
+			bmsPlayerInputProcessor.functionChanged(controlSide, false);
+		}
 		this.duration = controllerConfig.getDuration();
 		this.jkoc = controllerConfig.getJKOC();
 
@@ -280,6 +289,10 @@ public class BMControllerInputProcessor extends BMSPlayerInputDevice {
             this.bmsPlayerInputProcessor.setSelectPressed(controlSide, buttonstate[select]);
             buttonchanged[select] = false;
         }
+        if (function >= 0 && function < BMKeys.MAXID && buttonchanged[function]) {
+            this.bmsPlayerInputProcessor.functionChanged(controlSide, buttonstate[function]);
+            buttonchanged[function] = false;
+        }
 
         boolean isAnalog = !jkoc && analogScratchAlgorithm != null;
         for (int i = 0; i < buttons.length; i++) {
@@ -307,6 +320,7 @@ public class BMControllerInputProcessor extends BMSPlayerInputDevice {
         }
         if (start == button) bmsPlayerInputProcessor.startChanged(controlSide, down);
         else if (select == button) bmsPlayerInputProcessor.setSelectPressed(controlSide, down);
+        else if (function >= 0 && function == button) bmsPlayerInputProcessor.functionChanged(controlSide, down);
     }
 
     private QueuedController rawController() {
@@ -326,6 +340,7 @@ public class BMControllerInputProcessor extends BMSPlayerInputDevice {
         }
         if (start >= 0 && start < buttonstate.length && buttonstate[start]) bmsPlayerInputProcessor.startChanged(controlSide, false);
         if (select >= 0 && select < buttonstate.length && buttonstate[select]) bmsPlayerInputProcessor.setSelectPressed(controlSide, false);
+        if (function >= 0 && function < buttonstate.length && buttonstate[function]) bmsPlayerInputProcessor.functionChanged(controlSide, false);
         Arrays.fill(buttonstate, false);
         Arrays.fill(buttonchanged, false);
         Arrays.fill(buttontime, Long.MIN_VALUE);

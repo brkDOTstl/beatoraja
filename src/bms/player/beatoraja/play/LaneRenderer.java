@@ -233,12 +233,71 @@ public class LaneRenderer implements Disposable {
 		return playconfig.getLift();
 	}
 
+	/**
+	 * Effective SUDDEN+ ratio relative to the lifted lane height {@code (hu - hl)}.
+	 * When only SUDDEN+ is enabled, returns {@code lanecover} directly (vanilla parity).
+	 * When both LIFT and SUDDEN+ are enabled, both are fractions of the full lane height ({@code 0..1}),
+	 * so this returns {@code S_full / (1 - L)}.
+	 */
+	public float getEffectiveLanecoverRatio() {
+		if (!playconfig.isEnablelanecover()) {
+			return 0f;
+		}
+		final float cover = MathUtils.clamp(playconfig.getLanecover(), 0f, 1f);
+		if (!playconfig.isEnablelift()) {
+			return cover;
+		}
+		final float lift = MathUtils.clamp(playconfig.getLift(), 0f, 1f);
+		final float remaining = Math.max(0f, 1f - lift);
+		if (remaining <= 0f) {
+			return 0f;
+		}
+		final float sFull = Math.min(cover, remaining);
+		return Math.min(1f, sFull / remaining);
+	}
+
+	public float getFullLaneLanecover() {
+		if (!playconfig.isEnablelanecover()) {
+			return 0f;
+		}
+		final float cover = MathUtils.clamp(playconfig.getLanecover(), 0f, 1f);
+		if (!playconfig.isEnablelift()) {
+			return cover;
+		}
+		final float lift = MathUtils.clamp(playconfig.getLift(), 0f, 1f);
+		return Math.min(cover, Math.max(0f, 1f - lift));
+	}
+
+	private double resolveSpeedTargetBpm() {
+		return playconfig.isEnableHispeedAutoAdjust() && nowbpm > 0 ? nowbpm : basebpm;
+	}
+
 	public void setLiftRegion(float liftRegion) {
-		playconfig.setLift(liftRegion < 0 ? 0 : (liftRegion > 1 ? 1 : liftRegion));
+		final float prevLift = MathUtils.clamp(playconfig.getLift(), 0f, 1f);
+		final float nextLift = MathUtils.clamp(liftRegion, 0f, 1f);
+		playconfig.setLift(nextLift);
+		if (playconfig.isEnablelift() && playconfig.isEnablelanecover()) {
+			final float prevCover = MathUtils.clamp(playconfig.getLanecover(), 0f, 1f);
+			final float maxCover = Math.max(0f, 1f - nextLift);
+			final float nextCover = MathUtils.clamp(prevCover - (nextLift - prevLift), 0f, maxCover);
+			playconfig.setLanecover(nextCover);
+			final double targetBpm = resolveSpeedTargetBpm();
+			if (targetBpm > 0) {
+				resetHispeed(targetBpm);
+			}
+		}
 	}
 
 	public void setEnableLift(boolean enableLift) {
 		playconfig.setEnablelift(enableLift);
+		if (enableLift && playconfig.isEnablelanecover()) {
+			final float maxCover = Math.max(0f, 1f - MathUtils.clamp(playconfig.getLift(), 0f, 1f));
+			playconfig.setLanecover(MathUtils.clamp(playconfig.getLanecover(), 0f, maxCover));
+			final double targetBpm = resolveSpeedTargetBpm();
+			if (targetBpm > 0) {
+				resetHispeed(targetBpm);
+			}
+		}
 	}
 
 	public float getLanecover() {
@@ -246,18 +305,32 @@ public class LaneRenderer implements Disposable {
 	}
 
 	public void resetHispeed(double targetbpm) {
-		if (playconfig.getFixhispeed() != PlayConfig.FIX_HISPEED_OFF) {
-			playconfig.setHispeed((float) ((2400f / (targetbpm / 100) / playconfig.getDuration()) * (1 - (playconfig.isEnablelanecover() ? playconfig.getLanecover() : 0))));
+		if (playconfig.getFixhispeed() != PlayConfig.FIX_HISPEED_OFF && targetbpm > 0) {
+			final float effectiveCover = getEffectiveLanecoverRatio();
+			playconfig.setHispeed((float) ((2400f / (targetbpm / 100) / playconfig.getDuration()) * (1f - effectiveCover)));
 		}
 	}
 	
 	public void setLanecover(float lanecover) {
-		playconfig.setLanecover(lanecover < 0 ? 0 : (lanecover > 1 ? 1 : lanecover));
-		resetHispeed(basebpm);
+		final float maxCover = playconfig.isEnablelift()
+				? Math.max(0f, 1f - MathUtils.clamp(playconfig.getLift(), 0f, 1f))
+				: 1f;
+		playconfig.setLanecover(MathUtils.clamp(lanecover, 0f, maxCover));
+		if (basebpm > 0) {
+			resetHispeed(basebpm);
+		}
 	}
 
 	public void setEnableLanecover(boolean b) {
 		playconfig.setEnablelanecover(b);
+		if (b && playconfig.isEnablelift()) {
+			final float maxCover = Math.max(0f, 1f - MathUtils.clamp(playconfig.getLift(), 0f, 1f));
+			playconfig.setLanecover(MathUtils.clamp(playconfig.getLanecover(), 0f, maxCover));
+			final double targetBpm = resolveSpeedTargetBpm();
+			if (targetBpm > 0) {
+				resetHispeed(targetBpm);
+			}
+		}
 	}
 
 	public boolean isEnableLanecover() {
@@ -303,19 +376,24 @@ public class LaneRenderer implements Disposable {
 				}
 			}
 			case LANECOVER -> {
-				playconfig.setLanecover((Float) normalized);
+				setLanecover((Float) normalized);
 				if (targetBpm > 0) {
 					resetHispeed(targetBpm);
 				}
 			}
 			case ENABLE_LANECOVER -> {
-				playconfig.setEnablelanecover((Boolean) normalized);
+				setEnableLanecover((Boolean) normalized);
 				if (targetBpm > 0) {
 					resetHispeed(targetBpm);
 				}
 			}
 			case LIFT -> setLiftRegion((Float) normalized);
-			case ENABLE_LIFT -> setEnableLift((Boolean) normalized);
+			case ENABLE_LIFT -> {
+				setEnableLift((Boolean) normalized);
+				if (targetBpm > 0) {
+					resetHispeed(targetBpm);
+				}
+			}
 			case HIDDEN -> setHiddenCover((Float) normalized);
 			case ENABLE_HIDDEN -> setEnableHidden((Boolean) normalized);
 			case LANECOVER_MARGIN_LOW -> playconfig.setLanecovermarginlow((Float) normalized);
@@ -346,7 +424,7 @@ public class LaneRenderer implements Disposable {
 		playconfig.setHispeed(next);
 		if (playconfig.getFixhispeed() != PlayConfig.FIX_HISPEED_OFF && basebpm > 0) {
 			// BMSPlayer saves the green number for fixed HS, so keep it consistent with the new speed.
-			double visible = playconfig.isEnablelanecover() ? 1 - playconfig.getLanecover() : 1;
+			double visible = 1.0 - getEffectiveLanecoverRatio();
 			int duration = (int) Math.round(240000 * visible / basebpm / next);
 			playconfig.setDuration(MathUtils.clamp(duration, PlayConfig.DURATION_MIN, PlayConfig.DURATION_MAX));
 		}
@@ -567,11 +645,15 @@ public class LaneRenderer implements Disposable {
 		}
 		double y = hl;
 
-		final float lanecover = playconfig.isEnablelanecover() ? playconfig.getLanecover() : 0;
+		final float lanecover = getEffectiveLanecoverRatio();
+		final float fullLaneCover = getFullLaneLanecover();
 		currentduration = (int) Math.round(region * (1 - lanecover));
 		
 		if (side == 0) main.getOffsetValue(OFFSET_LIFT).y = (float) (hl - lanes[firstLane].region.y);
-		main.getOffsetValue(side == 1 ? OFFSET_LANECOVER_2P : OFFSET_LANECOVER).y = (float) ((hl - hu) * lanecover);
+		main.getOffsetValue(side == 1 ? OFFSET_LANECOVER_2P : OFFSET_LANECOVER).y = (float) (
+				playconfig.isEnablelift() && playconfig.isEnablelanecover()
+						? -lanes[firstLane].region.height * fullLaneCover
+						: (hl - hu) * lanecover);
         if (!main.isBattle()) main.getOffsetValue(OFFSET_LANECOVER_2P).y = main.getOffsetValue(OFFSET_LANECOVER).y;
 		// TODO HIDDENとLIFT混在の必要性とHIDDENの必要性
 		if (side == 0) {

@@ -48,7 +48,10 @@ public final class PlayerConfig {
 	/** ESC long-press abort threshold (ms); independent of {@link #getExitPressDuration()}. */
 	public static final int ESC_ABORT_PRESS_DURATION_MIN = 200;
 	public static final int ESC_ABORT_PRESS_DURATION_MAX = 10000;
-	public static final int ESC_ABORT_PRESS_DURATION_DEFAULT = 1500;
+	public static final int ESC_ABORT_PRESS_DURATION_DEFAULT = 1000;
+	public static final int AUTO_JUDGE_CALIBRATION_OFF = 0;
+	public static final int AUTO_JUDGE_CALIBRATION_BEATORAJA = 1;
+	public static final int AUTO_JUDGE_CALIBRATION_LR2_IIDX = 2;
 	public static final int EXTRA_NOTE_DEPTH_MIN = 0;
 	public static final int EXTRA_NOTE_DEPTH_MAX = 100;
 	public static final int MAX_REQUEST_COUNT_MIN = 0;
@@ -119,13 +122,14 @@ public final class PlayerConfig {
 	 */
 	private int judgetiming = 0;
 	
-	public static final int JUDGETIMING_MAX = 500;
-	public static final int JUDGETIMING_MIN = -500;
+	public static final int JUDGETIMING_MAX = 2000;
+	public static final int JUDGETIMING_MIN = -2000;
 	
 	/**
 	 * ディスプレイ表示タイミング自動調整
 	 */
 	private boolean notesDisplayTimingAutoAdjust = false;
+	private int autoJudgeCalibrationMode = AUTO_JUDGE_CALIBRATION_LR2_IIDX;
 
     /**
      * 選曲時のモードフィルター
@@ -250,6 +254,10 @@ public final class PlayerConfig {
 	 */
 	private bms.player.beatoraja.menu.HierarchicalSettingsConfig hierarchicalSettings =
 			new bms.player.beatoraja.menu.HierarchicalSettingsConfig();
+	private bms.player.beatoraja.menu.PlayHotkeyConfig playHotkeys =
+			new bms.player.beatoraja.menu.PlayHotkeyConfig();
+	private bms.player.beatoraja.skin.CoreVisualSettings coreVisualSettings =
+			new bms.player.beatoraja.skin.CoreVisualSettings();
 
 	/**
 	 * Guide SE
@@ -1022,6 +1030,40 @@ public final class PlayerConfig {
 		getHierarchicalSettings().validate();
 	}
 
+	public int getAutoJudgeCalibrationMode() {
+		return autoJudgeCalibrationMode;
+	}
+
+	public void setAutoJudgeCalibrationMode(int autoJudgeCalibrationMode) {
+		this.autoJudgeCalibrationMode = MathUtils.clamp(
+				autoJudgeCalibrationMode, AUTO_JUDGE_CALIBRATION_OFF, AUTO_JUDGE_CALIBRATION_LR2_IIDX);
+	}
+
+	public bms.player.beatoraja.menu.PlayHotkeyConfig getPlayHotkeys() {
+		if (playHotkeys == null) {
+			playHotkeys = new bms.player.beatoraja.menu.PlayHotkeyConfig();
+		}
+		return playHotkeys;
+	}
+
+	public void setPlayHotkeys(bms.player.beatoraja.menu.PlayHotkeyConfig playHotkeys) {
+		this.playHotkeys = playHotkeys != null ? playHotkeys : new bms.player.beatoraja.menu.PlayHotkeyConfig();
+		this.playHotkeys.validate();
+	}
+
+	public bms.player.beatoraja.skin.CoreVisualSettings getCoreVisualSettings() {
+		if (coreVisualSettings == null) {
+			coreVisualSettings = new bms.player.beatoraja.skin.CoreVisualSettings();
+		}
+		return coreVisualSettings;
+	}
+
+	public void setCoreVisualSettings(bms.player.beatoraja.skin.CoreVisualSettings coreVisualSettings) {
+		this.coreVisualSettings = coreVisualSettings != null ? coreVisualSettings
+				: new bms.player.beatoraja.skin.CoreVisualSettings();
+		this.coreVisualSettings.validate();
+	}
+
 	public boolean isGuideSE() {
 		return isGuideSE;
 	}
@@ -1450,9 +1492,56 @@ public final class PlayerConfig {
 		maxRequestCount = MathUtils.clamp(maxRequestCount, MAX_REQUEST_COUNT_MIN, MAX_REQUEST_COUNT_MAX);
 
 		escAbortPressDuration = sanitizeEscAbortPressDuration(escAbortPressDuration);
-		getHierarchicalSettings().validate();
+		autoJudgeCalibrationMode = MathUtils.clamp(
+				autoJudgeCalibrationMode, AUTO_JUDGE_CALIBRATION_OFF, AUTO_JUDGE_CALIBRATION_LR2_IIDX);
+		getPlayHotkeys().validate();
+		getCoreVisualSettings().validate();
+		final bms.player.beatoraja.menu.HierarchicalSettingsConfig hs = getHierarchicalSettings();
+		hs.validate();
+		if (hs.getSchemaVersion() == 1) {
+			migrateDualLiftLanecoverToFullLane();
+			hs.setSchemaVersion(bms.player.beatoraja.menu.HierarchicalSettingsConfig.CURRENT_SCHEMA_VERSION);
+		} else {
+			clampDualLiftLanecoverInBounds();
+		}
 		// Keep legacy per-mode PlayConfig equal to the inherited value for modes that follow GLOBAL.
 		new bms.player.beatoraja.menu.SettingsResolver(this).materializeModesFollowingGlobal();
+	}
+
+	private void clampDualLiftLanecoverInBounds() {
+		for (PlayModeConfig pmc : new PlayModeConfig[] { mode5, mode7, mode10, mode14, mode9, mode24, mode24double }) {
+			if (pmc == null) continue;
+			clampPlayConfigDualLiftLanecover(pmc.getPlayconfig());
+			clampPlayConfigDualLiftLanecover(pmc.getBattle2PPlayconfig());
+		}
+	}
+
+	private static void clampPlayConfigDualLiftLanecover(PlayConfig pc) {
+		if (pc == null || !pc.isEnablelift() || !pc.isEnablelanecover()) {
+			return;
+		}
+		final float maxCover = Math.max(0f, 1f - MathUtils.clamp(pc.getLift(), 0f, 1f));
+		if (pc.getLanecover() > maxCover) {
+			pc.setLanecover(maxCover);
+		}
+	}
+
+	private void migrateDualLiftLanecoverToFullLane() {
+		for (PlayModeConfig pmc : new PlayModeConfig[] { mode5, mode7, mode10, mode14, mode9, mode24, mode24double }) {
+			if (pmc == null) continue;
+			migratePlayConfigDualLiftLanecover(pmc.getPlayconfig());
+			migratePlayConfigDualLiftLanecover(pmc.getBattle2PPlayconfig());
+		}
+	}
+
+	private static void migratePlayConfigDualLiftLanecover(PlayConfig pc) {
+		if (pc == null || !pc.isEnablelift() || !pc.isEnablelanecover()) {
+			return;
+		}
+		final float lift = MathUtils.clamp(pc.getLift(), 0f, 1f);
+		final float maxCover = Math.max(0f, 1f - lift);
+		final float migrated = MathUtils.clamp(pc.getLanecover() * maxCover, 0f, maxCover);
+		pc.setLanecover(migrated);
 	}
 
 	private static BarSorter[] sanitizeBarSorters(BarSorter[] sorters) {

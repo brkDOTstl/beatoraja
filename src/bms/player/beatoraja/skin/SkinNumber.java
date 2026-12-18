@@ -136,6 +136,12 @@ public final class SkinNumber extends SkinObject {
 	}
 
 	public void prepare(long time, MainState state, int value, float offsetX, float offsetY) {
+		final CoreVisualSettings visual = activeVisualSettings(state);
+		final boolean forceStatic = getVisualGroup() == SkinVisualGroup.JUDGE && visual != null && visual.isNoBlink();
+		prepare(time, state, value, offsetX, offsetY, forceStatic);
+	}
+
+	public void prepare(long time, MainState state, int value, float offsetX, float offsetY, boolean forceStaticFrame) {
 		if (value == Integer.MIN_VALUE || value == Integer.MAX_VALUE) {
 			length = 0;
 			draw = false;
@@ -152,7 +158,9 @@ public final class SkinNumber extends SkinObject {
 			length = 0;
 			return;
 		}
-		TextureRegion[] image = images.getImages(time, state);
+		TextureRegion[] image = (forceStaticFrame && images instanceof SkinSourceImageSet ssis)
+				? ssis.getStaticImages()
+				: images.getImages(time, state);
 		if(image == null) {
 			length = 0;
 			draw = false;

@@ -134,6 +134,9 @@ public final class MidiInputProcessor extends BMSPlayerInputDevice implements Au
 		setHandler(config.getSelect(), pressed -> {
 			bmsPlayerInputProcessor.setSelectPressed(pressed);
 		});
+		setHandler(config.getFunction(), pressed -> {
+			bmsPlayerInputProcessor.functionChanged(pressed);
+		});
 	}
 
 	public void setStartTime(long starttime) {

@@ -92,6 +92,13 @@ public final class SkinImage extends SkinObject {
 		return source != null ? source.getImage(time, state) : null;
 	}
 
+	public int getPrimarySourceTimerId() {
+		if (image != null && image.length > 0 && image[0] instanceof SkinSourceImage ssi) {
+			return ssi.getTimerId();
+		}
+		return Integer.MIN_VALUE;
+	}
+
 	public boolean validate() {
 		if(image == null) {
 			return false;
@@ -123,17 +130,35 @@ public final class SkinImage extends SkinObject {
 	public void prepare(long time, MainState state, float offsetX, float offsetY) {		
         prepare(time, state, ref != null ? ref.get(state) : 0, offsetX, offsetY);
 	}
+
+	public void prepare(long time, MainState state, float offsetX, float offsetY, boolean forceStaticFrame) {
+		prepare(time, state, ref != null ? ref.get(state) : 0, offsetX, offsetY, forceStaticFrame);
+	}
 	
 	public void prepare(long time, MainState state, int value, float offsetX, float offsetY) {		
+		final CoreVisualSettings visual = activeVisualSettings(state);
+		final boolean forceStatic = getVisualGroup() == SkinVisualGroup.JUDGE && visual != null && visual.isNoBlink();
+		prepare(time, state, value, offsetX, offsetY, forceStatic);
+	}
+
+	public void prepare(long time, MainState state, int value, float offsetX, float offsetY, boolean forceStaticFrame) {
         if(image == null || value < 0) {
             draw = false;
             return;
         }
 		super.prepare(time, state, offsetX, offsetY);
+		if (!draw) {
+			return;
+		}
         if(value >= image.length) {
             value = 0;
         }
-        currentImage = getImage(value, time, state);
+		final SkinSource source = image[value];
+		if (forceStaticFrame && source instanceof SkinSourceImage ssi) {
+			currentImage = ssi.getStaticImage();
+		} else {
+			currentImage = source != null ? source.getImage(time, state) : null;
+		}
         if(currentImage == null) {
             draw = false;
             return;        	

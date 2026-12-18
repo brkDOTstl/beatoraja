@@ -1127,12 +1127,13 @@ public final class InGameMenuWave2UiAndSkinSwitchTest {
 					"GLOBAL LIFT stays 0.42 (NOT deleted)");
 
 			// 3. Zero silent fallback under explicitEditTarget=SKIN for GLOBAL-only / PLAYER-only keys!
-			checkEq(1500, fx.playerConfig.getEscAbortPressDuration(), "baseline escAbortPressDuration == 1500");
+			final int defaultAbortMs = PlayerConfig.ESC_ABORT_PRESS_DURATION_DEFAULT;
+			checkEq(defaultAbortMs, fx.playerConfig.getEscAbortPressDuration(), "baseline escAbortPressDuration == default");
 			checkEq(0, fx.playerConfig.getJudgetiming(), "baseline judgetiming == 0");
 			check(!fx.controller.stepSetting(PlaySettingKey.ESC_ABORT_PRESS_DURATION, 1),
 					"stepSetting(ESC_ABORT) rejected at explicit SKIN");
 			check(fx.controller.isStatusError(), "statusError=true on rejected ESC_ABORT at SKIN");
-			checkEq(1500, fx.playerConfig.getEscAbortPressDuration(), "escAbortPressDuration stayed 1500");
+			checkEq(defaultAbortMs, fx.playerConfig.getEscAbortPressDuration(), "escAbortPressDuration stayed default");
 
 			check(!fx.controller.stepSetting(PlaySettingKey.JUDGETIMING, 1),
 					"stepSetting(JUDGETIMING) rejected at explicit SKIN");
@@ -1144,7 +1145,7 @@ public final class InGameMenuWave2UiAndSkinSwitchTest {
 			check(!fx.controller.stepSetting(PlaySettingKey.ESC_ABORT_PRESS_DURATION, 1),
 					"stepSetting(ESC_ABORT) rejected at explicit SESSION");
 			check(fx.controller.isStatusError(), "statusError=true on rejected ESC_ABORT at SESSION");
-			checkEq(1500, fx.playerConfig.getEscAbortPressDuration(), "escAbortPressDuration stayed 1500 at SESSION");
+			checkEq(defaultAbortMs, fx.playerConfig.getEscAbortPressDuration(), "escAbortPressDuration stayed default at SESSION");
 
 			// 5. Under explicitEditTarget=SKIN with skin override OFF: saveTarget==null and step/resetToInherit/resetToDefault all reject cleanly!
 			check(fx.controller.setSkinOverrideEnabled(false), "disable Skin A override");

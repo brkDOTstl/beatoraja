@@ -107,7 +107,7 @@ public final class PlayModeConfig {
             sdlRawController = repairControllers(sdlRawController, mode, true);
             for (ControllerConfig c : sdlRawController) if (c.name == null || c.name.isEmpty()) {
                 if (c.keys != null) Arrays.fill(c.keys, -1);
-                c.start = c.select = -1;
+                c.start = c.select = c.function = -1;
             }
             if (version == 0) for (ControllerConfig c : sdlRawController) if (c.keys != null)
                 for (int i = 0; i < c.keys.length; i++)
@@ -124,7 +124,7 @@ public final class PlayModeConfig {
         for (int i = 0; i < bank.length; i++) {
             if (bank[i] == null) {
                 bank[i] = new ControllerConfig(mode, i, false);
-                if (sdl) { bank[i].start = -1; bank[i].select = -1; }
+                if (sdl) { bank[i].start = -1; bank[i].select = -1; bank[i].function = -1; }
             }
         }
         return bank;
@@ -212,6 +212,7 @@ public final class PlayModeConfig {
         mousescratch.mouseScratchMode = MathUtils.clamp(mousescratch.mouseScratchMode, 0, 1);
         mousescratch.start = sanitizeMouseScratchKey(mousescratch.start);
         mousescratch.select = sanitizeMouseScratchKey(mousescratch.select);
+        mousescratch.function = sanitizeMouseScratchKey(mousescratch.function);
         for (int i = 0; i < mousescratch.keys.length; i++) {
             mousescratch.keys[i] = sanitizeMouseScratchKey(mousescratch.keys[i]);
         }
@@ -255,6 +256,7 @@ public final class PlayModeConfig {
         }
         validateMidiInput(midi.start);
         validateMidiInput(midi.select);
+        validateMidiInput(midi.function);
     }
 
     PlayModeConfig copyInputs() {
@@ -345,6 +347,8 @@ public final class PlayModeConfig {
 
         private int select;
 
+        private int function = -1;
+
         private int duration = 16;
 
         public KeyboardConfig() {
@@ -372,6 +376,10 @@ public final class PlayModeConfig {
             return select;
         }
 
+        public int getFunction() {
+            return function;
+        }
+
         public void setKeyAssign(Mode mode, boolean enable) {
             keys = switch (mode) {
                 case BEAT_5K -> new int[] { Keys.Z, Keys.S, Keys.X, Keys.D, Keys.C, Keys.SHIFT_LEFT, Keys.CONTROL_LEFT };
@@ -397,6 +405,7 @@ public final class PlayModeConfig {
             }
             start = Keys.Q;
             select = Keys.W;
+            function = -1;
         }
 
         public void setKeyAssign(int[] keys) {
@@ -409,6 +418,10 @@ public final class PlayModeConfig {
 
         public void setSelect(int select) {
             this.select = select;
+        }
+
+        public void setFunction(int function) {
+            this.function = function;
         }
 
         public int getDuration() {
@@ -439,6 +452,8 @@ public final class PlayModeConfig {
         private int start = -1;
 
         private int select = -1;
+
+        private int function = -1;
 
         /**
          * マウス皿を利用すてる
@@ -480,6 +495,7 @@ public final class PlayModeConfig {
             Arrays.fill(keys, -1);
             start = -1;
             select = -1;
+            function = -1;
         }
 
         public int[] getKeyAssign() {
@@ -494,6 +510,10 @@ public final class PlayModeConfig {
             return select;
         }
 
+        public int getFunction() {
+            return function;
+        }
+
         public void setKeyAssign(int[] keys) {
             this.keys = keys;
         }
@@ -504,6 +524,10 @@ public final class PlayModeConfig {
 
         public void setSelect(int select) {
             this.select = select;
+        }
+
+        public void setFunction(int function) {
+            this.function = function;
         }
 
         public boolean isMouseScratchEnabled() {
@@ -552,6 +576,11 @@ public final class PlayModeConfig {
             if (select == -1) return null;
             return MOUSESCRATCH_STRING[select];
         }
+
+        public String getFunctionString() {
+            if (function < 0 || function >= MOUSESCRATCH_STRING.length) return null;
+            return MOUSESCRATCH_STRING[function];
+        }
     }
 
     /**
@@ -572,6 +601,8 @@ public final class PlayModeConfig {
         private int start;
 
         private int select;
+
+        private int function = -1;
 
         private int duration = 16;
         /**
@@ -646,6 +677,10 @@ public final class PlayModeConfig {
             return select;
         }
 
+        public int getFunction() {
+            return function;
+        }
+
         public void setKeyAssign(Mode mode, int player, boolean enable) {
         	final ControllerConfig con = IIDX_PS2;
             if(player == 0) {
@@ -674,6 +709,7 @@ public final class PlayModeConfig {
             }
             start = con.start;
             select = con.select;
+            function = -1;
         }
 
         public void setKeyAssign(int[] keys) {
@@ -686,6 +722,10 @@ public final class PlayModeConfig {
 
         public void setSelect(int select) {
             this.select = select;
+        }
+
+        public void setFunction(int function) {
+            this.function = function;
         }
 
         public int getDuration() {
@@ -768,6 +808,7 @@ public final class PlayModeConfig {
         private Input[] keys;
         private Input start;
         private Input select;
+        private Input function = null;
 
         public Input[] getKeys() {
             return keys;
@@ -785,12 +826,20 @@ public final class PlayModeConfig {
             return select;
         }
 
+        public Input getFunction() {
+            return function;
+        }
+
         public void setStart(Input input) {
             start = input;
         }
 
         public void setSelect(Input input) {
             select = input;
+        }
+
+        public void setFunction(Input input) {
+            function = input;
         }
 
         public MidiConfig() {
@@ -898,6 +947,7 @@ public final class PlayModeConfig {
             if(!enable) {
                 Arrays.fill(keys, null);
             }
+            function = null;
         }
 
         public void setKeyAssign(int index, Input input) {

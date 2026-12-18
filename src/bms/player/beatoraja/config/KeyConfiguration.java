@@ -46,32 +46,32 @@ public class KeyConfiguration extends MainState {
 			Mode.KEYBOARD_24K_DOUBLE };
 
 	private static final String[][] KEYS = {
-			{ "1 KEY", "2 KEY", "3 KEY", "4 KEY", "5 KEY", "F-SCR", "R-SCR", "START", "SELECT" },
-			{ "1 KEY", "2 KEY", "3 KEY", "4 KEY", "5 KEY", "6 KEY", "7 KEY", "F-SCR", "R-SCR", "START", "SELECT" },
-			{ "1 KEY", "2 KEY", "3 KEY", "4 KEY", "5 KEY", "6 KEY", "7 KEY", "8 KEY", "9 KEY", "START", "SELECT" },
+			{ "1 KEY", "2 KEY", "3 KEY", "4 KEY", "5 KEY", "F-SCR", "R-SCR", "START", "SELECT", "FUNCTION" },
+			{ "1 KEY", "2 KEY", "3 KEY", "4 KEY", "5 KEY", "6 KEY", "7 KEY", "F-SCR", "R-SCR", "START", "SELECT", "FUNCTION" },
+			{ "1 KEY", "2 KEY", "3 KEY", "4 KEY", "5 KEY", "6 KEY", "7 KEY", "8 KEY", "9 KEY", "START", "SELECT", "FUNCTION" },
 			{ "1P-1 KEY", "1P-2 KEY", "1P-3 KEY", "1P-4 KEY", "1P-5 KEY", "1P-F-SCR",
 				"1P-R-SCR", "2P-1 KEY", "2P-2 KEY", "2P-3 KEY", "2P-4 KEY", "2P-5 KEY", 
-				"2P-F-SCR", "2P-R-SCR", "START", "SELECT" },
+				"2P-F-SCR", "2P-R-SCR", "START", "SELECT", "FUNCTION" },
 			{ "1P-1 KEY", "1P-2 KEY", "1P-3 KEY", "1P-4 KEY", "1P-5 KEY", "1P-6 KEY", "1P-7 KEY", "1P-F-SCR",
 					"1P-R-SCR", "2P-1 KEY", "2P-2 KEY", "2P-3 KEY", "2P-4 KEY", "2P-5 KEY", "2P-6 KEY", "2P-7 KEY",
-					"2P-F-SCR", "2P-R-SCR", "START", "SELECT" },
+					"2P-F-SCR", "2P-R-SCR", "START", "SELECT", "FUNCTION" },
 			{ "C1", "C#1", "D1", "D#1", "E1", "F1", "F#1", "G1", "G#1", "A1", "A#1", "B1", "C2", "C#2", "D2", "D#2",
-					"E2", "F2", "F#2", "G2", "G#2", "A2", "A#2", "B2", "WHEEL-UP", "WHEEL-DOWN", "START", "SELECT" },
+					"E2", "F2", "F#2", "G2", "G#2", "A2", "A#2", "B2", "WHEEL-UP", "WHEEL-DOWN", "START", "SELECT", "FUNCTION" },
 			{ "1P-C1", "1P-C#1", "1P-D1", "1P-D#1", "1P-E1", "1P-F1", "1P-F#1", "1P-G1", "1P-G#1", "1P-A1", "1P-A#1",
 					"1P-B1", "1P-C2", "1P-C#2", "1P-D2", "1P-D#2", "1P-E2", "1P-F2", "1P-F#2", "1P-G2", "1P-G#2",
 					"1P-A2", "1P-A#2", "1P-B2", "1P-WHEEL-UP", "1P-WHEEL-DOWN", "2P-C1", "2P-C#1", "2P-D1", "2P-D#1",
 					"2P-E1", "2P-F1", "2P-F#1", "2P-G1", "2P-G#1", "2P-A1", "2P-A#1", "2P-B1", "2P-C2", "2P-C#2",
 					"2P-D2", "2P-D#2", "2P-E2", "2P-F2", "2P-F#2", "2P-G2", "2P-G#2", "2P-A2", "2P-A#2", "2P-B2",
-					"2P-WHEEL-UP", "2P-WHEEL-DOWN", "START", "SELECT" } };;
-	private static final int[][] KEYSA = { { 0, 1, 2, 3, 4, 5, 6, -1, -2 },
-			{ 0, 1, 2, 3, 4, 5, 6, 7, 8, -1, -2 },
-			{ 0, 1, 2, 3, 4, 5, 6, 7, 8, -1, -2 },
-			{ 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, -1, -2 },
-			{ 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, -1, -2 },
-			{ 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, -1, -2 },
+					"2P-WHEEL-UP", "2P-WHEEL-DOWN", "START", "SELECT", "FUNCTION" } };;
+	private static final int[][] KEYSA = { { 0, 1, 2, 3, 4, 5, 6, -1, -2, -3 },
+			{ 0, 1, 2, 3, 4, 5, 6, 7, 8, -1, -2, -3 },
+			{ 0, 1, 2, 3, 4, 5, 6, 7, 8, -1, -2, -3 },
+			{ 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, -1, -2, -3 },
+			{ 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, -1, -2, -3 },
+			{ 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, -1, -2, -3 },
 			{ 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28,
 					29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, -1,
-					-2 } };
+					-2, -3 } };
 	private static final int playerOffset = 100;
 
 	private static final String[] SELECTKEY = { "7 KEYS", "9 KEYS", "14 KEYS" };
@@ -402,6 +402,7 @@ public class KeyConfiguration extends MainState {
 		for (int i = scrollpos; i < keys.length; i++) {
 			int y = 576 - (i - scrollpos) * 24;
 			if (i == cursorpos) {
+				shape.setProjectionMatrix(sprite.getProjectionMatrix());
 				shape.begin(ShapeType.Filled);
 				shape.setColor(keyinput ? Color.RED : Color.BLUE);
 				shape.rect(200 * scaleX, y * scaleY, 80 * scaleX, 24 * scaleY);
@@ -585,8 +586,8 @@ public class KeyConfiguration extends MainState {
 		final boolean doublePlay = mode == 3 || mode == 4;
 		if (!doublePlay && player != (rightSide ? 1 : 0)) return -1;
 		final int rows = KEYSA[mode].length;
-		if (code == 12) return rows - 2;
-		if (code == 13) return rows - 1;
+		if (code == 12) return rows - 3;
+		if (code == 13) return rows - 2;
 		final int keys = LR2_KEYS[mode];
 		final boolean scratch = mode != 2;
 		final int local;
@@ -1133,7 +1134,7 @@ public class KeyConfiguration extends MainState {
 	}
 
 	private static boolean usesKeyboardKey(KeyboardConfig config, int key) {
-		if (config.getStart() == key || config.getSelect() == key) return true;
+		if (config.getStart() == key || config.getSelect() == key || (key >= 0 && config.getFunction() == key)) return true;
 		for (int assigned : config.getKeyAssign()) if (assigned == key) return true;
 		return false;
 	}
@@ -1258,8 +1259,10 @@ public class KeyConfiguration extends MainState {
 			return keyboardConfig.getStart();
 		} else if (index == -2) {
 			return keyboardConfig.getSelect();
+		} else if (index == -3) {
+			return keyboardConfig.getFunction();
 		}
-		return 0;
+		return -1;
 	}
 
 	private static String keyboardKeyName(int key) {
@@ -1283,6 +1286,8 @@ public class KeyConfiguration extends MainState {
 			keyboardConfig.setStart(key);
 		} else if (index == -2) {
 			keyboardConfig.setSelect(key);
+		} else if (index == -3) {
+			keyboardConfig.setFunction(key);
 		}
 		return true;
 	}
@@ -1307,8 +1312,10 @@ public class KeyConfiguration extends MainState {
 				if (i == index || assigned[i] != key) continue;
 				return "This number is already assigned to another lane";
 			}
-			if ((index != -1 && key == keyboardConfig.getStart()) || (index != -2 && key == keyboardConfig.getSelect())) {
-				return "This number is already assigned to START / SELECT";
+			if ((index != -1 && key == keyboardConfig.getStart())
+					|| (index != -2 && key == keyboardConfig.getSelect())
+					|| (index != -3 && key == keyboardConfig.getFunction())) {
+				return "This number is already assigned to START / SELECT / FUNCTION";
 			}
 		} else if (key < Keys.F1 || key > Keys.F12) {
 			for (var control : ControlKeys.values()) {
@@ -1326,6 +1333,8 @@ public class KeyConfiguration extends MainState {
 			keyString = keyboardConfig.getMouseScratchConfig().getStartString();
 		} else if (index == -2) {
 			keyString = keyboardConfig.getMouseScratchConfig().getSelectString();
+		} else if (index == -3) {
+			keyString = keyboardConfig.getMouseScratchConfig().getFunctionString();
 		}
 		if (keyString == null) {
 			return defaultKeyString;
@@ -1343,6 +1352,8 @@ public class KeyConfiguration extends MainState {
 			keyboardConfig.getMouseScratchConfig().setStart(lastMouseScratch);
 		} else if (index == -2) {
 			keyboardConfig.getMouseScratchConfig().setSelect(lastMouseScratch);
+		} else if (index == -3) {
+			keyboardConfig.getMouseScratchConfig().setFunction(lastMouseScratch);
 		}
 	}
 
@@ -1353,8 +1364,10 @@ public class KeyConfiguration extends MainState {
 			return controllerConfigs[device].getStart();
 		} else if (index == -2) {
 			return controllerConfigs[device].getSelect();
+		} else if (index == -3) {
+			return controllerConfigs[device].getFunction();
 		}
-		return 0;
+		return -1;
 	}
 
 	static int assignController(ControllerConfig[] configs, int index, String device, int button,
@@ -1378,6 +1391,7 @@ public class KeyConfiguration extends MainState {
 			if (index >= 0) config.getKeyAssign()[index] = button;
 			else if (index == -1) config.setStart(button);
 			else if (index == -2) config.setSelect(button);
+			else if (index == -3) config.setFunction(button);
 			return slot;
 		}
 		return -1;
@@ -1404,8 +1418,10 @@ public class KeyConfiguration extends MainState {
 			return midiconfig.getStart();
 		} else if (index == -2) {
 			return midiconfig.getSelect();
+		} else if (index == -3) {
+			return midiconfig.getFunction();
 		}
-		return new MidiConfig.Input();
+		return null;
 	}
 
 	private void resetKeyAssign(int index) {
@@ -1440,6 +1456,13 @@ public class KeyConfiguration extends MainState {
 				controllerConfigs[i].setSelect(noAssign);
 			}
 			midiconfig.setSelect(null);
+		} else if (index == -3) {
+			keyboardConfig.setFunction(noAssign);
+			keyboardConfig.getMouseScratchConfig().setFunction(noAssign);
+			for (int i = 0; i < controllerConfigs.length; i++) {
+				controllerConfigs[i].setFunction(noAssign);
+			}
+			midiconfig.setFunction(null);
 		}
 	}
 
@@ -1451,6 +1474,8 @@ public class KeyConfiguration extends MainState {
 			midiconfig.setStart(midiinput.getLastPressedKey());
 		} else if (index == -2) {
 			midiconfig.setSelect(midiinput.getLastPressedKey());
+		} else if (index == -3) {
+			midiconfig.setFunction(midiinput.getLastPressedKey());
 		}
 	}
 

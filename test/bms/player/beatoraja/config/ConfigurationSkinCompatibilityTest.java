@@ -445,14 +445,16 @@ public final class ConfigurationSkinCompatibilityTest {
     /** List rows for the default skin: scrolling, selection and per-device cells. */
     /** Per-key values for graphical skins: they follow the mode's rows and do not scroll. */
     private static void verifyKeyView(KeyConfiguration view) throws Exception {
-        invoke(view, "setMode", new Class<?>[]{int.class}, 6); // 24 KEYS DOUBLE: 54 rows
+        invoke(view, "setMode", new Class<?>[]{int.class}, 6); // 24 KEYS DOUBLE: 55 rows (incl. FUNCTION)
         set(view, KeyConfiguration.class, "cursorpos", 40);
         check(BooleanPropertyFactory.getBooleanProperty(SkinProperty.OPTION_KEYCONFIG_KEY1 + 53).get(view), "key 54 exists");
-        check(!BooleanPropertyFactory.getBooleanProperty("keyconfig_key55").get(view), "no key 55");
+        check(BooleanPropertyFactory.getBooleanProperty(SkinProperty.OPTION_KEYCONFIG_KEY1 + 54).get(view), "key 55 (FUNCTION) exists");
+        check(!BooleanPropertyFactory.getBooleanProperty("keyconfig_key56").get(view), "no key 56");
         check(BooleanPropertyFactory.getBooleanProperty(SkinProperty.OPTION_KEYCONFIG_KEY1_SELECTED + 40).get(view), "key 41 selected");
         check(BooleanPropertyFactory.getBooleanProperty("keyconfig_key41_selected").get(view), "selected by name");
         check(!BooleanPropertyFactory.getBooleanProperty(SkinProperty.OPTION_KEYCONFIG_KEY1_WAITING + 40).get(view), "not waiting");
         eq(StringPropertyFactory.getStringProperty(SkinProperty.STRING_KEYCONFIG_KEY1_LABEL + 53).get(view), "SELECT", "key 54 label");
+        eq(StringPropertyFactory.getStringProperty(SkinProperty.STRING_KEYCONFIG_KEY1_LABEL + 54).get(view), "FUNCTION", "key 55 label");
         eq(StringPropertyFactory.getStringProperty("keyconfig_key1_label").get(view), "1P-C1", "key label by name");
         eq(StringPropertyFactory.getStringProperty(SkinProperty.STRING_KEYCONFIG_KEY1_LABEL).get(view), "1P-C1",
                 "key strings do not scroll");
@@ -465,12 +467,13 @@ public final class ConfigurationSkinCompatibilityTest {
         eq(StringPropertyFactory.getStringProperty("keyconfig_key3_keyboard").get(view),
                 com.badlogic.gdx.Input.Keys.toString(keyboard.getKeyAssign()[2]), "key keyboard by name");
         eq(StringPropertyFactory.getStringProperty(SkinProperty.STRING_KEYCONFIG_KEY1_CONTROLLER2 + 2).get(view), "", "no controller 2 in SP");
-        eq(StringPropertyFactory.getStringProperty(SkinProperty.STRING_KEYCONFIG_KEY1_LABEL + 11).get(view), "", "no key 12 in 7 KEYS");
+        eq(StringPropertyFactory.getStringProperty(SkinProperty.STRING_KEYCONFIG_KEY1_LABEL + 11).get(view), "FUNCTION", "key 12 (FUNCTION) in 7 KEYS");
+        eq(StringPropertyFactory.getStringProperty(SkinProperty.STRING_KEYCONFIG_KEY1_LABEL + 12).get(view), "", "no key 13 in 7 KEYS");
 
         EventFactory.getEvent(SkinProperty.BUTTON_KEYCONFIG_KEY1 + 7).exec(view);
         eq(view.getCursor(), 7, "key click selects");
         check(!view.isWaitingInput(), "first click only selects");
-        EventFactory.getEvent(SkinProperty.BUTTON_KEYCONFIG_KEY1 + 11).exec(view);
+        EventFactory.getEvent(SkinProperty.BUTTON_KEYCONFIG_KEY1 + 12).exec(view);
         eq(view.getCursor(), 7, "missing key ignored");
         EventFactory.getEvent("keyconfig_key8").exec(view);
         check(view.isWaitingInput() && view.getCaptureSlot() == -1, "second click waits for any device");
@@ -491,11 +494,11 @@ public final class ConfigurationSkinCompatibilityTest {
     }
 
     private static void verifyListView(KeyConfiguration view) throws Exception {
-        invoke(view, "setMode", new Class<?>[]{int.class}, 1); // 7 KEYS: 11 rows
+        invoke(view, "setMode", new Class<?>[]{int.class}, 1); // 7 KEYS: 12 rows (incl. FUNCTION)
         set(view, KeyConfiguration.class, "cursorpos", 0);
         set(view, KeyConfiguration.class, "scrollpos", 0);
-        check(BooleanPropertyFactory.getBooleanProperty(SkinProperty.OPTION_KEYCONFIG_ROW1 + 10).get(view), "row 11 exists");
-        check(!BooleanPropertyFactory.getBooleanProperty(SkinProperty.OPTION_KEYCONFIG_ROW1 + 11).get(view), "row 12 empty");
+        check(BooleanPropertyFactory.getBooleanProperty(SkinProperty.OPTION_KEYCONFIG_ROW1 + 11).get(view), "row 12 (FUNCTION) exists");
+        check(!BooleanPropertyFactory.getBooleanProperty(SkinProperty.OPTION_KEYCONFIG_ROW1 + 12).get(view), "row 13 empty");
         check(BooleanPropertyFactory.getBooleanProperty("keyconfig_row1_selected").get(view), "row 1 selected");
         eq(StringPropertyFactory.getStringProperty(SkinProperty.STRING_KEYCONFIG_ROW1_LABEL + 7).get(view), "F-SCR", "row 8 label");
         eq(StringPropertyFactory.getStringProperty("keyconfig_row8_label").get(view), "F-SCR", "row label by name");
@@ -503,7 +506,7 @@ public final class ConfigurationSkinCompatibilityTest {
         eq(StringPropertyFactory.getStringProperty(SkinProperty.STRING_KEYCONFIG_ROW1_KEYBOARD + 2).get(view),
                 com.badlogic.gdx.Input.Keys.toString(keyboard.getKeyAssign()[2]), "row 3 keyboard");
         eq(StringPropertyFactory.getStringProperty("keyconfig_row3_controller2").get(view), "", "no controller 2 in SP");
-        eq(StringPropertyFactory.getStringProperty(SkinProperty.STRING_KEYCONFIG_POSITION).get(view), "1 / 11", "position");
+        eq(StringPropertyFactory.getStringProperty(SkinProperty.STRING_KEYCONFIG_POSITION).get(view), "1 / 12", "position");
         EventFactory.getEvent(SkinProperty.BUTTON_KEYCONFIG_ROW1 + 4).exec(view);
         eq((int) field(view, "cursorpos"), 4, "row click selects");
         check(!(boolean) field(view, "keyinput"), "first click only selects");
@@ -522,7 +525,7 @@ public final class ConfigurationSkinCompatibilityTest {
         EventFactory.getEvent(SkinProperty.BUTTON_KEYCONFIG_ROW1 + 12).exec(view);
         eq((int) field(view, "cursorpos"), 2, "empty row ignored");
 
-        invoke(view, "setMode", new Class<?>[]{int.class}, 6); // 24 KEYS DOUBLE: 54 rows, scrolls
+        invoke(view, "setMode", new Class<?>[]{int.class}, 6); // 24 KEYS DOUBLE: 55 rows, scrolls
         set(view, KeyConfiguration.class, "cursorpos", 0);
         set(view, KeyConfiguration.class, "scrollpos", 0);
         for (int i = 0; i < 20; i++) EventFactory.getEvent(SkinProperty.BUTTON_KEYCONFIG_CURSOR).exec(view, 1, 0);
@@ -533,9 +536,9 @@ public final class ConfigurationSkinCompatibilityTest {
         EventFactory.getEvent(SkinProperty.BUTTON_KEYCONFIG_CURSOR).exec(view, -1, 0);
         eq(StringPropertyFactory.getStringProperty(SkinProperty.STRING_KEYCONFIG_ROW1_LABEL).get(view), keys[6][5], "list keeps position");
         check(BooleanPropertyFactory.getBooleanProperty(SkinProperty.OPTION_KEYCONFIG_ROW1_SELECTED + 13).get(view), "cursor line 14");
-        for (int i = 0; i < 35; i++) EventFactory.getEvent(SkinProperty.BUTTON_KEYCONFIG_CURSOR).exec(view, 1, 0);
-        eq(StringPropertyFactory.getStringProperty(SkinProperty.STRING_KEYCONFIG_ROW1_LABEL + 15).get(view), keys[6][53], "last row on last line");
-        eq(StringPropertyFactory.getStringProperty(SkinProperty.STRING_KEYCONFIG_POSITION).get(view), "54 / 54", "last position");
+        for (int i = 0; i < 36; i++) EventFactory.getEvent(SkinProperty.BUTTON_KEYCONFIG_CURSOR).exec(view, 1, 0);
+        eq(StringPropertyFactory.getStringProperty(SkinProperty.STRING_KEYCONFIG_ROW1_LABEL + 15).get(view), keys[6][54], "last row on last line");
+        eq(StringPropertyFactory.getStringProperty(SkinProperty.STRING_KEYCONFIG_POSITION).get(view), "55 / 55", "last position");
     }
 
     /** The default key config skin only refers to IDs the key config screen defines. */

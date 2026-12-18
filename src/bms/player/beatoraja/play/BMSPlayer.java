@@ -20,6 +20,7 @@ import bms.player.beatoraja.AudioConfig.FrequencyType;
 import bms.player.beatoraja.input.*;
 import bms.player.beatoraja.input.keyboard.KeyBoardInputProcesseor.ControlKeys;
 import bms.player.beatoraja.menu.ApplyTiming;
+import bms.player.beatoraja.menu.PlayHotkeyAction;
 import bms.player.beatoraja.menu.PlaySettingKey;
 import bms.player.beatoraja.menu.SettingsResolver;
 import bms.player.beatoraja.pattern.*;
@@ -1542,6 +1543,122 @@ public class BMSPlayer extends MainState {
 		return activeSkinKey;
 	}
 
+	public AutoJudgeCalibrator getAutoJudgeCalibrator() {
+		return players != null && players.length > 0 && players[0] != null && players[0].judge != null
+				? players[0].judge.getAutoJudgeCalibrator()
+				: null;
+	}
+
+	public boolean toggleHotkeyMenu() {
+		if (main == null || state == STATE_FAILED || state == STATE_FINISHED || state == STATE_PRACTICE_FINISHED) {
+			return false;
+		}
+		main.toggleHotkeyMenu();
+		return true;
+	}
+
+	public boolean executePlayHotkey(PlayHotkeyAction action) {
+		if (action == null || action == PlayHotkeyAction.NONE) {
+			return false;
+		}
+		if (action == PlayHotkeyAction.TOGGLE_HOTKEY_MENU) {
+			return toggleHotkeyMenu();
+		}
+		final PlayerConfig pconfig = resource != null ? resource.getPlayerConfig() : null;
+		final LaneRenderer lanerender = getLanerender(0);
+		final boolean noSpeed = hasNoSpeedConstraint();
+		switch (action) {
+			case TOGGLE_LANECOVER -> {
+				if (lanerender == null || noSpeed) return false;
+				lanerender.setEnableLanecover(!lanerender.isEnableLanecover());
+				return true;
+			}
+			case TOGGLE_LIFT -> {
+				if (lanerender == null || noSpeed) return false;
+				lanerender.setEnableLift(!lanerender.isEnableLift());
+				return true;
+			}
+			case TOGGLE_HIDDEN -> {
+				if (lanerender == null || noSpeed) return false;
+				lanerender.setEnableHidden(!lanerender.isEnableHidden());
+				return true;
+			}
+			case LANECOVER_DOWN -> {
+				if (lanerender == null || noSpeed) return false;
+				lanerender.setLanecover(lanerender.getLanecover() - 0.01f);
+				return true;
+			}
+			case LANECOVER_UP -> {
+				if (lanerender == null || noSpeed) return false;
+				lanerender.setLanecover(lanerender.getLanecover() + 0.01f);
+				return true;
+			}
+			case LIFT_DOWN -> {
+				if (lanerender == null || noSpeed) return false;
+				lanerender.setLiftRegion(lanerender.getLiftRegion() - 0.01f);
+				return true;
+			}
+			case LIFT_UP -> {
+				if (lanerender == null || noSpeed) return false;
+				lanerender.setLiftRegion(lanerender.getLiftRegion() + 0.01f);
+				return true;
+			}
+			case HIDDEN_DOWN -> {
+				if (lanerender == null || noSpeed) return false;
+				lanerender.setHiddenCover(lanerender.getHiddenCover() - 0.01f);
+				return true;
+			}
+			case HIDDEN_UP -> {
+				if (lanerender == null || noSpeed) return false;
+				lanerender.setHiddenCover(lanerender.getHiddenCover() + 0.01f);
+				return true;
+			}
+			case TOGGLE_AUTO_JUDGE_CALIBRATION -> {
+				if (pconfig == null) return false;
+				pconfig.setNotesDisplayTimingAutoAdjust(!pconfig.isNotesDisplayTimingAutoAdjust());
+				return true;
+			}
+			case JUDGE_TIMING_MINUS -> {
+				if (pconfig == null) return false;
+				pconfig.setJudgetiming(Math.max(PlayerConfig.JUDGETIMING_MIN, pconfig.getJudgetiming() - 1));
+				return true;
+			}
+			case JUDGE_TIMING_PLUS -> {
+				if (pconfig == null) return false;
+				pconfig.setJudgetiming(Math.min(PlayerConfig.JUDGETIMING_MAX, pconfig.getJudgetiming() + 1));
+				return true;
+			}
+			case CYCLE_TRANSLUCENT_LANECOVER -> {
+				if (pconfig == null) return false;
+				final var visual = pconfig.getCoreVisualSettings();
+				final float alpha = visual.getLaneCoverAlpha();
+				if (alpha > 0.75f) {
+					visual.setLaneCoverAlpha(0.5f);
+				} else if (alpha > 0.35f) {
+					visual.setLaneCoverAlpha(0.25f);
+				} else {
+					visual.setLaneCoverAlpha(1.0f);
+				}
+				return true;
+			}
+			case TOGGLE_NO_BLINK -> {
+				if (pconfig == null) return false;
+				final var visual = pconfig.getCoreVisualSettings();
+				visual.setNoBlink(!visual.isNoBlink());
+				return true;
+			}
+			case TOGGLE_PGREAT_FIX -> {
+				if (pconfig == null) return false;
+				final var visual = pconfig.getCoreVisualSettings();
+				visual.setPgreatFix(!visual.isPgreatFix());
+				return true;
+			}
+			default -> {
+				return false;
+			}
+		}
+	}
+
 	public void toggleInGameMenu() {
 		if (main == null) return;
 		if (state == STATE_FAILED || state == STATE_FINISHED || state == STATE_PRACTICE_FINISHED) {
@@ -1654,8 +1771,11 @@ public class BMSPlayer extends MainState {
 		}
 		if (playSettingsStart != null) {
 			key.write(playSettingsStart, key.read(lanerender.getPlayConfig()));
-			if (key == PlaySettingKey.DURATION || key == PlaySettingKey.LANECOVER
+			if (key == PlaySettingKey.LIFT || key == PlaySettingKey.ENABLE_LIFT
 					|| key == PlaySettingKey.ENABLE_LANECOVER) {
+				playSettingsStart.setLanecover(lanerender.getLanecover());
+				playSettingsStart.setHispeed(lanerender.getHispeed());
+			} else if (key == PlaySettingKey.DURATION || key == PlaySettingKey.LANECOVER) {
 				playSettingsStart.setHispeed(lanerender.getHispeed());
 			}
 		}

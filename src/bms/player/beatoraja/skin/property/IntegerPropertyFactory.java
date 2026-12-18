@@ -130,7 +130,7 @@ public class IntegerPropertyFactory {
         }),
 		notesdisplaytiming(12, (state) -> (state.resource.getPlayerConfig().getJudgetiming())), 
         lanecover_lr2_2p(NUMBER_LANECOVER_LR2_2P, state -> {
-            if (state instanceof BMSPlayer bp && bp.isPlayerReady()) return (int)(bp.getLanerender(1).getLanecover() * 1000);
+            if (state instanceof BMSPlayer bp && bp.isPlayerReady()) return Math.round(bp.getLanerender(1).getLanecover() * 1000f);
             return Integer.MIN_VALUE;
         }),
         duration2p(NUMBER_DURATION_2P, state -> {
@@ -143,26 +143,29 @@ public class IntegerPropertyFactory {
         }),
 		lanecover1(NUMBER_LANECOVER1, (state) -> {
 			if (state instanceof BMSPlayer bp && bp.isPlayerReady()) {
-				return (int) (bp.getLanerender().getLanecover() * 1000);
+				return Math.round(bp.getLanerender().getLanecover() * 1000f);
 			}
 			return Integer.MIN_VALUE;
 		}),
 		lift1(NUMBER_LIFT1, (state) -> {
 			if (state instanceof BMSPlayer bp && bp.isPlayerReady()) {
-				return (int) (bp.getLanerender().getLiftRegion() * 1000);
+				return Math.round(bp.getLanerender().getLiftRegion() * 1000f);
 			}
 			return Integer.MIN_VALUE;
 		}),
 		hidden1(NUMBER_HIDDEN1, (state) -> {
 			if (state instanceof BMSPlayer bp && bp.isPlayerReady()) {
-				return (int) (bp.getLanerender().getHiddenCover() * 1000);
+				return Math.round(bp.getLanerender().getHiddenCover() * 1000f);
 			}
 			return Integer.MIN_VALUE;
 		}),
 		lanecover2(NUMBER_LANECOVER2, (state) -> {
 			if (state instanceof BMSPlayer bp && bp.isPlayerReady()) {
 				LaneRenderer laneRenderer = bp.getLanerender(1);
-				return (int)((1.0 - laneRenderer.getLiftRegion()) * laneRenderer.getLanecover() * 1000);
+				if (laneRenderer.isEnableLift() && laneRenderer.isEnableLanecover()) {
+					return Math.round(Math.min(laneRenderer.getLanecover(), Math.max(0f, 1f - laneRenderer.getLiftRegion())) * 1000f);
+				}
+				return Math.round((1.0f - laneRenderer.getLiftRegion()) * laneRenderer.getLanecover() * 1000f);
 			}
 			return Integer.MIN_VALUE;
 		}),
@@ -697,7 +700,7 @@ public class IntegerPropertyFactory {
 						default -> 0;
 					};
 					return (int) Math.round((240000 / bpm / lanerender.getHispeed())
-							* (cover ? 1 - lanerender.getLanecover() : 1) * (green ? 0.6 : 1));
+							* (cover ? 1 - lanerender.getEffectiveLanecoverRatio() : 1) * (green ? 0.6 : 1));
 				}
 				return 0;
 			};

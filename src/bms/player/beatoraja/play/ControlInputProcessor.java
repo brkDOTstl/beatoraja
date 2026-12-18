@@ -13,6 +13,7 @@ import bms.player.beatoraja.input.BMSPlayerInputProcessor;
 import bms.player.beatoraja.input.PollingLwjgl3Input;
 import bms.player.beatoraja.input.keyboard.KeyBoardInputProcesseor.ControlKeys;
 import bms.player.beatoraja.menu.EscHoldTracker;
+import bms.player.beatoraja.menu.PlayHotkeyAction;
 
 /**
  * BMSPlayerの制御系の入力処理を行うクラス
@@ -33,11 +34,28 @@ public final class ControlInputProcessor {
         return player.isBattle() ? input.isSelectPressed(side) : input.isSelectPressed();
     }
 
+    private boolean functionPressed(BMSPlayerInputProcessor input) {
+        return player.isBattle() ? input.isFunctionPressed(side) : input.isFunctionPressed();
+    }
+
+	private static final ControlKeys[] DIGIT_CONTROL_KEYS = {
+			ControlKeys.NUM0, ControlKeys.NUM1, ControlKeys.NUM2, ControlKeys.NUM3, ControlKeys.NUM4,
+			ControlKeys.NUM5, ControlKeys.NUM6, ControlKeys.NUM7, ControlKeys.NUM8, ControlKeys.NUM9
+	};
+
+	private final int[] keybinds;
+	private final int firstKey;
+	private final int keyLimit;
 	private boolean[] hschanged;
 	private long startpressedtime;
 	private boolean startpressed = false;
 	private boolean selectpressed = false;
 	private boolean startAndSelectPressed = false;
+	private boolean functionpressed = false;
+	private boolean functionAdjustedScratchDuringHold = false;
+	private long lastCleanFunctionTapMs = 0L;
+	private long hiddenScratchTiming = 0L;
+	private long hiddenScratchStartTiming = Long.MIN_VALUE;
 	private boolean cursorpressed;
 	private long lanecovertiming;
 	private long laneCoverStartTiming = Long.MIN_VALUE;
@@ -54,6 +72,7 @@ public final class ControlInputProcessor {
 
 	private Runnable processStart;
 	private Runnable processSelect;
+	private Runnable processFunction;
 
 	private boolean isChangeLift = true;
 
@@ -89,7 +108,7 @@ public final class ControlInputProcessor {
 					autoplay.mode == BMSPlayerMode.Mode.AUTOPLAY || autoplay.mode == BMSPlayerMode.Mode.REPLAY);
 		}
 
-		final int[] keybinds = switch (this.player.getMode()) {
+		this.keybinds = switch (this.player.getMode()) {
 			case BEAT_5K, BEAT_10K -> new int[]{-1, 1, -1, 1, -1, 2, -2, -1, 1, -1, 1, -1, 2, -2};
 			case POPN_5K, POPN_9K -> new int[]{-1, 1, -1, 1, -1, 1, -1, 2, -2};
 			case BEAT_7K, BEAT_14K -> new int[]{-1, 1, -1, 1, -1, 1, -1, 2, -2, -1, 1, -1, 1, -1, 1, -1, 2, -2};
@@ -100,8 +119,8 @@ public final class ControlInputProcessor {
 							-1, 1, -1, 1, -1, -1, 1, -1, 1, -1, 1, -1, -2, 2};
 		};
 
-        final int firstKey = player.isBattle() ? side * (keybinds.length / 2) : 0;
-        final int keyLimit = player.isBattle() ? (side + 1) * (keybinds.length / 2) : keybinds.length;
+        this.firstKey = player.isBattle() ? side * (keybinds.length / 2) : 0;
+        this.keyLimit = player.isBattle() ? (side + 1) * (keybinds.length / 2) : keybinds.length;
 		processStart = () -> {
 			final LaneRenderer lanerender = player.getLanerender(side);
 			final BMSPlayerInputProcessor input = player.main.getInputProcessor();
@@ -146,6 +165,15 @@ public final class ControlInputProcessor {
 					case -2 -> changeDuration(i, false);
 				}
 				hschanged[i] = keystate;
+			}
+		};
+		processFunction = () -> {
+			for (int i = firstKey; i < keyLimit; i++) {
+				if (keybinds[i] == 2) {
+					changeHiddenCoverValue(i, true);
+				} else if (keybinds[i] == -2) {
+					changeHiddenCoverValue(i, false);
+				}
 			}
 		};
 	}
@@ -263,6 +291,62 @@ public final class ControlInputProcessor {
 			} else {
 				startAndSelectPressed = false;
 			}
+			// FUNCTION key: hold + scratch directly adjusts HIDDEN height; clean double-tap toggles HIDDEN
+			if (functionPressed(input) && !startPressed(input) && !selectPressed(input)) {
+				if (!functionpressed) {
+					functionAdjustedScratchDuringHold = false;
+					hiddenScratchStartTiming = Long.MIN_VALUE;
+					for (int i = firstKey; i < keyLimit; i++) {
+						if ((keybinds[i] == 2 || keybinds[i] == -2) && input.isAnalogInput(i)) {
+							input.resetAnalogInput(i);
+						}
+					}
+				} else if (autoplay.mode == BMSPlayerMode.Mode.PLAY || autoplay.mode == BMSPlayerMode.Mode.PRACTICE) {
+					processFunction.run();
+				}
+				functionpressed = true;
+			} else {
+				if (functionpressed) {
+					final long nowMs = nanoClock.getAsLong() / 1_000_000L;
+					if (functionAdjustedScratchDuringHold) {
+						lastCleanFunctionTapMs = 0L;
+					} else if (lastCleanFunctionTapMs > 0L && nowMs - lastCleanFunctionTapMs <= 500L) {
+						lanerender.setEnableHidden(!lanerender.isEnableHidden());
+						lastCleanFunctionTapMs = 0L;
+					} else {
+						lastCleanFunctionTapMs = nowMs;
+					}
+					functionAdjustedScratchDuringHold = false;
+					hiddenScratchStartTiming = Long.MIN_VALUE;
+				}
+				functionpressed = false;
+			}
+			// Configurable play hotkeys 1-7 / 8-9 / 0 (side 0 only; active play keys & replay 1-4 take priority)
+			if (side == 0) {
+				final boolean textActive = player.getSkin() != null && player.getSkin().isTextInputActive();
+				final boolean modalEscOpen = player.main != null && player.main.getInGameMenuState() != null
+						&& player.main.getInGameMenuState().isModalMenu();
+				final var pconfig = player.resource != null ? player.resource.getPlayerConfig() : null;
+				if (!textActive && !modalEscOpen && pconfig != null && pconfig.getPlayHotkeys().isEnabled()) {
+					final boolean replaySpeedMode = autoplay.mode == BMSPlayerMode.Mode.AUTOPLAY
+							|| autoplay.mode == BMSPlayerMode.Mode.REPLAY;
+					for (int digit = 0; digit < DIGIT_CONTROL_KEYS.length; digit++) {
+						final ControlKeys ck = DIGIT_CONTROL_KEYS[digit];
+						if (input.isActivePlayKey(ck.keycode, false)) {
+							continue;
+						}
+						if (replaySpeedMode && digit >= 1 && digit <= 4) {
+							continue;
+						}
+						if (input.isControlKeyPressed(ck)) {
+							final PlayHotkeyAction action = pconfig.getPlayHotkeys().getAction(digit);
+							if (action != PlayHotkeyAction.NONE) {
+								player.executePlayHotkey(action);
+							}
+						}
+					}
+				}
+			}
 		}
 		long now = System.currentTimeMillis();
 		if((startPressed(input) && selectPressed(input) && now - exitpressedtime > exitPressDuration )||
@@ -362,6 +446,34 @@ public final class ControlInputProcessor {
 				}
 			} else if(laneCoverStartTiming != Long.MIN_VALUE) {
 				laneCoverStartTiming = Long.MIN_VALUE;
+			}
+		}
+	}
+
+	private void changeHiddenCoverValue(int key, boolean up) {
+		final BMSPlayerInputProcessor input = player.main.getInputProcessor();
+		final LaneRenderer lanerender = player.getLanerender(side);
+		if (input.isAnalogInput(key)) {
+			final int dTicks = input.getAnalogDiffAndReset(key, 200) * (up ? 1 : -1);
+			if (dTicks != 0) {
+				functionAdjustedScratchDuringHold = true;
+				lanerender.setHiddenCover(lanerender.getHiddenCover() - dTicks * coverChangeMarginLow);
+			}
+		} else {
+			if (input.getKeyState(key)) {
+				functionAdjustedScratchDuringHold = true;
+				final long nowMs = nanoClock.getAsLong() / 1_000_000L;
+				if (hiddenScratchStartTiming == Long.MIN_VALUE) {
+					hiddenScratchStartTiming = nowMs;
+				}
+				if (hiddenScratchTiming == 0L || nowMs - hiddenScratchTiming > 50L) {
+					final float margin = (nowMs - hiddenScratchStartTiming > coverSpeedSwitchDuration)
+							? coverChangeMarginHigh : coverChangeMarginLow;
+					lanerender.setHiddenCover(lanerender.getHiddenCover() - (up ? 1 : -1) * margin);
+					hiddenScratchTiming = nowMs;
+				}
+			} else if (hiddenScratchStartTiming != Long.MIN_VALUE) {
+				hiddenScratchStartTiming = Long.MIN_VALUE;
 			}
 		}
 	}

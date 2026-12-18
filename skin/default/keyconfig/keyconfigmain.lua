@@ -160,8 +160,9 @@ local function main()
 		key(m, first + 1, x, y, w, half, c.field, c.text, 2, "R-SCR")
 	end
 	local function startSelect(m, first)
-		key(m, first, 330, 556, 104, 58, c.field, c.text, 2, "START")
-		key(m, first + 1, 446, 556, 104, 58, c.field, c.text, 2, "SELECT")
+		key(m, first, 272, 556, 104, 58, c.field, c.text, 2, "START")
+		key(m, first + 1, 388, 556, 104, 58, c.field, c.text, 2, "SELECT")
+		key(m, first + 2, 504, 556, 104, 58, c.field, c.text, 2, "FUNCTION")
 	end
 	-- Two octaves C1-B2 (24 keys), then wheel up / down
 	local WHITE = {[0] = 0, [2] = 1, [4] = 2, [5] = 3, [7] = 4, [9] = 5, [11] = 6}

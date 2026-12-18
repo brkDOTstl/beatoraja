@@ -23,7 +23,7 @@ package bms.player.beatoraja.menu;
  */
 public final class EscHoldTracker {
 
-	public static final long DEFAULT_ABORT_DURATION_MS = 1500L;
+	public static final long DEFAULT_ABORT_DURATION_MS = 1000L;
 	public static final long MIN_ABORT_DURATION_MS = 200L;
 	public static final long MAX_ABORT_DURATION_MS = 10_000L;
 

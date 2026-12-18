@@ -164,4 +164,37 @@ public class SkinPropertyMapper {
 		// スキンからはカスタムタイマーのみ書き込み可能とする(組み込みタイマーはゲームプレイに影響するため)
 		return isCustomTimerId(id);
 	}
+
+	public static boolean isBombTimerId(int timerId) {
+		return (timerId >= TIMER_BOMB_1P_SCRATCH && timerId <= TIMER_BOMB_2P_KEY9)
+				|| (timerId >= TIMER_BOMB_1P_KEY10 && timerId <= TIMER_BOMB_1P_KEY99)
+				|| (timerId >= TIMER_BOMB_2P_KEY10 && timerId <= TIMER_BOMB_2P_KEY99);
+	}
+
+	public static boolean isHoldTimerId(int timerId) {
+		return (timerId >= TIMER_HOLD_1P_SCRATCH && timerId <= TIMER_HOLD_1P_SCRATCH + 19)
+				|| (timerId >= TIMER_HOLD_1P_KEY10 && timerId <= TIMER_HOLD_1P_KEY99)
+				|| (timerId >= TIMER_HOLD_2P_KEY10 && timerId <= TIMER_HOLD_2P_KEY99);
+	}
+
+	public static boolean isHcnTimerId(int timerId) {
+		return (timerId >= TIMER_HCN_ACTIVE_1P_SCRATCH && timerId <= TIMER_HCN_ACTIVE_1P_SCRATCH + 19)
+				|| (timerId >= TIMER_HCN_DAMAGE_1P_SCRATCH && timerId <= TIMER_HCN_DAMAGE_1P_SCRATCH + 19)
+				|| (timerId >= TIMER_HCN_ACTIVE_1P_KEY10 && timerId <= TIMER_HCN_ACTIVE_1P_KEY10 + 89)
+				|| (timerId >= TIMER_HCN_ACTIVE_2P_KEY10 && timerId <= TIMER_HCN_ACTIVE_2P_KEY10 + 89)
+				|| (timerId >= TIMER_HCN_DAMAGE_1P_KEY10 && timerId <= TIMER_HCN_DAMAGE_1P_KEY10 + 89)
+				|| (timerId >= TIMER_HCN_DAMAGE_2P_KEY10 && timerId <= TIMER_HCN_DAMAGE_2P_KEY10 + 89);
+	}
+
+	public static boolean isHoldOrHcnTimerId(int timerId) {
+		return isHoldTimerId(timerId) || isHcnTimerId(timerId);
+	}
+
+	public static boolean isJudgeTimerId(int timerId) {
+		return timerId == TIMER_JUDGE_1P
+				|| timerId == TIMER_JUDGE_2P
+				|| timerId == TIMER_JUDGE_3P
+				|| (timerId >= TIMER_JUDGE_1P_KEYS && timerId <= TIMER_JUDGE_3P_SCRATCH)
+				|| (timerId >= TIMER_COMBO_1P && timerId <= TIMER_COMBO_3P);
+	}
 }

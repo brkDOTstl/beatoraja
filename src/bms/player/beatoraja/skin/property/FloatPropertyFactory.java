@@ -146,7 +146,7 @@ public class FloatPropertyFactory {
 				if (pc.isEnablelanecover()) {
 					float lane = pc.getLanecover();
 					if (pc.isEnablelift()) {
-						lane = lane * (1 - pc.getLift());
+						return Math.min(lane, Math.max(0f, 1f - pc.getLift()));
 					}
 					return lane;
 				}

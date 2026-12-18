@@ -1,0 +1,709 @@
+package bms.player.beatoraja.menu;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
+import java.util.Objects;
+
+import com.badlogic.gdx.Input;
+
+import bms.model.Mode;
+import bms.player.beatoraja.BMSPlayerMode;
+import bms.player.beatoraja.Config;
+import bms.player.beatoraja.MainController;
+import bms.player.beatoraja.MainState;
+import bms.player.beatoraja.PlayModeConfig;
+import bms.player.beatoraja.PlaySide;
+import bms.player.beatoraja.PlayerConfig;
+import bms.player.beatoraja.PlayerResource;
+import bms.player.beatoraja.input.BMSPlayerInputProcessor;
+import bms.player.beatoraja.play.AutoJudgeCalibrator;
+import bms.player.beatoraja.play.BMSPlayer;
+import bms.player.beatoraja.preview.PreviewGuard;
+import bms.player.beatoraja.skin.CoreVisualSettings;
+import bms.player.beatoraja.skin.SkinType;
+
+/**
+ * Pure-Java, headless-testable controller for the separate non-blocking Hotkey Menu
+ * ({@code 快捷键菜单}).
+ *
+ * <p>Strictly separated from {@link SkinSettingsController} (native skin options/files/offsets).
+ * Shares single backing storage on {@link PlayerConfig} ({@link CoreVisualSettings},
+ * {@link HierarchicalSettingsConfig}, {@link PlayHotkeyConfig}) with the ESC menu and in-play hotkeys.
+ */
+public final class HotkeyMenuController {
+
+	public enum Tab {
+		VISUAL("核心视觉"),
+		PLAY_TUNING("微调与校准"),
+		HOTKEYS("游玩热键");
+
+		private final String label;
+
+		Tab(String label) {
+			this.label = label;
+		}
+
+		public String label() {
+			return label;
+		}
+	}
+
+	public record CalibratorStatus(
+			boolean available,
+			int sampleCount,
+			double lastMeanOffsetMs,
+			int totalAppliedDeltaMs,
+			String summary) {
+	}
+
+	public record HotkeySlotRow(
+			int digit,
+			String keyLabel,
+			PlayHotkeyAction action,
+			String actionLabel,
+			String conflictBadge) {
+		public boolean hasConflict() {
+			return conflictBadge != null && !conflictBadge.isEmpty();
+		}
+	}
+
+	public static final int[] DISPLAY_DIGIT_ORDER = { 1, 2, 3, 4, 5, 6, 7, 8, 9, 0 };
+	public static final float ALPHA_STEP = 0.05f;
+	public static final float SCALE_STEP = 0.05f;
+	public static final float DEFAULT_PANEL_WIDTH = 440f;
+	public static final float DEFAULT_PANEL_HEIGHT = 450f;
+
+	private final MainController main;
+	private Tab activeTab = Tab.VISUAL;
+	private String statusMessage = "";
+	private boolean statusError;
+	private boolean dirty = true;
+
+	private float panelX = 20f;
+	private float panelY = 20f;
+	private float panelWidth = DEFAULT_PANEL_WIDTH;
+	private float panelHeight = DEFAULT_PANEL_HEIGHT;
+
+	public HotkeyMenuController(MainController main) {
+		this.main = Objects.requireNonNull(main, "main");
+	}
+
+	public Tab getActiveTab() {
+		return activeTab;
+	}
+
+	public void setActiveTab(Tab tab) {
+		if (tab != null && tab != activeTab) {
+			activeTab = tab;
+			clearStatus();
+			dirty = true;
+		}
+	}
+
+	public String getStatusMessage() {
+		return statusMessage;
+	}
+
+	public boolean isStatusError() {
+		return statusError;
+	}
+
+	public boolean consumeDirty() {
+		final boolean was = dirty;
+		dirty = false;
+		return was;
+	}
+
+	public void markDirty() {
+		dirty = true;
+	}
+
+	public void onOpened() {
+		clearStatus();
+		dirty = true;
+	}
+
+	public void closeMenu() {
+		main.closeHotkeyMenu();
+	}
+
+	// ---- Section 1: Core Visual Grouping (CoreVisualSettings via SkinPropertyMapper) -----------
+
+	public CoreVisualSettings getCoreVisualSettings() {
+		final PlayerConfig player = main.getPlayerConfig();
+		if (player == null) {
+			return new CoreVisualSettings();
+		}
+		CoreVisualSettings settings = player.getCoreVisualSettings();
+		if (settings == null) {
+			settings = new CoreVisualSettings();
+			player.setCoreVisualSettings(settings);
+		}
+		return settings;
+	}
+
+	public boolean stepBombAlpha(int steps) {
+		if (steps == 0) {
+			return false;
+		}
+		final CoreVisualSettings s = getCoreVisualSettings();
+		return setBombAlpha(round2(s.getBombAlpha() + steps * ALPHA_STEP));
+	}
+
+	public boolean setBombAlpha(float alpha) {
+		final CoreVisualSettings s = getCoreVisualSettings();
+		s.setBombAlpha(alpha);
+		dirty = true;
+		return persistPlayerConfig(String.format(Locale.ROOT, "爆炸特效透明度 (BOMB Alpha) = %.0f%%", s.getBombAlpha() * 100f));
+	}
+
+	public boolean stepBombScale(int steps) {
+		if (steps == 0) {
+			return false;
+		}
+		final CoreVisualSettings s = getCoreVisualSettings();
+		return setBombScale(round2(s.getBombScale() + steps * SCALE_STEP));
+	}
+
+	public boolean setBombScale(float scale) {
+		final CoreVisualSettings s = getCoreVisualSettings();
+		s.setBombScale(scale);
+		dirty = true;
+		return persistPlayerConfig(String.format(Locale.ROOT, "爆炸特效大小 (BOMB Scale) = %.0f%%", s.getBombScale() * 100f));
+	}
+
+	public boolean stepHoldAlpha(int steps) {
+		if (steps == 0) {
+			return false;
+		}
+		final CoreVisualSettings s = getCoreVisualSettings();
+		return setHoldAlpha(round2(s.getHoldAlpha() + steps * ALPHA_STEP));
+	}
+
+	public boolean setHoldAlpha(float alpha) {
+		final CoreVisualSettings s = getCoreVisualSettings();
+		s.setHoldAlpha(alpha);
+		dirty = true;
+		return persistPlayerConfig(String.format(Locale.ROOT, "长条特效透明度 (HOLD Alpha，独立于 BOMB) = %.0f%%", s.getHoldAlpha() * 100f));
+	}
+
+	public boolean stepHoldScale(int steps) {
+		if (steps == 0) {
+			return false;
+		}
+		final CoreVisualSettings s = getCoreVisualSettings();
+		return setHoldScale(round2(s.getHoldScale() + steps * SCALE_STEP));
+	}
+
+	public boolean setHoldScale(float scale) {
+		final CoreVisualSettings s = getCoreVisualSettings();
+		s.setHoldScale(scale);
+		dirty = true;
+		return persistPlayerConfig(String.format(Locale.ROOT, "长条特效大小 (HOLD Scale，独立于 BOMB) = %.0f%%", s.getHoldScale() * 100f));
+	}
+
+	public boolean stepLaneCoverAlpha(int steps) {
+		if (steps == 0) {
+			return false;
+		}
+		final CoreVisualSettings s = getCoreVisualSettings();
+		return setLaneCoverAlpha(round2(s.getLaneCoverAlpha() + steps * ALPHA_STEP));
+	}
+
+	public boolean setLaneCoverAlpha(float alpha) {
+		final CoreVisualSettings s = getCoreVisualSettings();
+		s.setLaneCoverAlpha(alpha);
+		dirty = true;
+		return persistPlayerConfig(String.format(Locale.ROOT, "半透明遮挡 (Lane Cover Alpha) = %.0f%%", s.getLaneCoverAlpha() * 100f));
+	}
+
+	public boolean toggleTranslucentLaneCover() {
+		final CoreVisualSettings s = getCoreVisualSettings();
+		final float next = s.getLaneCoverAlpha() > 0.75f ? 0.50f : 1.00f;
+		return setLaneCoverAlpha(next);
+	}
+
+	public boolean toggleNoBlink() {
+		return setNoBlink(!getCoreVisualSettings().isNoBlink());
+	}
+
+	public boolean setNoBlink(boolean enabled) {
+		final CoreVisualSettings s = getCoreVisualSettings();
+		s.setNoBlink(enabled);
+		dirty = true;
+		return persistPlayerConfig("NO BLINK (关闭判定闪烁) = " + (enabled ? "开" : "关"));
+	}
+
+	public boolean togglePgreatFix() {
+		return setPgreatFix(!getCoreVisualSettings().isPgreatFix());
+	}
+
+	public boolean setPgreatFix(boolean enabled) {
+		final CoreVisualSettings s = getCoreVisualSettings();
+		s.setPgreatFix(enabled);
+		dirty = true;
+		return persistPlayerConfig("PGREAT FIX (固定 PGREAT 显示) = " + (enabled ? "开" : "关"));
+	}
+
+	public boolean resetVisualDefaults() {
+		final CoreVisualSettings s = getCoreVisualSettings();
+		s.resetToDefaults();
+		dirty = true;
+		return persistPlayerConfig("已恢复核心视觉默认设置");
+	}
+
+	// ---- Section 2: Play Tuning & Auto Judge Calibration (Single Backing Storage) --------------
+
+	public Mode getActiveMode() {
+		final MainState current = main.getCurrentState();
+		if (current instanceof BMSPlayer play && play.getMode() != null) {
+			return HierarchicalSettingsConfig.canonicalMode(play.getMode());
+		}
+		final PlayerResource resource = main.getPlayerResource();
+		if (resource != null && resource.getBMSModel() != null && resource.getBMSModel().getMode() != null) {
+			return HierarchicalSettingsConfig.canonicalMode(resource.getBMSModel().getMode());
+		}
+		return Mode.BEAT_7K;
+	}
+
+	public String getActiveSkinPath() {
+		final PlayerConfig player = main.getPlayerConfig();
+		if (player == null) {
+			return null;
+		}
+		final MainState current = main.getCurrentState();
+		if (current instanceof BMSPlayer play) {
+			return SettingsResolver.skinPathFor(player, play.getActiveSkinType(), play.getActiveSkinPlaySide());
+		}
+		final PlaySide side = current != null && current.getActiveSkinPlaySide() != null
+				? current.getActiveSkinPlaySide()
+				: PlaySide.P1;
+		return SettingsResolver.skinPathFor(player, SkinType.getPlaySkinType(getActiveMode(), false), side);
+	}
+
+	public int getJudgeTimingMs() {
+		final PlayerConfig player = main.getPlayerConfig();
+		if (player == null) {
+			return 0;
+		}
+		final SettingsResolver resolver = main.createSettingsResolver();
+		final Object val = resolver.resolve(PlaySettingKey.JUDGETIMING, getActiveMode(), getActiveSkinPath()).effectiveValue();
+		return val instanceof Number n ? n.intValue() : player.getJudgetiming();
+	}
+
+	public boolean stepJudgeTiming(int deltaMs) {
+		if (deltaMs == 0 || main.getPlayerConfig() == null) {
+			return false;
+		}
+		final int current = getJudgeTimingMs();
+		final int next = Math.max(PlayerConfig.JUDGETIMING_MIN,
+				Math.min(PlayerConfig.JUDGETIMING_MAX, current + deltaMs));
+		final SettingsResolver resolver = main.createSettingsResolver();
+		resolver.set(PlaySettingKey.JUDGETIMING, next, SettingTier.GLOBAL, getActiveMode(), getActiveSkinPath());
+		dirty = true;
+		final String formatted = (next > 0 ? "+" : "") + next + " ms";
+		return persistPlayerConfig("判定偏移 (JUDGETIMING) = " + formatted);
+	}
+
+	public boolean isAutoJudgeTimingEnabled() {
+		final PlayerConfig player = main.getPlayerConfig();
+		if (player == null) {
+			return false;
+		}
+		final SettingsResolver resolver = main.createSettingsResolver();
+		final Object val = resolver.resolve(PlaySettingKey.AUTO_JUDGETIMING, getActiveMode(), getActiveSkinPath()).effectiveValue();
+		return Boolean.TRUE.equals(val);
+	}
+
+	public boolean toggleAutoJudgeTiming() {
+		return setAutoJudgeTimingEnabled(!isAutoJudgeTimingEnabled());
+	}
+
+	public boolean setAutoJudgeTimingEnabled(boolean enabled) {
+		if (main.getPlayerConfig() == null) {
+			return false;
+		}
+		final SettingsResolver resolver = main.createSettingsResolver();
+		resolver.set(PlaySettingKey.AUTO_JUDGETIMING, enabled, SettingTier.GLOBAL, getActiveMode(), getActiveSkinPath());
+		dirty = true;
+		return persistPlayerConfig("自动判定校准 = " + (enabled ? "开" : "关"));
+	}
+
+	public int getAutoJudgeCalibrationMode() {
+		final PlayerConfig player = main.getPlayerConfig();
+		return player != null ? player.getAutoJudgeCalibrationMode() : PlayerConfig.AUTO_JUDGE_CALIBRATION_LR2_IIDX;
+	}
+
+	public String getAutoJudgeCalibrationModeLabel() {
+		return switch (getAutoJudgeCalibrationMode()) {
+			case PlayerConfig.AUTO_JUDGE_CALIBRATION_OFF -> "关闭";
+			case PlayerConfig.AUTO_JUDGE_CALIBRATION_BEATORAJA -> "Beatoraja 原版";
+			default -> "LR2 / IIDX 滑动均值";
+		};
+	}
+
+	public boolean cycleAutoJudgeCalibrationMode(int delta) {
+		if (delta == 0) {
+			return false;
+		}
+		final int[] modes = {
+				PlayerConfig.AUTO_JUDGE_CALIBRATION_LR2_IIDX,
+				PlayerConfig.AUTO_JUDGE_CALIBRATION_BEATORAJA,
+				PlayerConfig.AUTO_JUDGE_CALIBRATION_OFF
+		};
+		final int cur = getAutoJudgeCalibrationMode();
+		int idx = 0;
+		for (int i = 0; i < modes.length; i++) {
+			if (modes[i] == cur) {
+				idx = i;
+				break;
+			}
+		}
+		final int nextIdx = Math.floorMod(idx + (delta > 0 ? 1 : -1), modes.length);
+		return setAutoJudgeCalibrationMode(modes[nextIdx]);
+	}
+
+	public boolean setAutoJudgeCalibrationMode(int mode) {
+		final PlayerConfig player = main.getPlayerConfig();
+		if (player == null) {
+			return false;
+		}
+		player.setAutoJudgeCalibrationMode(mode);
+		dirty = true;
+		return persistPlayerConfig("自动校准算法 = " + getAutoJudgeCalibrationModeLabel());
+	}
+
+	public CalibratorStatus getCalibratorStatus() {
+		final MainState current = main.getCurrentState();
+		if (current instanceof BMSPlayer play) {
+			final AutoJudgeCalibrator cal = play.getAutoJudgeCalibrator();
+			if (cal != null) {
+				final int samples = cal.getSampleCount();
+				final double mean = cal.getLastMeanOffsetMs();
+				final int delta = cal.getTotalAppliedDeltaMs();
+				final String summary = String.format(Locale.ROOT,
+						"样本 %d | 均差 %+.1fms | 累计 %+dms", samples, mean, delta);
+				return new CalibratorStatus(true, samples, mean, delta, summary);
+			}
+		}
+		return new CalibratorStatus(false, 0, 0.0, 0, "未在游玩中（进入谱面后实时统计）");
+	}
+
+	public boolean resetAutoJudgeCalibrator() {
+		final MainState current = main.getCurrentState();
+		if (current instanceof BMSPlayer play && play.getAutoJudgeCalibrator() != null) {
+			play.getAutoJudgeCalibrator().reset();
+			setStatus("已重置本局自动判定校准统计", false);
+			dirty = true;
+			return true;
+		}
+		setStatus("当前未在游玩中，无需重置校准器", false);
+		dirty = true;
+		return false;
+	}
+
+	public boolean isLaneCoverEnabled() {
+		return Boolean.TRUE.equals(resolvePlayKey(PlaySettingKey.ENABLE_LANECOVER));
+	}
+
+	public float getLaneCover() {
+		final Object val = resolvePlayKey(PlaySettingKey.LANECOVER);
+		return val instanceof Number n ? n.floatValue() : 0.2f;
+	}
+
+	public boolean toggleLaneCover() {
+		return writePlayKey(PlaySettingKey.ENABLE_LANECOVER, !isLaneCoverEnabled(),
+				"SUDDEN+ (遮挡帘) = " + (!isLaneCoverEnabled() ? "开" : "关"));
+	}
+
+	public boolean stepLaneCover(int deltaPercent) {
+		if (deltaPercent == 0) {
+			return false;
+		}
+		final float next = round3(Math.max(0f, Math.min(1f, getLaneCover() + deltaPercent * 0.01f)));
+		return writePlayKey(PlaySettingKey.LANECOVER, next,
+				String.format(Locale.ROOT, "SUDDEN+ (遮挡帘) = %.1f%%", next * 100f));
+	}
+
+	public boolean isLiftEnabled() {
+		return Boolean.TRUE.equals(resolvePlayKey(PlaySettingKey.ENABLE_LIFT));
+	}
+
+	public float getLift() {
+		final Object val = resolvePlayKey(PlaySettingKey.LIFT);
+		return val instanceof Number n ? n.floatValue() : 0.1f;
+	}
+
+	public boolean toggleLift() {
+		return writePlayKey(PlaySettingKey.ENABLE_LIFT, !isLiftEnabled(),
+				"LIFT (判定线抬高) = " + (!isLiftEnabled() ? "开" : "关"));
+	}
+
+	public boolean stepLift(int deltaPercent) {
+		if (deltaPercent == 0) {
+			return false;
+		}
+		final float next = round3(Math.max(0f, Math.min(1f, getLift() + deltaPercent * 0.01f)));
+		return writePlayKey(PlaySettingKey.LIFT, next,
+				String.format(Locale.ROOT, "LIFT (判定线抬高) = %.1f%%", next * 100f));
+	}
+
+	public boolean isHiddenEnabled() {
+		return Boolean.TRUE.equals(resolvePlayKey(PlaySettingKey.ENABLE_HIDDEN));
+	}
+
+	public float getHidden() {
+		final Object val = resolvePlayKey(PlaySettingKey.HIDDEN);
+		return val instanceof Number n ? n.floatValue() : 0.1f;
+	}
+
+	public boolean toggleHidden() {
+		return writePlayKey(PlaySettingKey.ENABLE_HIDDEN, !isHiddenEnabled(),
+				"HIDDEN (底部隐藏) = " + (!isHiddenEnabled() ? "开" : "关"));
+	}
+
+	public boolean stepHidden(int deltaPercent) {
+		if (deltaPercent == 0) {
+			return false;
+		}
+		final float next = round3(Math.max(0f, Math.min(1f, getHidden() + deltaPercent * 0.01f)));
+		return writePlayKey(PlaySettingKey.HIDDEN, next,
+				String.format(Locale.ROOT, "HIDDEN (底部隐藏) = %.1f%%", next * 100f));
+	}
+
+	// ---- Section 3: Configurable In-Play Digit Hotkeys (1-7 / 8-9 / 0) -------------------------
+
+	public PlayHotkeyConfig getPlayHotkeys() {
+		final PlayerConfig player = main.getPlayerConfig();
+		if (player == null) {
+			return new PlayHotkeyConfig();
+		}
+		PlayHotkeyConfig cfg = player.getPlayHotkeys();
+		if (cfg == null) {
+			cfg = new PlayHotkeyConfig();
+			player.setPlayHotkeys(cfg);
+		}
+		return cfg;
+	}
+
+	public boolean isPlayHotkeysEnabled() {
+		return getPlayHotkeys().isEnabled();
+	}
+
+	public boolean togglePlayHotkeysEnabled() {
+		return setPlayHotkeysEnabled(!isPlayHotkeysEnabled());
+	}
+
+	public boolean setPlayHotkeysEnabled(boolean enabled) {
+		getPlayHotkeys().setEnabled(enabled);
+		dirty = true;
+		return persistPlayerConfig("游玩数字热键总开关 = " + (enabled ? "开" : "关"));
+	}
+
+	public List<HotkeySlotRow> getHotkeySlotRows() {
+		final PlayHotkeyConfig cfg = getPlayHotkeys();
+		final List<HotkeySlotRow> rows = new ArrayList<>(DISPLAY_DIGIT_ORDER.length);
+		for (int digit : DISPLAY_DIGIT_ORDER) {
+			final PlayHotkeyAction action = cfg.getAction(digit);
+			final String conflict = detectConflictBadge(digit);
+			rows.add(new HotkeySlotRow(digit, "数字键 " + digit, action, action.label(), conflict));
+		}
+		return rows;
+	}
+
+	public boolean stepHotkeyAction(int digit, int delta) {
+		if (digit < 0 || digit >= PlayHotkeyConfig.SLOT_COUNT || delta == 0) {
+			return false;
+		}
+		final PlayHotkeyAction[] all = PlayHotkeyAction.values();
+		final PlayHotkeyAction current = getPlayHotkeys().getAction(digit);
+		int idx = 0;
+		for (int i = 0; i < all.length; i++) {
+			if (all[i] == current) {
+				idx = i;
+				break;
+			}
+		}
+		final int nextIdx = Math.floorMod(idx + (delta > 0 ? 1 : -1), all.length);
+		return setHotkeyAction(digit, all[nextIdx]);
+	}
+
+	public boolean setHotkeyAction(int digit, PlayHotkeyAction action) {
+		if (digit < 0 || digit >= PlayHotkeyConfig.SLOT_COUNT) {
+			return false;
+		}
+		final PlayHotkeyAction effective = action != null ? action : PlayHotkeyAction.NONE;
+		getPlayHotkeys().setAction(digit, effective);
+		dirty = true;
+		return persistPlayerConfig("数字键 " + digit + " → " + effective.label());
+	}
+
+	public boolean resetHotkeysToDefaults() {
+		getPlayHotkeys().resetToDefaults();
+		dirty = true;
+		return persistPlayerConfig("已恢复默认游玩热键 (1-7 / 8-9 / 0)");
+	}
+
+	// ---- Floating Draggable Panel Geometry -----------------------------------------------------
+
+	public float getPanelX() {
+		return panelX;
+	}
+
+	public float getPanelY() {
+		return panelY;
+	}
+
+	public float getPanelWidth() {
+		return panelWidth;
+	}
+
+	public float getPanelHeight() {
+		return panelHeight;
+	}
+
+	public void setPanelSize(float width, float height) {
+		if (Float.isFinite(width) && width > 0f) {
+			panelWidth = width;
+		}
+		if (Float.isFinite(height) && height > 0f) {
+			panelHeight = height;
+		}
+	}
+
+	public void clampToViewport(float viewportWidth, float viewportHeight) {
+		if (Float.isFinite(viewportWidth) && viewportWidth > 0f) {
+			final float maxX = Math.max(0f, viewportWidth - panelWidth);
+			panelX = Math.max(0f, Math.min(maxX, panelX));
+		}
+		if (Float.isFinite(viewportHeight) && viewportHeight > 0f) {
+			final float maxY = Math.max(0f, viewportHeight - panelHeight);
+			panelY = Math.max(0f, Math.min(maxY, panelY));
+		}
+	}
+
+	public void dragBy(float dx, float dy, float viewportWidth, float viewportHeight) {
+		if (Float.isFinite(dx)) {
+			panelX += dx;
+		}
+		if (Float.isFinite(dy)) {
+			panelY += dy;
+		}
+		clampToViewport(viewportWidth, viewportHeight);
+	}
+
+	// ---- Internal Helpers ----------------------------------------------------------------------
+
+	private Object resolvePlayKey(PlaySettingKey key) {
+		if (main.getPlayerConfig() == null) {
+			return key.defaultValue();
+		}
+		final SettingsResolver resolver = main.createSettingsResolver();
+		return resolver.resolve(key, getActiveMode(), getActiveSkinPath()).effectiveValue();
+	}
+
+	private boolean writePlayKey(PlaySettingKey key, Object value, String successMessage) {
+		final PlayerConfig player = main.getPlayerConfig();
+		if (player == null) {
+			setStatus("玩家配置未就绪", true);
+			dirty = true;
+			return false;
+		}
+		final Mode mode = getActiveMode();
+		final String skinPath = getActiveSkinPath();
+		final SettingsResolver resolver = main.createSettingsResolver();
+		final ResolvedSetting<Object> resolved = resolver.resolve(key, mode, skinPath);
+		SettingTier target = resolved.saveTarget();
+		if (target == SettingTier.SKIN && player.getHierarchicalSettings().activeSkin(mode, skinPath) == null) {
+			target = SettingTier.MODE;
+		}
+		resolver.set(key, value, target, mode, skinPath);
+		if (main.getCurrentState() instanceof BMSPlayer play) {
+			play.applyLivePlaySettingFromMenu(key);
+		}
+		dirty = true;
+		if (target.isPersistent()) {
+			return persistPlayerConfig(successMessage);
+		}
+		setStatus(successMessage + "（本局临时）", false);
+		return true;
+	}
+
+	private String detectConflictBadge(int digit) {
+		final int keycode = Input.Keys.NUM_0 + digit;
+		final BMSPlayerInputProcessor input = main.getInputProcessor();
+		if (input != null && input.isActivePlayKey(keycode, false)) {
+			return "与游玩键位冲突";
+		}
+		final PlayerConfig player = main.getPlayerConfig();
+		if (player != null) {
+			final PlayModeConfig pmc = player.getPlayConfig(getActiveMode());
+			if (pmc != null && pmc.getKeyboardConfig() != null) {
+				final PlayModeConfig.KeyboardConfig kb = pmc.getKeyboardConfig();
+				if (kb.getStart() == keycode || kb.getSelect() == keycode || kb.getFunction() == keycode) {
+					return "与游玩控制键冲突";
+				}
+				final int[] keys = kb.getKeyAssign();
+				if (keys != null) {
+					for (int k : keys) {
+						if (k == keycode) {
+							return "与游玩键位冲突";
+						}
+					}
+				}
+			}
+		}
+		if (digit >= 1 && digit <= 4) {
+			if (input != null && input.isReplaySpeedKeysActive()) {
+				return "回放倍速优先";
+			}
+			final PlayerResource resource = main.getPlayerResource();
+			if (main.getCurrentState() instanceof BMSPlayer && resource != null && resource.getPlayMode() != null) {
+				final BMSPlayerMode.Mode m = resource.getPlayMode().mode;
+				if (m == BMSPlayerMode.Mode.AUTOPLAY || m == BMSPlayerMode.Mode.REPLAY) {
+					return "回放倍速优先";
+				}
+			}
+		}
+		return "";
+	}
+
+	private boolean persistPlayerConfig(String successMessage) {
+		final Config config = main.getConfig();
+		final PlayerConfig player = main.getPlayerConfig();
+		if (config == null || player == null) {
+			setStatus("玩家配置未就绪，无法保存", true);
+			return false;
+		}
+		if (PreviewGuard.blocks("player config write")) {
+			setStatus(successMessage + "（预览模式不写盘）", false);
+			return true;
+		}
+		final boolean saved = PlayerConfig.writeWithResult(config.getPlayerpath(), player);
+		if (!saved) {
+			setStatus("保存玩家配置失败，请检查 config_player.json 写入权限", true);
+			return false;
+		}
+		setStatus(successMessage, false);
+		return true;
+	}
+
+	private void setStatus(String message, boolean error) {
+		this.statusMessage = message != null ? message : "";
+		this.statusError = error;
+	}
+
+	private void clearStatus() {
+		this.statusMessage = "";
+		this.statusError = false;
+	}
+
+	private static float round2(float value) {
+		return Math.round(value * 100f) / 100f;
+	}
+
+	private static float round3(float value) {
+		return Math.round(value * 1000f) / 1000f;
+	}
+}

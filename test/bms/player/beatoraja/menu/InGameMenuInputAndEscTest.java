@@ -83,20 +83,21 @@ public final class InGameMenuInputAndEscTest {
 
 	private static void testEscHoldTracker() {
 		// 1. normalizeAbortDurationMs clamping
-		checkEq(1500L, EscHoldTracker.normalizeAbortDurationMs(0L), "0 -> default 1500ms");
-		checkEq(1500L, EscHoldTracker.normalizeAbortDurationMs(-1L), "-1 -> default 1500ms");
-		checkEq(1500L, EscHoldTracker.normalizeAbortDurationMs(-5000L), "negative -> default 1500ms");
+		checkEq(1000L, EscHoldTracker.normalizeAbortDurationMs(0L), "0 -> default 1000ms");
+		checkEq(1000L, EscHoldTracker.normalizeAbortDurationMs(-1L), "-1 -> default 1000ms");
+		checkEq(1000L, EscHoldTracker.normalizeAbortDurationMs(-5000L), "negative -> default 1000ms");
 		checkEq(200L, EscHoldTracker.normalizeAbortDurationMs(1L), "1 -> min 200ms");
 		checkEq(200L, EscHoldTracker.normalizeAbortDurationMs(199L), "199 -> min 200ms");
 		checkEq(200L, EscHoldTracker.normalizeAbortDurationMs(200L), "200 preserved");
 		checkEq(800L, EscHoldTracker.normalizeAbortDurationMs(800L), "800 preserved");
+		checkEq(1000L, EscHoldTracker.normalizeAbortDurationMs(1000L), "1000 preserved");
 		checkEq(1500L, EscHoldTracker.normalizeAbortDurationMs(1500L), "1500 preserved");
 		checkEq(10_000L, EscHoldTracker.normalizeAbortDurationMs(10_000L), "10000 preserved");
 		checkEq(10_000L, EscHoldTracker.normalizeAbortDurationMs(10_001L), "10001 -> max 10000ms");
 		checkEq(10_000L, EscHoldTracker.normalizeAbortDurationMs(99_999L), "99999 -> max 10000ms");
 
-		// 2. Short press under default (1500ms) and custom thresholds (800ms, 2500ms)
-		for (long threshold : new long[] { 1500L, 800L, 2500L }) {
+		// 2. Short press under default (1000ms) and custom thresholds (800ms, 2500ms)
+		for (long threshold : new long[] { 1000L, 800L, 2500L }) {
 			EscHoldTracker tracker = new EscHoldTracker();
 			long t0 = 10_000L * MS_TO_NS;
 			checkEq(EscHoldTracker.Action.NONE, tracker.update(false, t0, threshold), "idle before press");
@@ -124,7 +125,7 @@ public final class InGameMenuInputAndEscTest {
 		}
 
 		// 3. Long press >= threshold: LONG_ABORT strictly ONCE, NONE on continued hold, NONE on release (never opens menu!)
-		for (long threshold : new long[] { 1500L, 800L, 2500L }) {
+		for (long threshold : new long[] { 1000L, 800L, 2500L }) {
 			EscHoldTracker tracker = new EscHoldTracker();
 			long t0 = 50_000L * MS_TO_NS;
 			checkEq(EscHoldTracker.Action.NONE, tracker.update(true, t0, threshold), "long press start");

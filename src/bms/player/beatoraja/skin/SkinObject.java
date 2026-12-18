@@ -134,6 +134,8 @@ public abstract class SkinObject extends DisposableObject {
 
 	private Rectangle tmpRect = new Rectangle();
 	private TextureRegion tmpImage = new TextureRegion();
+	private SkinVisualGroup visualGroup = SkinVisualGroup.NONE;
+	private float peakDstAlpha = -1f;
 	
 	public SkinObjectDestination[] getAllDestination() {
 		return dst;
@@ -214,6 +216,9 @@ public abstract class SkinObject extends DisposableObject {
 			int blend, int filter, int angle, int center, int loop, TimerProperty timer) {
 		SkinObjectDestination obj = new SkinObjectDestination(time, new Rectangle(x, y, w, h), clip, new Color(r / 255.0f,
 				g / 255.0f, b / 255.0f, a / 255.0f), angle, acc);
+		if (obj.color.a > peakDstAlpha) {
+			peakDstAlpha = obj.color.a;
+		}
 		if (dst.length == 0) {
 			fixr = obj.region;
 			fixclip = obj.clip;
@@ -633,6 +638,104 @@ public abstract class SkinObject extends DisposableObject {
 
 		prepareColor();
 		prepareAngle();
+		applyCoreVisualOverrides(state);
+	}
+
+	public final SkinVisualGroup getVisualGroup() {
+		return visualGroup;
+	}
+
+	public final void setVisualGroup(SkinVisualGroup group) {
+		this.visualGroup = group != null ? group : SkinVisualGroup.NONE;
+	}
+
+	protected static CoreVisualSettings activeVisualSettings(MainState state) {
+		if (state == null || state.resource == null || state.resource.getPlayerConfig() == null) {
+			return null;
+		}
+		return state.resource.getPlayerConfig().getCoreVisualSettings();
+	}
+
+	private void applyCoreVisualOverrides(MainState state) {
+		if (!draw || visualGroup == SkinVisualGroup.NONE) {
+			return;
+		}
+		final CoreVisualSettings visual = activeVisualSettings(state);
+		if (visual == null || visual.isDefault()) {
+			return;
+		}
+		switch (visualGroup) {
+			case BOMB -> applyAlphaAndCenterScale(visual.getBombAlpha(), visual.getBombScale());
+			case HOLD -> applyAlphaAndCenterScale(visual.getHoldAlpha(), visual.getHoldScale());
+			case LANE_COVER -> {
+				final float alpha = visual.getLaneCoverAlpha();
+				if (alpha <= 0.0001f) {
+					color.a = 0f;
+					draw = false;
+				} else if (alpha < 0.9999f) {
+					color.a *= alpha;
+					if (color.a <= 0.0001f) {
+						color.a = 0f;
+						draw = false;
+					}
+				}
+			}
+			case JUDGE -> {
+				if (visual.isNoBlink()) {
+					stabilizeBlinkAlpha();
+				}
+			}
+			default -> {
+			}
+		}
+	}
+
+	private void applyAlphaAndCenterScale(float alpha, float scale) {
+		if (alpha <= 0.0001f) {
+			color.a = 0f;
+			draw = false;
+			return;
+		}
+		if (alpha < 0.9999f) {
+			color.a *= alpha;
+			if (color.a <= 0.0001f) {
+				color.a = 0f;
+				draw = false;
+				return;
+			}
+		}
+		if (Math.abs(scale - 1.0f) > 1e-4f) {
+			final float cx = region.x + region.width * 0.5f;
+			final float cy = region.y + region.height * 0.5f;
+			region.width *= scale;
+			region.height *= scale;
+			region.x = cx - region.width * 0.5f;
+			region.y = cy - region.height * 0.5f;
+		}
+	}
+
+	/**
+	 * Stabilizes cyclic destination alpha-blink oscillation while the object is actively drawn,
+	 * clamping {@code color.a} up to the object's peak destination alpha while still allowing
+	 * hidden states ({@code !draw}, timer off, or {@code time > endtime}) to stay hidden.
+	 */
+	public void stabilizeBlinkAlpha() {
+		if (!draw || dst.length <= 1) {
+			return;
+		}
+		float peak = peakDstAlpha;
+		if (peak < 0f) {
+			peak = 0f;
+			for (SkinObjectDestination d : dst) {
+				if (d != null && d.color != null && d.color.a > peak) {
+					peak = d.color.a;
+				}
+			}
+			peakDstAlpha = peak;
+		}
+		if (peak > 0f && color.a < peak) {
+			color.a = peak;
+		}
 	}
 
 	public abstract void draw(SkinObjectRenderer sprite);

@@ -69,6 +69,21 @@ public final class SkinSourceImageSet extends SkinSourceSet {
         return image;
     }
 
+    public int getTimerId() {
+        return timer != null ? timer.getTimerId() : Integer.MIN_VALUE;
+    }
+
+    public TextureRegion[] getStaticImages() {
+        if (image != null) {
+            for (TextureRegion[] set : image) {
+                if (set != null) {
+                    return set;
+                }
+            }
+        }
+        return null;
+    }
+
     private int getImageIndex(int length, long time, MainState state) {
         if (cycle == 0) {
             return 0;

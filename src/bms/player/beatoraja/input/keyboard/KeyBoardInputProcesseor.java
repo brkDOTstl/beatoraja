@@ -31,7 +31,7 @@ public class KeyBoardInputProcesseor extends BMSPlayerInputDevice implements Inp
 	private int[] keys = new int[] { Keys.Z, Keys.S, Keys.X, Keys.D, Keys.C, Keys.F, Keys.V, Keys.SHIFT_LEFT,
 			Keys.CONTROL_LEFT, Keys.COMMA, Keys.L, Keys.PERIOD, Keys.SEMICOLON, Keys.SLASH, Keys.APOSTROPHE,
 			Keys.BACKSLASH, Keys.SHIFT_RIGHT, Keys.CONTROL_RIGHT };
-	private int[] control = new int[] { Keys.Q, Keys.W };
+	private int[] control = new int[] { Keys.Q, Keys.W, -1 };
 	private int[] configuredKeys;
 	private KeyboardConfig keyboardConfig;
 	private PlayerConfig shortcutProfile;
@@ -99,7 +99,10 @@ public class KeyBoardInputProcesseor extends BMSPlayerInputDevice implements Inp
 		this.keyboardConfig = config;
 		this.configuredKeys = config.getKeyAssign().clone();
 		this.duration = config.getDuration();
-		this.control = new int[] { config.getStart(), config.getSelect() };
+		this.control = new int[] { config.getStart(), config.getSelect(), config.getFunction() };
+		if (config.getFunction() < 0) {
+			this.bmsPlayerInputProcessor.functionChanged(false);
+		}
 		mouseScratchInput.setConfig(config);
 		configureShortcuts();
 		rebuildLaneKeys(config);
@@ -152,7 +155,8 @@ public class KeyBoardInputProcesseor extends BMSPlayerInputDevice implements Inp
 			if (shortcutScreen == MainStateType.MUSICSELECT || shortcutScreen == MainStateType.CONFIG
 					|| shortcutScreen == MainStateType.SKINCONFIG) return true;
 			for (int assigned : configuredKeys) if (key == assigned) return false;
-			return key != control[0] && key != control[1];
+			for (int ctrl : control) if (ctrl >= 0 && key == ctrl) return false;
+			return true;
 		}, KeyBoardInputProcesseor::physicalPressed);
 	}
 
@@ -282,20 +286,57 @@ public class KeyBoardInputProcesseor extends BMSPlayerInputDevice implements Inp
 				}
 			}
 
-			final boolean startpressed = unsuppressedControlState(control[0]);
-			if (startpressed != keystate[control[0]]) {
-				keystate[control[0]] = startpressed;
-				this.bmsPlayerInputProcessor.startChanged(startpressed);
+			if (control[0] >= 0 && control[0] < keystate.length) {
+				final boolean startpressed = unsuppressedControlState(control[0]);
+				if (startpressed != keystate[control[0]]) {
+					keystate[control[0]] = startpressed;
+					this.bmsPlayerInputProcessor.startChanged(startpressed);
+				}
 			}
-			final boolean selectpressed = unsuppressedControlState(control[1]);
-			if (selectpressed != keystate[control[1]]) {
-				keystate[control[1]] = selectpressed;
-				this.bmsPlayerInputProcessor.setSelectPressed(selectpressed);
+			if (control[1] >= 0 && control[1] < keystate.length) {
+				final boolean selectpressed = unsuppressedControlState(control[1]);
+				if (selectpressed != keystate[control[1]]) {
+					keystate[control[1]] = selectpressed;
+					this.bmsPlayerInputProcessor.setSelectPressed(selectpressed);
+				}
+			}
+			if (control.length > 2 && control[2] >= 0 && control[2] < keystate.length) {
+				final boolean functionpressed = unsuppressedControlState(control[2]);
+				if (functionpressed != keystate[control[2]]) {
+					keystate[control[2]] = functionpressed;
+					this.bmsPlayerInputProcessor.functionChanged(functionpressed);
+				}
 			}
 		}
 		
 		for (ControlKeys key : ControlKeys.VALUES) {
-			if (livePlay && KeyboardShortcut.isDigit(key.keycode)) continue;
+			if (livePlay && KeyboardShortcut.isDigit(key.keycode)) {
+				if (isBoundToLaneOrControl(key.keycode)) continue;
+				final int digit = key.keycode - Keys.NUM_0;
+				final boolean pressed = physicalPressed(key.keycode);
+				if (heldDigitsAtEntry[digit]) {
+					if (!pressed) {
+						heldDigitsAtEntry[digit] = false;
+						keystate[key.keycode] = false;
+						keytime[key.keycode] = Long.MIN_VALUE;
+					}
+					continue;
+				}
+				if (suppressedTextControlKeys[key.keycode]) {
+					if (!pressed) {
+						suppressedTextControlKeys[key.keycode] = false;
+						keystate[key.keycode] = false;
+						keytime[key.keycode] = Long.MIN_VALUE;
+					}
+					continue;
+				}
+				if (!(textmode && isEditingControl(key)) && pressed != keystate[key.keycode]) {
+					keystate[key.keycode] = pressed;
+					keytime[key.keycode] = microtime;
+					keymodifiers[key.keycode] = pressed ? currentlyHeldModifiers() : 0;
+				}
+				continue;
+			}
 			final boolean pressed = controlState(key.keycode);
 			if (suppressedTextControlKeys[key.keycode]) {
 				if (!pressed) {
@@ -404,16 +445,29 @@ public class KeyBoardInputProcesseor extends BMSPlayerInputDevice implements Inp
 		return controlState(key);
 	}
 
+	private boolean isBoundToLaneOrControl(int keycode) {
+		for (int assigned : keys) {
+			if (assigned == keycode) return true;
+		}
+		for (int ctrl : control) {
+			if (ctrl >= 0 && ctrl == keycode) return true;
+		}
+		return false;
+	}
+
 	public synchronized void suppressHeldControlKeys() {
 		shortcuts.reset(KeyBoardInputProcesseor::physicalPressed);
 		for (ControlKeys key : ControlKeys.VALUES) {
-			if (livePlay && KeyboardShortcut.isDigit(key.keycode)) continue;
+			if (livePlay && KeyboardShortcut.isDigit(key.keycode) && isBoundToLaneOrControl(key.keycode)) continue;
 			suppressedTextControlKeys[key.keycode] = Gdx.input.isKeyPressed(key.keycode);
 			if (KeyboardShortcut.isDigit(key.keycode))
 				keytime[key.keycode] = Long.MIN_VALUE;
 		}
-		for (int key : control)
-			suppressedTextControlKeys[key] = Gdx.input.isKeyPressed(key);
+		for (int key : control) {
+			if (key >= 0 && key < suppressedTextControlKeys.length) {
+				suppressedTextControlKeys[key] = Gdx.input.isKeyPressed(key);
+			}
+		}
 	}
 
 	private static int currentlyHeldModifiers() {
@@ -546,7 +600,7 @@ public class KeyBoardInputProcesseor extends BMSPlayerInputDevice implements Inp
 	}
 	
 	private boolean isEditingControl(ControlKeys key) {
-		if (livePlay && KeyboardShortcut.isDigit(key.keycode)) return false;
+		if (livePlay && KeyboardShortcut.isDigit(key.keycode) && isBoundToLaneOrControl(key.keycode)) return false;
 		return imeTextMode || key.text || switch (key) {
 			case UP, DOWN, LEFT, RIGHT, DEL, ESCAPE -> true;
 			default -> false;

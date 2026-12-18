@@ -49,6 +49,7 @@ public class BMSPlayerInputProcessor {
 	private volatile int[] activeKeyboardLaneKeys = new int[0];
 	private volatile int activeKeyboardStartKey = -1;
 	private volatile int activeKeyboardSelectKey = -1;
+	private volatile int activeKeyboardFunctionKey = -1;
 	private volatile boolean replaySpeedKeysActive;
     private boolean replayInput;
     private PollingLwjgl3Input windowInput;
@@ -174,8 +175,10 @@ public class BMSPlayerInputProcessor {
 
 	private volatile boolean startPressed;
 	private volatile boolean selectPressed;
+	private volatile boolean functionPressed;
     private volatile int controllerStartMask;
     private volatile int controllerSelectMask;
+    private volatile int controllerFunctionMask;
 
     /** Side-specific controller controls; keyboard/MIDI controls remain shared. */
     public synchronized void startChanged(int side, boolean pressed) {
@@ -190,10 +193,16 @@ public class BMSPlayerInputProcessor {
         controllerSelectMask = pressed && !overlayInput ? controllerSelectMask | bit : controllerSelectMask & ~bit;
     }
 
-    /** Consume both controls when leaving play, including controller sources. */
+    public synchronized void functionChanged(int side, boolean pressed) {
+        if (controllerBaseline && pressed) return;
+        int bit = 1 << (side == 1 ? 1 : 0);
+        controllerFunctionMask = pressed && !overlayInput ? controllerFunctionMask | bit : controllerFunctionMask & ~bit;
+    }
+
+    /** Consume all controls when leaving play, including controller sources. */
     public synchronized void resetStartSelect() {
-        startPressed = selectPressed = false;
-        controllerStartMask = controllerSelectMask = 0;
+        startPressed = selectPressed = functionPressed = false;
+        controllerStartMask = controllerSelectMask = controllerFunctionMask = 0;
     }
 
     public boolean startPressed(int side) {
@@ -202,6 +211,10 @@ public class BMSPlayerInputProcessor {
 
     public boolean isSelectPressed(int side) {
         return selectPressed || (controllerSelectMask & (1 << side)) != 0;
+    }
+
+    public boolean isFunctionPressed(int side) {
+        return functionPressed || (controllerFunctionMask & (1 << side)) != 0;
     }
 	private final SkinMouseInput skinMouseInput = new SkinMouseInput();
 
@@ -231,12 +244,14 @@ public class BMSPlayerInputProcessor {
 			activeKeyboardLaneKeys = new int[0];
 			activeKeyboardStartKey = -1;
 			activeKeyboardSelectKey = -1;
+			activeKeyboardFunctionKey = -1;
 			return;
 		}
 		final int[] assigned = config.getKeyAssign();
 		activeKeyboardLaneKeys = assigned != null ? assigned.clone() : new int[0];
 		activeKeyboardStartKey = config.getStart();
 		activeKeyboardSelectKey = config.getSelect();
+		activeKeyboardFunctionKey = config.getFunction();
 	}
 
 	public void setControllerConfig(ControllerConfig[] configs) {
@@ -277,8 +292,8 @@ public class BMSPlayerInputProcessor {
 			setControllerConfig(config.getController());
 			setMidiConfig(config.getMidiConfig());
 			resetAllKeyState();
-			startPressed = selectPressed = false;
-            controllerStartMask = controllerSelectMask = 0;
+			startPressed = selectPressed = functionPressed = false;
+            controllerStartMask = controllerSelectMask = controllerFunctionMask = 0;
 			Arrays.fill(isAnalog, false);
 			Arrays.fill(currentAnalogValue, 0);
 			Arrays.fill(lastAnalogValue, 0);
@@ -677,6 +692,14 @@ public class BMSPlayerInputProcessor {
 		this.selectPressed = selectPressed && !overlayInput;
 	}
 
+	public void functionChanged(boolean pressed) {
+		this.functionPressed = pressed && !overlayInput;
+	}
+
+	public boolean isFunctionPressed() {
+		return functionPressed || controllerFunctionMask != 0;
+	}
+
 	public KeyBoardInputProcesseor getKeyBoardInputProcesseor() {
 		return kbinput;
 	}
@@ -929,13 +952,17 @@ public class BMSPlayerInputProcessor {
 		if (libgdxKeycode < 0) {
 			return false;
 		}
-		if (libgdxKeycode == activeKeyboardStartKey || libgdxKeycode == activeKeyboardSelectKey) {
+		if ((activeKeyboardStartKey >= 0 && libgdxKeycode == activeKeyboardStartKey)
+				|| (activeKeyboardSelectKey >= 0 && libgdxKeycode == activeKeyboardSelectKey)
+				|| (activeKeyboardFunctionKey >= 0 && libgdxKeycode == activeKeyboardFunctionKey)) {
 			return true;
 		}
 		final int[] laneKeys = activeKeyboardLaneKeys;
-		for (int key : laneKeys) {
-			if (key == libgdxKeycode) {
-				return true;
+		if (laneKeys != null) {
+			for (int key : laneKeys) {
+				if (key == libgdxKeycode) {
+					return true;
+				}
 			}
 		}
 		if (replayOrAutoplay && (libgdxKeycode == com.badlogic.gdx.Input.Keys.NUM_1
@@ -959,8 +986,8 @@ public class BMSPlayerInputProcessor {
 			long now = System.nanoTime() / 1000 - starttime;
 			for (int key = 0; key < keystate.length; key++)
 				if (keystate[key]) queuedKeyChanged(kbinput, now, key, false);
-			startPressed = selectPressed = mousepressed = mousedragged = false;
-            controllerStartMask = controllerSelectMask = 0;
+			startPressed = selectPressed = functionPressed = mousepressed = mousedragged = false;
+            controllerStartMask = controllerSelectMask = controllerFunctionMask = 0;
 			mouseMoved = false;
 			scrollX = scrollY = 0;
 			Arrays.fill(isAnalog, false);

@@ -35,7 +35,7 @@ public final class HierarchicalSettingsConfig {
 	 * legacy remaining-lane meaning of {@code PlayConfig}. A future schema (e.g. full-lane LIFT / SUDDEN+) must bump this
 	 * and migrate explicitly; profiles with a higher, unknown schema are left untouched.
 	 */
-	public static final int CURRENT_SCHEMA_VERSION = 1;
+	public static final int CURRENT_SCHEMA_VERSION = 2;
 	public static final int PRESET_COUNT = 3;
 	static final int MAX_SKIN_OVERRIDES = 256;
 
@@ -132,6 +132,12 @@ public final class HierarchicalSettingsConfig {
 	}
 
 	public int getSchemaVersion() { return schemaVersion; }
+
+	public void setSchemaVersion(int schemaVersion) {
+		if (schemaVersion > 0) {
+			this.schemaVersion = schemaVersion;
+		}
+	}
 
 	public PlaySettingsLayer getGlobal() {
 		if (global == null) global = new PlaySettingsLayer();

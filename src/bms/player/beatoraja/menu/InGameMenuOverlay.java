@@ -9,12 +9,9 @@ import java.util.Objects;
 
 import com.badlogic.gdx.Gdx;
 import com.badlogic.gdx.graphics.Color;
-import com.badlogic.gdx.graphics.Pixmap;
-import com.badlogic.gdx.graphics.Texture;
 import com.badlogic.gdx.graphics.g2d.Batch;
 import com.badlogic.gdx.graphics.g2d.BitmapFont;
 import com.badlogic.gdx.graphics.g2d.GlyphLayout;
-import com.badlogic.gdx.graphics.g2d.TextureRegion;
 import com.badlogic.gdx.graphics.g2d.freetype.FreeTypeFontGenerator;
 import com.badlogic.gdx.math.Matrix4;
 import com.badlogic.gdx.math.Vector2;
@@ -26,7 +23,10 @@ import com.badlogic.gdx.scenes.scene2d.ui.Table;
 import com.badlogic.gdx.scenes.scene2d.ui.TextButton;
 import com.badlogic.gdx.scenes.scene2d.utils.ChangeListener;
 import com.badlogic.gdx.scenes.scene2d.utils.Drawable;
-import com.badlogic.gdx.scenes.scene2d.utils.TextureRegionDrawable;
+import com.badlogic.gdx.scenes.scene2d.ui.Image;
+import com.badlogic.gdx.scenes.scene2d.ui.Stack;
+import bms.player.beatoraja.menu.MenuTheme.Symbol;
+import static bms.player.beatoraja.menu.MenuTheme.*;
 import com.badlogic.gdx.utils.Align;
 import com.badlogic.gdx.utils.Disposable;
 import com.badlogic.gdx.utils.viewport.ScreenViewport;
@@ -51,43 +51,19 @@ import bms.player.beatoraja.skin.SystemFontFactory;
  */
 public final class InGameMenuOverlay implements Disposable {
 
-	private static final Color COLOR_MODAL_BACKDROP = new Color(0f, 0f, 0f, 0.45f);
-	private static final Color COLOR_CARD_BG = Color.valueOf("141c24ee");
-	private static final Color COLOR_CARD_BORDER = Color.valueOf("32485cff");
-	private static final Color COLOR_SECTION_BG = Color.valueOf("1b2733ee");
-	private static final Color COLOR_ROW_BG = Color.valueOf("1f2c39d8");
-	private static final Color COLOR_ROW_FOCUSED_BG = Color.valueOf("294761ee");
-	private static final Color COLOR_BANNER_BG = Color.valueOf("473114ee");
-	private static final Color COLOR_HUD_BG = new Color(0.07f, 0.10f, 0.14f, 0.88f);
-	private static final Color COLOR_HUD_TRACK = new Color(0.20f, 0.25f, 0.30f, 0.95f);
-
 	private final MainController main;
 	private final InGameMenuController controller;
 	private final Stage stage;
-	private final BitmapFont font;
-	private final Texture pixel;
-	private final TextureRegionDrawable whiteDrawable;
-
-	private final Label.LabelStyle titleStyle;
-	private final Label.LabelStyle bodyStyle;
-	private final Label.LabelStyle mutedStyle;
-	private final Label.LabelStyle accentStyle;
-	private final Label.LabelStyle successStyle;
-	private final Label.LabelStyle warnStyle;
-	private final Label.LabelStyle errorStyle;
-
-	private final TextButton.TextButtonStyle buttonStyle;
-	private final TextButton.TextButtonStyle primaryButtonStyle;
-	private final TextButton.TextButtonStyle dangerButtonStyle;
-	private final TextButton.TextButtonStyle compactButtonStyle;
-	private final ScrollPane.ScrollPaneStyle scrollStyle;
-
+	private final MenuTheme theme;
+	private final Drawable dim, divider, activeStrip;
+	private final TextButton.TextButtonStyle menuRow, leaveRow, focusedRow, focusedLeave;
 	private final Table centeredWrapper;
 	private final SkinSettingsPanel skinSettingsPanel;
 
 	private final Matrix4 hudProjection = new Matrix4();
 	private final GlyphLayout hudGlyphLayout = new GlyphLayout();
 	private final Vector2 tmpScrollCoords = new Vector2();
+	private final String[] abortLabels = new String[101];
 
 	private ScrollPane activeScrollPane;
 	private Actor focusedScrollTarget;
@@ -101,73 +77,31 @@ public final class InGameMenuOverlay implements Disposable {
 	public InGameMenuOverlay(MainController main, InGameMenuController controller) {
 		this.main = Objects.requireNonNull(main, "main");
 		this.controller = Objects.requireNonNull(controller, "controller");
-		this.stage = new Stage(new ScreenViewport());
-
-		final Config config = main.getConfig();
-		this.font = createMenuFont(config != null ? config.getSystemfontpath() : null);
-
-		final Pixmap pixmap = new Pixmap(1, 1, Pixmap.Format.RGBA8888);
-		try {
-			pixmap.setColor(Color.WHITE);
-			pixmap.fill();
-			this.pixel = new Texture(pixmap);
-		} finally {
-			pixmap.dispose();
-		}
-		this.whiteDrawable = new TextureRegionDrawable(new TextureRegion(pixel));
-
-		this.titleStyle = new Label.LabelStyle(font, Color.WHITE);
-		this.bodyStyle = new Label.LabelStyle(font, Color.valueOf("e8eef5"));
-		this.mutedStyle = new Label.LabelStyle(font, Color.valueOf("9ab0c4"));
-		this.accentStyle = new Label.LabelStyle(font, Color.valueOf("6ad3ff"));
-		this.successStyle = new Label.LabelStyle(font, Color.valueOf("72f09a"));
-		this.warnStyle = new Label.LabelStyle(font, Color.valueOf("ffb85c"));
-		this.errorStyle = new Label.LabelStyle(font, Color.valueOf("ff7373"));
-
-		this.buttonStyle = makeButtonStyle("253340", "364b5e", "1a252f", "1a2229", Color.WHITE, Color.valueOf("6f8090"));
-		this.primaryButtonStyle = makeButtonStyle("29577a", "36709c", "1d405b", "1c2b38", Color.WHITE, Color.valueOf("8aa0b2"));
-		this.dangerButtonStyle = makeButtonStyle("5c262b", "7a3339", "421b1e", "2c1b1d", Color.WHITE, Color.valueOf("9c7c7f"));
-		this.compactButtonStyle = makeButtonStyle("2a3947", "3d5469", "1e2933", "1a2229", Color.valueOf("e8eef5"), Color.valueOf("627280"));
-
-		final Drawable track = whiteDrawable.tint(Color.valueOf("18222b"));
-		final Drawable knob = whiteDrawable.tint(Color.valueOf("4f6a82"));
-		track.setMinWidth(8f);
-		knob.setMinWidth(8f);
-		knob.setMinHeight(24f);
-		this.scrollStyle = new ScrollPane.ScrollPaneStyle(null, null, null, track, knob);
-
-		this.centeredWrapper = new Table();
-		this.centeredWrapper.setFillParent(true);
-		this.centeredWrapper.setVisible(false);
-		this.stage.addActor(centeredWrapper);
-
-		this.skinSettingsPanel = new SkinSettingsPanel(
-				controller.getSkinSettingsController(),
-				font,
-				whiteDrawable,
-				() -> {
-					controller.handleBackAction();
-					rebuildIfNeeded(true);
-				},
-				controller::closeMenu);
-		final Actor skinActor = skinSettingsPanel.getRootActor();
-		if (skinActor != null) {
-			skinActor.setVisible(false);
-			this.stage.addActor(skinActor);
-		}
-	}
-
-	private TextButton.TextButtonStyle makeButtonStyle(
-			String upHex, String overHex, String downHex, String disabledHex, Color fontColor, Color disabledColor) {
-		final TextButton.TextButtonStyle style = new TextButton.TextButtonStyle();
-		style.up = whiteDrawable.tint(Color.valueOf(upHex));
-		style.over = whiteDrawable.tint(Color.valueOf(overHex));
-		style.down = whiteDrawable.tint(Color.valueOf(downHex));
-		style.disabled = whiteDrawable.tint(Color.valueOf(disabledHex));
-		style.font = font;
-		style.fontColor = fontColor;
-		style.disabledFontColor = disabledColor;
-		return style;
+		stage = new Stage(new ScreenViewport());
+		Config config = main.getConfig();
+		String face = config != null ? config.getSystemfontpath() : null;
+		String[] fallbacks = discoverSystemCjkFallbackFonts();
+		float scale = displayScale(Gdx.graphics.getWidth(), Gdx.graphics.getHeight());
+		theme = new MenuTheme(createMenuFont(face, 17, fallbacks, scale), createMenuFont(face, 24, fallbacks, scale),
+				createMenuFont(face, 14, fallbacks, scale));
+		dim = theme.solid.tint(Color.valueOf("04081388"));
+		divider = theme.solid.tint(RULE);
+		activeStrip = theme.round(5, Color.valueOf("12393226"));
+		menuRow = theme.button(theme.body, "1b2535", "2b3c53", "111d2e", TEXT);
+		leaveRow = theme.button(theme.body, "1b2535", "402935", "331f2b", PINK);
+		focusedRow = theme.button(theme.body, "20433f", "26514b", "162e2e", MINT);
+		focusedLeave = theme.button(theme.body, "4e2d3b", "613340", "351f29", PINK);
+		centeredWrapper = new Table();
+		centeredWrapper.setFillParent(true);
+		centeredWrapper.setVisible(false);
+		stage.addActor(centeredWrapper);
+		skinSettingsPanel = new SkinSettingsPanel(controller.getSkinSettingsController(), theme, () -> {
+			controller.handleBackAction();
+			rebuildIfNeeded(true);
+		}, controller::closeMenu);
+		Actor panel = skinSettingsPanel.getRootActor();
+		panel.setVisible(false);
+		stage.addActor(panel);
 	}
 
 	static String[] discoverSystemCjkFallbackFonts() {
@@ -211,35 +145,52 @@ public final class InGameMenuOverlay implements Disposable {
 		}
 	}
 
-	private static BitmapFont createMenuFont(String fontPath) {
-		final String[] cjkFallbacks = discoverSystemCjkFallbackFonts();
-		if (fontPath != null && !fontPath.isBlank() && Gdx.files != null) {
-			try {
-				final FreeTypeFontGenerator.FreeTypeFontParameter param = new FreeTypeFontGenerator.FreeTypeFontParameter();
-				param.size = 17;
-				param.incremental = true;
-				final BitmapFont generated = SystemFontFactory.createFont(Gdx.files.internal(fontPath), param, cjkFallbacks);
-				if (generated != null) {
-					return generated;
-				}
-			} catch (RuntimeException e) {
-				java.util.logging.Logger.getGlobal().warning("In-game menu font unavailable: " + fontPath + " (" + e.getMessage() + ")");
+	private static float displayScale(int width, int height) {
+		return Math.max(1f, Math.min(2.5f, Math.min(width / 1600f, height / 900f)));
+	}
+
+	private static BitmapFont createMenuFont(String path, int size, String[] fallbacks, float scale) {
+		BitmapFont font = createMenuFont(path, Math.round(size * scale), fallbacks, size >= 22);
+		if (scale > 1f) font.getData().setScale(1f / scale);
+		return font;
+	}
+
+	private static BitmapFont createMenuFont(String path, int size, String[] fallbacks, boolean heading) {
+		if (Gdx.files == null) return new BitmapFont();
+		FreeTypeFontGenerator.FreeTypeFontParameter param = new FreeTypeFontGenerator.FreeTypeFontParameter();
+		param.size = size;
+		param.minFilter = param.magFilter = com.badlogic.gdx.graphics.Texture.TextureFilter.Linear;
+		param.incremental = true;
+		boolean bundled = path == null || path.isBlank() || path.replace('\\', '/').endsWith("VL-Gothic-Regular.ttf");
+		// Use one typeface for both Latin and CJK where the stock game font lacks Chinese.
+		if (bundled && fallbacks.length > 0) {
+			String first = fallbacks[0];
+			if (heading && first.endsWith("msyh.ttc")) {
+				Path bold = Path.of(first).resolveSibling("msyhbd.ttc");
+				if (Files.isReadable(bold)) first = bold.toString();
 			}
+			BitmapFont generated = loadFont(Gdx.files.absolute(first), param, fallbacks);
+			if (generated != null) return generated;
 		}
-		if (cjkFallbacks.length > 0 && Gdx.files != null) {
-			try {
-				final FreeTypeFontGenerator.FreeTypeFontParameter param = new FreeTypeFontGenerator.FreeTypeFontParameter();
-				param.size = 17;
-				param.incremental = true;
-				final BitmapFont generated = SystemFontFactory.createFont(Gdx.files.absolute(cjkFallbacks[0]), param, cjkFallbacks);
-				if (generated != null) {
-					return generated;
-				}
-			} catch (RuntimeException e) {
-				java.util.logging.Logger.getGlobal().warning("Fallback CJK menu font unavailable: " + e.getMessage());
-			}
+		if (path != null && !path.isBlank()) {
+			BitmapFont generated = loadFont(Gdx.files.internal(path), param, fallbacks);
+			if (generated != null) return generated;
+		}
+		if (!bundled && fallbacks.length > 0) {
+			BitmapFont generated = loadFont(Gdx.files.absolute(fallbacks[0]), param, fallbacks);
+			if (generated != null) return generated;
 		}
 		return new BitmapFont();
+	}
+
+	private static BitmapFont loadFont(com.badlogic.gdx.files.FileHandle file,
+			FreeTypeFontGenerator.FreeTypeFontParameter param, String[] fallbacks) {
+		try {
+			return SystemFontFactory.createFont(file, param, fallbacks);
+		} catch (RuntimeException e) {
+			java.util.logging.Logger.getGlobal().warning("Cannot load menu font " + file + ": " + e.getMessage());
+			return null;
+		}
 	}
 
 	public Stage stage() {
@@ -252,8 +203,10 @@ public final class InGameMenuOverlay implements Disposable {
 		}
 		lastViewportWidth = width;
 		lastViewportHeight = height;
-		stage.getViewport().update(width, height, true);
-		skinSettingsPanel.clampToViewport(width, height);
+		ScreenViewport viewport = (ScreenViewport) stage.getViewport();
+		viewport.setUnitsPerPixel(1f / displayScale(width, height));
+		viewport.update(width, height, true);
+		skinSettingsPanel.clampToViewport(viewport.getWorldWidth(), viewport.getWorldHeight());
 		controller.markDirty();
 	}
 
@@ -271,11 +224,7 @@ public final class InGameMenuOverlay implements Disposable {
 			return;
 		}
 		if (w != lastViewportWidth || h != lastViewportHeight) {
-			lastViewportWidth = w;
-			lastViewportHeight = h;
-			stage.getViewport().update(w, h, true);
-			skinSettingsPanel.clampToViewport(w, h);
-			controller.markDirty();
+			resize(w, h);
 		}
 		rebuildIfNeeded(false);
 		stage.getViewport().apply();
@@ -283,57 +232,35 @@ public final class InGameMenuOverlay implements Disposable {
 		stage.draw();
 	}
 
-	/**
-	 * Renders a compact, non-blocking top-center progress bar while holding ESC to abort play.
-	 * Safe to call even when the menu is closed.
-	 */
+	/** The abort hint uses the game's hold tracker, including custom thresholds. */
 	public void drawEscAbortProgress(float progress, long abortDurationMs) {
-		if (disposed || Gdx.graphics == null || progress <= 0f) {
-			return;
-		}
-		final int screenW = Gdx.graphics.getWidth();
-		final int screenH = Gdx.graphics.getHeight();
-		if (screenW <= 0 || screenH <= 0) {
-			return;
-		}
-		final float clamped = Math.max(0f, Math.min(1f, progress));
-		final float barW = Math.min(340f, screenW - 40f);
-		final float barH = 44f;
-		final float x = (screenW - barW) * 0.5f;
-		final float y = screenH - barH - 26f;
-
-		final Batch batch = stage.getBatch();
-		hudProjection.setToOrtho2D(0, 0, screenW, screenH);
-		batch.setProjectionMatrix(hudProjection);
+		if (disposed || Gdx.graphics == null || !(progress > 0f)) return;
+		int w = Gdx.graphics.getWidth(), h = Gdx.graphics.getHeight();
+		float scale = displayScale(w, h);
+		w = Math.round(w / scale);
+		h = Math.round(h / scale);
+		if (w < 120 || h < 56) return;
+		float fraction = Math.min(1f, progress);
+		float barW = Math.min(300f, w - 40f);
+		float x = Math.round((w - barW) / 2f), y = h - 58f;
+		Batch batch = stage.getBatch();
+		batch.setProjectionMatrix(hudProjection.setToOrtho2D(0, 0, w, h));
+		int percent = Math.round(fraction * 100);
+		if (abortLabels[percent] == null) abortLabels[percent] = "长按 ESC 中止本局    " + percent + "%";
+		BitmapFont font = theme.small;
 		batch.begin();
 		try {
-			// Background pill
-			batch.setColor(COLOR_HUD_BG);
-			batch.draw(pixel, x, y, barW, barH);
-			// Border
-			batch.setColor(COLOR_CARD_BORDER);
-			batch.draw(pixel, x, y, barW, 1f);
-			batch.draw(pixel, x, y + barH - 1f, barW, 1f);
-			batch.draw(pixel, x, y, 1f, barH);
-			batch.draw(pixel, x + barW - 1f, y, 1f, barH);
-			// Progress track & fill
-			final float pad = 10f;
-			final float trackW = barW - pad * 2f;
-			final float trackH = 8f;
-			batch.setColor(COLOR_HUD_TRACK);
-			batch.draw(pixel, x + pad, y + 8f, trackW, trackH);
-			batch.setColor(1.0f, 0.72f - 0.42f * clamped, 0.25f, 1.0f);
-			batch.draw(pixel, x + pad, y + 8f, trackW * clamped, trackH);
 			batch.setColor(Color.WHITE);
-			// Label
-			final int percent = Math.min(100, Math.round(clamped * 100f));
-			final String text = "长按 ESC 中止本局... " + percent + "%";
-			font.setColor(Color.WHITE);
-			hudGlyphLayout.setText(font, text);
-			final float textX = x + (barW - hudGlyphLayout.width) * 0.5f;
-			final float textY = y + barH - 10f;
-			font.draw(batch, hudGlyphLayout, textX, textY);
+			theme.panel.draw(batch, x, y, barW, 44f);
+			font.setColor(TEXT);
+			hudGlyphLayout.setText(font, abortLabels[percent]);
+			font.draw(batch, hudGlyphLayout, Math.round((w - hudGlyphLayout.width) * .5f), y + 35f);
+			batch.setColor(OUTLINE);
+			theme.solid.draw(batch, x + 16f, y + 10f, barW - 32f, 4f);
+			batch.setColor(PINK);
+			theme.solid.draw(batch, x + 16f, y + 10f, (barW - 32f) * fraction, 4f);
 		} finally {
+			batch.setColor(Color.WHITE);
 			batch.end();
 		}
 	}
@@ -365,9 +292,7 @@ public final class InGameMenuOverlay implements Disposable {
 			activeScrollPane = null;
 			focusedScrollTarget = null;
 			skinSettingsPanel.rebuild();
-			final int w = Gdx.graphics != null ? Gdx.graphics.getWidth() : 1280;
-			final int h = Gdx.graphics != null ? Gdx.graphics.getHeight() : 720;
-			skinSettingsPanel.clampToViewport(w, h);
+			skinSettingsPanel.clampToViewport(stage.getWidth(), stage.getHeight());
 			if (skinActor != null) {
 				skinActor.setVisible(true);
 				skinActor.toFront();
@@ -381,464 +306,422 @@ public final class InGameMenuOverlay implements Disposable {
 		rebuildCenteredCard(view, mode, savedScrollY, focusChanged);
 	}
 
-	private void rebuildCenteredCard(InGameMenuController.View view, MenuInputMode mode, float restoreScrollY, boolean scrollToFocus) {
+	private void rebuildCenteredCard(InGameMenuController.View view, MenuInputMode mode,
+			float restoreScrollY, boolean scrollToFocus) {
 		centeredWrapper.clearChildren();
 		centeredWrapper.setVisible(true);
-		centeredWrapper.setBackground(mode == MenuInputMode.MODAL ? whiteDrawable.tint(COLOR_MODAL_BACKDROP) : null);
+		centeredWrapper.setBackground(mode == MenuInputMode.MODAL ? dim : null);
 		focusedScrollTarget = null;
+		float w = stage.getWidth(), h = stage.getHeight();
+		boolean root = view == InGameMenuController.View.ROOT;
+		boolean shortScreen = h < 600;
+		float cardW = Math.min(root ? 510f : view == InGameMenuController.View.PLAY_SETTINGS ? 870f : 685f, w - 20f);
+		float pad = shortScreen || cardW < 500 ? 12f : 20f;
+		float innerW = cardW - pad * 2f - 2f;
+		boolean compact = innerW < 755f;
 
-		final float vpW = Gdx.graphics != null ? Gdx.graphics.getWidth() : 1280f;
-		final float vpH = Gdx.graphics != null ? Gdx.graphics.getHeight() : 720f;
-		final boolean compact = vpW < 820f;
-		final float cardPad = compact ? 8f : 14f;
-		final float cardW = compact ? Math.max(300f, vpW - 20f) : Math.min(900f, vpW - 48f);
-		final float cardMaxH = compact ? Math.max(240f, vpH - 20f) : Math.max(320f, vpH - 48f);
-		final float innerContentW = Math.max(260f, cardW - cardPad * 2f - 24f);
+		Table frame = new Table();
+		frame.setBackground(theme.rim);
+		frame.pad(1f);
+		Table card = new Table();
+		card.setBackground(theme.panel);
+		card.pad(pad - 2f, pad, pad - 4f, pad);
+		card.defaults().growX();
+		float headH = shortScreen ? 46f : root ? 62f : 52f;
+		card.add(header(view, innerW, shortScreen)).height(headH).spaceBottom(shortScreen ? 10f : 16f).row();
 
-		final Table frame = new Table();
-		frame.setBackground(whiteDrawable.tint(COLOR_CARD_BORDER));
-		frame.pad(1.5f);
-
-		final Table card = new Table();
-		card.setBackground(whiteDrawable.tint(COLOR_CARD_BG));
-		card.pad(cardPad);
-		card.defaults().growX().spaceBottom(compact ? 6f : 8f);
-
-		// 1. Header bar
-		final Table header = new Table();
-		header.defaults().spaceRight(compact ? 6f : 10f);
-		final Label titleLabel = new Label(controller.getScreenTitle() + " · " + view.title(), titleStyle);
-		titleLabel.setEllipsis(true);
-		header.add(titleLabel).left().minWidth(0f);
-		header.add(new Label("[" + controller.getActiveMode().name() + "]", accentStyle)).left();
-		if (!compact) {
-			header.add(new Label("玩家: " + controller.getActivePlayerId(), mutedStyle)).left();
-			if (controller.isPendingRestartSwitch()) {
-				header.add(new Label("重启生效 → " + controller.getPendingPlayerSwitchId(), warnStyle)).left();
-			}
-		}
-		header.add().expandX();
-		header.add(button("ESC / ×", compactButtonStyle, controller::closeMenu, compact)).height(compact ? 26f : 28f).padLeft(4f);
-		card.add(header).growX().row();
-		if (compact) {
-			final Table subHeader = new Table();
-			subHeader.defaults().spaceRight(8f).left();
-			subHeader.add(new Label("玩家: " + controller.getActivePlayerId(), mutedStyle));
-			if (controller.isPendingRestartSwitch()) {
-				final Label pendingLbl = new Label("重启生效 → " + controller.getPendingPlayerSwitchId(), warnStyle);
-				pendingLbl.setEllipsis(true);
-				subHeader.add(pendingLbl).expandX().fillX().minWidth(0f);
-			} else {
-				subHeader.add().expandX();
-			}
-			card.add(subHeader).growX().row();
-		}
-
-		// 2. Navigation tab bar
-		final Table tabs = new Table();
-		tabs.defaults().height(compact ? 28f : 30f).spaceRight(compact ? 4f : 6f).uniformX().fillX();
-		for (InGameMenuController.View tab : InGameMenuController.View.values()) {
-			final boolean active = tab == view;
-			final TextButton tabBtn = button(tab.title(), active ? primaryButtonStyle : buttonStyle, () -> controller.openView(tab), compact);
-			if (tab == InGameMenuController.View.SKIN_SETTINGS
-					&& (main.getCurrentState() == null || !main.getCurrentState().canSwitchSkinFromMenu())) {
-				tabBtn.setDisabled(true);
-			}
-			tabs.add(tabBtn);
-		}
-		card.add(tabs).growX().row();
-
-		// 3. Scrollable content body
-		final Table content = new Table();
-		content.top().left().pad(4f);
-		content.defaults().width(innerContentW).spaceBottom(6f);
+		Table content = new Table();
+		content.top().left();
+		// Reserve the scrollbar gutter on the long editors, not on the short home menu.
+		content.defaults().width(innerW - (root ? 0f : 10f)).spaceBottom(shortScreen ? 4f : 6f);
 		switch (view) {
-			case ROOT -> buildRootBody(content, compact);
+			case ROOT, SKIN_SETTINGS -> buildRootBody(content, shortScreen);
 			case PLAY_SETTINGS -> buildPlaySettingsBody(content, compact);
-			case PRESETS -> buildPresetsBody(content, compact);
-			case PLAYER_PROFILE -> buildPlayerProfileBody(content, compact);
-			case SKIN_SETTINGS -> buildRootBody(content, compact);
+			case PRESETS -> buildPresetsBody(content, innerW < 550);
+			case PLAYER_PROFILE -> buildPlayerProfileBody(content, innerW < 550);
 		}
-
-		final ScrollPane scroll = new ScrollPane(content, scrollStyle);
+		ScrollPane scroll = new ScrollPane(content, theme.scroll);
 		scroll.setScrollingDisabled(true, false);
 		scroll.setFadeScrollBars(false);
 		scroll.setOverscroll(false, false);
-		final float chromeHeight = compact ? 185f : 165f;
-		final float bodyMaxH = Math.max(150f, cardMaxH - chromeHeight);
-		card.add(scroll).growX().maxHeight(bodyMaxH).prefHeight(Math.min(bodyMaxH, content.getPrefHeight() + 12f)).row();
+		scroll.setSmoothScrolling(false);
+		if (root) scroll.setScrollbarsOnTop(true);
 		activeScrollPane = scroll;
 		stage.setScrollFocus(scroll);
 
-		// 4. Footer status + control hint
-		final Table footer = new Table();
-		footer.setBackground(whiteDrawable.tint(COLOR_SECTION_BG));
-		footer.pad(compact ? 6f : 8f);
-		final String status = controller.getStatusMessage();
-		if (status != null && !status.isEmpty()) {
-			final Label statusLabel = new Label(status, controller.isStatusError() ? errorStyle : successStyle);
-			statusLabel.setWrap(true);
-			footer.add(statusLabel).growX().minWidth(0f).left().row();
-		}
-		final String hintText = mode == MenuInputMode.LIVE_PLAY_MENU
-				? "游玩中按键与长条保持实时生效 · 长按 ESC 中止本局 · 短按 ESC 返回上级/关闭"
-				: "方向键 / 转盘移动 · 白键 / Enter 确认 · 黑键 / ESC 返回上级";
-		final Label hintLabel = new Label(hintText, mutedStyle);
-		hintLabel.setWrap(true);
-		footer.add(hintLabel).growX().minWidth(0f).left();
-		card.add(footer).growX().spaceBottom(0f);
-
-		frame.add(card).width(cardW).maxHeight(cardMaxH);
-		centeredWrapper.center().add(frame);
+		Table footer = footer(view, mode, innerW);
+		footer.setWidth(innerW);
+		footer.validate();
+		float footH = Math.max(27, footer.getPrefHeight());
+		float chrome = 2 * pad - 4f + headH + footH + (shortScreen ? 20f : 32f);
+		float bodyMaxH = Math.max(94f, Math.min(h - (shortScreen ? 20f : 48f), 820f) - chrome);
+		float bodyH = view == InGameMenuController.View.PLAY_SETTINGS
+				? bodyMaxH : Math.min(bodyMaxH, content.getPrefHeight());
+		card.add(scroll).height(bodyH).spaceBottom(shortScreen ? 10f : 16f).row();
+		card.add(footer).minWidth(0).height(footH).row();
+		frame.add(card).width(cardW - 2f);
+		Table shade = new Table();
+		shade.pad(8, 0, 0, 0);
+		Table base = new Table();
+		base.setBackground(theme.shadow);
+		shade.add(base).grow();
+		shade.setTouchable(com.badlogic.gdx.scenes.scene2d.Touchable.disabled);
+		Table front = new Table();
+		front.add(frame).grow().padBottom(8);
+		centeredWrapper.center().add(new Stack(shade, front)).width(cardW).height(bodyH + chrome + 8);
 		centeredWrapper.validate();
 		scroll.validate();
 		if (scrollToFocus && focusedScrollTarget != null) {
 			if (controller.getFocusedIndex() == 0) {
 				scroll.setScrollY(0f);
 			} else {
-				tmpScrollCoords.set(0f, 0f);
+				tmpScrollCoords.setZero();
 				focusedScrollTarget.localToAscendantCoordinates(content, tmpScrollCoords);
-				scroll.scrollTo(0f, tmpScrollCoords.y, focusedScrollTarget.getWidth(), focusedScrollTarget.getHeight(), false, true);
+				scroll.scrollTo(0, tmpScrollCoords.y, focusedScrollTarget.getWidth(),
+						focusedScrollTarget.getHeight(), false, true);
 			}
 			scroll.updateVisualScroll();
-		} else if (restoreScrollY > 0f) {
+		} else if (restoreScrollY > 0) {
 			scroll.setScrollY(restoreScrollY);
 			scroll.updateVisualScroll();
 		}
 	}
 
-	private void buildRootBody(Table content, boolean compact) {
-		final List<InGameMenuController.RootAction> actions = controller.getRootActions();
-		final int focused = controller.getFocusedIndex();
-		for (int i = 0; i < actions.size(); i++) {
-			final InGameMenuController.RootAction action = actions.get(i);
-			final boolean isDanger = action.id() == InGameMenuController.RootActionId.QUIT_GAME
-					|| action.id() == InGameMenuController.RootActionId.ABORT_PLAY;
-			final TextButton.TextButtonStyle style = isDanger ? dangerButtonStyle
-					: (i == focused ? primaryButtonStyle : buttonStyle);
-			final String text = action.hint().isEmpty()
-					? action.label()
-					: (action.label() + "   [" + action.hint() + "]");
-			final TextButton btn = button(text, style, () -> controller.executeRootAction(action.id()), compact);
-			btn.setDisabled(!action.enabled());
-			content.add(btn).height(compact ? 34f : 38f).growX().row();
-			if (i == focused) {
-				focusedScrollTarget = btn;
-			}
+	private Table header(InGameMenuController.View view, float width, boolean tight) {
+		boolean root = view == InGameMenuController.View.ROOT;
+		Table h = new Table();
+		h.defaults().left();
+		if (!root) {
+			h.add(symbolButton(Symbol.BACK, "返回菜单", () -> controller.openView(InGameMenuController.View.ROOT)))
+					.size(34).spaceRight(14f);
 		}
+		Table copy = new Table();
+		copy.defaults().left();
+		String name = root ? (lastBuiltMode == MenuInputMode.LIVE_PLAY_MENU ? "游戏菜单" : controller.getScreenTitle()) : view.title();
+		copy.add(truncate(name, theme.title)).growX().minWidth(0).row();
+		String player = controller.getActivePlayerId();
+		String info = view == InGameMenuController.View.PLAY_SETTINGS ? player : modeLabel() + "   /   " + player;
+		if (controller.isPendingRestartSwitch()) info += "    →    " + controller.getPendingPlayerSwitchId() + "  ·  重启生效";
+		copy.add(truncate(info, controller.isPendingRestartSwitch() ? theme.hint : theme.faint))
+				.growX().minWidth(0).padTop(tight ? 2f : 5f);
+		h.add(copy).minWidth(0f).growX();
+		if (root && width >= 430 && !controller.isPendingRestartSwitch()) {
+			h.add(theme.waveform()).width(width * .40f).height(tight ? 38f : 48f).padRight(16f);
+		}
+		h.add(symbolButton(Symbol.CLOSE, "关闭菜单", controller::closeMenu)).size(34f);
+		return h;
 	}
 
-	private void buildPlaySettingsBody(Table content, boolean compact) {
-		// Control strip: Mode, Single-Skin Override toggle, Default Save Target, Explicit Edit Target, Undo All Session
-		final Table controls = new Table();
-		controls.setBackground(whiteDrawable.tint(COLOR_SECTION_BG));
-		controls.pad(compact ? 6f : 8f);
-		controls.defaults().space(compact ? 4f : 6f).left();
-
-		// Row 1: Mode + Skin override toggle (+ Undo All Session on wide viewports)
-		final Table r1 = new Table();
-		r1.defaults().spaceRight(6f).left();
-		r1.add(new Label("模式:", mutedStyle));
-		if (!controller.isModeLocked()) {
-			r1.add(button("<", compactButtonStyle, () -> controller.stepSelectedMode(-1), compact)).size(26f, 26f);
-		}
-		final Label modeLbl = new Label(controller.getActiveMode().name() + (controller.isModeLocked() ? " (当前谱面)" : ""), accentStyle);
-		modeLbl.setEllipsis(true);
-		r1.add(modeLbl).minWidth(0f);
-		if (!controller.isModeLocked()) {
-			r1.add(button(">", compactButtonStyle, () -> controller.stepSelectedMode(1), compact)).size(26f, 26f);
-		}
-		final boolean skinOverride = controller.isSkinOverrideEnabled();
-		final TextButton skinToggle = button(
-				"单皮肤覆盖:" + (skinOverride ? "开" : "关"),
-				skinOverride ? primaryButtonStyle : compactButtonStyle,
-				() -> controller.setSkinOverrideEnabled(!skinOverride),
-				compact);
-		if (controller.getActiveSkinPath() == null) {
-			skinToggle.setDisabled(true);
-		}
-		r1.add(skinToggle).height(26f);
-		r1.add().expandX();
-		if (!compact) {
-			r1.add(button("撤销全部本局", compactButtonStyle, controller::undoAllSession, false)).height(26f);
-		}
-		controls.add(r1).growX().row();
-
-		// Row 2: Default Save Target + Explicit Edit Target
-		final Table r2 = new Table();
-		r2.defaults().spaceRight(6f).left();
-		r2.add(new Label("默认保存:", mutedStyle));
-		r2.add(button(
-				InGameMenuController.formatDefaultSaveTarget(controller.getDefaultSaveTarget()),
-				compactButtonStyle,
-				() -> controller.cycleDefaultSaveTarget(1),
-				compact)).height(26f);
-		r2.add(new Label("编辑目标:", mutedStyle));
-		r2.add(button(
-				InGameMenuController.formatExplicitEditTarget(controller.getExplicitEditTarget()),
-				controller.getExplicitEditTarget() != null ? primaryButtonStyle : compactButtonStyle,
-				() -> controller.cycleExplicitEditTarget(1),
-				compact)).height(26f);
-		r2.add().expandX();
-		controls.add(r2).growX().row();
-
-		if (compact) {
-			final Table r3 = new Table();
-			r3.defaults().spaceRight(6f).left();
-			r3.add(button("撤销全部本局", compactButtonStyle, controller::undoAllSession, true)).height(26f);
-			r3.add().expandX();
-			controls.add(r3).growX().row();
-		}
-
-		content.add(controls).growX().row();
-
-		// Grouped setting rows
-		int globalRowIndex = 0;
-		final int focused = controller.getFocusedIndex();
-		for (InGameMenuController.SettingGroup group : InGameMenuController.SettingGroup.values()) {
-			final Label groupHeader = new Label("▸ " + group.label(), accentStyle);
-			content.add(groupHeader).left().padTop(4f).row();
-			for (InGameMenuController.SettingRow row : controller.getSettingRows(group)) {
-				final boolean isFocused = globalRowIndex == focused;
-				final boolean editable = row.isEditableAtTarget();
-				final Table item = new Table();
-				item.setBackground(whiteDrawable.tint(isFocused ? COLOR_ROW_FOCUSED_BG : COLOR_ROW_BG));
-				item.pad(6f, 8f, 6f, 8f);
-
-				final String targetText;
-				if (editable) {
-					targetText = InGameMenuController.tierLabel(row.saveTarget());
-				} else if (controller.getExplicitEditTarget() == SettingTier.SKIN && row.key().allows(SettingTier.SKIN)) {
-					targetText = "需开单皮肤覆盖";
-				} else {
-					targetText = "不支持(仅" + InGameMenuController.allowedTiersLabel(row.key()) + ")";
-				}
-				final String meta = "来源:" + InGameMenuController.tierLabel(row.sourceTier())
-						+ " · 保存:" + targetText
-						+ " · " + InGameMenuController.timingLabel(row.applyTiming());
-				final Label.LabelStyle metaStyle = !editable ? warnStyle : (row.hasSessionOverride() ? warnStyle : mutedStyle);
-
-				final TextButton undoBtn = button("撤销本次", compactButtonStyle, () -> controller.undoSession(row.key()), compact);
-				undoBtn.setDisabled(!row.hasSessionOverride());
-				final TextButton inheritBtn = button("恢复跟随", compactButtonStyle, () -> controller.resetToInherit(row.key()), compact);
-				inheritBtn.setDisabled(!editable);
-				final TextButton defaultBtn = button("恢复默认", compactButtonStyle, () -> controller.resetToDefault(row.key()), compact);
-				defaultBtn.setDisabled(!editable);
-
-				if (compact) {
-					// 2-line responsive card: guarantees zero horizontal clipping even on 640x480.
-					final Table topLine = new Table();
-					topLine.defaults().spaceRight(4f);
-					final Label nameLbl = new Label(row.label(), bodyStyle);
-					nameLbl.setEllipsis(true);
-					topLine.add(nameLbl).expandX().fillX().minWidth(0f).left();
-					addValueControls(topLine, row, editable, true);
-					item.add(topLine).growX().row();
-
-					final Table bottomLine = new Table();
-					bottomLine.defaults().spaceRight(4f);
-					final Label metaLbl = new Label(meta, metaStyle);
-					metaLbl.setEllipsis(true);
-					bottomLine.add(metaLbl).expandX().fillX().minWidth(0f).left();
-					bottomLine.add(undoBtn).height(24f);
-					bottomLine.add(inheritBtn).height(24f);
-					bottomLine.add(defaultBtn).height(24f).spaceRight(0f);
-					item.add(bottomLine).growX().padTop(4f).row();
-				} else {
-					item.defaults().spaceRight(6f);
-					final Table leftInfo = new Table();
-					leftInfo.left();
-					final Label nameLbl = new Label(row.label(), bodyStyle);
-					nameLbl.setEllipsis(true);
-					leftInfo.add(nameLbl).expandX().fillX().minWidth(0f).left().row();
-					final Label metaLbl = new Label(meta, metaStyle);
-					metaLbl.setEllipsis(true);
-					leftInfo.add(metaLbl).expandX().fillX().minWidth(0f).left();
-					item.add(leftInfo).expandX().fillX().minWidth(0f).left();
-
-					addValueControls(item, row, editable, false);
-					item.add(undoBtn).height(26f);
-					item.add(inheritBtn).height(26f);
-					item.add(defaultBtn).height(26f).spaceRight(0f);
-				}
-
-				content.add(item).growX().row();
-				if (isFocused) {
-					focusedScrollTarget = item;
-				}
-				globalRowIndex++;
-			}
-		}
+	private String modeLabel() {
+		return switch (controller.getActiveMode()) {
+			case BEAT_5K -> "5K";
+			case BEAT_7K -> "SP  7K";
+			case BEAT_10K -> "10K";
+			case BEAT_14K -> "DP  14K";
+			case POPN_5K -> "PMS  5K";
+			case POPN_9K -> "PMS  9K";
+			case KEYBOARD_24K -> "24K";
+			case KEYBOARD_24K_DOUBLE -> "48K";
+		};
 	}
 
-	private void addValueControls(Table container, InGameMenuController.SettingRow row, boolean editable, boolean compact) {
-		final float btnH = compact ? 24f : 26f;
-		if (row.key().type() == PlaySettingKey.Type.BOOL) {
-			final boolean on = Boolean.TRUE.equals(row.effectiveValue());
-			final TextButton toggleBtn = button(on ? "开" : "关", on ? primaryButtonStyle : compactButtonStyle,
-					() -> controller.toggleSetting(row.key()), compact);
-			toggleBtn.setDisabled(!editable);
-			container.add(toggleBtn).width(compact ? 54f : 64f).height(btnH);
+	private TextButton symbolButton(Symbol symbol, String name, Runnable action) {
+		TextButton button = button("", theme.quiet, action, true);
+		button.setName(name);
+		button.clearChildren();
+		button.add(theme.icon(symbol, TEXT)).size(18f);
+		return button;
+	}
+
+	private Table footer(InGameMenuController.View view, MenuInputMode mode, float width) {
+		Table footer = new Table();
+		footer.left();
+		String status = controller.getStatusMessage();
+		if (status != null && !status.isBlank()) {
+			Label label = new Label(status, controller.isStatusError() ? theme.error : theme.accent);
+			label.setWrap(true);
+			label.setWidth(width);
+			footer.add(label).width(width).maxHeight(theme.small.getLineHeight() * 3f).left();
+		} else if (mode == MenuInputMode.LIVE_PLAY_MENU) {
+			footer.add(theme.icon(Symbol.SOUND, MINT)).size(18f).spaceRight(8f);
+			footer.add(new Label("乐曲播放中", theme.accent));
+			footer.add().expandX();
+			if (view == InGameMenuController.View.ROOT) {
+				footer.add(new Label("打歌按键仍可使用", theme.faint));
+			} else {
+				footer.add(theme.badge("ESC", theme.secondary, theme.keycap));
+				footer.add(new Label("返回", theme.secondary)).padLeft(7);
+			}
 		} else {
-			final TextButton minusBtn = button("-", compactButtonStyle, () -> controller.stepSetting(row.key(), -1), compact);
-			minusBtn.setDisabled(!editable);
-			final Label val = new Label(row.formattedValue(), titleStyle);
-			val.setAlignment(Align.center);
-			final TextButton plusBtn = button("+", compactButtonStyle, () -> controller.stepSetting(row.key(), 1), compact);
-			plusBtn.setDisabled(!editable);
-			container.add(minusBtn).size(26f, btnH);
-			container.add(val).width(compact ? 74f : 86f);
-			container.add(plusBtn).size(26f, btnH);
+			footer.add(theme.badge(controller.isAdjustMode() ? "← →" : "↑ ↓", theme.secondary, theme.keycap));
+			footer.add(new Label(controller.isAdjustMode() ? "调节" : "选择", theme.faint)).padLeft(6);
+			footer.add().expandX();
+			footer.add(theme.badge("白键", theme.secondary, theme.keycap));
+			footer.add(new Label("确认", theme.faint)).padLeft(6).spaceRight(14);
+			footer.add(theme.badge("黑键", theme.secondary, theme.keycap));
+			footer.add(new Label("返回", theme.faint)).padLeft(6);
 		}
+		return footer;
+	}
+
+	private void buildRootBody(Table content, boolean tight) {
+		List<InGameMenuController.RootAction> actions = controller.getRootActions();
+		int focused = controller.getFocusedIndex();
+		for (int i = 0; i < actions.size(); i++) {
+			var a = actions.get(i);
+			boolean selected = i == focused;
+			boolean first = a.id() == InGameMenuController.RootActionId.RESUME;
+			boolean leave = a.id() == InGameMenuController.RootActionId.QUIT_GAME
+					|| a.id() == InGameMenuController.RootActionId.ABORT_PLAY;
+			Symbol symbol = switch (a.id()) {
+				case RESUME -> Symbol.PLAY;
+				case RESTART_PLAY -> Symbol.RETRY;
+				case ABORT_PLAY -> Symbol.STOP;
+				case PLAY_SETTINGS -> Symbol.MIXER;
+				case SKIN_SETTINGS -> Symbol.LAYERS;
+				case PRESETS -> Symbol.PRESET;
+				case PLAYER_PROFILE -> Symbol.USER;
+				case QUIT_GAME -> Symbol.POWER;
+			};
+			boolean hero = first && selected;
+			var style = hero ? theme.primary : leave ? (selected ? focusedLeave : leaveRow)
+					: selected ? focusedRow : menuRow;
+			Color iconColor = !a.enabled() ? MUTED : hero ? INK : leave ? PINK : selected ? MINT : SOFT;
+			String label = switch (a.id()) {
+				case ABORT_PLAY -> "返回选曲";
+				case PRESETS -> "自定义预设";
+				default -> a.label();
+			};
+			TextButton btn = button(label, style, () -> controller.executeRootAction(a.id()), tight);
+			btn.setName(a.id().name());
+			btn.setDisabled(!a.enabled());
+			Label text = btn.getLabel();
+			text.setAlignment(Align.left);
+			text.setEllipsis(true);
+			btn.clearChildren();
+			btn.pad(0, tight ? 13 : 17, 0, tight ? 12 : 16);
+			btn.add(theme.icon(symbol, iconColor)).size(22f).spaceRight(14f);
+			btn.add(text).growX().minWidth(0).left();
+			if (first) {
+				btn.add(theme.badge("ESC", hero ? new Label.LabelStyle(theme.small, INK) : theme.secondary,
+						hero ? activeStrip : theme.keycap));
+			} else if (!a.enabled()) {
+				btn.add(truncate("暂不可用", theme.faint)).maxWidth(96);
+			} else if (leave && a.id() == InGameMenuController.RootActionId.ABORT_PLAY) {
+				btn.add(new Label("长按 ESC", theme.faint));
+			} else if (!leave && symbol != Symbol.RETRY) {
+				btn.add(theme.icon(Symbol.NEXT, selected ? MINT : MUTED)).size(17f);
+			}
+			boolean separate = symbol == Symbol.MIXER || symbol == Symbol.POWER;
+			content.add(btn).height(tight ? 38f : first ? 54f : 48f).padTop(separate ? (tight ? 4f : 9f) : 0f).row();
+			if (selected) focusedScrollTarget = btn;
+		}
+	}
+	private void buildPlaySettingsBody(Table content, boolean compact) {
+		Table controls = new Table();
+		controls.setBackground(theme.section);
+		controls.pad(10f, 12f, 10f, 12f);
+		Table line = new Table();
+		line.defaults().height(29f).spaceRight(7f);
+		if (!controller.isModeLocked()) {
+			line.add(button("<", theme.quiet, () -> controller.stepSelectedMode(-1), true)).width(30);
+		}
+		line.add(new Label(modeLabel(), theme.normal));
+		if (!controller.isModeLocked()) {
+			line.add(button(">", theme.quiet, () -> controller.stepSelectedMode(1), true)).width(30);
+		}
+		line.add().expandX();
+		boolean skin = controller.isSkinOverrideEnabled();
+		TextButton toggle = button(skin ? "单皮肤覆盖  开" : "单皮肤覆盖  关",
+				skin ? theme.focusAction : theme.quiet, () -> controller.setSkinOverrideEnabled(!skin), true);
+		toggle.setDisabled(controller.getActiveSkinPath() == null);
+		line.add(toggle);
+		line.add(button("撤销本局", theme.quiet, controller::undoAllSession, true)).spaceRight(0);
+		controls.add(line).growX().row();
+
+		Table scope = new Table();
+		scope.defaults().height(29f).spaceRight(8f);
+		scope.add(new Label("默认保存", theme.faint));
+		scope.add(button(InGameMenuController.formatDefaultSaveTarget(controller.getDefaultSaveTarget()),
+				theme.quiet, () -> controller.cycleDefaultSaveTarget(1), true));
+		scope.add(new Label("编辑目标", theme.faint)).padLeft(10);
+		scope.add(button(InGameMenuController.formatExplicitEditTarget(controller.getExplicitEditTarget()),
+				theme.focusAction, () -> controller.cycleExplicitEditTarget(1), true));
+		scope.add().expandX();
+		controls.add(scope).growX().padTop(6f);
+		content.add(controls).row();
+
+		int idx = 0;
+		for (var group : InGameMenuController.SettingGroup.values()) {
+			Table heading = new Table();
+			heading.add(new Label(group.label(), theme.accent)).left().spaceRight(12);
+			heading.add(new Image(divider)).growX().height(1);
+			content.add(heading).padTop(8f).padBottom(2f).row();
+			for (var row : controller.getSettingRows(group)) {
+				boolean focused = idx++ == controller.getFocusedIndex();
+				boolean editable = row.isEditableAtTarget();
+				Table item = new Table();
+				item.setBackground(focused ? theme.selected : theme.row);
+				item.pad(8f, 12f, 8f, 10f);
+				String target = editable ? InGameMenuController.tierLabel(row.saveTarget())
+						: controller.getExplicitEditTarget() == SettingTier.SKIN && row.key().allows(SettingTier.SKIN)
+								? "需开启单皮肤覆盖" : "仅支持" + InGameMenuController.allowedTiersLabel(row.key());
+				String source = InGameMenuController.tierLabel(row.sourceTier());
+				String meta = (editable && source.equals(target) ? source + "设置" :
+						"来自" + source + "   ·   " + (editable ? "保存到" : "") + target)
+						+ "   ·   " + InGameMenuController.timingLabel(row.applyTiming());
+				Label name = truncate(row.label(), focused ? theme.emphasis : theme.normal);
+				Label detail = truncate(meta, !editable || row.hasSessionOverride() ? theme.hint : theme.faint);
+				Table info = new Table();
+				info.add(name).growX().minWidth(0).left().row();
+				Table actions = new Table();
+				actions.defaults().spaceRight(5f).height(27f);
+				if (row.hasSessionOverride()) {
+					actions.add(button("撤销本次", theme.quiet, () -> controller.undoSession(row.key()), true));
+				}
+				TextButton follow = button("恢复跟随", theme.link, () -> controller.resetToInherit(row.key()), true);
+				TextButton reset = button("恢复默认", theme.link, () -> controller.resetToDefault(row.key()), true);
+				follow.setDisabled(!editable);
+				reset.setDisabled(!editable);
+				actions.add(follow);
+				actions.add(reset).spaceRight(0);
+				Table value = new Table();
+				value.defaults().spaceRight(5f);
+				addValueControls(value, row, editable, compact);
+				if (compact) {
+					item.add(info).growX().minWidth(0);
+					item.add(value).right().row();
+					Table bottom = new Table();
+					bottom.add(detail).minWidth(0).growX();
+					bottom.add(actions).right();
+					item.add(bottom).colspan(2).growX().padTop(4f).row();
+				} else {
+					info.add(detail).growX().minWidth(0).left().padTop(4f);
+					item.add(info).growX().minWidth(0);
+					item.add(value).right().padLeft(8f);
+					item.add(actions).right().minWidth(166f).padLeft(10f);
+				}
+				content.add(item).row();
+				if (focused) focusedScrollTarget = item;
+			}
+		}
+	}
+
+	private void addValueControls(Table group, InGameMenuController.SettingRow row, boolean editable, boolean compact) {
+		final float height = compact ? 28 : 31;
+		if (row.key().type() == PlaySettingKey.Type.BOOL) {
+			boolean on = Boolean.TRUE.equals(row.effectiveValue());
+			TextButton toggle = button(on ? "开" : "关", on ? theme.focusAction : theme.quiet,
+					() -> controller.toggleSetting(row.key()), true);
+			toggle.setDisabled(!editable);
+			group.add(toggle).width(64).height(height);
+			return;
+		}
+		TextButton minus = button("-", theme.quiet, () -> controller.stepSetting(row.key(), -1), true);
+		TextButton plus = button("+", theme.quiet, () -> controller.stepSetting(row.key(), 1), true);
+		minus.setDisabled(!editable);
+		plus.setDisabled(!editable);
+		Label val = truncate(row.formattedValue(), editable ? theme.normal : theme.faint);
+		val.setAlignment(Align.center);
+		group.add(minus).size(31, height);
+		group.add(val).width(compact ? 92 : 102);
+		group.add(plus).size(31, height).spaceRight(0);
 	}
 
 	private void buildPresetsBody(Table content, boolean compact) {
-		final Table top = new Table();
-		top.setBackground(whiteDrawable.tint(COLOR_SECTION_BG));
-		top.pad(compact ? 6f : 8f);
-		top.defaults().spaceRight(6f).left();
-		top.add(new Label("应用目标层级:", mutedStyle));
-		top.add(button(
-				InGameMenuController.tierLabel(controller.getPresetApplyTarget()),
-				primaryButtonStyle,
-				() -> controller.cyclePresetApplyTarget(1),
-				compact)).height(28f);
-		final Label noteLbl = new Label("（点击切换：模式 / 单皮肤 / 本局 / 全局）", mutedStyle);
-		noteLbl.setEllipsis(true);
-		top.add(noteLbl).expandX().fillX().minWidth(0f);
-		content.add(top).growX().row();
+		Table target = new Table();
+		target.add(new Label("应用到", theme.faint)).spaceRight(10);
+		target.add(button(InGameMenuController.tierLabel(controller.getPresetApplyTarget()),
+				theme.focusAction, () -> controller.cyclePresetApplyTarget(1), true)).height(30);
+		target.add().expandX();
+		content.add(target).padBottom(6).row();
 
-		final List<InGameMenuController.PresetRow> rows = controller.getPresetRows();
-		final int focused = controller.getFocusedIndex();
-		for (int i = 0; i < rows.size(); i++) {
-			final InGameMenuController.PresetRow row = rows.get(i);
-			final Table card = new Table();
-			card.setBackground(whiteDrawable.tint(i == focused ? COLOR_ROW_FOCUSED_BG : COLOR_ROW_BG));
-			card.pad(compact ? 8f : 10f);
-
-			final Table info = new Table();
-			info.left();
-			final Label nameLbl = new Label(row.name(), titleStyle);
-			nameLbl.setEllipsis(true);
-			info.add(nameLbl).expandX().fillX().minWidth(0f).left().row();
-			final Label sumLbl = new Label(row.summary(), row.empty() ? mutedStyle : accentStyle);
-			sumLbl.setEllipsis(true);
-			info.add(sumLbl).expandX().fillX().minWidth(0f).left();
-
-			final TextButton saveBtn = button("保存当前", buttonStyle, () -> controller.savePreset(row.slot()), compact);
-			final TextButton applyBtn = button("应用", primaryButtonStyle,
-					() -> controller.applyPreset(row.slot(), controller.getPresetApplyTarget()), compact);
-			applyBtn.setDisabled(row.empty());
-			final TextButton clearBtn = button("清空", dangerButtonStyle, () -> controller.clearPreset(row.slot()), compact);
-			clearBtn.setDisabled(row.empty());
-
-			if (compact) {
-				card.add(info).growX().row();
-				final Table actions = new Table();
-				actions.defaults().spaceRight(6f).height(26f);
-				actions.add().expandX();
-				actions.add(saveBtn);
-				actions.add(applyBtn);
-				actions.add(clearBtn).spaceRight(0f);
-				card.add(actions).growX().padTop(6f).row();
-			} else {
-				card.defaults().spaceRight(8f);
-				card.add(info).expandX().fillX().minWidth(0f).left();
-				card.add(saveBtn).height(30f);
-				card.add(applyBtn).height(30f);
-				card.add(clearBtn).height(30f).spaceRight(0f);
-			}
-
-			content.add(card).growX().row();
-			if (i == focused) {
-				focusedScrollTarget = card;
-			}
+		int i = 0;
+		for (var row : controller.getPresetRows()) {
+			boolean selected = i++ == controller.getFocusedIndex();
+			Table card = new Table();
+			card.setBackground(selected ? theme.selected : theme.row);
+			card.pad(14);
+			Table info = new Table();
+			info.add(truncate(row.name(), selected ? theme.emphasis : theme.normal)).growX().minWidth(0).row();
+			String summary = row.empty() ? "尚未保存" : row.summary();
+			info.add(truncate(summary, theme.faint)).growX().minWidth(0).padTop(5);
+			Table actions = new Table();
+			actions.defaults().spaceRight(6f).height(30f);
+			actions.add(button("保存当前", theme.quiet, () -> controller.savePreset(row.slot()), true));
+			TextButton apply = button("应用", theme.focusAction,
+					() -> controller.applyPreset(row.slot(), controller.getPresetApplyTarget()), true);
+			apply.setDisabled(row.empty());
+			actions.add(apply);
+			TextButton clear = button("清空", theme.danger, () -> controller.clearPreset(row.slot()), true);
+			clear.setDisabled(row.empty());
+			actions.add(clear).spaceRight(0f);
+			card.add(info).growX().minWidth(0);
+			if (compact) card.row();
+			card.add(actions).right().padTop(compact ? 8 : 0);
+			content.add(card).row();
+			if (selected) focusedScrollTarget = card;
 		}
 	}
 
 	private void buildPlayerProfileBody(Table content, boolean compact) {
-		final List<String> players = controller.getAvailablePlayerIds();
-		final int focused = controller.getFocusedIndex();
-
+		List<String> players = controller.getAvailablePlayerIds();
+		int focused = controller.getFocusedIndex();
+		String activeId = controller.getActivePlayerId();
+		String pendingId = controller.getPendingPlayerSwitchId();
 		if (controller.isPendingRestartSwitch()) {
-			final Table banner = new Table();
-			banner.setBackground(whiteDrawable.tint(COLOR_BANNER_BG));
-			banner.pad(compact ? 8f : 10f);
-			banner.defaults().spaceRight(8f);
-			final Label bannerLabel = new Label("【重启生效】 " + controller.getPendingRestartBannerText(), warnStyle);
-			bannerLabel.setWrap(true);
-			banner.add(bannerLabel).expandX().fillX().minWidth(0f).left();
-			banner.add(button("取消待切换", dangerButtonStyle, controller::cancelPendingSwitch, compact)).height(28f).spaceRight(0f);
-			content.add(banner).growX().row();
-			if (focused == players.size()) {
-				focusedScrollTarget = banner;
-			}
+			Table banner = new Table();
+			banner.setBackground(theme.banner);
+			banner.pad(10f, 12f, 10f, 10f);
+			Label copy = new Label(activeId + "  →  " + pendingId + "    重启后生效", theme.hint);
+			copy.setWrap(true);
+			banner.add(copy).expandX().fillX().minWidth(0).padRight(8);
+			banner.add(button("取消待切换", theme.quiet, controller::cancelPendingSwitch, true)).height(30);
+			content.add(banner).row();
+			if (focused == players.size()) focusedScrollTarget = banner;
+		} else {
+			content.add(truncate("切换玩家将在下次启动游戏时生效。", theme.secondary)).padBottom(8).row();
 		}
-
-		final Label infoNote = new Label("切换玩家将写入下次启动配置并在重启游戏后生效，当前档案与本局设置保持独立不串档。", mutedStyle);
-		infoNote.setWrap(true);
-		content.add(infoNote).growX().minWidth(0f).left().padBottom(6f).row();
-
-		final String activeId = controller.getActivePlayerId();
-		final String pendingId = controller.getPendingPlayerSwitchId();
-
 		if (players.isEmpty()) {
-			content.add(new Label("未找到可用玩家档案。", mutedStyle)).left().row();
+			content.add(new Label("没有可用的玩家档案", theme.faint)).row();
 			return;
 		}
 		for (int i = 0; i < players.size(); i++) {
-			final String id = players.get(i);
-			final boolean isActive = id.equals(activeId);
-			final boolean isPending = id.equals(pendingId);
-			final Table row = new Table();
-			row.setBackground(whiteDrawable.tint(i == focused ? COLOR_ROW_FOCUSED_BG : COLOR_ROW_BG));
-			row.pad(compact ? 6f : 8f, compact ? 8f : 10f, compact ? 6f : 8f, compact ? 8f : 10f);
-			row.defaults().spaceRight(8f);
-
-			final StringBuilder title = new StringBuilder(id);
-			if (isActive) title.append("  [当前玩家]");
-			if (isPending) title.append("  [下次启动生效]");
-			final Label titleLbl = new Label(title.toString(), isPending ? warnStyle : (isActive ? successStyle : bodyStyle));
-			titleLbl.setEllipsis(true);
-			row.add(titleLbl).expandX().fillX().minWidth(0f).left();
-
-			if (isPending) {
-				row.add(button("取消待切换", dangerButtonStyle, controller::cancelPendingSwitch, compact)).height(28f).spaceRight(0f);
-			} else if (isActive) {
-				final TextButton currentBtn = button("当前使用中", compactButtonStyle, () -> {}, compact);
-				currentBtn.setDisabled(true);
-				row.add(currentBtn).height(28f).spaceRight(0f);
+			String id = players.get(i);
+			boolean isActive = id.equals(activeId), isPending = id.equals(pendingId);
+			Table row = new Table();
+			row.setBackground(i == focused ? theme.selected : theme.row);
+			row.pad(11f, 14f, 11f, 12f);
+			row.add(theme.icon(Symbol.USER, i == focused ? MINT : MUTED)).size(22f).spaceRight(12);
+			row.add(truncate(id, theme.normal)).growX().minWidth(0);
+			if (isPending || isActive) {
+				row.add(new Label(isPending ? "下次启动" : "当前玩家", isPending ? theme.hint : theme.accent)).height(32);
 			} else {
-				row.add(button("切换（重启生效）", primaryButtonStyle, () -> controller.requestSwitchToPlayer(id), compact)).height(28f).spaceRight(0f);
+				row.add(button("切换玩家", theme.quiet, () -> controller.requestSwitchToPlayer(id), true)).height(32);
 			}
-			content.add(row).growX().row();
-			if (i == focused) {
-				focusedScrollTarget = row;
-			}
+			content.add(row).row();
+			if (i == focused) focusedScrollTarget = row;
 		}
 	}
 
 	private TextButton button(String text, TextButton.TextButtonStyle style, Runnable action, boolean compact) {
-		final TextButton btn = new TextButton(" " + text + " ", style);
+		TextButton btn = new TextButton(text, style);
+		btn.pad(0f, compact ? 8f : 12f, 0f, compact ? 8f : 12f);
 		btn.addListener(new ChangeListener() {
-			@Override
-			public void changed(ChangeEvent event, Actor actor) {
-				if (!btn.isDisabled() && action != null) {
-					action.run();
-				}
+			@Override public void changed(ChangeEvent event, Actor actor) {
+				if (!btn.isDisabled()) action.run();
 			}
 		});
 		return btn;
 	}
 
-	@Override
-	public void dispose() {
-		if (disposed) {
-			return;
-		}
+	@Override public void dispose() {
+		if (disposed) return;
 		disposed = true;
 		stage.dispose();
-		font.dispose();
-		pixel.dispose();
+		theme.dispose();
+		theme.body.dispose();
+		theme.small.dispose();
+		theme.headline.dispose();
 	}
 }

@@ -3,11 +3,16 @@ package bms.player.beatoraja.play;
 import static bms.player.beatoraja.skin.SkinProperty.*;
 
 import java.util.Arrays;
+import java.util.function.LongSupplier;
+
+import com.badlogic.gdx.Gdx;
 
 import bms.player.beatoraja.PlayConfig;
 import bms.player.beatoraja.BMSPlayerMode;
 import bms.player.beatoraja.input.BMSPlayerInputProcessor;
+import bms.player.beatoraja.input.PollingLwjgl3Input;
 import bms.player.beatoraja.input.keyboard.KeyBoardInputProcesseor.ControlKeys;
+import bms.player.beatoraja.menu.EscHoldTracker;
 
 /**
  * BMSPlayerの制御系の入力処理を行うクラス
@@ -39,6 +44,8 @@ public final class ControlInputProcessor {
 	private long exitpressedtime;
 
 	private final long exitPressDuration;
+	private final EscHoldTracker escHoldTracker = new EscHoldTracker();
+	private LongSupplier nanoClock = System::nanoTime;
 
 	private boolean enableControl = true;
 	private boolean enableCursor = true;
@@ -69,7 +76,7 @@ public final class ControlInputProcessor {
 		hschanged = new boolean[BMSPlayerInputProcessor.KEYSTATE_SIZE];
 		Arrays.fill(hschanged, true);
 
-		final PlayConfig playConfig = player.resource.getPlayerConfig().getPlayConfig(player.getMode()).getPlayconfig();
+		final PlayConfig playConfig = player.getResolvedPlayConfig(side);
 		coverChangeMarginLow = playConfig.getLanecovermarginlow();
 		coverChangeMarginHigh = playConfig.getLanecovermarginhigh();
 		coverSpeedSwitchDuration = playConfig.getLanecoverswitchduration();
@@ -77,6 +84,10 @@ public final class ControlInputProcessor {
 		analogScratchHispeed = playConfig.isAnalogScratchHispeed();
 
 		exitPressDuration = player.main.getPlayerConfig().getExitPressDuration();
+		if (side == 0 && player.main.getInputProcessor() != null) {
+			player.main.getInputProcessor().setReplaySpeedKeysActive(
+					autoplay.mode == BMSPlayerMode.Mode.AUTOPLAY || autoplay.mode == BMSPlayerMode.Mode.REPLAY);
+		}
 
 		final int[] keybinds = switch (this.player.getMode()) {
 			case BEAT_5K, BEAT_10K -> new int[]{-1, 1, -1, 1, -1, 2, -2, -1, 1, -1, 1, -1, 2, -2};
@@ -149,13 +160,30 @@ public final class ControlInputProcessor {
         if (battle2PControls != null) battle2PControls.setEnableCursor(b);
 	}
 
+	public EscHoldTracker getEscHoldTracker() {
+		return escHoldTracker;
+	}
+
+	public void onFocusLost() {
+		escHoldTracker.onFocusLost();
+	}
+
+	public void resetEscHold(boolean escCurrentlyDown) {
+		escHoldTracker.reset(escCurrentlyDown);
+	}
+
+	void setNanoClockForTest(LongSupplier clock) {
+		this.nanoClock = clock != null ? clock : System::nanoTime;
+	}
+
 	public void input() {
         if (battle2PControls != null) battle2PControls.input();
 		final LaneRenderer lanerender = player.getLanerender(side);
 		final BMSPlayerInputProcessor input = player.main.getInputProcessor();
 		// 各種コントロール入力判定
 		if (enableControl) {
-			if (enableCursor && side == 0) {
+			final boolean liveMenuOpen = input.isLiveMenuInput();
+			if (enableCursor && side == 0 && !liveMenuOpen) {
 				if (input.getControlKeyState(ControlKeys.UP)) {
 					if (!cursorpressed) {
 						setCoverValue(-0.01f);
@@ -171,7 +199,7 @@ public final class ControlInputProcessor {
 				}
 			}
 			// move lane cover by mouse wheel
-			if (side == 0 && input.getScroll() != 0) {
+			if (side == 0 && !liveMenuOpen && input.getScroll() != 0) {
 				setCoverValue(- input.getScroll() * 0.005f);
 				input.resetScroll();
 			}
@@ -223,12 +251,33 @@ public final class ControlInputProcessor {
 		}else if(!(startPressed(input) && selectPressed(input))){
 			exitpressedtime = now;
 		}
-		// stop playing
-		if (input.isControlKeyPressed(ControlKeys.ESCAPE)) {
-			player.stopPlay();
+		// ESC: short-press-on-release toggles unified in-game menu; long-press >= escAbortPressDuration aborts play once
+		if (side == 0) {
+			final boolean textActive = player.getSkin() != null && player.getSkin().isTextInputActive();
+			final boolean windowInactive = Gdx.input instanceof PollingLwjgl3Input polling && !polling.isWindowInputActive();
+			if (windowInactive) {
+				escHoldTracker.onFocusLost();
+			} else if (textActive) {
+				if (input.getControlKeyState(ControlKeys.ESCAPE)) {
+					escHoldTracker.suppressCurrentHold();
+				}
+			} else {
+				final boolean escDown = input.getControlKeyState(ControlKeys.ESCAPE);
+				final var pconfig = player.main != null ? player.main.getPlayerConfig() : null;
+				final long abortDurationMs = EscHoldTracker.normalizeAbortDurationMs(
+						pconfig != null ? pconfig.getEscAbortPressDuration() : EscHoldTracker.DEFAULT_ABORT_DURATION_MS);
+				final EscHoldTracker.Action escAction = escHoldTracker.update(escDown, nanoClock.getAsLong(), true, abortDurationMs);
+				// Consume legacy ESC edge so no downstream handler double-triggers.
+				input.isControlKeyPressed(ControlKeys.ESCAPE);
+				if (escAction == EscHoldTracker.Action.LONG_ABORT) {
+					player.stopPlay();
+				} else if (escAction == EscHoldTracker.Action.SHORT_RELEASE) {
+					player.toggleInGameMenu();
+				}
+			}
 		}
 		// play speed change (autoplay or replay only)
-		if (autoplay.mode == BMSPlayerMode.Mode.AUTOPLAY || autoplay.mode == BMSPlayerMode.Mode.REPLAY) {
+		if (side == 0 && (autoplay.mode == BMSPlayerMode.Mode.AUTOPLAY || autoplay.mode == BMSPlayerMode.Mode.REPLAY)) {
 			if (input.getControlKeyState(ControlKeys.NUM1)) {
 				player.setPlaySpeed(25);
 			} else if (input.getControlKeyState(ControlKeys.NUM2)) {

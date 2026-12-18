@@ -111,7 +111,7 @@ public class LaneRenderer implements Disposable {
 		}
 
 		this.config = main.resource.getPlayerConfig();
-		this.playconfig = side == 1 ? main.battle2PDisplayConfig() : config.getPlayConfig(model.getMode()).getPlayconfig().clone();
+		this.playconfig = main.resolvePlayConfig(side);
 
 		init(model);
 

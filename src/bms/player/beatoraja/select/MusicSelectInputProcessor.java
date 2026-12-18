@@ -386,8 +386,9 @@ public final class MusicSelectInputProcessor {
             select.execute(MusicSelectCommand.COPY_SHA256_HASH);
         }
 
-        if (input.isControlKeyPressed(ControlKeys.ESCAPE)) {
-            select.main.exit();
+        if ((select.getSkin() == null || !select.getSkin().isTextInputActive())
+                && input.isControlKeyPressed(ControlKeys.ESCAPE)) {
+            select.main.toggleInGameMenu();
         }
     }
 }

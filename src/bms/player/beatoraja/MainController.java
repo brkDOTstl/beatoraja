@@ -4,6 +4,7 @@ import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.*;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.Consumer;
 import java.util.logging.Logger;
 
 import com.badlogic.gdx.backends.lwjgl3.Lwjgl3Graphics;
@@ -18,6 +19,7 @@ import com.badlogic.gdx.scenes.scene2d.Stage;
 import com.badlogic.gdx.utils.*;
 
 import bms.model.BMSModel;
+import bms.model.Mode;
 import bms.player.beatoraja.AudioConfig.DriverType;
 import bms.player.beatoraja.MainState.MainStateType;
 import bms.player.beatoraja.MessageRenderer.Message;
@@ -30,9 +32,14 @@ import bms.player.beatoraja.external.discord.DiscordListener;
 import bms.player.beatoraja.external.discord.DiscordWebhook;
 import bms.player.beatoraja.external.obs.ObsController;
 import bms.player.beatoraja.input.BMSPlayerInputProcessor;
+import bms.player.beatoraja.input.keyboard.KeyBoardInputProcesseor.ControlKeys;
 import bms.player.beatoraja.input.keyboard.KeyboardShortcut;
 import bms.player.beatoraja.input.PollingLwjgl3Input;
 import bms.player.beatoraja.ir.*;
+import bms.player.beatoraja.menu.InGameMenuState;
+import bms.player.beatoraja.menu.MenuInputMode;
+import bms.player.beatoraja.menu.PlayerProfileSwitchHelper;
+import bms.player.beatoraja.menu.SettingsResolver;
 import bms.player.beatoraja.play.BMSPlayer;
 import bms.player.beatoraja.play.PlaySkin;
 import bms.player.beatoraja.play.SkinAdjustmentOverlay;
@@ -75,6 +82,11 @@ public final class MainController {
 
 	private BMSPlayer bmsplayer;
 	private SkinAdjustmentOverlay skinAdjustment;
+	private InGameMenuState inGameMenuState = new InGameMenuState();
+	private InputProcessor inGameMenuInputDelegate;
+	private Runnable inGameMenuRenderer;
+	private Consumer<InGameMenuState.PrePlayNavAction> inGameMenuNavListener;
+	private boolean inGameMenuAdjustMode;
 	private MusicDecide decide;
 	private MusicSelector selector;
 	private MusicResult result;
@@ -176,6 +188,7 @@ public final class MainController {
 		}
 		player.selectControllerBackend(config.getControllerBackend());
 		this.player = player;
+		this.inGameMenuState.setModeChangeListener(this::onInGameMenuModeChanged);
 
 		this.bmsfile = f;
 
@@ -342,6 +355,13 @@ public final class MainController {
 		if (stateChanged) {
 			bms.player.beatoraja.skin.lua.LuaCallDiagnostics.stateChanging();
 			finishSkinAdjustment(false);
+			if (inGameMenuState != null) {
+				inGameMenuState.onStateChanged();
+			}
+			if (input != null) {
+				input.setLiveMenuInput(false);
+				input.setReplaySpeedKeysActive(false);
+			}
 			if(current != null) {
 				current.shutdown();
 				current.setSkin(null);
@@ -399,15 +419,194 @@ public final class MainController {
 	}
 
 	private void updateInputProcessor() {
+		if (Gdx.input == null) {
+			return;
+		}
 		if (favoriteOverlay != null) {
 			Gdx.input.setInputProcessor(favoriteOverlay.stage());
 		} else if (skinAdjustment != null) {
 			Gdx.input.setInputProcessor(skinAdjustment.stage());
-		} else if (current.getStage() != null) {
+		} else if (inGameMenuState != null && inGameMenuState.isLivePlayMenu() && inGameMenuInputDelegate != null && input != null) {
+			final InGameMenuState menuState = inGameMenuState;
+			final InputProcessor liveFilter = new InGameMenuState.LivePlayMenuInputFilter(
+					inGameMenuInputDelegate,
+					input,
+					menuState::isLivePlayMenu,
+					input::isReplaySpeedKeysActive);
+			if (current != null && current.getStage() != null) {
+				Gdx.input.setInputProcessor(new InputMultiplexer(liveFilter, input.getSkinMouseInput(), current.getStage(), input.getKeyBoardInputProcesseor()));
+			} else {
+				Gdx.input.setInputProcessor(new InputMultiplexer(liveFilter, input.getSkinMouseInput(), input.getKeyBoardInputProcesseor()));
+			}
+		} else if (inGameMenuState != null && inGameMenuState.isModalMenu() && inGameMenuInputDelegate != null && input != null) {
+			Gdx.input.setInputProcessor(new InputMultiplexer(inGameMenuInputDelegate, input.getKeyBoardInputProcesseor()));
+		} else if (current != null && current.getStage() != null) {
 			Gdx.input.setInputProcessor(new InputMultiplexer(input.getSkinMouseInput(), current.getStage(), input.getKeyBoardInputProcesseor()));
-		} else {
+		} else if (input != null) {
 			Gdx.input.setInputProcessor(new InputMultiplexer(input.getSkinMouseInput(), input.getKeyBoardInputProcesseor()));
 		}
+	}
+
+	private void onInGameMenuModeChanged(MenuInputMode nextMode) {
+		if (input != null) {
+			if (nextMode == MenuInputMode.LIVE_PLAY_MENU) {
+				// Non-disruptive live-play mode: NEVER call input.setOverlayInput(true) here.
+				input.setLiveMenuInput(true);
+			} else {
+				input.setLiveMenuInput(false);
+			}
+		}
+		if (nextMode.isOpen()) {
+			if (Gdx.input != null && Gdx.input.isCursorCatched()) {
+				Gdx.input.setCursorCatched(false);
+			}
+		} else {
+			mouseMovedTime = System.currentTimeMillis();
+			if (current instanceof BMSPlayer play) {
+				play.onInGameMenuClosed();
+			}
+		}
+		updateInputProcessor();
+	}
+
+	private void consumeEscAfterModalClose() {
+		if (input != null) {
+			input.isControlKeyPressed(ControlKeys.ESCAPE);
+		}
+		if (current instanceof BMSPlayer play) {
+			play.suppressInGameMenuEscHold();
+		}
+	}
+
+	private boolean isAnyTextInputActive() {
+		if (inGameMenuState != null && inGameMenuState.isTextInputActive()) {
+			return true;
+		}
+		if (current != null && current.getSkin() != null && current.getSkin().isTextInputActive()) {
+			return true;
+		}
+		return current != null && current.getStage() != null && current.getStage().getKeyboardFocus() != null;
+	}
+
+	private Mode activeInGameMenuMode() {
+		if (current instanceof BMSPlayer play && play.getMode() != null) {
+			return play.getMode();
+		}
+		if (resource != null && resource.getBMSModel() != null && resource.getBMSModel().getMode() != null) {
+			return resource.getBMSModel().getMode();
+		}
+		return Mode.BEAT_7K;
+	}
+
+	private InGameMenuState.EscLayerResult resolveInGameMenuEsc(Runnable openAction) {
+		final boolean hasSelectClickPanel = current instanceof MusicSelector select && select.getClickPanel() != 0;
+		return getInGameMenuState().resolveEscPress(
+				isAnyTextInputActive(),
+				favoriteOverlay != null,
+				skinAdjustment != null,
+				hasSelectClickPanel,
+				this::closeFavoriteReview,
+				() -> finishSkinAdjustment(false),
+				() -> {
+					if (current instanceof MusicSelector select) {
+						select.closePanel();
+					}
+				},
+				openAction);
+	}
+
+	public InGameMenuState getInGameMenuState() {
+		if (inGameMenuState == null) {
+			inGameMenuState = new InGameMenuState();
+			inGameMenuState.setModeChangeListener(this::onInGameMenuModeChanged);
+		}
+		return inGameMenuState;
+	}
+
+	public boolean isPrePlayMenuHoldActive() {
+		return inGameMenuState != null && inGameMenuState.isPrePlayHoldActive();
+	}
+
+	public void setInGameMenuHooks(
+			InputProcessor inputDelegate,
+			Runnable renderer,
+			Consumer<InGameMenuState.PrePlayNavAction> navListener) {
+		this.inGameMenuInputDelegate = inputDelegate;
+		this.inGameMenuRenderer = renderer;
+		this.inGameMenuNavListener = navListener;
+		if (inGameMenuState != null && inGameMenuState.isOpen()) {
+			updateInputProcessor();
+		}
+	}
+
+	public void setInGameMenuAdjustMode(boolean adjustMode) {
+		this.inGameMenuAdjustMode = adjustMode;
+	}
+
+	/**
+	 * Unified ESC toggle entry point for Select / Result / general screens.
+	 * Strictly closes one higher-priority layer per press before toggling the unified menu.
+	 */
+	public void toggleInGameMenu() {
+		if (current instanceof BMSPlayer play) {
+			play.toggleInGameMenu();
+			return;
+		}
+		resolveInGameMenuEsc(() -> getInGameMenuState().openModal(false));
+	}
+
+	/**
+	 * Unified ESC toggle entry point for {@link BMSPlayer}.
+	 * Opens non-disruptive {@link MenuInputMode#LIVE_PLAY_MENU} in {@code STATE_PLAY} or
+	 * {@link MenuInputMode#MODAL} (with optional pre-play hold) prior to play start.
+	 */
+	public void togglePlayInGameMenu(BMSPlayer play, boolean modal, boolean prePlayHold) {
+		resolveInGameMenuEsc(() -> {
+			final InGameMenuState menuState = getInGameMenuState();
+			if (modal) {
+				if (input != null && play != null && play.getMode() != null) {
+					menuState.captureHeldKeysAsSuppressed(input, play.getMode());
+				}
+				menuState.openModal(prePlayHold);
+			} else {
+				menuState.openLivePlayMenu(false);
+			}
+		});
+	}
+
+	public void closeInGameMenuOnPlayExit() {
+		if (inGameMenuState != null && inGameMenuState.isOpen()) {
+			inGameMenuState.close();
+		}
+	}
+
+	/**
+	 * Explicit quit action invoked only from inside the unified in-game menu.
+	 */
+	public void requestExitFromInGameMenu() {
+		if (inGameMenuState != null) {
+			inGameMenuState.close();
+		}
+		exit();
+	}
+
+	public SettingsResolver createSettingsResolver() {
+		return new SettingsResolver(player);
+	}
+
+	public PlayerProfileSwitchHelper.SwitchResult preparePlayerProfileSwitch(String targetPlayerId) {
+		return PlayerProfileSwitchHelper.prepare(config, player, targetPlayerId);
+	}
+
+	public boolean commitPlayerProfileSwitch(PlayerProfileSwitchHelper.SwitchResult prepared) {
+		if (prepared == null || !prepared.ok()) {
+			return false;
+		}
+		if (inGameMenuState != null) {
+			inGameMenuState.close();
+		}
+		PlayerProfileSwitchHelper.commit(config, prepared);
+		return true;
 	}
 
 	private void finishSkinAdjustment(boolean save) {
@@ -686,9 +885,11 @@ public final class MainController {
 		}
 
 		if (favoriteOverlay != null) {
-			if (favoriteOverlay.owner() != current || favoriteOverlay.closeRequested() || Gdx.input.isKeyJustPressed(Input.Keys.ESCAPE))
+			final boolean escClose = Gdx.input.isKeyJustPressed(Input.Keys.ESCAPE);
+			if (favoriteOverlay.owner() != current || favoriteOverlay.closeRequested() || escClose) {
 				closeFavoriteReview();
-			else favoriteOverlay.draw();
+				if (escClose) consumeEscAfterModalClose();
+			} else favoriteOverlay.draw();
 			return;
 		}
 		if (input.isActivated(KeyboardShortcut.OPEN_REVIEW_REACTIONS)
@@ -698,29 +899,54 @@ public final class MainController {
 		}
 		if (skinAdjustment != null) {
 			Boolean save = skinAdjustment.saveRequested();
-			if (save != null || (adjustmentWasOpen && toggleAdjustment) || Gdx.input.isKeyJustPressed(Input.Keys.ESCAPE))
+			final boolean escClose = Gdx.input.isKeyJustPressed(Input.Keys.ESCAPE);
+			if (save != null || (adjustmentWasOpen && toggleAdjustment) || escClose) {
 				finishSkinAdjustment(Boolean.TRUE.equals(save));
-			else {
+				if (escClose) consumeEscAfterModalClose();
+			} else {
 				if (skinAdjustment.takePreviewRequest()) applySkinAdjustmentPreview();
 				if (skinAdjustment != null) skinAdjustment.draw();
 			}
 			return;
 		}
 		if (adjustmentWasOpen) return;
+		final boolean menuOpen = inGameMenuState != null && inGameMenuState.isOpen();
+		if (menuOpen && inGameMenuRenderer != null) {
+			inGameMenuRenderer.run();
+		}
+		if (inGameMenuState != null && inGameMenuState.isModalMenu()) {
+			if (!inGameMenuState.isTextInputActive() && input.isControlKeyPressed(ControlKeys.ESCAPE)) {
+				resolveInGameMenuEsc(null);
+			}
+			if (inGameMenuState.isModalMenu()) {
+				final InGameMenuState.PrePlayNavAction nav = inGameMenuState.pollPrePlayNavigation(
+						input, activeInGameMenuMode(), inGameMenuAdjustMode, System.currentTimeMillis());
+				if (nav == InGameMenuState.PrePlayNavAction.BACK) {
+					inGameMenuState.handleBack();
+				} else if (nav != InGameMenuState.PrePlayNavAction.NONE && inGameMenuNavListener != null) {
+					inGameMenuNavListener.accept(nav);
+				}
+			}
+			if (Gdx.input != null && Gdx.input.isCursorCatched()) {
+				Gdx.input.setCursorCatched(false);
+			}
+			return;
+		}
 		final long time = System.currentTimeMillis();
 		if(time > prevtime) {
 		    prevtime = time;
             current.input();
+            final boolean menuStillOpen = inGameMenuState != null && inGameMenuState.isOpen();
             // event - move pressed
             if (input.isMousePressed()) {
                 input.setMousePressed();
-                if (current.getSkin() != null && (current != keyconfig || keyconfig.drawsSkin()))
+                if (!menuStillOpen && current.getSkin() != null && (current != keyconfig || keyconfig.drawsSkin()))
                     current.getSkin().mousePressed(current, input.getMouseButton(), input.getMouseX(), input.getMouseY());
             }
             // event - move dragged
             if (input.isMouseDragged()) {
                 input.setMouseDragged();
-                if (current.getSkin() != null && (current != keyconfig || keyconfig.drawsSkin()))
+                if (!menuStillOpen && current.getSkin() != null && (current != keyconfig || keyconfig.drawsSkin()))
                     current.getSkin().mouseDragged(current, input.getMouseButton(), input.getMouseX(), input.getMouseY());
             }
 
@@ -731,7 +957,7 @@ public final class MainController {
 			}
 			var window = ((Lwjgl3Graphics) Gdx.graphics).getWindow();
 			boolean scratchCapture = Gdx.input instanceof PollingLwjgl3Input polling && polling.requiresMouseScratchCapture();
-			boolean catchCursor = current == bmsplayer && (scratchCapture || time > mouseMovedTime + 5000) && window.isFocused()
+			boolean catchCursor = current == bmsplayer && !menuStillOpen && (scratchCapture || time > mouseMovedTime + 5000) && window.isFocused()
 					&& (Gdx.input.isCursorCatched() || GLFW.glfwGetWindowAttrib(window.getWindowHandle(), GLFW.GLFW_HOVERED) == GLFW.GLFW_TRUE);
 			if (Gdx.input.isCursorCatched() != catchCursor) Gdx.input.setCursorCatched(catchCursor);
 
@@ -809,6 +1035,9 @@ public final class MainController {
 		closeFavoriteReview();
 		if (favoriteSync != null) favoriteSync.close();
 		finishSkinAdjustment(false);
+		if (inGameMenuState != null) {
+			inGameMenuState.close();
+		}
 		disposeInput();
 		if (obs != null) obs.close();
 		if (reviewSync != null) reviewSync.close();

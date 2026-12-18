@@ -579,8 +579,11 @@ public class MusicResult extends AbstractResult {
 					}
 				}
 
-				if (inputProcessor.isControlKeyPressed(ControlKeys.ESCAPE) || inputProcessor.isControlKeyPressed(ControlKeys.ENTER)) {
+				if (inputProcessor.isControlKeyPressed(ControlKeys.ENTER)) {
 					ok = true;
+				}
+				if (inputProcessor.isControlKeyPressed(ControlKeys.ESCAPE)) {
+					main.toggleInGameMenu();
 				}
 
 				if (resource.getScoreData() == null || ok) {

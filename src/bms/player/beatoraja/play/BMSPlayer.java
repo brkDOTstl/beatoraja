@@ -18,6 +18,8 @@ import bms.player.beatoraja.audio.AbstractAudioDriver;
 import bms.player.beatoraja.audio.AudioDriver;
 import bms.player.beatoraja.AudioConfig.FrequencyType;
 import bms.player.beatoraja.input.*;
+import bms.player.beatoraja.input.keyboard.KeyBoardInputProcesseor.ControlKeys;
+import bms.player.beatoraja.menu.SettingsResolver;
 import bms.player.beatoraja.pattern.*;
 import bms.player.beatoraja.pattern.LaneShuffleModifier.*;
 import bms.player.beatoraja.play.PracticeConfiguration.PracticeProperty;
@@ -95,7 +97,12 @@ public class BMSPlayer extends MainState {
 	 */
 	private PlayConfig replayConfig;
     private PlayConfig replayConfig2P;
+    private PlayConfig restoredHSReplayConfig;
     private PlayConfig restoredBattle2PConfig;
+    private SettingsResolver settingsResolver;
+    private String activeSkinKey;
+    private PlayConfig playSettingsStart;
+    private PlayConfig battleSettingsStart;
     private LaneRenderer battleLaneRenderer;
 
 	static final int TIME_MARGIN = 5000;
@@ -389,8 +396,8 @@ public class BMSPlayer extends MainState {
 		}
 
 		if(HSReplay != null && HSReplay.config != null) {
-			//保存されたHSオプションログからHSオプション再現
-			config.getPlayConfig(model.getMode()).setPlayconfig(HSReplay.config);
+			//保存されたHSオプションログからHSオプション再現（プロフィール本体は上書きしない）
+			restoredHSReplayConfig = HSReplay.config.clone();
             restoredBattle2PConfig = HSReplay.config2P != null ? HSReplay.config2P.clone() : HSReplay.config.clone();
 		}
 
@@ -615,6 +622,7 @@ public class BMSPlayer extends MainState {
 		createBattleGauge(replay != null ? (replay.gauge2P >= 0 ? replay.gauge2P : replay.gauge) : config.getGauge2P());
 
 		final AbstractJudgeManager judge = AbstractJudgeManager.create(this, playRule);
+		initPlaySettingsContext();
 		control = new ControlInputProcessor(this, autoplay);
 		keyinput = new KeyInputProccessor(this, laneProperty);
 
@@ -748,7 +756,8 @@ public class BMSPlayer extends MainState {
 				}
 				
 				if (resource.mediaLoadFinished() && micronow > (skin.getLoadstart() + skin.getLoadend()) * 1000
-						&& micronow - startpressedtime > 1000000) {
+						&& micronow - startpressedtime > 1000000
+						&& (main == null || !main.isPrePlayMenuHoldActive())) {
 					if(config.isChartPreview()) {
 						timer.setTimerOff(141);
 						for(PlayerProperty p : players) {
@@ -818,7 +827,9 @@ public class BMSPlayer extends MainState {
 				control.setEnableCursor(false);
 				practice.processInput(input);
 
-				if (input.getKeyState(0) && resource.mediaLoadFinished() &&  micronow > (skin.getLoadstart() + skin.getLoadend()) * 1000
+				if (input.getKeyState(0)
+						&& (main == null || !main.getInGameMenuState().isKeySuppressedAfterPrePlayClose(input, 0))
+						&& resource.mediaLoadFinished() &&  micronow > (skin.getLoadstart() + skin.getLoadend()) * 1000
 						&& micronow - startpressedtime > 1000000) {
 					PracticeProperty property = practice.getPracticeProperty();
 					control.setEnableControl(true);
@@ -870,7 +881,9 @@ public class BMSPlayer extends MainState {
 			}
 			// GET READY
 			case STATE_READY -> {
-				if (timer.getNowTime(TIMER_READY) > skin.getPlaystart()) {
+				if (main != null && main.isPrePlayMenuHoldActive()) {
+					timer.setMicroTimer(TIMER_READY, micronow);
+				} else if (timer.getNowTime(TIMER_READY) > skin.getPlaystart()) {
 					replayConfig = players[0].lanerender.getPlayConfig().clone();
                     replayConfig2P = battleLaneRenderer != null ? battleLaneRenderer.getPlayConfig().clone() : null;
 					state = STATE_PLAY;
@@ -1285,6 +1298,7 @@ public class BMSPlayer extends MainState {
 			selected.setProperties(draft.candidateFor(null));
 			rememberPracticeSkins(profile, side, configured, selected);
 			profile.setSkinConfig(type, side, selected);
+			activeSkinKey = SettingsResolver.skinPathFor(profile, type, side);
 			candidate.setEditableNoteProperties(selected.getProperties());
 			return true;
 		}
@@ -1360,30 +1374,127 @@ public class BMSPlayer extends MainState {
 		return laneProperty;
 	}
 
+	private void initPlaySettingsContext() {
+		final PlayerConfig config = resource != null ? resource.getPlayerConfig() : null;
+		if (config != null) {
+			settingsResolver = new SettingsResolver(config);
+			activeSkinKey = SettingsResolver.skinPathFor(config, getSkinType(), resource.getPlaySide());
+		}
+	}
+
+	PlayConfig resolvePlayConfig(int side) {
+		if (side == 1) {
+			final PlayConfig resolved = battle2PDisplayConfig();
+			battleSettingsStart = resolved.clone();
+			return resolved;
+		}
+		if (settingsResolver == null) {
+			initPlaySettingsContext();
+		}
+		final PlayConfig resolved;
+		if (restoredHSReplayConfig != null) {
+			resolved = restoredHSReplayConfig.clone();
+		} else if (settingsResolver != null) {
+			resolved = settingsResolver.resolvePlayConfig(model.getMode(), activeSkinKey);
+		} else {
+			resolved = resource.getPlayerConfig().getPlayConfig(model.getMode()).getPlayconfig().clone();
+		}
+		playSettingsStart = resolved.clone();
+		return resolved;
+	}
+
+	PlayConfig getResolvedPlayConfig(int side) {
+		if (side == 1) {
+			if (battleLaneRenderer != null) return battleLaneRenderer.getPlayConfig();
+			return battleSettingsStart != null ? battleSettingsStart : battle2PDisplayConfig();
+		}
+		if (players[0] != null && players[0].lanerender != null) {
+			return players[0].lanerender.getPlayConfig();
+		}
+		if (playSettingsStart != null) {
+			return playSettingsStart;
+		}
+		return resolvePlayConfig(0);
+	}
+
+	public SettingsResolver getSettingsResolver() {
+		if (settingsResolver == null) {
+			initPlaySettingsContext();
+		}
+		return settingsResolver;
+	}
+
+	public String getActiveSkinKey() {
+		return activeSkinKey;
+	}
+
+	public void toggleInGameMenu() {
+		if (main == null) return;
+		if (state == STATE_FAILED || state == STATE_FINISHED || state == STATE_PRACTICE_FINISHED) {
+			return;
+		}
+		if (state == STATE_PLAY) {
+			main.togglePlayInGameMenu(this, false, false);
+		} else {
+			final boolean prePlayHold = state == STATE_PRELOAD || state == STATE_READY;
+			main.togglePlayInGameMenu(this, true, prePlayHold);
+		}
+	}
+
+	public void onInGameMenuClosed() {
+		if (main == null || main.getInputProcessor() == null) return;
+		final BMSPlayerInputProcessor input = main.getInputProcessor();
+		if (control != null) {
+			control.resetEscHold(input.getControlKeyState(ControlKeys.ESCAPE));
+		}
+		if (state != STATE_PLAY && model != null) {
+			main.getInGameMenuState().captureHeldKeysAsSuppressed(input, model.getMode());
+		}
+	}
+
+	public void suppressInGameMenuEscHold() {
+		if (control != null) {
+			control.getEscHoldTracker().suppressCurrentHold();
+		}
+	}
+
 	private void saveConfig() {
 		saveConfig(0);
         if (battleLaneRenderer != null) saveConfig(1);
 	}
 
-	private void saveConfig(int player) {
+	void saveConfig(int player) {
 		final LaneRenderer lanerender = getLanerender(player);
+		if (lanerender == null) {
+			return;
+		}
 		for (CourseData.CourseDataConstraint c : resource.getConstraint()) {
 			if (c == NO_SPEED) {
 				return;
 			}
 		}
-        final PlayModeConfig mode = resource.getPlayerConfig().getPlayConfig(model.getMode());
-        PlayConfig pc = player == 1 ? mode.getBattle2PPlayconfig() : mode.getPlayconfig();
+		if (player == 0 && settingsResolver != null && playSettingsStart != null) {
+			settingsResolver.writeBackFromPlay(model.getMode(), activeSkinKey, playSettingsStart, lanerender.getPlayConfig());
+			playSettingsStart = lanerender.getPlayConfig().clone();
+			return;
+		}
+		final PlayModeConfig mode = resource.getPlayerConfig().getPlayConfig(model.getMode());
+		if (player == 1 && battleSettingsStart != null) {
+			SettingsResolver.writeBackChanged(mode.getBattle2PPlayconfig(), battleSettingsStart, lanerender.getPlayConfig());
+			battleSettingsStart = lanerender.getPlayConfig().clone();
+			return;
+		}
+		PlayConfig pc = player == 1 ? mode.getBattle2PPlayconfig() : mode.getPlayconfig();
 		if (lanerender.getPlayConfig().getFixhispeed() != PlayConfig.FIX_HISPEED_OFF) {
 			pc.setDuration(lanerender.getDuration());
 		} else {
 			pc.setHispeed(lanerender.getHispeed());
 		}
 		pc.setLanecover(lanerender.getLanecover());
-        if (isBattle()) pc.setEnablelanecover(lanerender.isEnableLanecover());
+		if (isBattle()) pc.setEnablelanecover(lanerender.isEnableLanecover());
 		pc.setLift(lanerender.getLiftRegion());
 		pc.setHidden(lanerender.getHiddenCover());
-        pc.setNoteVisibility(lanerender.getPlayConfig().getNoteVisibility());
+		pc.setNoteVisibility(lanerender.getPlayConfig().getNoteVisibility());
 	}
 
 	public ScoreData createScoreData() {
@@ -1607,6 +1718,9 @@ public class BMSPlayer extends MainState {
 	}
 
 	public void stopPlay() {
+		if (main != null) {
+			main.closeInGameMenuOnPlayExit();
+		}
 		if (state == STATE_PRACTICE) {
 			practice.saveProperty();
 			timer.setTimerOn(TIMER_FADEOUT);
@@ -1643,6 +1757,9 @@ public class BMSPlayer extends MainState {
 
 	@Override
 	public void dispose() {
+		if (main != null) {
+			main.closeInGameMenuOnPlayExit();
+		}
         if (battleLaneRenderer != null) battleLaneRenderer.dispose();
 		stopJudging();
 		if (keysound != null) {

@@ -45,6 +45,11 @@ public class BMSPlayerInputProcessor {
 	private boolean windowInputActive = true;
 	private boolean windowFocused = true;
 	private volatile boolean overlayInput;
+	private volatile boolean liveMenuInput;
+	private volatile int[] activeKeyboardLaneKeys = new int[0];
+	private volatile int activeKeyboardStartKey = -1;
+	private volatile int activeKeyboardSelectKey = -1;
+	private volatile boolean replaySpeedKeysActive;
     private boolean replayInput;
     private PollingLwjgl3Input windowInput;
     private final java.util.function.Consumer<Boolean> windowActivityListener = this::windowActivityChanged;
@@ -76,6 +81,7 @@ public class BMSPlayerInputProcessor {
 		Resolution resolution = config.getResolution();
 		player.selectControllerBackend(config.getControllerBackend());
 		kbinput = new KeyBoardInputProcesseor(this, player.getMode14().getKeyboardConfig(), resolution);
+		recordActiveKeyboardBindings(player.getMode14().getKeyboardConfig());
 		// Gdx.input.setInputProcessor(kbinput);
 		Array<BMControllerInputProcessor> bminput = new Array<BMControllerInputProcessor>();
 		controllerManager = ControllerBackendManager.ownerOf(controllerPollRunner);
@@ -217,6 +223,20 @@ public class BMSPlayerInputProcessor {
 
 	public void setKeyboardConfig(KeyboardConfig config) {
 		kbinput.setConfig(config);
+		recordActiveKeyboardBindings(config);
+	}
+
+	private void recordActiveKeyboardBindings(KeyboardConfig config) {
+		if (config == null) {
+			activeKeyboardLaneKeys = new int[0];
+			activeKeyboardStartKey = -1;
+			activeKeyboardSelectKey = -1;
+			return;
+		}
+		final int[] assigned = config.getKeyAssign();
+		activeKeyboardLaneKeys = assigned != null ? assigned.clone() : new int[0];
+		activeKeyboardStartKey = config.getStart();
+		activeKeyboardSelectKey = config.getSelect();
 	}
 
 	public void setControllerConfig(ControllerConfig[] configs) {
@@ -405,6 +425,7 @@ public class BMSPlayerInputProcessor {
 		
 		// 各デバイスにキーコンフィグをセット
 		kbinput.setConfig(playconfig.getKeyboardConfig());
+		recordActiveKeyboardBindings(playconfig.getKeyboardConfig());
 		setControllerConfig(playconfig.getController());
 		midiinput.setConfig(playconfig.getMidiConfig());
 		
@@ -862,6 +883,73 @@ public class BMSPlayerInputProcessor {
 	}
 
 	public boolean isOverlayInput() { return overlayInput; }
+
+	/**
+	 * Enables or disables non-disruptive live-play menu mode ({@code LIVE_PLAY_MENU}).
+	 *
+	 * <p>Unlike {@link #setOverlayInput(boolean)}, this NEVER calls {@code updateInputActivity()},
+	 * NEVER increments {@code inputBoundaryGeneration}, NEVER injects synthetic key-up events,
+	 * NEVER clears {@code keystate[]}, and NEVER disrupts raw keyboard, controller, MIDI polling,
+	 * or {@code JudgeEventQueue}.
+	 */
+	public void setLiveMenuInput(boolean active) {
+		if (liveMenuInput == active) return;
+		liveMenuInput = active;
+		if (Gdx.input instanceof PollingLwjgl3Input polling) {
+			polling.setLiveMenuActive(active);
+		}
+	}
+
+	public boolean isLiveMenuInput() {
+		return liveMenuInput;
+	}
+
+	public void setReplaySpeedKeysActive(boolean active) {
+		replaySpeedKeysActive = active;
+	}
+
+	public boolean isReplaySpeedKeysActive() {
+		return replaySpeedKeysActive;
+	}
+
+	/**
+	 * Returns true if {@code libgdxKeycode} is bound to an active gameplay lane key, START, SELECT,
+	 * or (when {@link #isReplaySpeedKeysActive()} is true) replay/autoplay speed keys 1-4.
+	 */
+	public boolean isActivePlayKey(int libgdxKeycode) {
+		return isActivePlayKey(libgdxKeycode, replaySpeedKeysActive);
+	}
+
+	/**
+	 * Returns true if {@code libgdxKeycode} is bound to an active gameplay lane key, START, SELECT,
+	 * or (when {@code replayOrAutoplay} is true) replay/autoplay speed keys 1-4.
+	 * Live-play menus and hotkeys MUST NOT consume or double-trigger these keys.
+	 */
+	public boolean isActivePlayKey(int libgdxKeycode, boolean replayOrAutoplay) {
+		if (libgdxKeycode < 0) {
+			return false;
+		}
+		if (libgdxKeycode == activeKeyboardStartKey || libgdxKeycode == activeKeyboardSelectKey) {
+			return true;
+		}
+		final int[] laneKeys = activeKeyboardLaneKeys;
+		for (int key : laneKeys) {
+			if (key == libgdxKeycode) {
+				return true;
+			}
+		}
+		if (replayOrAutoplay && (libgdxKeycode == com.badlogic.gdx.Input.Keys.NUM_1
+				|| libgdxKeycode == com.badlogic.gdx.Input.Keys.NUM_2
+				|| libgdxKeycode == com.badlogic.gdx.Input.Keys.NUM_3
+				|| libgdxKeycode == com.badlogic.gdx.Input.Keys.NUM_4)) {
+			return true;
+		}
+		return false;
+	}
+
+	long getInputBoundaryGenerationForTest() {
+		return inputBoundaryGeneration;
+	}
 
 	private void updateInputActivity() {
 		boolean active = windowFocused && !overlayInput;

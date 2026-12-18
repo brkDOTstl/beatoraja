@@ -136,7 +136,7 @@ public final class PollingLwjgl3Input extends DefaultLwjgl3Input {
         boolean deliver = false;
         boolean drawable = Gdx.graphics.getWidth() > 0 && Gdx.graphics.getHeight() > 0
                 && Gdx.graphics.getBackBufferWidth() > 0 && Gdx.graphics.getBackBufferHeight() > 0;
-        boolean scratchActive = scratchEnabled && !overlayActive;
+        boolean scratchActive = scratchEnabled && !overlayActive && !liveMenuActive;
         if (scratchActive) {
             long handle = window.getWindowHandle();
             if (windowPositionSupported) GLFW.glfwGetWindowPos(handle, scratchWindowX, scratchWindowY);
@@ -176,7 +176,7 @@ public final class PollingLwjgl3Input extends DefaultLwjgl3Input {
 
     public boolean isWindowInputActive() { return windowInputActive; }
     /** MainController captures immediately for continuous Wayland scratch during play, not in text/config UIs. */
-    public boolean requiresMouseScratchCapture() { return !windowPositionSupported && scratchEnabled && !captureUnavailable; }
+    public boolean requiresMouseScratchCapture() { return !windowPositionSupported && scratchEnabled && !captureUnavailable && !liveMenuActive; }
 
     @Override public void setCursorCatched(boolean catched) {
         if ((!windowPositionSupported && captureUnavailable && catched) || super.isCursorCatched() == catched) return;
@@ -282,6 +282,7 @@ public final class PollingLwjgl3Input extends DefaultLwjgl3Input {
     @Override public int getY() { return Thread.currentThread() == owner ? super.getY() : y; }
 
     private boolean overlayActive;
+    private volatile boolean liveMenuActive;
 
     void setOverlayActive(boolean active) {
         overlayActive = active;
@@ -289,6 +290,21 @@ public final class PollingLwjgl3Input extends DefaultLwjgl3Input {
         if (rawKeyboard != null) {
             rawKeyboard.updateActivity(windowInputActive, overlayActive, snapshotGlfwHeldKeysIfOwner());
         }
+    }
+
+    /**
+     * Non-disruptive live-play menu flag: keeps cursor unlocked and pauses mouse-scratch
+     * recentering without touching {@code keys[]}, {@code suppressedKeys[]}, {@code keyboardEvents},
+     * or {@code rawKeyboard}.
+     */
+    public void setLiveMenuActive(boolean active) {
+        if (liveMenuActive == active) return;
+        liveMenuActive = active;
+        invalidateMouseScratchCenter();
+    }
+
+    public boolean isLiveMenuActive() {
+        return liveMenuActive;
     }
 
     void resetBindingInput() {

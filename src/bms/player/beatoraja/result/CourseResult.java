@@ -222,9 +222,13 @@ public class CourseResult extends AbstractResult {
 				}
 			}
 
-			if (inputProcessor.isControlKeyPressed(ControlKeys.ESCAPE) || inputProcessor.isControlKeyPressed(ControlKeys.ENTER)) {
+			if (inputProcessor.isControlKeyPressed(ControlKeys.ENTER)) {
 				ok = true;
-			} 
+			}
+			if ((getSkin() == null || !getSkin().isTextInputActive())
+					&& inputProcessor.isControlKeyPressed(ControlKeys.ESCAPE)) {
+				main.toggleInGameMenu();
+			}
 
 			if (resource.getScoreData() == null || ok) {
 				if (((CourseResultSkin) getSkin()).getRankTime() != 0 && !timer.isTimerOn(TIMER_RESULT_UPDATESCORE)) {

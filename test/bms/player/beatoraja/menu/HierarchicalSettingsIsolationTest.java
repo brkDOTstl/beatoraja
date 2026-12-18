@@ -1,0 +1,729 @@
+package bms.player.beatoraja.menu;
+
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.FileVisitResult;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.SimpleFileVisitor;
+import java.nio.file.attribute.BasicFileAttributes;
+import java.util.List;
+
+import com.badlogic.gdx.utils.Json;
+
+import bms.model.Mode;
+import bms.player.beatoraja.Config;
+import bms.player.beatoraja.PlayConfig;
+import bms.player.beatoraja.PlayerConfig;
+import bms.player.beatoraja.input.controller.ControllerBackend;
+
+/**
+ * Headless Wave 1 (W1-B) regression suite covering:
+ * <ol>
+ *   <li>4-tier resolution ({@code DEFAULT -> GLOBAL -> MODE -> SKIN(explicit opt-in ONLY) -> SESSION}) and legacy JSON compatibility.</li>
+ *   <li>3 custom presets ({@link CustomPresetSlot}) save/apply/clear/JSON round-trip.</li>
+ *   <li>HARD writeback isolation ({@link SettingsResolver#writeBackFromPlay} and {@link SettingsResolver#writeBackChanged}
+ *       for all 3 cover toggles + heights + BATTLE 2P + replay SESSION + JSON restart dropping SESSION).</li>
+ *   <li>HARD player profile switch isolation ({@link PlayerProfileSwitchHelper} A -&gt; B -&gt; A + invalid/missing ID rejection).</li>
+ * </ol>
+ */
+public final class HierarchicalSettingsIsolationTest {
+
+	private static final String SKIN_A = "skin/alpha/play7.json";
+	private static final String SKIN_B = "skin/beta/play7.json";
+	private static int passedSections = 0;
+
+	public static void main(String[] args) throws Exception {
+		testLegacyJsonCompatibility();
+		testFourTierResolutionAndMetadata();
+		testCustomPresets();
+		testWriteBackIsolationAndBattle2P();
+		testJsonPersistenceAndSessionDropOnRestart();
+		testPlayerProfileSwitchIsolation();
+		System.out.println("HierarchicalSettingsIsolationTest PASSED (" + passedSections
+				+ " sections: legacy compat, 4-tier resolution & metadata, 3 presets, "
+				+ "HARD writeback isolation + BATTLE 2P, JSON round-trip dropping SESSION, "
+				+ "HARD player switch A->B->A isolation)");
+	}
+
+	private static void testLegacyJsonCompatibility() throws Exception {
+		Path tempRoot = Files.createTempDirectory("hierarchical-legacy-");
+		try {
+			// Legacy config_player.json with NO hierarchicalSettings and NO escAbortPressDuration
+			Path playerDir = tempRoot.resolve("legacy1");
+			Files.createDirectories(playerDir);
+			String legacyJson = """
+					{
+					  "id": "legacy1",
+					  "name": "LegacyPlayer",
+					  "judgetiming": -7,
+					  "notesDisplayTimingAutoAdjust": true,
+					  "mode7": {
+					    "playconfig": {
+					      "hispeed": 3.25,
+					      "duration": 420,
+					      "fixhispeed": 2,
+					      "hispeedMargin": 0.5,
+					      "lanecover": 0.31,
+					      "enablelanecover": true,
+					      "lift": 0.14,
+					      "enablelift": true,
+					      "hidden": 0.08,
+					      "enablehidden": false,
+					      "lanecovermarginlow": 0.002,
+					      "lanecovermarginhigh": 0.02,
+					      "lanecoverswitchduration": 400,
+					      "enableConstant": true,
+					      "constantFadeinTime": 150,
+					      "noteVisibility": 2,
+					      "hispeedAutoAdjust": true,
+					      "analogScratchHispeed": true
+					    }
+					  }
+					}
+					""";
+			Files.writeString(playerDir.resolve("config_player.json"), legacyJson, StandardCharsets.UTF_8);
+
+			PlayerConfig loaded = PlayerConfig.readPlayerConfig(tempRoot.toString(), "legacy1", ControllerBackend.JINPUT);
+			check(loaded != null, "legacy player config loaded");
+			checkEq(1500, loaded.getEscAbortPressDuration(), "legacy JSON defaults escAbortPressDuration=1500");
+			checkEq(HierarchicalSettingsConfig.CURRENT_SCHEMA_VERSION,
+					loaded.getHierarchicalSettings().getSchemaVersion(), "schemaVersion defaults to 1");
+			checkEq(SettingTier.MODE, loaded.getHierarchicalSettings().getDefaultSaveTarget(),
+					"defaultSaveTarget defaults to MODE");
+
+			SettingsResolver resolver = new SettingsResolver(loaded);
+			PlayConfig legacyPc = loaded.getMode7().getPlayconfig();
+			PlayConfig resolvedPc = resolver.resolvePlayConfig(Mode.BEAT_7K, null);
+
+			// Every PlaySettingKey must resolve bit-identically to legacy PlayModeConfig.playconfig / PlayerConfig
+			for (PlaySettingKey key : PlaySettingKey.values()) {
+				if (key.isPlayConfigKey()) {
+					Object expected = key.read(legacyPc);
+					Object actual = resolver.effectiveValue(key, Mode.BEAT_7K, null);
+					check(key.sameValue(expected, actual),
+							"legacy bit-identical resolution failed for " + key + ": expected=" + expected + ", actual=" + actual);
+					check(key.sameValue(expected, key.read(resolvedPc)),
+							"resolvePlayConfig bit-identical check failed for " + key);
+				} else {
+					Object expected = key.read(loaded);
+					Object actual = resolver.effectiveValue(key, Mode.BEAT_7K, null);
+					check(key.sameValue(expected, actual),
+							"legacy player key mismatch for " + key + ": expected=" + expected + ", actual=" + actual);
+				}
+			}
+			checkEq(1500, resolver.effectiveValue(PlaySettingKey.ESC_ABORT_PRESS_DURATION, Mode.BEAT_7K, null),
+					"resolved ESC_ABORT_PRESS_DURATION == 1500");
+		} finally {
+			deleteTree(tempRoot);
+		}
+		passedSections++;
+	}
+
+	private static void testFourTierResolutionAndMetadata() {
+		PlayerConfig player = new PlayerConfig();
+		SettingsResolver resolver = new SettingsResolver(player);
+		HierarchicalSettingsConfig h = player.getHierarchicalSettings();
+
+		// 1. Built-in default metadata & applyTiming:
+		// Legacy dense PlayModeConfig supplies MODE by default; enabling followGlobal with no GLOBAL override resolves from DEFAULT.
+		ResolvedSetting<Object> denseModeCover = resolver.resolve(PlaySettingKey.LANECOVER, Mode.BEAT_7K, null);
+		checkEq(SettingTier.MODE, denseModeCover.sourceTier(), "fresh dense mode lanecover resolves from MODE");
+		checkEq(ApplyTiming.IMMEDIATE, denseModeCover.applyTiming(), "LANECOVER applyTiming is IMMEDIATE");
+		check(!denseModeCover.differsFromDefault(), "fresh lanecover equals built-in default");
+		check(!denseModeCover.isTransient(), "MODE is not transient");
+
+		h.setModeFollowsGlobal(Mode.BEAT_7K, PlaySettingKey.LANECOVER, true);
+		ResolvedSetting<Object> defCover = resolver.resolve(PlaySettingKey.LANECOVER, Mode.BEAT_7K, null);
+		checkEq(SettingTier.DEFAULT, defCover.sourceTier(), "followGlobal with unset GLOBAL resolves from DEFAULT");
+		checkEq(SettingTier.GLOBAL, defCover.saveTarget(), "DEFAULT while following GLOBAL has saveTarget == GLOBAL");
+		check(!defCover.differsFromDefault(), "DEFAULT does not differ from default");
+		check(!defCover.isTransient(), "DEFAULT is not transient");
+		checkEq(ApplyTiming.NEXT_PLAY,
+				resolver.resolve(PlaySettingKey.FIX_HISPEED, Mode.BEAT_7K, null).applyTiming(),
+				"FIX_HISPEED applyTiming is NEXT_PLAY");
+		checkEq(ApplyTiming.NEXT_PLAY,
+				resolver.resolve(PlaySettingKey.JUDGETIMING, Mode.BEAT_7K, null).applyTiming(),
+				"JUDGETIMING applyTiming is NEXT_PLAY");
+		checkEq(SettingTier.GLOBAL,
+				resolver.resolve(PlaySettingKey.ESC_ABORT_PRESS_DURATION, Mode.BEAT_7K, null).saveTarget(),
+				"ESC_ABORT_PRESS_DURATION saveTarget is always GLOBAL");
+
+		// 2. GLOBAL propagates to modes following global; explicit MODE edit detaches; resetToInherit re-attaches
+		h.setModeFollowsGlobal(Mode.BEAT_7K, PlaySettingKey.LANECOVER, true);
+		h.setModeFollowsGlobal(Mode.BEAT_14K, PlaySettingKey.LANECOVER, true);
+		resolver.set(PlaySettingKey.LANECOVER, 0.28f, SettingTier.GLOBAL, Mode.BEAT_7K, null);
+
+		ResolvedSetting<Object> r7k = resolver.resolve(PlaySettingKey.LANECOVER, Mode.BEAT_7K, null);
+		ResolvedSetting<Object> r14k = resolver.resolve(PlaySettingKey.LANECOVER, Mode.BEAT_14K, null);
+		checkFloat(0.28f, (Float) r7k.effectiveValue(), "7K inherits GLOBAL 0.28");
+		checkEq(SettingTier.GLOBAL, r7k.sourceTier(), "7K sourceTier == GLOBAL");
+		checkEq(SettingTier.GLOBAL, r7k.saveTarget(), "7K following global has saveTarget == GLOBAL");
+		check(r7k.hasGlobalOverride() && !r7k.hasModeOverride(), "7K hasGlobalOverride && !hasModeOverride");
+		checkFloat(0.28f, (Float) r14k.effectiveValue(), "14K also inherits GLOBAL 0.28");
+		checkFloat(0.28f, player.getMode14().getPlayconfig().getLanecover(), "legacy dense 14K PlayConfig materialized");
+
+		// Explicit MODE edit on 7K stops following global, 14K keeps following global
+		resolver.set(PlaySettingKey.LANECOVER, 0.33f, SettingTier.MODE, Mode.BEAT_7K, null);
+		check(!h.isModeFollowingGlobal(Mode.BEAT_7K, PlaySettingKey.LANECOVER), "7K no longer follows GLOBAL");
+		check(h.isModeFollowingGlobal(Mode.BEAT_14K, PlaySettingKey.LANECOVER), "14K still follows GLOBAL");
+		ResolvedSetting<Object> r7kMode = resolver.resolve(PlaySettingKey.LANECOVER, Mode.BEAT_7K, null);
+		checkFloat(0.33f, (Float) r7kMode.effectiveValue(), "7K uses MODE 0.33");
+		checkEq(SettingTier.MODE, r7kMode.sourceTier(), "7K sourceTier == MODE");
+		checkEq(SettingTier.MODE, r7kMode.saveTarget(), "7K saveTarget == MODE");
+		check(r7kMode.hasModeOverride() && r7kMode.hasGlobalOverride(), "7K reports both mode & global overrides");
+		checkFloat(0.28f, (Float) resolver.effectiveValue(PlaySettingKey.LANECOVER, Mode.BEAT_14K, null),
+				"14K unaffected by 7K MODE edit");
+
+		// resetToInherit(MODE) re-enables following global
+		resolver.resetToInherit(PlaySettingKey.LANECOVER, SettingTier.MODE, Mode.BEAT_7K, null);
+		check(h.isModeFollowingGlobal(Mode.BEAT_7K, PlaySettingKey.LANECOVER), "resetToInherit re-enables followGlobal");
+		checkFloat(0.28f, (Float) resolver.effectiveValue(PlaySettingKey.LANECOVER, Mode.BEAT_7K, null),
+				"7K reverts to GLOBAL 0.28");
+		// Put an explicit 7K MODE value back for SKIN/SESSION tests
+		resolver.set(PlaySettingKey.LANECOVER, 0.22f, SettingTier.MODE, Mode.BEAT_7K, null);
+
+		// 3. SKIN override with enabled=false is IGNORED even with values present; enabling activates ONLY that skin
+		SkinSettingsOverride skinA = h.getOrCreateSkin(Mode.BEAT_7K, SKIN_A);
+		check(skinA != null && !skinA.isEnabled(), "newly created skin override starts disabled");
+		skinA.getValues().set(PlaySettingKey.LANECOVER, 0.45f);
+		checkFloat(0.22f, (Float) resolver.effectiveValue(PlaySettingKey.LANECOVER, Mode.BEAT_7K, SKIN_A),
+				"disabled SKIN override is IGNORED even when value is present");
+		checkEq(SettingTier.MODE, resolver.resolve(PlaySettingKey.LANECOVER, Mode.BEAT_7K, SKIN_A).sourceTier(),
+				"disabled SKIN resolves from MODE");
+
+		// Enable Skin A -> activates 0.45 for Skin A ONLY; Skin B & non-overridden keys fall through to MODE
+		check(h.setSkinOverrideEnabled(Mode.BEAT_7K, SKIN_A, true), "enabling Skin A returns true");
+		ResolvedSetting<Object> rSkinA = resolver.resolve(PlaySettingKey.LANECOVER, Mode.BEAT_7K, SKIN_A);
+		checkFloat(0.45f, (Float) rSkinA.effectiveValue(), "enabled Skin A activates 0.45");
+		checkEq(SettingTier.SKIN, rSkinA.sourceTier(), "Skin A sourceTier == SKIN");
+		checkEq(SettingTier.SKIN, rSkinA.saveTarget(), "Skin A saveTarget == SKIN");
+		check(rSkinA.hasSkinOverride() && !rSkinA.hasSessionOverride(), "Skin A metadata flags");
+		// Non-overridden key on Skin A still falls through to MODE (not SKIN)
+		ResolvedSetting<Object> liftOnSkinA = resolver.resolve(PlaySettingKey.LIFT, Mode.BEAT_7K, SKIN_A);
+		checkEq(SettingTier.MODE, liftOnSkinA.sourceTier(), "non-overridden key on Skin A falls through to MODE");
+		check(!liftOnSkinA.hasSkinOverride(), "non-overridden key on Skin A has hasSkinOverride=false");
+		// Skin B sees clean MODE (0.22)
+		checkFloat(0.22f, (Float) resolver.effectiveValue(PlaySettingKey.LANECOVER, Mode.BEAT_7K, SKIN_B),
+				"Skin B unaffected by Skin A");
+
+		// Disabling Skin A reverts cleanly WITHOUT losing stored value
+		check(h.setSkinOverrideEnabled(Mode.BEAT_7K, SKIN_A, false), "disabling Skin A returns true");
+		checkFloat(0.22f, (Float) resolver.effectiveValue(PlaySettingKey.LANECOVER, Mode.BEAT_7K, SKIN_A),
+				"disabling Skin A reverts to MODE");
+		check(h.setSkinOverrideEnabled(Mode.BEAT_7K, SKIN_A, true), "re-enabling Skin A");
+		checkFloat(0.45f, (Float) resolver.effectiveValue(PlaySettingKey.LANECOVER, Mode.BEAT_7K, SKIN_A),
+				"re-enabling Skin A restores stored 0.45");
+
+		// 4. SESSION overrides SKIN/MODE/GLOBAL; undoSession restores parent tier
+		resolver.set(PlaySettingKey.LANECOVER, 0.55f, SettingTier.SESSION, Mode.BEAT_7K, SKIN_A);
+		resolver.set(PlaySettingKey.JUDGETIMING, 12, SettingTier.SESSION, Mode.BEAT_7K, SKIN_A);
+		ResolvedSetting<Object> rSess = resolver.resolve(PlaySettingKey.LANECOVER, Mode.BEAT_7K, SKIN_A);
+		checkFloat(0.55f, (Float) rSess.effectiveValue(), "SESSION overrides SKIN/MODE/GLOBAL");
+		checkEq(SettingTier.SESSION, rSess.sourceTier(), "sourceTier == SESSION");
+		check(rSess.isTransient() && rSess.hasSessionOverride() && rSess.hasSkinOverride(), "SESSION metadata flags");
+		checkEq(12, resolver.effectiveValue(PlaySettingKey.JUDGETIMING, Mode.BEAT_7K, SKIN_A),
+				"PLAYER-scoped SESSION override applies");
+		checkEq(0, player.getJudgetiming(), "PLAYER-scoped SESSION does NOT mutate persistent PlayerConfig");
+
+		resolver.undoSession(PlaySettingKey.LANECOVER, Mode.BEAT_7K);
+		checkFloat(0.45f, (Float) resolver.effectiveValue(PlaySettingKey.LANECOVER, Mode.BEAT_7K, SKIN_A),
+				"undoSession(key) restores SKIN tier");
+		resolver.set(PlaySettingKey.LANECOVER, 0.60f, SettingTier.SESSION, Mode.BEAT_7K, SKIN_A);
+		resolver.undoSession(Mode.BEAT_7K);
+		checkFloat(0.45f, (Float) resolver.effectiveValue(PlaySettingKey.LANECOVER, Mode.BEAT_7K, SKIN_A),
+				"undoSession(mode) restores SKIN tier");
+
+		// 5. resetToDefault clears SESSION & SKIN and writes built-in default to persistent target
+		resolver.set(PlaySettingKey.LANECOVER, 0.66f, SettingTier.SESSION, Mode.BEAT_7K, SKIN_A);
+		resolver.resetToDefault(PlaySettingKey.LANECOVER, Mode.BEAT_7K, SKIN_A);
+		ResolvedSetting<Object> afterReset = resolver.resolve(PlaySettingKey.LANECOVER, Mode.BEAT_7K, SKIN_A);
+		checkFloat((Float) PlaySettingKey.LANECOVER.defaultValue(), (Float) afterReset.effectiveValue(),
+				"resetToDefault restores built-in default 0.2");
+		check(!afterReset.hasSessionOverride() && !afterReset.hasSkinOverride(),
+				"resetToDefault clears SESSION and SKIN overrides");
+
+		passedSections++;
+	}
+
+	private static void testCustomPresets() {
+		PlayerConfig player = new PlayerConfig();
+		SettingsResolver resolver = new SettingsResolver(player);
+		HierarchicalSettingsConfig h = player.getHierarchicalSettings();
+
+		checkEq(3, HierarchicalSettingsConfig.PRESET_COUNT, "exactly 3 preset slots");
+		boolean threwOob = false;
+		try {
+			h.getPreset(3);
+		} catch (IndexOutOfBoundsException expected) {
+			threwOob = true;
+		}
+		check(threwOob, "slot 3 throws IndexOutOfBoundsException");
+
+		// Empty slot apply returns false
+		check(!resolver.applyPreset(0, SettingTier.MODE, Mode.BEAT_7K, null), "empty preset apply returns false");
+
+		// Save slot 0, 1, 2 with distinct configs
+		resolver.set(PlaySettingKey.DURATION, 310, SettingTier.MODE, Mode.BEAT_7K, null);
+		resolver.set(PlaySettingKey.LANECOVER, 0.35f, SettingTier.MODE, Mode.BEAT_7K, null);
+		resolver.set(PlaySettingKey.ENABLE_LIFT, true, SettingTier.MODE, Mode.BEAT_7K, null);
+		resolver.set(PlaySettingKey.LIFT, 0.18f, SettingTier.MODE, Mode.BEAT_7K, null);
+		resolver.savePreset(0, "Fast7K", Mode.BEAT_7K, null);
+
+		resolver.set(PlaySettingKey.DURATION, 550, SettingTier.MODE, Mode.BEAT_7K, null);
+		resolver.set(PlaySettingKey.LANECOVER, 0.12f, SettingTier.MODE, Mode.BEAT_7K, null);
+		resolver.set(PlaySettingKey.ENABLE_HIDDEN, true, SettingTier.MODE, Mode.BEAT_7K, null);
+		resolver.set(PlaySettingKey.HIDDEN, 0.25f, SettingTier.MODE, Mode.BEAT_7K, null);
+		resolver.savePreset(1, "HiddenSlow", Mode.BEAT_7K, null);
+
+		resolver.set(PlaySettingKey.DURATION, 420, SettingTier.MODE, Mode.BEAT_7K, null);
+		resolver.savePreset(2, "Balanced", Mode.BEAT_7K, null);
+
+		// Apply slot 0 -> MODE on BEAT_14K
+		check(resolver.applyPreset(0, SettingTier.MODE, Mode.BEAT_14K, null), "apply slot 0 to 14K MODE");
+		checkEq(310, resolver.effectiveValue(PlaySettingKey.DURATION, Mode.BEAT_14K, null), "14K got slot 0 duration");
+		checkFloat(0.35f, (Float) resolver.effectiveValue(PlaySettingKey.LANECOVER, Mode.BEAT_14K, null), "14K got slot 0 lanecover");
+		checkEq(true, resolver.effectiveValue(PlaySettingKey.ENABLE_LIFT, Mode.BEAT_14K, null), "14K got slot 0 enableLift");
+
+		// Apply slot 1 -> SKIN on BEAT_7K Skin A (enabled)
+		h.setSkinOverrideEnabled(Mode.BEAT_7K, SKIN_A, true);
+		check(resolver.applyPreset(1, SettingTier.SKIN, Mode.BEAT_7K, SKIN_A), "apply slot 1 to Skin A");
+		checkEq(550, resolver.effectiveValue(PlaySettingKey.DURATION, Mode.BEAT_7K, SKIN_A), "Skin A got slot 1 duration");
+		checkEq(true, resolver.effectiveValue(PlaySettingKey.ENABLE_HIDDEN, Mode.BEAT_7K, SKIN_A), "Skin A got slot 1 enableHidden");
+		checkEq(420, resolver.effectiveValue(PlaySettingKey.DURATION, Mode.BEAT_7K, SKIN_B), "Skin B unaffected by Skin A preset apply");
+
+		// Apply slot 0 -> SESSION on BEAT_7K Skin A (overrides Skin A transiently)
+		check(resolver.applyPreset(0, SettingTier.SESSION, Mode.BEAT_7K, SKIN_A), "apply slot 0 to SESSION");
+		checkEq(310, resolver.effectiveValue(PlaySettingKey.DURATION, Mode.BEAT_7K, SKIN_A), "SESSION got slot 0 duration");
+		resolver.undoSession(Mode.BEAT_7K);
+		checkEq(550, resolver.effectiveValue(PlaySettingKey.DURATION, Mode.BEAT_7K, SKIN_A), "undoSession restores Skin A");
+
+		// Clear slot 2 and JSON round-trip all 3 slots
+		resolver.clearPreset(2);
+		check(h.getPreset(2).isEmpty(), "slot 2 empty after clear");
+		check(!resolver.applyPreset(2, SettingTier.MODE, Mode.BEAT_7K, null), "cleared slot 2 apply returns false");
+
+		Json json = new Json();
+		json.setUsePrototypes(false);
+		PlayerConfig roundTripped = json.fromJson(PlayerConfig.class, json.toJson(player));
+		roundTripped.validate();
+		checkEq("Fast7K", roundTripped.getHierarchicalSettings().getPreset(0).getName(), "slot 0 name round-tripped");
+		checkEq(310, roundTripped.getHierarchicalSettings().getPreset(0).getValues().get(PlaySettingKey.DURATION), "slot 0 value round-tripped");
+		checkEq("HiddenSlow", roundTripped.getHierarchicalSettings().getPreset(1).getName(), "slot 1 name round-tripped");
+		check(roundTripped.getHierarchicalSettings().getPreset(2).isEmpty(), "cleared slot 2 stayed empty on round-trip");
+
+		passedSections++;
+	}
+
+	private static void testWriteBackIsolationAndBattle2P() throws Exception {
+		// 1. defaultSaveTarget = SESSION: all play-writable changes go ONLY to SESSION; MODE/GLOBAL/SKIN untouched
+		{
+			PlayerConfig player = new PlayerConfig();
+			SettingsResolver resolver = new SettingsResolver(player);
+			HierarchicalSettingsConfig h = player.getHierarchicalSettings();
+
+			resolver.set(PlaySettingKey.LANECOVER, 0.20f, SettingTier.MODE, Mode.BEAT_7K, null);
+			resolver.set(PlaySettingKey.LIFT, 0.10f, SettingTier.MODE, Mode.BEAT_7K, null);
+			resolver.set(PlaySettingKey.HIDDEN, 0.05f, SettingTier.MODE, Mode.BEAT_7K, null);
+			resolver.set(PlaySettingKey.ENABLE_LANECOVER, true, SettingTier.MODE, Mode.BEAT_7K, null);
+			resolver.set(PlaySettingKey.ENABLE_LIFT, false, SettingTier.MODE, Mode.BEAT_7K, null);
+			resolver.set(PlaySettingKey.ENABLE_HIDDEN, false, SettingTier.MODE, Mode.BEAT_7K, null);
+			resolver.set(PlaySettingKey.DURATION, 500, SettingTier.MODE, Mode.BEAT_7K, null);
+			resolver.set(PlaySettingKey.FIX_HISPEED, PlayConfig.FIX_HISPEED_MAINBPM, SettingTier.MODE, Mode.BEAT_7K, null);
+
+			h.setDefaultSaveTarget(SettingTier.SESSION);
+
+			PlayConfig start = resolver.resolvePlayConfig(Mode.BEAT_7K, SKIN_A);
+			PlayConfig end = start.clone();
+			end.setLanecover(0.37f);
+			end.setLift(0.22f);
+			end.setHidden(0.16f);
+			end.setEnablelanecover(false);
+			end.setEnablelift(true);
+			end.setEnablehidden(true);
+			end.setDuration(445);
+			end.setHispeed(3.5f); // fixed hispeed is ON -> DURATION written, HISPEED skipped
+
+			SettingsResolver.WriteBackResult wb = resolver.writeBackFromPlay(Mode.BEAT_7K, SKIN_A, start, end);
+			checkEq(7, wb.written().size(), "all 3 heights + 3 toggles + duration written (hispeed skipped while fixed)");
+			for (PlaySettingKey k : wb.written().keySet()) {
+				checkEq(SettingTier.SESSION, wb.written().get(k), "key " + k + " written ONLY to SESSION");
+			}
+			check(!wb.written().containsKey(PlaySettingKey.HISPEED), "HISPEED skipped when fixhispeed != OFF");
+
+			// MODE untouched!
+			PlayConfig modePc = player.getMode7().getPlayconfig();
+			checkFloat(0.20f, modePc.getLanecover(), "MODE lanecover untouched");
+			checkFloat(0.10f, modePc.getLift(), "MODE lift untouched");
+			checkFloat(0.05f, modePc.getHidden(), "MODE hidden untouched");
+			check(modePc.isEnablelanecover(), "MODE enablelanecover untouched");
+			check(!modePc.isEnablelift(), "MODE enablelift untouched");
+			check(!modePc.isEnablehidden(), "MODE enablehidden untouched");
+			checkEq(500, modePc.getDuration(), "MODE duration untouched");
+
+			// Effective values now reflect SESSION edits
+			checkFloat(0.37f, (Float) resolver.effectiveValue(PlaySettingKey.LANECOVER, Mode.BEAT_7K, SKIN_A), "SESSION lanecover active");
+			checkEq(true, resolver.effectiveValue(PlaySettingKey.ENABLE_LIFT, Mode.BEAT_7K, SKIN_A), "SESSION enableLift active");
+			checkEq(true, resolver.effectiveValue(PlaySettingKey.ENABLE_HIDDEN, Mode.BEAT_7K, SKIN_A), "SESSION enableHidden active");
+
+			// Also verify free hispeed (FIX_HISPEED_OFF) writes HISPEED and skips DURATION
+			PlayConfig freeStart = resolver.resolvePlayConfig(Mode.BEAT_7K, SKIN_A);
+			freeStart.setFixhispeed(PlayConfig.FIX_HISPEED_OFF);
+			PlayConfig freeEnd = freeStart.clone();
+			freeEnd.setHispeed(2.75f);
+			freeEnd.setDuration(999);
+			SettingsResolver.WriteBackResult freeWb = resolver.writeBackFromPlay(Mode.BEAT_7K, SKIN_A, freeStart, freeEnd);
+			check(freeWb.written().containsKey(PlaySettingKey.HISPEED), "free HS writes HISPEED");
+			check(!freeWb.written().containsKey(PlaySettingKey.DURATION), "free HS skips DURATION");
+			checkEq(SettingTier.SESSION, freeWb.written().get(PlaySettingKey.HISPEED), "free HS written to SESSION");
+		}
+
+		// 2. Enabled SKIN A override: changing lanecover + enableHidden writes ONLY to Skin A; Skin B stays clean!
+		{
+			PlayerConfig player = new PlayerConfig();
+			SettingsResolver resolver = new SettingsResolver(player);
+			HierarchicalSettingsConfig h = player.getHierarchicalSettings();
+
+			resolver.set(PlaySettingKey.LANECOVER, 0.20f, SettingTier.MODE, Mode.BEAT_7K, null);
+			resolver.set(PlaySettingKey.ENABLE_HIDDEN, false, SettingTier.MODE, Mode.BEAT_7K, null);
+			h.setSkinOverrideEnabled(Mode.BEAT_7K, SKIN_A, true);
+			h.setDefaultSaveTarget(SettingTier.SKIN);
+			resolver.set(PlaySettingKey.LANECOVER, 0.35f, SettingTier.SKIN, Mode.BEAT_7K, SKIN_A);
+
+			PlayConfig start = resolver.resolvePlayConfig(Mode.BEAT_7K, SKIN_A);
+			PlayConfig end = start.clone();
+			end.setLanecover(0.41f);
+			end.setEnablehidden(true);
+
+			SettingsResolver.WriteBackResult wb = resolver.writeBackFromPlay(Mode.BEAT_7K, SKIN_A, start, end);
+			checkEq(2, wb.written().size(), "only 2 changed keys written");
+			checkEq(SettingTier.SKIN, wb.written().get(PlaySettingKey.LANECOVER), "lanecover written to SKIN A");
+			checkEq(SettingTier.SKIN, wb.written().get(PlaySettingKey.ENABLE_HIDDEN), "enableHidden written to SKIN A");
+
+			// Switch to Skin B (inherit / no override) -> sees clean MODE (ZERO bleed!)
+			checkFloat(0.20f, (Float) resolver.effectiveValue(PlaySettingKey.LANECOVER, Mode.BEAT_7K, SKIN_B),
+					"Skin B sees clean MODE lanecover 0.20 (zero bleed)");
+			checkEq(false, resolver.effectiveValue(PlaySettingKey.ENABLE_HIDDEN, Mode.BEAT_7K, SKIN_B),
+					"Skin B sees clean MODE enableHidden=false (zero bleed)");
+			checkFloat(0.20f, player.getMode7().getPlayconfig().getLanecover(), "MODE lanecover still 0.20");
+			check(!player.getMode7().getPlayconfig().isEnablehidden(), "MODE enableHidden still false");
+
+			// Switch back to Skin A -> Skin A edits preserved!
+			checkFloat(0.41f, (Float) resolver.effectiveValue(PlaySettingKey.LANECOVER, Mode.BEAT_7K, SKIN_A),
+					"Skin A lanecover 0.41 preserved");
+			checkEq(true, resolver.effectiveValue(PlaySettingKey.ENABLE_HIDDEN, Mode.BEAT_7K, SKIN_A),
+					"Skin A enableHidden=true preserved");
+		}
+
+		// 3. Unchanged fields on end-of-song/retry: Skin A=0.35, Mode=0.20, player changes nothing -> 0 keys written!
+		{
+			PlayerConfig player = new PlayerConfig();
+			SettingsResolver resolver = new SettingsResolver(player);
+			HierarchicalSettingsConfig h = player.getHierarchicalSettings();
+
+			resolver.set(PlaySettingKey.LANECOVER, 0.20f, SettingTier.MODE, Mode.BEAT_7K, null);
+			h.setSkinOverrideEnabled(Mode.BEAT_7K, SKIN_A, true);
+			resolver.set(PlaySettingKey.LANECOVER, 0.35f, SettingTier.SKIN, Mode.BEAT_7K, SKIN_A);
+
+			PlayConfig start = resolver.resolvePlayConfig(Mode.BEAT_7K, SKIN_A);
+			PlayConfig end = start.clone();
+			SettingsResolver.WriteBackResult wb = resolver.writeBackFromPlay(Mode.BEAT_7K, SKIN_A, start, end);
+			check(wb.written().isEmpty(), "unchanged end-of-song writes 0 keys");
+			checkFloat(0.20f, player.getMode7().getPlayconfig().getLanecover(), "MODE remains 0.20");
+			checkFloat(0.35f, (Float) resolver.effectiveValue(PlaySettingKey.LANECOVER, Mode.BEAT_7K, SKIN_A), "Skin A remains 0.35");
+		}
+
+		// 4. All 3 toggles + all 3 heights write back cleanly to MODE target too
+		{
+			PlayerConfig player = new PlayerConfig();
+			SettingsResolver resolver = new SettingsResolver(player);
+			PlayConfig start = resolver.resolvePlayConfig(Mode.BEAT_7K, null);
+			PlayConfig end = start.clone();
+			end.setEnablelanecover(!start.isEnablelanecover());
+			end.setEnablelift(!start.isEnablelift());
+			end.setEnablehidden(!start.isEnablehidden());
+			end.setLanecover(0.42f);
+			end.setLift(0.24f);
+			end.setHidden(0.19f);
+
+			SettingsResolver.WriteBackResult wb = resolver.writeBackFromPlay(Mode.BEAT_7K, null, start, end);
+			checkEq(6, wb.written().size(), "all 3 toggles + 3 heights written to MODE");
+			PlayConfig modePc = player.getMode7().getPlayconfig();
+			checkEq(end.isEnablelanecover(), modePc.isEnablelanecover(), "MODE enablelanecover updated");
+			checkEq(end.isEnablelift(), modePc.isEnablelift(), "MODE enablelift updated");
+			checkEq(end.isEnablehidden(), modePc.isEnablehidden(), "MODE enablehidden updated");
+			checkFloat(0.42f, modePc.getLanecover(), "MODE lanecover updated");
+			checkFloat(0.24f, modePc.getLift(), "MODE lift updated");
+			checkFloat(0.19f, modePc.getHidden(), "MODE hidden updated");
+		}
+
+		// 5. BATTLE 2P writeBackChanged writes ONLY changed 2P fields
+		{
+			PlayConfig target2P = new PlayConfig();
+			target2P.setLanecover(0.15f);
+			target2P.setLift(0.05f);
+			target2P.setHidden(0.03f);
+			target2P.setEnablelanecover(true);
+			target2P.setEnablelift(false);
+			target2P.setEnablehidden(false);
+			target2P.setDuration(480);
+
+			PlayConfig start2P = target2P.clone();
+			// Pretend a skin/session override altered lift during start2P without user changing it during play
+			start2P.setLift(0.30f);
+			PlayConfig end2P = start2P.clone();
+			end2P.setLanecover(0.29f);
+			end2P.setEnablehidden(true);
+			end2P.setHidden(0.11f);
+			// lift stays 0.30 (unchanged between start2P & end2P) -> MUST NOT overwrite target2P's 0.05!
+
+			int written = SettingsResolver.writeBackChanged(target2P, start2P, end2P);
+			checkEq(3, written, "BATTLE 2P wrote exactly 3 changed fields");
+			checkFloat(0.29f, target2P.getLanecover(), "2P lanecover updated");
+			check(target2P.isEnablehidden(), "2P enableHidden updated");
+			checkFloat(0.11f, target2P.getHidden(), "2P hidden updated");
+			checkFloat(0.05f, target2P.getLift(), "2P unchanged lift NOT clobbered");
+			checkEq(480, target2P.getDuration(), "2P unchanged duration NOT clobbered");
+		}
+
+		// 6. applyReplaySession keeps replay overrides strictly in SESSION
+		{
+			PlayerConfig player = new PlayerConfig();
+			SettingsResolver resolver = new SettingsResolver(player);
+			resolver.set(PlaySettingKey.DURATION, 450, SettingTier.MODE, Mode.BEAT_7K, null);
+
+			PlayConfig replayCfg = new PlayConfig();
+			replayCfg.setDuration(777);
+			replayCfg.setLanecover(0.61f);
+			resolver.applyReplaySession(Mode.BEAT_7K, replayCfg);
+
+			checkEq(777, resolver.effectiveValue(PlaySettingKey.DURATION, Mode.BEAT_7K, null), "replay duration in SESSION");
+			checkEq(450, player.getMode7().getPlayconfig().getDuration(), "MODE duration untouched by replay");
+			resolver.undoSession(Mode.BEAT_7K);
+			checkEq(450, resolver.effectiveValue(PlaySettingKey.DURATION, Mode.BEAT_7K, null), "undoSession restores MODE after replay");
+		}
+
+		passedSections++;
+	}
+
+	private static void testJsonPersistenceAndSessionDropOnRestart() throws Exception {
+		Path tempRoot = Files.createTempDirectory("hierarchical-persist-");
+		try {
+			PlayerConfig p = new PlayerConfig();
+			p.setId("persist1");
+			p.setName("PersistTester");
+			p.setEscAbortPressDuration(2200);
+			SettingsResolver r = new SettingsResolver(p);
+			HierarchicalSettingsConfig h = p.getHierarchicalSettings();
+
+			h.setDefaultSaveTarget(SettingTier.SESSION);
+			h.setModeFollowsGlobal(Mode.BEAT_7K, PlaySettingKey.DURATION, true);
+			r.set(PlaySettingKey.DURATION, 390, SettingTier.GLOBAL, Mode.BEAT_7K, null);
+			r.set(PlaySettingKey.LANECOVER, 0.27f, SettingTier.MODE, Mode.BEAT_7K, null);
+			h.setSkinOverrideEnabled(Mode.BEAT_7K, SKIN_A, true);
+			r.set(PlaySettingKey.LIFT, 0.19f, SettingTier.SKIN, Mode.BEAT_7K, SKIN_A);
+			r.set(PlaySettingKey.ENABLE_LIFT, true, SettingTier.SKIN, Mode.BEAT_7K, SKIN_A);
+			r.savePreset(0, "P0", Mode.BEAT_7K, SKIN_A);
+			r.savePreset(1, "P1", Mode.BEAT_14K, null);
+			r.savePreset(2, "P2", Mode.BEAT_7K, null);
+
+			// Add SESSION values that MUST vanish across save/reload!
+			r.set(PlaySettingKey.LANECOVER, 0.88f, SettingTier.SESSION, Mode.BEAT_7K, SKIN_A);
+			r.set(PlaySettingKey.JUDGETIMING, 25, SettingTier.SESSION, Mode.BEAT_7K, SKIN_A);
+			check(h.hasSessionValues(), "session values present before save");
+
+			Files.createDirectories(tempRoot.resolve("persist1"));
+			check(PlayerConfig.writeWithResult(tempRoot.toString(), p), "PlayerConfig.writeWithResult succeeded");
+
+			PlayerConfig reloaded = PlayerConfig.readPlayerConfig(tempRoot.toString(), "persist1", ControllerBackend.JINPUT);
+			check(reloaded != null, "reloaded player config non-null");
+			HierarchicalSettingsConfig rh = reloaded.getHierarchicalSettings();
+			SettingsResolver rr = new SettingsResolver(reloaded);
+
+			checkEq(HierarchicalSettingsConfig.CURRENT_SCHEMA_VERSION, rh.getSchemaVersion(), "schemaVersion=1 persisted");
+			checkEq(2200, reloaded.getEscAbortPressDuration(), "escAbortPressDuration persisted");
+			checkEq(SettingTier.SESSION, rh.getDefaultSaveTarget(), "defaultSaveTarget persisted");
+			check(!rh.hasSessionValues(), "SESSION vanished on restart");
+			check(rh.isModeFollowingGlobal(Mode.BEAT_7K, PlaySettingKey.DURATION), "modes[].followGlobal persisted");
+			checkEq(390, rr.effectiveValue(PlaySettingKey.DURATION, Mode.BEAT_7K, SKIN_A), "GLOBAL duration persisted");
+			checkFloat(0.27f, (Float) rr.effectiveValue(PlaySettingKey.LANECOVER, Mode.BEAT_7K, SKIN_A),
+					"MODE lanecover 0.27 restored (SESSION 0.88 dropped)");
+			checkEq(0, rr.effectiveValue(PlaySettingKey.JUDGETIMING, Mode.BEAT_7K, SKIN_A),
+					"PLAYER SESSION judgetiming dropped");
+			checkFloat(0.19f, (Float) rr.effectiveValue(PlaySettingKey.LIFT, Mode.BEAT_7K, SKIN_A), "SKIN lift persisted");
+			checkEq(true, rr.effectiveValue(PlaySettingKey.ENABLE_LIFT, Mode.BEAT_7K, SKIN_A), "SKIN enableLift persisted");
+			checkEq("P0", rh.getPreset(0).getName(), "preset 0 persisted");
+			checkEq("P1", rh.getPreset(1).getName(), "preset 1 persisted");
+			checkEq("P2", rh.getPreset(2).getName(), "preset 2 persisted");
+		} finally {
+			deleteTree(tempRoot);
+		}
+		passedSections++;
+	}
+
+	private static void testPlayerProfileSwitchIsolation() throws Exception {
+		Path tempRoot = Files.createTempDirectory("hierarchical-switch-");
+		Path sysConfigPath = Path.of("config_sys.json");
+		boolean sysConfigExisted = Files.exists(sysConfigPath);
+		byte[] originalSysConfig = sysConfigExisted ? Files.readAllBytes(sysConfigPath) : null;
+		try {
+			Config config = new Config();
+			config.setPlayerpath(tempRoot.toString());
+			config.setPlayername("alice");
+
+			// Create Player A ("alice")
+			Files.createDirectories(tempRoot.resolve("alice"));
+			Files.createDirectories(tempRoot.resolve("bob"));
+			PlayerConfig alice = new PlayerConfig();
+			alice.setId("alice");
+			alice.setName("Alice");
+			alice.setEscAbortPressDuration(800);
+			SettingsResolver rA = new SettingsResolver(alice);
+			alice.getHierarchicalSettings().setModeFollowsGlobal(Mode.BEAT_7K, PlaySettingKey.DURATION, true);
+			rA.set(PlaySettingKey.DURATION, 320, SettingTier.GLOBAL, Mode.BEAT_7K, null);
+			rA.set(PlaySettingKey.LANECOVER, 0.25f, SettingTier.MODE, Mode.BEAT_7K, null);
+			alice.getHierarchicalSettings().setSkinOverrideEnabled(Mode.BEAT_7K, SKIN_A, true);
+			rA.set(PlaySettingKey.LIFT, 0.15f, SettingTier.SKIN, Mode.BEAT_7K, SKIN_A);
+			rA.savePreset(0, "AlicePreset", Mode.BEAT_7K, SKIN_A);
+			// Active transient SESSION on Alice that MUST be dropped on switch!
+			rA.set(PlaySettingKey.LANECOVER, 0.77f, SettingTier.SESSION, Mode.BEAT_7K, SKIN_A);
+			check(PlayerConfig.writeWithResult(tempRoot.toString(), alice), "wrote Alice profile");
+
+			// Create Player B ("bob")
+			PlayerConfig bobInit = new PlayerConfig();
+			bobInit.setId("bob");
+			bobInit.setName("Bob");
+			bobInit.setEscAbortPressDuration(2400);
+			SettingsResolver rBInit = new SettingsResolver(bobInit);
+			bobInit.getHierarchicalSettings().setModeFollowsGlobal(Mode.BEAT_7K, PlaySettingKey.DURATION, true);
+			rBInit.set(PlaySettingKey.DURATION, 640, SettingTier.GLOBAL, Mode.BEAT_7K, null);
+			rBInit.set(PlaySettingKey.LANECOVER, 0.44f, SettingTier.MODE, Mode.BEAT_7K, null);
+			bobInit.getHierarchicalSettings().setSkinOverrideEnabled(Mode.BEAT_7K, SKIN_B, true);
+			rBInit.set(PlaySettingKey.HIDDEN, 0.21f, SettingTier.SKIN, Mode.BEAT_7K, SKIN_B);
+			rBInit.savePreset(0, "BobPreset", Mode.BEAT_7K, SKIN_B);
+			check(PlayerConfig.writeWithResult(tempRoot.toString(), bobInit), "wrote Bob profile");
+
+			// 1. Switch A -> B via prepare + commit
+			PlayerProfileSwitchHelper.SwitchResult toB = PlayerProfileSwitchHelper.prepare(config, alice, "bob");
+			check(toB.ok(), "prepare A->B ok: " + toB.problems());
+			checkEq("alice", toB.fromId(), "fromId == alice");
+			checkEq("bob", toB.toId(), "toId == bob");
+			check(toB.problems().isEmpty(), "zero switch problems");
+			check(!alice.getHierarchicalSettings().hasSessionValues(), "Alice SESSION cleared on prepare");
+
+			PlayerConfig bob = toB.target();
+			check(bob != null, "loaded Bob target non-null");
+			List<String> isolationAB = PlayerProfileSwitchHelper.verifyIsolation(alice, bob);
+			check(isolationAB.isEmpty(), "verifyIsolation(A, B) must be EMPTY, got: " + isolationAB);
+			check(!PlayerProfileSwitchHelper.verifyIsolation(bob, bob).isEmpty(),
+					"verifyIsolation(B, B) detects shared instance");
+
+			PlayerProfileSwitchHelper.commit(config, toB);
+			checkEq("bob", config.getPlayername(), "config.playername updated to bob");
+			check(Files.exists(sysConfigPath), "config_sys.json written by commit");
+			String persistedSys = Files.readString(sysConfigPath, StandardCharsets.UTF_8);
+			check(persistedSys.contains("\"bob\""), "config_sys.json persists playername=bob");
+
+			// Verify Bob's exact loaded state (zero Alice bleed)
+			SettingsResolver rB = new SettingsResolver(bob);
+			checkEq(2400, bob.getEscAbortPressDuration(), "Bob escAbortPressDuration == 2400");
+			checkEq(640, rB.effectiveValue(PlaySettingKey.DURATION, Mode.BEAT_7K, SKIN_B), "Bob GLOBAL duration == 640");
+			checkFloat(0.44f, (Float) rB.effectiveValue(PlaySettingKey.LANECOVER, Mode.BEAT_7K, SKIN_B), "Bob MODE lanecover == 0.44");
+			checkFloat(0.21f, (Float) rB.effectiveValue(PlaySettingKey.HIDDEN, Mode.BEAT_7K, SKIN_B), "Bob SKIN_B hidden == 0.21");
+			checkEq("BobPreset", bob.getHierarchicalSettings().getPreset(0).getName(), "Bob preset intact");
+			check(!bob.getHierarchicalSettings().hasSessionValues(), "Bob starts with zero SESSION");
+
+			// 2. Heavily mutate Bob (Global, Mode, Skin, Preset, Session, escAbortPressDuration)
+			bob.setEscAbortPressDuration(3100);
+			rB.set(PlaySettingKey.DURATION, 700, SettingTier.GLOBAL, Mode.BEAT_7K, null);
+			rB.set(PlaySettingKey.LANECOVER, 0.52f, SettingTier.MODE, Mode.BEAT_7K, null);
+			bob.getHierarchicalSettings().setSkinOverrideEnabled(Mode.BEAT_7K, SKIN_A, true);
+			rB.set(PlaySettingKey.LIFT, 0.49f, SettingTier.SKIN, Mode.BEAT_7K, SKIN_A);
+			rB.savePreset(0, "BobMutated", Mode.BEAT_7K, SKIN_A);
+			rB.set(PlaySettingKey.LANECOVER, 0.91f, SettingTier.SESSION, Mode.BEAT_7K, SKIN_A);
+
+			// 3. Switch B -> A via prepare + commit
+			PlayerProfileSwitchHelper.SwitchResult toA = PlayerProfileSwitchHelper.prepare(config, bob, "alice");
+			check(toA.ok(), "prepare B->A ok: " + toA.problems());
+			PlayerConfig aliceReloaded = toA.target();
+			check(PlayerProfileSwitchHelper.verifyIsolation(bob, aliceReloaded).isEmpty(), "verifyIsolation(B, A') EMPTY");
+			check(PlayerProfileSwitchHelper.verifyIsolation(alice, aliceReloaded).isEmpty(), "A' is a fresh instance");
+			PlayerProfileSwitchHelper.commit(config, toA);
+			checkEq("alice", config.getPlayername(), "config.playername restored to alice");
+
+			// Verify Alice reloaded cleanly with ZERO Bob contamination and ZERO stale Alice SESSION!
+			SettingsResolver rAReloaded = new SettingsResolver(aliceReloaded);
+			checkEq(800, aliceReloaded.getEscAbortPressDuration(), "Alice escAbortPressDuration == 800");
+			checkEq(320, rAReloaded.effectiveValue(PlaySettingKey.DURATION, Mode.BEAT_7K, SKIN_A), "Alice GLOBAL duration == 320");
+			checkFloat(0.25f, (Float) rAReloaded.effectiveValue(PlaySettingKey.LANECOVER, Mode.BEAT_7K, SKIN_A),
+					"Alice MODE lanecover == 0.25 (stale 0.77 session dropped, Bob 0.52 absent)");
+			checkFloat(0.15f, (Float) rAReloaded.effectiveValue(PlaySettingKey.LIFT, Mode.BEAT_7K, SKIN_A),
+					"Alice SKIN_A lift == 0.15 (Bob 0.49 absent)");
+			checkEq("AlicePreset", aliceReloaded.getHierarchicalSettings().getPreset(0).getName(), "Alice preset intact");
+			check(!aliceReloaded.getHierarchicalSettings().hasSessionValues(), "Alice reloaded with ZERO stale SESSION");
+
+			// 4. Invalid and missing player IDs rejected cleanly without touching config or active profile
+			for (String badId : new String[] { null, "", "../escape", "nonexistent_player" }) {
+				PlayerProfileSwitchHelper.SwitchResult bad = PlayerProfileSwitchHelper.prepare(config, aliceReloaded, badId);
+				check(!bad.ok(), "bad id rejected: " + badId);
+				check(bad.target() == null, "bad id target is null");
+				check(!bad.problems().isEmpty(), "bad id reports problem");
+				checkEq("alice", config.getPlayername(), "config.playername unchanged on failed switch");
+
+				boolean threwCommit = false;
+				try {
+					PlayerProfileSwitchHelper.commit(config, bad);
+				} catch (IllegalStateException expected) {
+					threwCommit = true;
+				}
+				check(threwCommit, "commit rejects failed SwitchResult");
+			}
+			checkEq(800, aliceReloaded.getEscAbortPressDuration(), "active profile Alice intact after rejected switches");
+		} finally {
+			if (sysConfigExisted) {
+				Files.write(sysConfigPath, originalSysConfig);
+			} else {
+				Files.deleteIfExists(sysConfigPath);
+			}
+			deleteTree(tempRoot);
+		}
+		passedSections++;
+	}
+
+	private static void deleteTree(Path root) throws IOException {
+		if (root == null || !Files.exists(root)) {
+			return;
+		}
+		Files.walkFileTree(root, new SimpleFileVisitor<>() {
+			@Override
+			public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) throws IOException {
+				Files.deleteIfExists(file);
+				return FileVisitResult.CONTINUE;
+			}
+
+			@Override
+			public FileVisitResult postVisitDirectory(Path dir, IOException exc) throws IOException {
+				Files.deleteIfExists(dir);
+				return FileVisitResult.CONTINUE;
+			}
+		});
+	}
+
+	private static void check(boolean condition, String message) {
+		if (!condition) {
+			throw new AssertionError(message);
+		}
+	}
+
+	private static void checkEq(Object expected, Object actual, String message) {
+		if (expected == null ? actual != null : !expected.equals(actual)) {
+			throw new AssertionError(message + " (expected=" + expected + ", actual=" + actual + ")");
+		}
+	}
+
+	private static void checkFloat(float expected, float actual, String message) {
+		if (Float.floatToIntBits(expected) != Float.floatToIntBits(actual) && Math.abs(expected - actual) > 1e-6f) {
+			throw new AssertionError(message + " (expected=" + expected + ", actual=" + actual + ")");
+		}
+	}
+}

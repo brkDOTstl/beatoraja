@@ -43,6 +43,10 @@ public final class PlayerConfig {
 	public static final int HRAN_THRESHOLD_BPM_MAX = 1000;
 	public static final int EXIT_PRESS_DURATION_MIN = 0;
 	public static final int EXIT_PRESS_DURATION_MAX = 100000;
+	/** ESC long-press abort threshold (ms); independent of {@link #getExitPressDuration()}. */
+	public static final int ESC_ABORT_PRESS_DURATION_MIN = 200;
+	public static final int ESC_ABORT_PRESS_DURATION_MAX = 10000;
+	public static final int ESC_ABORT_PRESS_DURATION_DEFAULT = 1500;
 	public static final int EXTRA_NOTE_DEPTH_MIN = 0;
 	public static final int EXTRA_NOTE_DEPTH_MAX = 100;
 	public static final int MAX_REQUEST_COUNT_MIN = 0;
@@ -231,6 +235,19 @@ public final class PlayerConfig {
 	 * START+SELECTを押すと終了するまでの時間
 	 */
 	private int exitPressDuration = 1000;
+
+	/**
+	 * ESCを長押ししてプレイを中断するまでの時間(ms) / ESC hold time that aborts a play.
+	 * Missing or non-positive values in older profiles resolve to {@link #ESC_ABORT_PRESS_DURATION_DEFAULT}.
+	 */
+	private int escAbortPressDuration = ESC_ABORT_PRESS_DURATION_DEFAULT;
+
+	/**
+	 * Hierarchical (Global / Mode / Per-Skin / Session) play settings. Optional in JSON: older profiles load with
+	 * an empty structure and then resolve exactly as before.
+	 */
+	private bms.player.beatoraja.menu.HierarchicalSettingsConfig hierarchicalSettings =
+			new bms.player.beatoraja.menu.HierarchicalSettingsConfig();
 
 	/**
 	 * Guide SE
@@ -977,6 +994,32 @@ public final class PlayerConfig {
 		this.exitPressDuration = exitPressDuration;
 	}
 
+	public int getEscAbortPressDuration() {
+		return escAbortPressDuration > 0 ? escAbortPressDuration : ESC_ABORT_PRESS_DURATION_DEFAULT;
+	}
+
+	public void setEscAbortPressDuration(int escAbortPressDuration) {
+		this.escAbortPressDuration = sanitizeEscAbortPressDuration(escAbortPressDuration);
+	}
+
+	private static int sanitizeEscAbortPressDuration(int value) {
+		return value <= 0 ? ESC_ABORT_PRESS_DURATION_DEFAULT
+				: MathUtils.clamp(value, ESC_ABORT_PRESS_DURATION_MIN, ESC_ABORT_PRESS_DURATION_MAX);
+	}
+
+	/** Hierarchical play settings of this profile (never {@code null}). */
+	public bms.player.beatoraja.menu.HierarchicalSettingsConfig getHierarchicalSettings() {
+		if (hierarchicalSettings == null) {
+			hierarchicalSettings = new bms.player.beatoraja.menu.HierarchicalSettingsConfig();
+		}
+		return hierarchicalSettings;
+	}
+
+	public void setHierarchicalSettings(bms.player.beatoraja.menu.HierarchicalSettingsConfig hierarchicalSettings) {
+		this.hierarchicalSettings = hierarchicalSettings;
+		getHierarchicalSettings().validate();
+	}
+
 	public boolean isGuideSE() {
 		return isGuideSE;
 	}
@@ -1403,6 +1446,11 @@ public final class PlayerConfig {
 
 		// --Stream
 		maxRequestCount = MathUtils.clamp(maxRequestCount, MAX_REQUEST_COUNT_MIN, MAX_REQUEST_COUNT_MAX);
+
+		escAbortPressDuration = sanitizeEscAbortPressDuration(escAbortPressDuration);
+		getHierarchicalSettings().validate();
+		// Keep legacy per-mode PlayConfig equal to the inherited value for modes that follow GLOBAL.
+		new bms.player.beatoraja.menu.SettingsResolver(this).materializeModesFollowingGlobal();
 	}
 
 	private static BarSorter[] sanitizeBarSorters(BarSorter[] sorters) {

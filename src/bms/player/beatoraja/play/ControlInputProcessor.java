@@ -164,6 +164,27 @@ public final class ControlInputProcessor {
 		return escHoldTracker;
 	}
 
+	public boolean isEscAbortHolding() {
+		return escHoldTracker.isHoldingForAbort();
+	}
+
+	public float getEscAbortHoldProgress() {
+		final var pconfig = player != null && player.main != null ? player.main.getPlayerConfig() : null;
+		final long abortDurationMs = EscHoldTracker.normalizeAbortDurationMs(
+				pconfig != null ? pconfig.getEscAbortPressDuration() : EscHoldTracker.DEFAULT_ABORT_DURATION_MS);
+		return escHoldTracker.getHoldProgress(nanoClock.getAsLong(), abortDurationMs);
+	}
+
+	public void syncLiveControlConfig(PlayConfig playConfig) {
+		if (playConfig == null) {
+			return;
+		}
+		coverChangeMarginLow = playConfig.getLanecovermarginlow();
+		coverChangeMarginHigh = playConfig.getLanecovermarginhigh();
+		coverSpeedSwitchDuration = playConfig.getLanecoverswitchduration();
+		hispeedAutoAdjust = playConfig.isEnableHispeedAutoAdjust();
+	}
+
 	public void onFocusLost() {
 		escHoldTracker.onFocusLost();
 	}

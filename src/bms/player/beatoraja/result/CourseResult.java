@@ -18,6 +18,7 @@ import bms.player.beatoraja.input.BMSPlayerInputProcessor;
 import bms.player.beatoraja.input.keyboard.KeyBoardInputProcesseor.ControlKeys;
 import bms.player.beatoraja.ir.*;
 import bms.player.beatoraja.play.TargetProperty;
+import bms.player.beatoraja.skin.Skin;
 import bms.player.beatoraja.skin.SkinType;
 import bms.player.beatoraja.skin.property.EventFactory.EventType;
 
@@ -40,6 +41,16 @@ public class CourseResult extends AbstractResult {
 	/** タイマーと PlayerResource を指定して作る(スキンプレビューのデモ画面用) */
 	protected CourseResult(MainController main, TimerManager timer, PlayerResource resource) {
 		super(main, MainStateType.COURSERESULT, timer, resource);
+	}
+
+	@Override
+	public SkinType getActiveSkinType() {
+		return SkinType.COURSE_RESULT;
+	}
+
+	@Override
+	protected boolean acceptsMenuSkin(Skin candidate) {
+		return candidate instanceof CourseResultSkin;
 	}
 
 	public void create() {

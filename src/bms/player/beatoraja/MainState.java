@@ -11,7 +11,10 @@ import com.badlogic.gdx.utils.IntMap;
 
 import static bms.player.beatoraja.skin.SkinProperty.*;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Optional;
+import java.util.function.BiFunction;
 
 /**
  * プレイヤー内の各状態の抽象クラス
@@ -212,6 +215,183 @@ public abstract class MainState {
 
 	public final void loadSkin(SkinType skinType) {
 		setSkin(SkinLoader.load(this, skinType));
+	}
+
+	// ---- In-game menu skin switching (ESC -> 皮肤设置) ------------------------------------------------
+
+	/** Skin type of this screen that the in-game menu may switch, or {@code null} if not supported. */
+	public SkinType getActiveSkinType() {
+		return null;
+	}
+
+	/** Play side whose skin config {@link #getActiveSkinType()} uses. */
+	public PlaySide getActiveSkinPlaySide() {
+		return PlaySide.P1;
+	}
+
+	/** Whether the in-game menu may switch/reconfigure this screen's skin right now. */
+	public boolean canSwitchSkinFromMenu() {
+		return getActiveSkinType() != null && getSkin() != null && !getSkin().isTextInputActive();
+	}
+
+	/** Installed skins compatible with {@link #getActiveSkinType()} (native {@link SkinCatalog}). */
+	public List<SkinHeader> menuSkinChoices() {
+		if (!canSwitchSkinFromMenu() || resource == null || resource.getConfig() == null) {
+			return List.of();
+		}
+		return SkinCatalog.discover(resource.getConfig(), java.nio.file.Path.of(resource.getConfig().getSkinpath()),
+				getActiveSkinType());
+	}
+
+	/**
+	 * Live skin replacement requested by the in-game menu on a non-play screen.
+	 *
+	 * @param target {@code null} to reload the current skin with {@code draft}; otherwise the skin to switch to
+	 *               (its own saved settings are used, {@code draft} is ignored)
+	 * @param draft  options/files/offsets for the current skin (only when {@code target} is {@code null})
+	 * @return {@code true} if the new skin is active; on failure the previous skin and offsets are kept
+	 */
+	public boolean applyInGameMenuSkinChange(SkinHeader target, SkinConfig.Property draft) {
+		return applyInGameMenuSkinChange(target, draft, (type, candidate) -> SkinLoader.loadPracticePreview(this, type, candidate));
+	}
+
+	/** Test seam of {@link #applyInGameMenuSkinChange(SkinHeader, SkinConfig.Property)} with an injected loader. */
+	protected boolean applyInGameMenuSkinChange(SkinHeader target, SkinConfig.Property draft,
+			BiFunction<SkinType, SkinConfig, Skin> loader) {
+		if (loader == null || !canSwitchSkinFromMenu() || resource == null || resource.getPlayerConfig() == null) {
+			return false;
+		}
+		final SkinType type = getActiveSkinType();
+		final PlaySide side = getActiveSkinPlaySide() != null ? getActiveSkinPlaySide() : PlaySide.P1;
+		final PlayerConfig profile = resource.getPlayerConfig();
+		final SkinConfig configured = profile.getSkinConfig(type, side);
+		final String currentPath = currentMenuSkinPath(configured, type);
+		if (target != null && (!SkinCatalog.supports(target, type) || target.getPath() == null)) {
+			return false;
+		}
+		final String path = target == null ? currentPath : target.getPath().toString();
+		if (path == null) {
+			return false;
+		}
+		final boolean switching = currentPath == null || !SkinCatalog.samePath(path, currentPath);
+		final SkinConfig.Property saved = configured != null ? configured.getProperties() : null;
+		final SkinConfig.Property properties = menuCandidateProperties(profile, side, path, switching, saved, draft);
+		final SkinConfig candidateConfig = new SkinConfig(path);
+		candidateConfig.setProperties(properties);
+		Skin loaded;
+		try {
+			loaded = loader.apply(type, candidateConfig);
+		} catch (RuntimeException | LinkageError failure) {
+			java.util.logging.Logger.getGlobal().log(java.util.logging.Level.WARNING, "In-game menu skin load failed: " + path, failure);
+			return false;
+		}
+		if (loaded == null || !acceptsMenuSkin(loaded) || (switching && !SkinCatalog.supports(loaded.header, type))) {
+			if (loaded != null) disposeMenuCandidate(loaded);
+			java.util.logging.Logger.getGlobal().warning("In-game menu skin could not load: " + path);
+			return false;
+		}
+		if (!tryReplaceSkin(loaded)) {
+			return false;
+		}
+		storeMenuSkinSelection(profile, type, side, configured, path, switching, saved, properties);
+		if (resource.getConfig() != null) {
+			PlayerConfig.writeWithResult(resource.getConfig().getPlayerpath(), profile);
+		}
+		return true;
+	}
+
+	/** Whether {@code candidate} is the right skin class for this screen (e.g. {@code MusicSelectSkin}). */
+	protected boolean acceptsMenuSkin(Skin candidate) {
+		return candidate != null;
+	}
+
+	/** Path of the skin currently configured (or the loaded/default skin when the profile has none). */
+	protected final String currentMenuSkinPath(SkinConfig configured, SkinType type) {
+		if (configured != null && configured.getPath() != null && !configured.getPath().isBlank()) {
+			return configured.getPath();
+		}
+		if (getSkin() != null && getSkin().header != null && getSkin().header.getPath() != null) {
+			return getSkin().header.getPath().toString();
+		}
+		SkinConfig.Default fallback = SkinConfig.Default.get(type);
+		return fallback != null ? fallback.path : null;
+	}
+
+	/** Properties to load: the target's saved settings when switching, otherwise {@code draft} (or the saved ones). */
+	protected static SkinConfig.Property menuCandidateProperties(PlayerConfig profile, PlaySide side, String path,
+			boolean switching, SkinConfig.Property saved, SkinConfig.Property draft) {
+		if (switching) {
+			SkinConfig.Property settings = historicalMenuSkinProperties(profile, side, path);
+			return settings.candidateFor(settings.getPendingSelection());
+		}
+		if (draft != null) {
+			return draft;
+		}
+		return saved != null ? saved.candidateFor(null) : new SkinConfig.Property();
+	}
+
+	/**
+	 * Records the applied skin in the profile: a switch (or a profile without config) stores a new {@link SkinConfig}
+	 * and history entry; an in-place reconfiguration updates the existing properties object (identity kept).
+	 *
+	 * @return the properties now stored for the skin
+	 */
+	protected static SkinConfig.Property storeMenuSkinSelection(PlayerConfig profile, SkinType type, PlaySide side,
+			SkinConfig configured, String path, boolean switching, SkinConfig.Property saved, SkinConfig.Property properties) {
+		if (switching || saved == null) {
+			SkinConfig selected = new SkinConfig(path);
+			selected.setProperties(properties.candidateFor(null));
+			rememberMenuSkins(profile, side, configured, selected);
+			profile.setSkinConfig(type, side, selected);
+			return selected.getProperties();
+		}
+		saved.setOption(properties.getOption());
+		saved.setFile(properties.getFile());
+		saved.setOffset(properties.getOffset());
+		saved.setNumber(properties.getNumber());
+		saved.setPendingSelection(null);
+		return saved;
+	}
+
+	protected static SkinConfig.Property historicalMenuSkinProperties(PlayerConfig profile, PlaySide side, String path) {
+		SkinConfig[] history = profile.getSkinHistory(side);
+		if (history != null) {
+			for (SkinConfig skin : history) {
+				if (skin != null && skin.getProperties() != null && SkinCatalog.samePath(skin.getPath(), path)) {
+					return skin.getProperties();
+				}
+			}
+		}
+		return new SkinConfig.Property();
+	}
+
+	private static void rememberMenuSkins(PlayerConfig profile, PlaySide side, SkinConfig previous, SkinConfig selected) {
+		List<SkinConfig> history = new ArrayList<>();
+		history.add(selected);
+		if (previous != null && previous.getPath() != null && !SkinCatalog.samePath(previous.getPath(), selected.getPath())) {
+			history.add(previous);
+		}
+		SkinConfig[] old = profile.getSkinHistory(side);
+		if (old != null) {
+			for (SkinConfig item : old) {
+				if (item != null && item.getPath() != null && !SkinCatalog.samePath(item.getPath(), selected.getPath())
+						&& (previous == null || previous.getPath() == null || !SkinCatalog.samePath(item.getPath(), previous.getPath()))) {
+					history.add(item);
+				}
+			}
+		}
+		profile.setSkinHistory(side, history.toArray(SkinConfig[]::new));
+	}
+
+	protected static void disposeMenuCandidate(Skin skin) {
+		if (skin == null) {
+			return;
+		}
+		try {
+			skin.dispose();
+		} catch (RuntimeException | LinkageError failure) {
+			java.util.logging.Logger.getGlobal().log(java.util.logging.Level.WARNING, "In-game menu skin disposal failed", failure);
+		}
 	}
 
 	public int getJudgeCount(int judge, boolean fast) {

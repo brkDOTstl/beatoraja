@@ -25,6 +25,7 @@ import bms.player.beatoraja.input.text.TextInputDiagnostics;
 import bms.player.beatoraja.input.keyboard.KeyBoardInputProcesseor.ControlKeys;
 import bms.player.beatoraja.ir.*;
 import bms.player.beatoraja.select.bar.*;
+import bms.player.beatoraja.skin.Skin;
 import bms.player.beatoraja.skin.SkinType;
 import bms.player.beatoraja.song.SongData;
 import bms.player.beatoraja.song.SongDatabaseAccessor;
@@ -39,6 +40,21 @@ public class MusicSelector extends MainState {
 
 	public PlaySide getSelectedPlaySide() {
 		return config.isIndependentPlaySides() ? selectedPlaySide : PlaySide.P1;
+	}
+
+	@Override
+	public SkinType getActiveSkinType() {
+		return SkinType.MUSIC_SELECT;
+	}
+
+	@Override
+	public PlaySide getActiveSkinPlaySide() {
+		return config != null ? getSelectedPlaySide() : PlaySide.P1;
+	}
+
+	@Override
+	protected boolean acceptsMenuSkin(Skin candidate) {
+		return candidate instanceof MusicSelectSkin;
 	}
 
 	// TODO　ミラーランダム段位のスコア表示

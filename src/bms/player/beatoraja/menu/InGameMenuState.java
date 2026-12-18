@@ -52,6 +52,7 @@ public final class InGameMenuState {
 	private boolean draggablePanelActive;
 	private boolean textInputActive;
 	private Consumer<MenuInputMode> modeChangeListener;
+	private Consumer<String> subLayerPopListener;
 
 	// Pre-play controller navigation state (analog accumulator + digital repeat + held-key suppression)
 	private int analogScrollBuffer;
@@ -88,7 +89,11 @@ public final class InGameMenuState {
 	}
 
 	public boolean isDraggablePanelActive() {
-		return draggablePanelActive && inputMode.isLivePlayNonDisruptive();
+		return draggablePanelActive && inputMode.isOpen();
+	}
+
+	public void setDraggablePanelActive(boolean active) {
+		this.draggablePanelActive = active && inputMode.isOpen();
 	}
 
 	public boolean isTextInputActive() {
@@ -112,6 +117,10 @@ public final class InGameMenuState {
 
 	public void setModeChangeListener(Consumer<MenuInputMode> listener) {
 		this.modeChangeListener = listener;
+	}
+
+	public void setSubLayerPopListener(Consumer<String> listener) {
+		this.subLayerPopListener = listener;
 	}
 
 	public void configureNavigation(int repeatInitialMs, int repeatIntervalMs, int analogTicksPerStep) {
@@ -163,7 +172,13 @@ public final class InGameMenuState {
 		if (subLayers.isEmpty()) {
 			return false;
 		}
-		subLayers.removeLast();
+		final String popped = subLayers.removeLast();
+		if ("skin-settings".equals(popped) || subLayers.isEmpty()) {
+			draggablePanelActive = false;
+		}
+		if (subLayerPopListener != null) {
+			subLayerPopListener.accept(popped);
+		}
 		return true;
 	}
 

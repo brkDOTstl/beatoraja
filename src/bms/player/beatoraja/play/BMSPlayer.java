@@ -19,11 +19,14 @@ import bms.player.beatoraja.audio.AudioDriver;
 import bms.player.beatoraja.AudioConfig.FrequencyType;
 import bms.player.beatoraja.input.*;
 import bms.player.beatoraja.input.keyboard.KeyBoardInputProcesseor.ControlKeys;
+import bms.player.beatoraja.menu.ApplyTiming;
+import bms.player.beatoraja.menu.PlaySettingKey;
 import bms.player.beatoraja.menu.SettingsResolver;
 import bms.player.beatoraja.pattern.*;
 import bms.player.beatoraja.pattern.LaneShuffleModifier.*;
 import bms.player.beatoraja.play.PracticeConfiguration.PracticeProperty;
 import bms.player.beatoraja.play.bga.BGAProcessor;
+import bms.player.beatoraja.preview.PreviewGuard;
 import bms.player.beatoraja.skin.SkinLoader;
 import bms.player.beatoraja.skin.Skin;
 import bms.player.beatoraja.skin.SkinCatalog;
@@ -1258,6 +1261,114 @@ public class BMSPlayer extends MainState {
 
 	public boolean isPreparingSkinPreview() { return preparingSkinPreview; }
 
+	@Override
+	public SkinType getActiveSkinType() {
+		return model != null ? getSkinType() : null;
+	}
+
+	@Override
+	public PlaySide getActiveSkinPlaySide() {
+		return resource != null ? resource.getPlaySide() : PlaySide.P1;
+	}
+
+	@Override
+	public boolean canSwitchSkinFromMenu() {
+		return !preparingSkinPreview
+				&& model != null
+				&& resource != null
+				&& resource.getPlayerConfig() != null
+				&& getSkinType() != null
+				&& getSkin() instanceof PlaySkin
+				&& !getSkin().isTextInputActive()
+				&& (state == STATE_PRELOAD || state == STATE_READY || state == STATE_PLAY || state == STATE_PRACTICE);
+	}
+
+	@Override
+	public boolean applyInGameMenuSkinChange(SkinHeader target, SkinConfig.Property draft) {
+		return applyInGameMenuSkinChange(target, draft, (type, candidate) -> SkinLoader.loadPracticePreview(this, type, candidate));
+	}
+
+	@Override
+	protected boolean applyInGameMenuSkinChange(
+			SkinHeader target, SkinConfig.Property draft, BiFunction<SkinType, SkinConfig, Skin> loader) {
+		if (preparingSkinPreview || !canSwitchSkinFromMenu() || loader == null) {
+			return false;
+		}
+		preparingSkinPreview = true;
+		try {
+			return replacePlaySkinFromMenu(target, draft, loader);
+		} finally {
+			preparingSkinPreview = false;
+		}
+	}
+
+	private boolean replacePlaySkinFromMenu(
+			SkinHeader target, SkinConfig.Property draft, BiFunction<SkinType, SkinConfig, Skin> loader) {
+		final PlaySkin previous = (PlaySkin) getSkin();
+		final SkinType type = getSkinType();
+		if (type == null) {
+			return false;
+		}
+		final PlayerConfig profile = resource.getPlayerConfig();
+		final PlaySide side = resource.getPlaySide();
+		final SkinConfig configured = profile.getSkinConfig(type, side);
+		if (target != null && (!SkinCatalog.supports(target, type) || target.getPath() == null)) {
+			return false;
+		}
+		final String currentPath = currentMenuSkinPath(configured, type);
+		final String path = target != null ? target.getPath().toString() : currentPath;
+		if (path == null || path.isEmpty()) {
+			return false;
+		}
+		final boolean switching = currentPath == null || !SkinCatalog.samePath(path, currentPath);
+		final SkinConfig.Property saved = configured != null ? configured.getProperties() : null;
+		final SkinConfig.Property candidateProps = menuCandidateProperties(profile, side, path, switching, saved, draft);
+		final SkinConfig candidateConfig = new SkinConfig(path);
+		candidateConfig.setProperties(candidateProps);
+		final Skin loaded = loader.apply(type, candidateConfig);
+		if (!(loaded instanceof PlaySkin candidate) || (switching && !SkinCatalog.supports(candidate.header, type))) {
+			disposeMenuCandidate(loaded);
+			Logger.getGlobal().warning("In-game menu play skin switch could not load: " + path);
+			return false;
+		}
+		final RhythmTimerProcessor nextRhythm;
+		try {
+			final int[] expansion = candidate.getNoteExpansionRate();
+			nextRhythm = new RhythmTimerProcessor(model, expansion[0] != 100 || expansion[1] != 100);
+		} catch (RuntimeException failure) {
+			disposeMenuCandidate(candidate);
+			Logger.getGlobal().log(java.util.logging.Level.WARNING, "In-game menu play skin rhythm preparation failed", failure);
+			return false;
+		}
+		if (!tryReplaceSkin(candidate)) {
+			return false;
+		}
+
+		rhythm = nextRhythm;
+		if (isBattlePlay() && laneProperty != null && previous.isFlipSide() != candidate.isFlipSide()) {
+			laneProperty.swapPlayerSides();
+		}
+		final boolean shouldFlushPlayDiffs = switching
+				&& restoredHSReplayConfig == null
+				&& resource.getPlayMode() != null
+				&& (resource.getPlayMode().mode == BMSPlayerMode.Mode.PLAY
+					|| resource.getPlayMode().mode == BMSPlayerMode.Mode.PRACTICE);
+		if (shouldFlushPlayDiffs) {
+			saveConfig(0);
+		}
+		final SkinConfig.Property storedProps = storeMenuSkinSelection(
+				profile, type, side, configured, path, switching, saved, candidateProps);
+		candidate.setEditableNoteProperties(storedProps);
+		activeSkinKey = SettingsResolver.skinPathFor(profile, type, side);
+		if (resource.getConfig() != null && !PreviewGuard.blocks("player config write")) {
+			PlayerConfig.writeWithResult(resource.getConfig().getPlayerpath(), profile);
+		}
+		if (switching && restoredHSReplayConfig == null) {
+			refreshAllLivePlaySettingsFromMenu();
+		}
+		return true;
+	}
+
 	private boolean replacePracticeSkin(SkinHeader target, SkinConfig.Property draft, BiFunction<SkinType, SkinConfig, Skin> loader) {
 		var previous = (PlaySkin) getSkin();
 		var saved = previous.getEditableNoteProperties();
@@ -1457,6 +1568,142 @@ public class BMSPlayer extends MainState {
 		if (control != null) {
 			control.getEscHoldTracker().suppressCurrentHold();
 		}
+	}
+
+	public boolean isEscAbortHolding() {
+		if (control == null
+				|| state == STATE_FAILED || state == STATE_FINISHED || state == STATE_PRACTICE_FINISHED) {
+			return false;
+		}
+		if (main != null && main.getInGameMenuState() != null && main.getInGameMenuState().isModalMenu()) {
+			return false;
+		}
+		return control.isEscAbortHolding();
+	}
+
+	public float getEscAbortHoldProgress() {
+		if (!isEscAbortHolding()) {
+			return 0f;
+		}
+		return control.getEscAbortHoldProgress();
+	}
+
+	public boolean canRestartFromInGameMenu() {
+		if (resource == null || resource.getCourseBMSModels() != null || resource.getPlayMode() == null) {
+			return false;
+		}
+		if (state == STATE_FAILED || state == STATE_FINISHED || state == STATE_PRACTICE_FINISHED) {
+			return false;
+		}
+		final BMSPlayerMode.Mode mode = resource.getPlayMode().mode;
+		return mode == BMSPlayerMode.Mode.PLAY
+				|| mode == BMSPlayerMode.Mode.PRACTICE
+				|| mode == BMSPlayerMode.Mode.AUTOPLAY;
+	}
+
+	public boolean restartFromInGameMenu() {
+		if (!canRestartFromInGameMenu() || main == null) {
+			return false;
+		}
+		main.closeInGameMenuOnPlayExit();
+		notifyObsPlayEnd();
+		stopJudging();
+		if (keysound != null) {
+			keysound.stopBGPlay();
+		}
+		if (main.getAudioProcessor() != null) {
+			main.getAudioProcessor().setGlobalPitch(1f);
+			if (resource.mediaLoadFinished()) {
+				main.getAudioProcessor().stop((Note) null);
+			}
+		}
+		if (resource.mediaLoadFinished() && resource.getBGAManager() != null) {
+			resource.getBGAManager().stop();
+		}
+		saveConfig();
+		if (main.getInputProcessor() != null) {
+			main.getInputProcessor().setEnable(true);
+			main.getInputProcessor().setStartTime(0);
+		}
+		if (resource.getPlayMode().mode == BMSPlayerMode.Mode.PLAY && resource.getReplayData() != null) {
+			resource.getReplayData().randomoptionseed = -1;
+		}
+		resource.reloadBMSFile();
+		main.changeState(MainStateType.PLAY);
+		return true;
+	}
+
+	public void applyLivePlaySettingFromMenu(PlaySettingKey key) {
+		if (key == null || key.applyTiming() != ApplyTiming.IMMEDIATE || !key.isPlayConfigKey()) {
+			return;
+		}
+		final LaneRenderer lanerender = getLanerender(0);
+		final SettingsResolver resolver = getSettingsResolver();
+		if (lanerender == null || resolver == null || model == null || model.getMode() == null) {
+			return;
+		}
+		if (hasNoSpeedConstraint() && isNoSpeedConstrainedKey(key)) {
+			return;
+		}
+		final Object value = resolver.resolve(key, model.getMode(), activeSkinKey).effectiveValue();
+		lanerender.syncLivePlayConfigKey(key, value);
+		if (control != null) {
+			control.syncLiveControlConfig(lanerender.getPlayConfig());
+		}
+		if (playSettingsStart != null) {
+			key.write(playSettingsStart, key.read(lanerender.getPlayConfig()));
+			if (key == PlaySettingKey.DURATION || key == PlaySettingKey.LANECOVER
+					|| key == PlaySettingKey.ENABLE_LANECOVER) {
+				playSettingsStart.setHispeed(lanerender.getHispeed());
+			}
+		}
+	}
+
+	public void refreshAllLivePlaySettingsFromMenu() {
+		final LaneRenderer lanerender = getLanerender(0);
+		final SettingsResolver resolver = getSettingsResolver();
+		if (lanerender == null || resolver == null || model == null || model.getMode() == null) {
+			return;
+		}
+		final boolean noSpeed = hasNoSpeedConstraint();
+		for (PlaySettingKey key : PlaySettingKey.values()) {
+			if (!key.isPlayConfigKey() || key.applyTiming() != ApplyTiming.IMMEDIATE) {
+				continue;
+			}
+			if (noSpeed && isNoSpeedConstrainedKey(key)) {
+				continue;
+			}
+			final Object value = resolver.resolve(key, model.getMode(), activeSkinKey).effectiveValue();
+			lanerender.syncLivePlayConfigKey(key, value);
+			if (playSettingsStart != null) {
+				key.write(playSettingsStart, key.read(lanerender.getPlayConfig()));
+			}
+		}
+		if (playSettingsStart != null && !noSpeed) {
+			playSettingsStart.setHispeed(lanerender.getHispeed());
+		}
+		if (control != null) {
+			control.syncLiveControlConfig(lanerender.getPlayConfig());
+		}
+	}
+
+	private boolean hasNoSpeedConstraint() {
+		if (resource == null || resource.getConstraint() == null) {
+			return false;
+		}
+		for (CourseData.CourseDataConstraint c : resource.getConstraint()) {
+			if (c == NO_SPEED) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	private static boolean isNoSpeedConstrainedKey(PlaySettingKey key) {
+		return switch (key) {
+			case HISPEED, DURATION, LANECOVER, ENABLE_LANECOVER, LIFT, ENABLE_LIFT, HIDDEN, ENABLE_HIDDEN -> true;
+			default -> false;
+		};
 	}
 
 	private void saveConfig() {

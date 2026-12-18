@@ -1,0 +1,897 @@
+package bms.player.beatoraja.menu;
+
+import static bms.player.beatoraja.skin.SkinProperty.OPTION_RANDOM_VALUE;
+
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.function.IntFunction;
+import java.util.function.Supplier;
+
+import bms.player.beatoraja.MainController;
+import bms.player.beatoraja.MainState;
+import bms.player.beatoraja.PlaySide;
+import bms.player.beatoraja.PlayerConfig;
+import bms.player.beatoraja.SkinConfig;
+import bms.player.beatoraja.play.BMSPlayer;
+import bms.player.beatoraja.result.CourseResult;
+import bms.player.beatoraja.result.MusicResult;
+import bms.player.beatoraja.select.MusicSelector;
+import bms.player.beatoraja.skin.Skin;
+import bms.player.beatoraja.skin.SkinCatalog;
+import bms.player.beatoraja.skin.SkinCustomization;
+import bms.player.beatoraja.skin.SkinHeader;
+import bms.player.beatoraja.skin.SkinObject.SkinOffset;
+import bms.player.beatoraja.skin.SkinType;
+
+/**
+ * Pure-Java, headless-testable controller for the draggable in-game skin settings sub-panel
+ * ({@code ESC -> 皮肤设置}).
+ *
+ * <p>Uses ONLY native beatoraja skin metadata ({@link SkinCatalog}, {@link SkinHeader}
+ * custom options/files/offsets, {@link SkinCustomization}, and {@link SkinConfig.Property}).
+ * Never mutates skin files on disk and uses no external skin-editor metadata mapping.
+ */
+public final class SkinSettingsController {
+
+	public static final String SUBLAYER_ID = "skin-settings";
+
+	public static final int AXIS_X = 0;
+	public static final int AXIS_Y = 1;
+	public static final int AXIS_W = 2;
+	public static final int AXIS_H = 3;
+	public static final int AXIS_R = 4;
+	public static final int AXIS_A = 5;
+	public static final int AXIS_COUNT = 6;
+	public static final String[] AXIS_LABELS = { "X", "Y", "W", "H", "R", "A" };
+
+	public static final int OFFSET_MIN = -9999;
+	public static final int OFFSET_MAX = 9999;
+
+	public static final float DEFAULT_PANEL_WIDTH = 430f;
+	public static final float DEFAULT_PANEL_HEIGHT = 540f;
+
+	public record OptionRow(String name, List<String> labels, int selectedIndex, String currentLabel) {
+	}
+
+	public record FileRow(String name, List<String> choices, int selectedIndex, String currentChoice) {
+	}
+
+	public record OffsetRow(String name, int id, boolean[] enabledAxes, int[] values) {
+		public OffsetRow {
+			enabledAxes = enabledAxes != null ? Arrays.copyOf(enabledAxes, AXIS_COUNT) : new boolean[AXIS_COUNT];
+			values = values != null ? Arrays.copyOf(values, AXIS_COUNT) : new int[AXIS_COUNT];
+		}
+
+		public boolean isAxisEnabled(int axis) {
+			return axis >= 0 && axis < AXIS_COUNT && enabledAxes[axis];
+		}
+
+		public int value(int axis) {
+			return axis >= 0 && axis < AXIS_COUNT ? values[axis] : 0;
+		}
+
+		@Override
+		public boolean[] enabledAxes() {
+			return Arrays.copyOf(enabledAxes, AXIS_COUNT);
+		}
+
+		@Override
+		public int[] values() {
+			return Arrays.copyOf(values, AXIS_COUNT);
+		}
+	}
+
+	private static final class MutableOption {
+		final String name;
+		final List<String> labels;
+		final int[] values;
+		final int initialIndex;
+		int selectedIndex;
+
+		MutableOption(String name, List<String> labels, int[] values, int selectedIndex) {
+			this.name = name;
+			this.labels = List.copyOf(labels);
+			this.values = values;
+			this.initialIndex = selectedIndex;
+			this.selectedIndex = selectedIndex;
+		}
+
+		boolean hasValidSelection() {
+			return selectedIndex >= 0 && selectedIndex < values.length;
+		}
+
+		int selectedValue() {
+			return values[selectedIndex];
+		}
+
+		String currentLabel() {
+			return selectedIndex >= 0 && selectedIndex < labels.size() ? labels.get(selectedIndex) : "-";
+		}
+
+		OptionRow toRow() {
+			return new OptionRow(name, labels, selectedIndex, currentLabel());
+		}
+	}
+
+	private static final class MutableFile {
+		final String name;
+		final List<String> choices;
+		final int initialIndex;
+		int selectedIndex;
+
+		MutableFile(String name, List<String> choices, int selectedIndex) {
+			this.name = name;
+			this.choices = List.copyOf(choices);
+			this.initialIndex = selectedIndex;
+			this.selectedIndex = selectedIndex;
+		}
+
+		boolean hasValidSelection() {
+			return selectedIndex >= 0 && selectedIndex < choices.size();
+		}
+
+		String currentChoice() {
+			return hasValidSelection() ? choices.get(selectedIndex) : "-";
+		}
+
+		FileRow toRow() {
+			return new FileRow(name, choices, selectedIndex, currentChoice());
+		}
+	}
+
+	private static final class MutableOffset {
+		final SkinHeader.CustomOffset definition;
+		final boolean[] enabledAxes;
+		final int[] originalValues;
+		final int[] values;
+		final SkinOffset live;
+		final float[] originalLive;
+
+		MutableOffset(SkinHeader.CustomOffset definition, int[] initialValues, SkinOffset live) {
+			this.definition = definition;
+			this.enabledAxes = new boolean[] {
+					definition.x, definition.y, definition.w, definition.h, definition.r, definition.a
+			};
+			this.originalValues = Arrays.copyOf(initialValues, AXIS_COUNT);
+			this.values = Arrays.copyOf(initialValues, AXIS_COUNT);
+			this.live = live;
+			this.originalLive = live != null
+					? new float[] { live.x, live.y, live.w, live.h, live.r, live.a }
+					: null;
+		}
+
+		boolean isEnabled(int axis) {
+			return axis >= 0 && axis < AXIS_COUNT && enabledAxes[axis];
+		}
+
+		boolean isDirty() {
+			return !Arrays.equals(values, originalValues);
+		}
+
+		boolean step(int axis, int delta) {
+			if (!isEnabled(axis) || delta == 0) {
+				return false;
+			}
+			final int next = (int) Math.max(OFFSET_MIN, Math.min(OFFSET_MAX, (long) values[axis] + delta));
+			if (next == values[axis]) {
+				return false;
+			}
+			values[axis] = next;
+			applyAxisToLive(axis, next);
+			return true;
+		}
+
+		void applyAxisToLive(int axis, int value) {
+			if (live == null) {
+				return;
+			}
+			switch (axis) {
+				case AXIS_X -> live.x = value;
+				case AXIS_Y -> live.y = value;
+				case AXIS_W -> live.w = value;
+				case AXIS_H -> live.h = value;
+				case AXIS_R -> live.r = value;
+				case AXIS_A -> live.a = value;
+				default -> {
+				}
+			}
+		}
+
+		void revertLiveOnly() {
+			if (live != null && originalLive != null) {
+				live.x = originalLive[AXIS_X];
+				live.y = originalLive[AXIS_Y];
+				live.w = originalLive[AXIS_W];
+				live.h = originalLive[AXIS_H];
+				live.r = originalLive[AXIS_R];
+				live.a = originalLive[AXIS_A];
+			}
+		}
+
+		void revertAll() {
+			System.arraycopy(originalValues, 0, values, 0, AXIS_COUNT);
+			revertLiveOnly();
+		}
+
+		SkinConfig.Offset toConfigOffset() {
+			final SkinConfig.Offset out = new SkinConfig.Offset();
+			out.name = definition.name;
+			out.x = values[AXIS_X];
+			out.y = values[AXIS_Y];
+			out.w = values[AXIS_W];
+			out.h = values[AXIS_H];
+			out.r = values[AXIS_R];
+			out.a = values[AXIS_A];
+			return out;
+		}
+
+		OffsetRow toRow() {
+			return new OffsetRow(definition.name, definition.id, enabledAxes, values);
+		}
+	}
+
+	private final Supplier<MainState> stateSupplier;
+	private final Supplier<PlayerConfig> playerSupplier;
+	private final Supplier<List<SkinHeader>> skinChoicesSupplier;
+	private final IntFunction<SkinOffset> liveOffsetLookup;
+
+	private MainState boundState;
+	private Skin boundSkin;
+	private SkinHeader activeHeader;
+	private SkinType activeSkinType;
+	private PlaySide activePlaySide = PlaySide.P1;
+	private String activeSkinPath;
+	private SkinConfig.Property baseProperty;
+
+	private List<SkinHeader> availableSkins = List.of();
+	private int activeSkinIndex = -1;
+	private int selectedSkinIndex = -1;
+
+	private final List<MutableOption> options = new ArrayList<>();
+	private final List<MutableFile> files = new ArrayList<>();
+	private final List<MutableOffset> offsets = new ArrayList<>();
+
+	private String statusMessage = "";
+	private boolean statusError;
+
+	private float panelX = 24f;
+	private float panelY = 60f;
+	private float panelWidth = DEFAULT_PANEL_WIDTH;
+	private float panelHeight = DEFAULT_PANEL_HEIGHT;
+
+	public SkinSettingsController(MainController main) {
+		this(
+				Objects.requireNonNull(main, "main")::getCurrentState,
+				main::getPlayerConfig,
+				() -> {
+					final MainState current = main.getCurrentState();
+					return current != null ? current.menuSkinChoices() : List.of();
+				},
+				main::getOffset);
+	}
+
+	public SkinSettingsController(
+			MainController main,
+			Supplier<List<SkinHeader>> skinChoicesSupplier,
+			IntFunction<SkinOffset> liveOffsetLookup) {
+		this(
+				Objects.requireNonNull(main, "main")::getCurrentState,
+				main::getPlayerConfig,
+				skinChoicesSupplier,
+				liveOffsetLookup);
+	}
+
+	public SkinSettingsController(
+			Supplier<MainState> stateSupplier,
+			Supplier<PlayerConfig> playerSupplier,
+			Supplier<List<SkinHeader>> skinChoicesSupplier,
+			IntFunction<SkinOffset> liveOffsetLookup) {
+		this.stateSupplier = Objects.requireNonNull(stateSupplier, "stateSupplier");
+		this.playerSupplier = Objects.requireNonNull(playerSupplier, "playerSupplier");
+		this.skinChoicesSupplier = skinChoicesSupplier != null ? skinChoicesSupplier : List::of;
+		this.liveOffsetLookup = liveOffsetLookup != null ? liveOffsetLookup : id -> null;
+	}
+
+	/**
+	 * Reloads the active screen's skin catalog, custom options, custom files, and custom offsets.
+	 * Reverts any pending unsaved live offset edits from a previous session first.
+	 */
+	public void refresh() {
+		revertLiveOffsetsOnly();
+		options.clear();
+		files.clear();
+		offsets.clear();
+		availableSkins = List.of();
+		activeSkinIndex = -1;
+		selectedSkinIndex = -1;
+		boundState = stateSupplier.get();
+		boundSkin = boundState != null ? boundState.getSkin() : null;
+		activeHeader = boundSkin != null ? boundSkin.header : null;
+		activeSkinType = boundState != null ? boundState.getActiveSkinType() : null;
+		activePlaySide = boundState != null && boundState.getActiveSkinPlaySide() != null
+				? boundState.getActiveSkinPlaySide()
+				: PlaySide.P1;
+		activeSkinPath = resolveActiveSkinPath();
+		baseProperty = resolveBaseProperty();
+		clearStatus();
+
+		if (boundState == null || !boundState.canSwitchSkinFromMenu() || boundSkin == null) {
+			setStatus("当前界面不支持切换或调整皮肤", true);
+			return;
+		}
+
+		populateAvailableSkins();
+		if (activeHeader != null) {
+			populateOptions(activeHeader, baseProperty);
+			populateFiles(activeHeader, baseProperty);
+			populateOffsets(activeHeader, boundSkin, baseProperty);
+		}
+	}
+
+	/**
+	 * Reverts any live offset edits back to their snapshot values and discards draft option/file/skin edits.
+	 */
+	public void cancel() {
+		for (MutableOffset offset : offsets) {
+			offset.revertAll();
+		}
+		for (MutableOption option : options) {
+			option.selectedIndex = option.initialIndex;
+		}
+		for (MutableFile file : files) {
+			file.selectedIndex = file.initialIndex;
+		}
+		selectedSkinIndex = activeSkinIndex;
+		setStatus("已撤销未应用的皮肤改动", false);
+	}
+
+	/**
+	 * Applies either a switch to a different skin or updated custom options/files/offsets for the current skin.
+	 * On failure, keeps the previous skin and restores clean live offsets.
+	 */
+	public boolean applyLive() {
+		if (boundState == null || !boundState.canSwitchSkinFromMenu()) {
+			setStatus("当前界面无法应用皮肤设置", true);
+			return false;
+		}
+
+		final boolean switching = isSwitchingToDifferentSkin();
+		final SkinHeader target = switching && selectedSkinIndex >= 0 && selectedSkinIndex < availableSkins.size()
+				? availableSkins.get(selectedSkinIndex)
+				: null;
+		final SkinConfig.Property draft = switching ? null : buildDraftProperty();
+
+		// Ensure tryReplaceSkin snapshots clean pre-edit offsets so any failure rolls back atomically.
+		revertLiveOffsetsOnly();
+
+		final boolean applied = boundState.applyInGameMenuSkinChange(target, draft);
+		if (applied) {
+			final String appliedName = target != null ? skinDisplayName(target) : getActiveSkinName();
+			refresh();
+			setStatus(switching ? ("已切换皮肤: " + appliedName) : ("已应用皮肤设置: " + appliedName), false);
+			return true;
+		}
+		// Keep previous skin and clean original offsets; reset draft offset values to match restored live offsets.
+		for (MutableOffset offset : offsets) {
+			offset.revertAll();
+		}
+		setStatus(switching ? "切换皮肤失败，已保留原皮肤" : "应用皮肤设置失败，已保留原皮肤", true);
+		return false;
+	}
+
+	public boolean hasUnsavedOffsetEdits() {
+		for (MutableOffset offset : offsets) {
+			if (offset.isDirty()) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	public boolean hasPendingChanges() {
+		if (isSwitchingToDifferentSkin() || hasUnsavedOffsetEdits()) {
+			return true;
+		}
+		for (MutableOption option : options) {
+			if (option.selectedIndex != option.initialIndex) {
+				return true;
+			}
+		}
+		for (MutableFile file : files) {
+			if (file.selectedIndex != file.initialIndex) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	// ---- Status & Screen Metadata --------------------------------------------------------------
+
+	public String getStatusMessage() {
+		return statusMessage;
+	}
+
+	public boolean isStatusError() {
+		return statusError;
+	}
+
+	public String getScreenLabel() {
+		if (boundState instanceof BMSPlayer) {
+			return activeSkinType != null ? ("游玩 (" + activeSkinType.getName() + ")") : "游玩";
+		}
+		if (boundState instanceof MusicSelector) {
+			return "选曲";
+		}
+		if (boundState instanceof MusicResult) {
+			return "单曲结算";
+		}
+		if (boundState instanceof CourseResult) {
+			return "段位结算";
+		}
+		return activeSkinType != null ? activeSkinType.getName() : "皮肤";
+	}
+
+	public String getSideLabel() {
+		return activePlaySide != null ? activePlaySide.name() : PlaySide.P1.name();
+	}
+
+	public String getActiveSkinName() {
+		if (activeHeader != null) {
+			return skinDisplayName(activeHeader);
+		}
+		if (activeSkinPath != null && !activeSkinPath.isEmpty()) {
+			return Path.of(activeSkinPath).getFileName().toString();
+		}
+		return "当前皮肤";
+	}
+
+	public String getSelectedSkinName() {
+		if (selectedSkinIndex >= 0 && selectedSkinIndex < availableSkins.size()) {
+			return skinDisplayName(availableSkins.get(selectedSkinIndex));
+		}
+		return getActiveSkinName();
+	}
+
+	public boolean isSwitchingToDifferentSkin() {
+		if (selectedSkinIndex < 0 || selectedSkinIndex >= availableSkins.size()) {
+			return false;
+		}
+		if (selectedSkinIndex == activeSkinIndex) {
+			return false;
+		}
+		final SkinHeader selected = availableSkins.get(selectedSkinIndex);
+		if (selected == activeHeader) {
+			return false;
+		}
+		if (selected.getPath() != null && activeSkinPath != null) {
+			return !SkinCatalog.samePath(selected.getPath().toString(), activeSkinPath);
+		}
+		return true;
+	}
+
+	public List<SkinHeader> getAvailableSkins() {
+		return availableSkins;
+	}
+
+	public int getSelectedSkinIndex() {
+		return selectedSkinIndex;
+	}
+
+	public boolean stepSkin(int direction) {
+		if (availableSkins.size() <= 1 || direction == 0) {
+			if (availableSkins.size() <= 1) {
+				setStatus("当前界面没有其他兼容皮肤", false);
+			}
+			return false;
+		}
+		final int base = selectedSkinIndex < 0 ? 0 : selectedSkinIndex;
+		final int next = Math.floorMod(base + (direction > 0 ? 1 : -1), availableSkins.size());
+		return selectSkinIndex(next);
+	}
+
+	public boolean selectSkinIndex(int index) {
+		if (index < 0 || index >= availableSkins.size()) {
+			return false;
+		}
+		selectedSkinIndex = index;
+		if (isSwitchingToDifferentSkin()) {
+			setStatus("待切换皮肤: " + getSelectedSkinName() + "（点击「立即应用/切换」生效，将沿用该皮肤的独立设置）", false);
+		} else {
+			setStatus("当前皮肤: " + getActiveSkinName(), false);
+		}
+		return true;
+	}
+
+	// ---- Native Skin Options / Files / Offsets -------------------------------------------------
+
+	public List<OptionRow> getOptionRows() {
+		final List<OptionRow> rows = new ArrayList<>(options.size());
+		for (MutableOption opt : options) {
+			rows.add(opt.toRow());
+		}
+		return rows;
+	}
+
+	public boolean stepOption(int rowIndex, int delta) {
+		if (rowIndex < 0 || rowIndex >= options.size() || delta == 0) {
+			return false;
+		}
+		final MutableOption opt = options.get(rowIndex);
+		if (opt.labels.isEmpty()) {
+			return false;
+		}
+		final int next = opt.selectedIndex < 0
+				? (delta > 0 ? 0 : opt.labels.size() - 1)
+				: Math.floorMod(opt.selectedIndex + (delta > 0 ? 1 : -1), opt.labels.size());
+		opt.selectedIndex = next;
+		setStatus(opt.name + " = " + opt.currentLabel() + "（点击「立即应用/切换」生效）", false);
+		return true;
+	}
+
+	public List<FileRow> getFileRows() {
+		final List<FileRow> rows = new ArrayList<>(files.size());
+		for (MutableFile file : files) {
+			rows.add(file.toRow());
+		}
+		return rows;
+	}
+
+	public boolean stepFile(int rowIndex, int delta) {
+		if (rowIndex < 0 || rowIndex >= files.size() || delta == 0) {
+			return false;
+		}
+		final MutableFile file = files.get(rowIndex);
+		if (file.choices.isEmpty()) {
+			return false;
+		}
+		final int next = file.selectedIndex < 0
+				? (delta > 0 ? 0 : file.choices.size() - 1)
+				: Math.floorMod(file.selectedIndex + (delta > 0 ? 1 : -1), file.choices.size());
+		file.selectedIndex = next;
+		setStatus(file.name + " = " + file.currentChoice() + "（点击「立即应用/切换」生效）", false);
+		return true;
+	}
+
+	public List<OffsetRow> getOffsetRows() {
+		final List<OffsetRow> rows = new ArrayList<>(offsets.size());
+		for (MutableOffset offset : offsets) {
+			rows.add(offset.toRow());
+		}
+		return rows;
+	}
+
+	/**
+	 * Adjusts one enabled axis ({@code 0..5 = X/Y/W/H/R/A}) of an offset row and updates the live
+	 * {@link SkinOffset} immediately for instant visual feedback.
+	 */
+	public boolean stepOffset(int rowIndex, int axisIndex, int delta) {
+		if (rowIndex < 0 || rowIndex >= offsets.size() || axisIndex < 0 || axisIndex >= AXIS_COUNT || delta == 0) {
+			return false;
+		}
+		final MutableOffset offset = offsets.get(rowIndex);
+		if (!offset.step(axisIndex, delta)) {
+			return false;
+		}
+		setStatus(offset.definition.name + " " + AXIS_LABELS[axisIndex] + " = " + offset.values[axisIndex]
+				+ "（已实时预览，点击「立即应用/切换」保存）", false);
+		return true;
+	}
+
+	// ---- Floating Draggable Panel Geometry -----------------------------------------------------
+
+	public float getPanelX() {
+		return panelX;
+	}
+
+	public float getPanelY() {
+		return panelY;
+	}
+
+	public float getPanelWidth() {
+		return panelWidth;
+	}
+
+	public float getPanelHeight() {
+		return panelHeight;
+	}
+
+	public void setPanelSize(float width, float height) {
+		if (Float.isFinite(width) && width > 0f) {
+			panelWidth = width;
+		}
+		if (Float.isFinite(height) && height > 0f) {
+			panelHeight = height;
+		}
+	}
+
+	public void clampToViewport(float viewportWidth, float viewportHeight) {
+		if (Float.isFinite(viewportWidth) && viewportWidth > 0f) {
+			final float maxX = Math.max(0f, viewportWidth - panelWidth);
+			panelX = Math.max(0f, Math.min(maxX, panelX));
+		}
+		if (Float.isFinite(viewportHeight) && viewportHeight > 0f) {
+			final float maxY = Math.max(0f, viewportHeight - panelHeight);
+			panelY = Math.max(0f, Math.min(maxY, panelY));
+		}
+	}
+
+	public void dragBy(float dx, float dy, float viewportWidth, float viewportHeight) {
+		if (Float.isFinite(dx)) {
+			panelX += dx;
+		}
+		if (Float.isFinite(dy)) {
+			panelY += dy;
+		}
+		clampToViewport(viewportWidth, viewportHeight);
+	}
+
+	// ---- Internal Helpers ----------------------------------------------------------------------
+
+	private void revertLiveOffsetsOnly() {
+		for (MutableOffset offset : offsets) {
+			offset.revertLiveOnly();
+		}
+	}
+
+	private String resolveActiveSkinPath() {
+		if (activeHeader != null && activeHeader.getPath() != null) {
+			return activeHeader.getPath().toString();
+		}
+		final PlayerConfig profile = playerSupplier.get();
+		if (profile != null && activeSkinType != null) {
+			final SkinConfig configured = profile.getSkinConfig(activeSkinType, activePlaySide);
+			if (configured != null && configured.getPath() != null && !configured.getPath().isEmpty()) {
+				return configured.getPath();
+			}
+			final SkinConfig.Default def = SkinConfig.Default.get(activeSkinType);
+			if (def != null) {
+				return def.path;
+			}
+		}
+		return null;
+	}
+
+	private SkinConfig.Property resolveBaseProperty() {
+		final PlayerConfig profile = playerSupplier.get();
+		if (profile != null && activeSkinType != null) {
+			final SkinConfig configured = profile.getSkinConfig(activeSkinType, activePlaySide);
+			if (configured != null && configured.getProperties() != null) {
+				return configured.getProperties();
+			}
+		}
+		return new SkinConfig.Property();
+	}
+
+	private void populateAvailableSkins() {
+		final List<SkinHeader> discovered = skinChoicesSupplier.get();
+		final List<SkinHeader> list = new ArrayList<>();
+		int foundActive = -1;
+		if (discovered != null) {
+			for (SkinHeader header : discovered) {
+				if (header == null) {
+					continue;
+				}
+				if (foundActive < 0 && matchesActiveHeader(header)) {
+					foundActive = list.size();
+				}
+				list.add(header);
+			}
+		}
+		if (foundActive < 0 && activeHeader != null) {
+			list.add(0, activeHeader);
+			foundActive = 0;
+		}
+		availableSkins = List.copyOf(list);
+		activeSkinIndex = foundActive >= 0 ? foundActive : (availableSkins.isEmpty() ? -1 : 0);
+		selectedSkinIndex = activeSkinIndex;
+	}
+
+	private boolean matchesActiveHeader(SkinHeader candidate) {
+		if (candidate == activeHeader) {
+			return true;
+		}
+		if (activeSkinPath != null && candidate.getPath() != null) {
+			return SkinCatalog.samePath(activeSkinPath, candidate.getPath().toString());
+		}
+		return false;
+	}
+
+	private void populateOptions(SkinHeader header, SkinConfig.Property property) {
+		final Map<String, Integer> stored = new LinkedHashMap<>();
+		if (property != null && property.getOption() != null) {
+			for (SkinConfig.Option opt : property.getOption()) {
+				if (opt != null && opt.name != null) {
+					stored.put(opt.name, opt.value);
+				}
+			}
+		}
+		for (SkinHeader.CustomOption co : header.getCustomOptions()) {
+			if (co == null || co.option == null || co.contents == null) {
+				continue;
+			}
+			final int length = Math.min(co.option.length, co.contents.length);
+			if (length == 0) {
+				continue;
+			}
+			final List<String> labels = new ArrayList<>(length + 1);
+			final int[] values = new int[length + 1];
+			final int current = stored.containsKey(co.name)
+					? stored.get(co.name)
+					: (co.getSelectedOption() != OPTION_RANDOM_VALUE ? co.getSelectedOption() : co.getDefaultOption());
+			int selected = -1;
+			for (int i = 0; i < length; i++) {
+				labels.add(co.contents[i] != null ? co.contents[i] : String.valueOf(co.option[i]));
+				values[i] = co.option[i];
+				if (current == co.option[i]) {
+					selected = i;
+				}
+			}
+			labels.add("Random");
+			values[length] = OPTION_RANDOM_VALUE;
+			if (current == OPTION_RANDOM_VALUE) {
+				selected = length;
+			}
+			options.add(new MutableOption(co.name, labels, values, selected));
+		}
+	}
+
+	private void populateFiles(SkinHeader header, SkinConfig.Property property) {
+		final Map<String, String> stored = new LinkedHashMap<>();
+		if (property != null && property.getFile() != null) {
+			for (SkinConfig.FilePath fp : property.getFile()) {
+				if (fp != null && fp.name != null && fp.path != null) {
+					stored.put(fp.name, fp.path);
+				}
+			}
+		}
+		for (SkinHeader.CustomFile cf : header.getCustomFiles()) {
+			if (cf == null || cf.name == null) {
+				continue;
+			}
+			final List<String> choices = new ArrayList<>(SkinCustomization.fileChoices(cf));
+			if (choices.isEmpty()) {
+				continue;
+			}
+			final String current = stored.containsKey(cf.name)
+					? stored.get(cf.name)
+					: (cf.getSelectedFilename() != null && !cf.getSelectedFilename().isEmpty()
+							? cf.getSelectedFilename()
+							: SkinCustomization.defaultFile(cf, choices));
+			choices.add(SkinCustomization.RANDOM_FILE);
+			final int selected = current != null ? choices.indexOf(current) : -1;
+			files.add(new MutableFile(cf.name, choices, selected));
+		}
+	}
+
+	private void populateOffsets(SkinHeader header, Skin skin, SkinConfig.Property property) {
+		final Map<String, SkinConfig.Offset> storedByName = new LinkedHashMap<>();
+		if (property != null && property.getOffset() != null) {
+			for (SkinConfig.Offset off : property.getOffset()) {
+				if (off != null && off.name != null) {
+					storedByName.put(off.name, off);
+				}
+			}
+		}
+		for (SkinHeader.CustomOffset co : header.getCustomOffsets()) {
+			if (co == null || co.name == null) {
+				continue;
+			}
+			if (!co.x && !co.y && !co.w && !co.h && !co.r && !co.a) {
+				continue;
+			}
+			SkinConfig.Offset source = skin != null && skin.getOffset() != null ? skin.getOffset().get(co.id) : null;
+			if (source == null) {
+				source = storedByName.get(co.name);
+			}
+			if (source == null) {
+				source = co.getOffset();
+			}
+			final int[] initial = source != null
+					? new int[] { source.x, source.y, source.w, source.h, source.r, source.a }
+					: new int[AXIS_COUNT];
+			final SkinOffset live = liveOffsetLookup.apply(co.id);
+			offsets.add(new MutableOffset(co, initial, live));
+		}
+	}
+
+	private SkinConfig.Property buildDraftProperty() {
+		final SkinConfig.Property draft = baseProperty != null
+				? baseProperty.candidateFor(null)
+				: new SkinConfig.Property();
+
+		// Merge custom options
+		final Map<String, SkinConfig.Option> optMap = new LinkedHashMap<>();
+		if (draft.getOption() != null) {
+			for (SkinConfig.Option opt : draft.getOption()) {
+				if (opt != null && opt.name != null) {
+					final SkinConfig.Option copy = new SkinConfig.Option();
+					copy.name = opt.name;
+					copy.value = opt.value;
+					optMap.put(opt.name, copy);
+				}
+			}
+		}
+		for (MutableOption opt : options) {
+			if (!opt.hasValidSelection()) {
+				continue;
+			}
+			final SkinConfig.Option entry = new SkinConfig.Option();
+			entry.name = opt.name;
+			entry.value = opt.selectedValue();
+			optMap.put(opt.name, entry);
+		}
+		draft.setOption(optMap.values().toArray(SkinConfig.Option[]::new));
+
+		// Merge custom files
+		final Map<String, SkinConfig.FilePath> fileMap = new LinkedHashMap<>();
+		if (draft.getFile() != null) {
+			for (SkinConfig.FilePath fp : draft.getFile()) {
+				if (fp != null && fp.name != null && fp.path != null) {
+					final SkinConfig.FilePath copy = new SkinConfig.FilePath();
+					copy.name = fp.name;
+					copy.path = fp.path;
+					fileMap.put(fp.name, copy);
+				}
+			}
+		}
+		for (MutableFile file : files) {
+			if (!file.hasValidSelection()) {
+				continue;
+			}
+			final SkinConfig.FilePath entry = new SkinConfig.FilePath();
+			entry.name = file.name;
+			entry.path = file.currentChoice();
+			fileMap.put(file.name, entry);
+		}
+		draft.setFile(fileMap.values().toArray(SkinConfig.FilePath[]::new));
+
+		// Merge custom offsets (all 6 axes)
+		final Map<String, SkinConfig.Offset> offsetMap = new LinkedHashMap<>();
+		if (draft.getOffset() != null) {
+			for (SkinConfig.Offset off : draft.getOffset()) {
+				if (off != null && off.name != null) {
+					final SkinConfig.Offset copy = new SkinConfig.Offset();
+					copy.name = off.name;
+					copy.x = off.x;
+					copy.y = off.y;
+					copy.w = off.w;
+					copy.h = off.h;
+					copy.r = off.r;
+					copy.a = off.a;
+					offsetMap.put(off.name, copy);
+				}
+			}
+		}
+		for (MutableOffset offset : offsets) {
+			offsetMap.put(offset.definition.name, offset.toConfigOffset());
+		}
+		draft.setOffset(offsetMap.values().toArray(SkinConfig.Offset[]::new));
+		draft.setPendingSelection(null);
+		return draft;
+	}
+
+	private static String skinDisplayName(SkinHeader header) {
+		if (header == null) {
+			return "当前皮肤";
+		}
+		if (header.getName() != null && !header.getName().isBlank()) {
+			return header.getName();
+		}
+		return header.getPath() != null ? header.getPath().getFileName().toString() : "当前皮肤";
+	}
+
+	private void setStatus(String message, boolean error) {
+		this.statusMessage = message != null ? message : "";
+		this.statusError = error;
+	}
+
+	private void clearStatus() {
+		this.statusMessage = "";
+		this.statusError = false;
+	}
+}

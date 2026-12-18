@@ -36,6 +36,9 @@ import bms.player.beatoraja.input.keyboard.KeyBoardInputProcesseor.ControlKeys;
 import bms.player.beatoraja.input.keyboard.KeyboardShortcut;
 import bms.player.beatoraja.input.PollingLwjgl3Input;
 import bms.player.beatoraja.ir.*;
+import bms.player.beatoraja.menu.EscHoldTracker;
+import bms.player.beatoraja.menu.InGameMenuController;
+import bms.player.beatoraja.menu.InGameMenuOverlay;
 import bms.player.beatoraja.menu.InGameMenuState;
 import bms.player.beatoraja.menu.MenuInputMode;
 import bms.player.beatoraja.menu.PlayerProfileSwitchHelper;
@@ -83,6 +86,8 @@ public final class MainController {
 	private BMSPlayer bmsplayer;
 	private SkinAdjustmentOverlay skinAdjustment;
 	private InGameMenuState inGameMenuState = new InGameMenuState();
+	private InGameMenuController inGameMenuController;
+	private InGameMenuOverlay inGameMenuOverlay;
 	private InputProcessor inGameMenuInputDelegate;
 	private Runnable inGameMenuRenderer;
 	private Consumer<InGameMenuState.PrePlayNavAction> inGameMenuNavListener;
@@ -468,6 +473,9 @@ public final class MainController {
 				play.onInGameMenuClosed();
 			}
 		}
+		if (inGameMenuController != null) {
+			inGameMenuController.onMenuModeChanged(nextMode);
+		}
 		updateInputProcessor();
 	}
 
@@ -523,6 +531,13 @@ public final class MainController {
 			inGameMenuState.setModeChangeListener(this::onInGameMenuModeChanged);
 		}
 		return inGameMenuState;
+	}
+
+	public InGameMenuController getInGameMenuController() {
+		if (inGameMenuController == null) {
+			inGameMenuController = new InGameMenuController(this);
+		}
+		return inGameMenuController;
 	}
 
 	public boolean isPrePlayMenuHoldActive() {
@@ -624,6 +639,16 @@ public final class MainController {
 	 * {@code config}, {@code pendingPlayerSwitchId}, or the active player's in-memory SESSION draft.
 	 */
 	public PlayerProfileSwitchHelper.CommitResult requestPlayerProfileSwitch(PlayerProfileSwitchHelper.SwitchResult prepared) {
+		return requestPlayerProfileSwitch(prepared, true);
+	}
+
+	/**
+	 * Stages a validated profile switch for the next process launch with explicit control over
+	 * whether the unified in-game menu closes after staging (Wave 2 Player Profile UI passes
+	 * {@code closeMenu = false} to immediately display the「重启生效」banner and Cancel button).
+	 */
+	public PlayerProfileSwitchHelper.CommitResult requestPlayerProfileSwitch(
+			PlayerProfileSwitchHelper.SwitchResult prepared, boolean closeMenu) {
 		final String activeId = player != null ? player.getId() : (config != null ? config.getPlayername() : null);
 		if (config == null || player == null || prepared == null || !prepared.ok()) {
 			return new PlayerProfileSwitchHelper.CommitResult(
@@ -649,7 +674,7 @@ public final class MainController {
 					staged.problems());
 		}
 		pendingPlayerSwitchId = prepared.toId();
-		if (inGameMenuState != null) {
+		if (closeMenu && inGameMenuState != null) {
 			inGameMenuState.close();
 		}
 		return new PlayerProfileSwitchHelper.CommitResult(
@@ -782,6 +807,11 @@ public final class MainController {
 		gresult = new CourseResult(this);
 		keyconfig = new KeyConfiguration(this);
 		skinconfig = new SkinConfiguration(this, player);
+		inGameMenuController = getInGameMenuController();
+		if (Gdx.graphics != null) {
+			inGameMenuOverlay = new InGameMenuOverlay(this, inGameMenuController);
+			setInGameMenuHooks(inGameMenuOverlay.stage(), inGameMenuOverlay::draw, inGameMenuController::handleNavAction);
+		}
 		if (bmsfile != null) {
 			if(resource.setBMSFile(bmsfile, auto)) {
 				changeState(MainStateType.PLAY);
@@ -986,6 +1016,11 @@ public final class MainController {
 		if (menuOpen && inGameMenuRenderer != null) {
 			inGameMenuRenderer.run();
 		}
+		if (current instanceof BMSPlayer play && play.isEscAbortHolding() && inGameMenuOverlay != null) {
+			final long abortMs = EscHoldTracker.normalizeAbortDurationMs(
+					player != null ? player.getEscAbortPressDuration() : EscHoldTracker.DEFAULT_ABORT_DURATION_MS);
+			inGameMenuOverlay.drawEscAbortProgress(play.getEscAbortHoldProgress(), abortMs);
+		}
 		if (inGameMenuState != null && inGameMenuState.isModalMenu()) {
 			if (!inGameMenuState.isTextInputActive() && input.isControlKeyPressed(ControlKeys.ESCAPE)) {
 				resolveInGameMenuEsc(null);
@@ -993,10 +1028,12 @@ public final class MainController {
 			if (inGameMenuState.isModalMenu()) {
 				final InGameMenuState.PrePlayNavAction nav = inGameMenuState.pollPrePlayNavigation(
 						input, activeInGameMenuMode(), inGameMenuAdjustMode, System.currentTimeMillis());
-				if (nav == InGameMenuState.PrePlayNavAction.BACK) {
-					inGameMenuState.handleBack();
-				} else if (nav != InGameMenuState.PrePlayNavAction.NONE && inGameMenuNavListener != null) {
-					inGameMenuNavListener.accept(nav);
+				if (nav != InGameMenuState.PrePlayNavAction.NONE) {
+					if (inGameMenuNavListener != null) {
+						inGameMenuNavListener.accept(nav);
+					} else if (nav == InGameMenuState.PrePlayNavAction.BACK) {
+						inGameMenuState.handleBack();
+					}
 				}
 			}
 			if (Gdx.input != null && Gdx.input.isCursorCatched()) {
@@ -1110,6 +1147,10 @@ public final class MainController {
 		if (inGameMenuState != null) {
 			inGameMenuState.close();
 		}
+		if (inGameMenuOverlay != null) {
+			inGameMenuOverlay.dispose();
+			inGameMenuOverlay = null;
+		}
 		disposeInput();
 		if (obs != null) obs.close();
 		if (reviewSync != null) reviewSync.close();
@@ -1170,6 +1211,9 @@ public final class MainController {
 
 	public void resize(int width, int height) {
 		current.resize(width, height);
+		if (inGameMenuOverlay != null) {
+			inGameMenuOverlay.resize(width, height);
+		}
 	}
 	public void resume() {
 		current.resume();

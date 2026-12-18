@@ -25,6 +25,7 @@ import bms.player.beatoraja.pattern.KeyModeConvert;
 import bms.player.beatoraja.play.BMSPlayerRule;
 import bms.player.beatoraja.play.GrooveGauge;
 import bms.player.beatoraja.play.SecondaryScoringRule;
+import bms.player.beatoraja.skin.Skin;
 import bms.player.beatoraja.skin.SkinType;
 import bms.player.beatoraja.skin.property.EventFactory.EventType;
 import bms.player.beatoraja.song.SongData;
@@ -103,6 +104,16 @@ public class MusicResult extends AbstractResult {
 	/** タイマーと PlayerResource を指定して作る(スキンプレビューのデモ画面用) */
 	protected MusicResult(MainController main, TimerManager timer, PlayerResource resource) {
 		super(main, MainStateType.RESULT, timer, resource);
+	}
+
+	@Override
+	public SkinType getActiveSkinType() {
+		return SkinType.RESULT;
+	}
+
+	@Override
+	protected boolean acceptsMenuSkin(Skin candidate) {
+		return candidate instanceof MusicResultSkin;
 	}
 
 	public void create() {

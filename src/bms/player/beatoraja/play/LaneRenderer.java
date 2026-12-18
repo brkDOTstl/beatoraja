@@ -4,6 +4,8 @@ import java.util.*;
 import java.util.logging.Logger;
 
 import bms.player.beatoraja.*;
+import bms.player.beatoraja.menu.ApplyTiming;
+import bms.player.beatoraja.menu.PlaySettingKey;
 import bms.player.beatoraja.play.JudgeProperty.JudgeWindow;
 import bms.player.beatoraja.play.JudgeProperty.NoteType;
 import bms.player.beatoraja.play.SkinNote.SkinLane;
@@ -235,6 +237,10 @@ public class LaneRenderer implements Disposable {
 		playconfig.setLift(liftRegion < 0 ? 0 : (liftRegion > 1 ? 1 : liftRegion));
 	}
 
+	public void setEnableLift(boolean enableLift) {
+		playconfig.setEnablelift(enableLift);
+	}
+
 	public float getLanecover() {
 		return playconfig.getLanecover();
 	}
@@ -268,6 +274,58 @@ public class LaneRenderer implements Disposable {
 
 	public boolean isEnableHidden() {
 		return playconfig.isEnablehidden();
+	}
+
+	public void setEnableHidden(boolean enableHidden) {
+		playconfig.setEnablehidden(enableHidden);
+	}
+
+	/**
+	 * Applies an {@link ApplyTiming#IMMEDIATE} {@link PlaySettingKey} edit from the in-game menu
+	 * directly to the active {@link PlayConfig} and derived speed state.
+	 */
+	public void syncLivePlayConfigKey(PlaySettingKey key, Object value) {
+		if (key == null || value == null || playconfig == null
+				|| !key.isPlayConfigKey() || key.applyTiming() != ApplyTiming.IMMEDIATE) {
+			return;
+		}
+		final Object normalized = key.normalize(value);
+		if (normalized == null) {
+			return;
+		}
+		final double targetBpm = playconfig.isEnableHispeedAutoAdjust() && nowbpm > 0 ? nowbpm : basebpm;
+		switch (key) {
+			case HISPEED -> playconfig.setHispeed((Float) normalized);
+			case DURATION -> {
+				playconfig.setDuration((Integer) normalized);
+				if (targetBpm > 0) {
+					resetHispeed(targetBpm);
+				}
+			}
+			case LANECOVER -> {
+				playconfig.setLanecover((Float) normalized);
+				if (targetBpm > 0) {
+					resetHispeed(targetBpm);
+				}
+			}
+			case ENABLE_LANECOVER -> {
+				playconfig.setEnablelanecover((Boolean) normalized);
+				if (targetBpm > 0) {
+					resetHispeed(targetBpm);
+				}
+			}
+			case LIFT -> setLiftRegion((Float) normalized);
+			case ENABLE_LIFT -> setEnableLift((Boolean) normalized);
+			case HIDDEN -> setHiddenCover((Float) normalized);
+			case ENABLE_HIDDEN -> setEnableHidden((Boolean) normalized);
+			case LANECOVER_MARGIN_LOW -> playconfig.setLanecovermarginlow((Float) normalized);
+			case LANECOVER_MARGIN_HIGH -> playconfig.setLanecovermarginhigh((Float) normalized);
+			case LANECOVER_SWITCH_DURATION -> playconfig.setLanecoverswitchduration((Integer) normalized);
+			case NOTE_VISIBILITY -> playconfig.setNoteVisibility((Integer) normalized);
+			case HISPEED_AUTO_ADJUST -> playconfig.setHispeedAutoAdjust((Boolean) normalized);
+			default -> {
+			}
+		}
 	}
 
 	public void changeHispeed(boolean b) {

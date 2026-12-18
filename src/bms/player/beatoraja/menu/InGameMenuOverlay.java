@@ -1,6 +1,10 @@
 package bms.player.beatoraja.menu;
 
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Objects;
 
 import com.badlogic.gdx.Gdx;
@@ -13,6 +17,7 @@ import com.badlogic.gdx.graphics.g2d.GlyphLayout;
 import com.badlogic.gdx.graphics.g2d.TextureRegion;
 import com.badlogic.gdx.graphics.g2d.freetype.FreeTypeFontGenerator;
 import com.badlogic.gdx.math.Matrix4;
+import com.badlogic.gdx.math.Vector2;
 import com.badlogic.gdx.scenes.scene2d.Actor;
 import com.badlogic.gdx.scenes.scene2d.Stage;
 import com.badlogic.gdx.scenes.scene2d.ui.Label;
@@ -82,8 +87,10 @@ public final class InGameMenuOverlay implements Disposable {
 
 	private final Matrix4 hudProjection = new Matrix4();
 	private final GlyphLayout hudGlyphLayout = new GlyphLayout();
+	private final Vector2 tmpScrollCoords = new Vector2();
 
 	private ScrollPane activeScrollPane;
+	private Actor focusedScrollTarget;
 	private InGameMenuController.View lastBuiltView;
 	private boolean lastBuiltDraggable;
 	private MenuInputMode lastBuiltMode;
@@ -163,18 +170,73 @@ public final class InGameMenuOverlay implements Disposable {
 		return style;
 	}
 
+	static String[] discoverSystemCjkFallbackFonts() {
+		final List<String> candidates = new ArrayList<>();
+		final String os = System.getProperty("os.name", "").toLowerCase(Locale.ROOT);
+		if (os.contains("win")) {
+			final String winDir = System.getenv("WINDIR");
+			final Path fontsDir = Path.of(winDir != null && !winDir.isBlank() ? winDir : "C:\\Windows", "Fonts");
+			// Prefer crisp regular-weight Simplified Chinese & CJK system fonts before variable fonts.
+			for (String name : new String[] {
+					"msyh.ttc", "msyh.ttf", "Deng.ttf", "simhei.ttf", "simsun.ttc",
+					"YuGothM.ttc", "meiryo.ttc", "malgun.ttf", "NotoSansSC-VF.ttf" }) {
+				addReadableFont(candidates, fontsDir.resolve(name));
+			}
+		} else if (os.contains("mac")) {
+			for (String p : new String[] {
+					"/System/Library/Fonts/PingFang.ttc",
+					"/System/Library/Fonts/Hiragino Sans GB.ttc",
+					"/System/Library/Fonts/STHeiti Medium.ttc",
+					"/Library/Fonts/Arial Unicode.ttf" }) {
+				addReadableFont(candidates, Path.of(p));
+			}
+		} else {
+			for (String p : new String[] {
+					"/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+					"/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
+					"/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",
+					"/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc" }) {
+				addReadableFont(candidates, Path.of(p));
+			}
+		}
+		return candidates.toArray(String[]::new);
+	}
+
+	private static void addReadableFont(List<String> out, Path path) {
+		try {
+			if (Files.isRegularFile(path) && Files.isReadable(path)) {
+				out.add(path.toAbsolutePath().toString());
+			}
+		} catch (SecurityException ignored) {
+		}
+	}
+
 	private static BitmapFont createMenuFont(String fontPath) {
+		final String[] cjkFallbacks = discoverSystemCjkFallbackFonts();
 		if (fontPath != null && !fontPath.isBlank() && Gdx.files != null) {
 			try {
 				final FreeTypeFontGenerator.FreeTypeFontParameter param = new FreeTypeFontGenerator.FreeTypeFontParameter();
 				param.size = 17;
 				param.incremental = true;
-				final BitmapFont generated = SystemFontFactory.createFont(Gdx.files.internal(fontPath), param);
+				final BitmapFont generated = SystemFontFactory.createFont(Gdx.files.internal(fontPath), param, cjkFallbacks);
 				if (generated != null) {
 					return generated;
 				}
 			} catch (RuntimeException e) {
 				java.util.logging.Logger.getGlobal().warning("In-game menu font unavailable: " + fontPath + " (" + e.getMessage() + ")");
+			}
+		}
+		if (cjkFallbacks.length > 0 && Gdx.files != null) {
+			try {
+				final FreeTypeFontGenerator.FreeTypeFontParameter param = new FreeTypeFontGenerator.FreeTypeFontParameter();
+				param.size = 17;
+				param.incremental = true;
+				final BitmapFont generated = SystemFontFactory.createFont(Gdx.files.absolute(cjkFallbacks[0]), param, cjkFallbacks);
+				if (generated != null) {
+					return generated;
+				}
+			} catch (RuntimeException e) {
+				java.util.logging.Logger.getGlobal().warning("Fallback CJK menu font unavailable: " + e.getMessage());
 			}
 		}
 		return new BitmapFont();
@@ -285,7 +347,8 @@ public final class InGameMenuOverlay implements Disposable {
 		final boolean draggable = menuState.isDraggablePanelActive();
 		final MenuInputMode mode = menuState.getInputMode();
 		final boolean dirty = controller.consumeDirty();
-		if (!force && !dirty && view == lastBuiltView && draggable == lastBuiltDraggable && mode == lastBuiltMode) {
+		final boolean focusChanged = controller.consumeFocusChanged();
+		if (!force && !dirty && !focusChanged && view == lastBuiltView && draggable == lastBuiltDraggable && mode == lastBuiltMode) {
 			return;
 		}
 		final float savedScrollY = (activeScrollPane != null && view == lastBuiltView && !draggable)
@@ -300,6 +363,7 @@ public final class InGameMenuOverlay implements Disposable {
 			centeredWrapper.setVisible(false);
 			centeredWrapper.clearChildren();
 			activeScrollPane = null;
+			focusedScrollTarget = null;
 			skinSettingsPanel.rebuild();
 			final int w = Gdx.graphics != null ? Gdx.graphics.getWidth() : 1280;
 			final int h = Gdx.graphics != null ? Gdx.graphics.getHeight() : 720;
@@ -314,18 +378,22 @@ public final class InGameMenuOverlay implements Disposable {
 		if (skinActor != null) {
 			skinActor.setVisible(false);
 		}
-		rebuildCenteredCard(view, mode, savedScrollY);
+		rebuildCenteredCard(view, mode, savedScrollY, focusChanged);
 	}
 
-	private void rebuildCenteredCard(InGameMenuController.View view, MenuInputMode mode, float restoreScrollY) {
+	private void rebuildCenteredCard(InGameMenuController.View view, MenuInputMode mode, float restoreScrollY, boolean scrollToFocus) {
 		centeredWrapper.clearChildren();
 		centeredWrapper.setVisible(true);
 		centeredWrapper.setBackground(mode == MenuInputMode.MODAL ? whiteDrawable.tint(COLOR_MODAL_BACKDROP) : null);
+		focusedScrollTarget = null;
 
 		final float vpW = Gdx.graphics != null ? Gdx.graphics.getWidth() : 1280f;
 		final float vpH = Gdx.graphics != null ? Gdx.graphics.getHeight() : 720f;
-		final float cardW = Math.min(840f, Math.max(460f, vpW - 48f));
-		final float cardMaxH = Math.max(320f, vpH - 48f);
+		final boolean compact = vpW < 820f;
+		final float cardPad = compact ? 8f : 14f;
+		final float cardW = compact ? Math.max(300f, vpW - 20f) : Math.min(900f, vpW - 48f);
+		final float cardMaxH = compact ? Math.max(240f, vpH - 20f) : Math.max(320f, vpH - 48f);
+		final float innerContentW = Math.max(260f, cardW - cardPad * 2f - 24f);
 
 		final Table frame = new Table();
 		frame.setBackground(whiteDrawable.tint(COLOR_CARD_BORDER));
@@ -333,29 +401,45 @@ public final class InGameMenuOverlay implements Disposable {
 
 		final Table card = new Table();
 		card.setBackground(whiteDrawable.tint(COLOR_CARD_BG));
-		card.pad(14f);
-		card.defaults().growX().spaceBottom(8f);
+		card.pad(cardPad);
+		card.defaults().growX().spaceBottom(compact ? 6f : 8f);
 
 		// 1. Header bar
 		final Table header = new Table();
-		header.defaults().spaceRight(10f);
+		header.defaults().spaceRight(compact ? 6f : 10f);
 		final Label titleLabel = new Label(controller.getScreenTitle() + " · " + view.title(), titleStyle);
-		header.add(titleLabel).left();
+		titleLabel.setEllipsis(true);
+		header.add(titleLabel).left().minWidth(0f);
 		header.add(new Label("[" + controller.getActiveMode().name() + "]", accentStyle)).left();
-		header.add(new Label("玩家: " + controller.getActivePlayerId(), mutedStyle)).left();
-		if (controller.isPendingRestartSwitch()) {
-			header.add(new Label("重启生效 → " + controller.getPendingPlayerSwitchId(), warnStyle)).left();
+		if (!compact) {
+			header.add(new Label("玩家: " + controller.getActivePlayerId(), mutedStyle)).left();
+			if (controller.isPendingRestartSwitch()) {
+				header.add(new Label("重启生效 → " + controller.getPendingPlayerSwitchId(), warnStyle)).left();
+			}
 		}
 		header.add().expandX();
-		header.add(button("ESC / ×", compactButtonStyle, controller::closeMenu)).height(28f).padLeft(8f);
+		header.add(button("ESC / ×", compactButtonStyle, controller::closeMenu, compact)).height(compact ? 26f : 28f).padLeft(4f);
 		card.add(header).growX().row();
+		if (compact) {
+			final Table subHeader = new Table();
+			subHeader.defaults().spaceRight(8f).left();
+			subHeader.add(new Label("玩家: " + controller.getActivePlayerId(), mutedStyle));
+			if (controller.isPendingRestartSwitch()) {
+				final Label pendingLbl = new Label("重启生效 → " + controller.getPendingPlayerSwitchId(), warnStyle);
+				pendingLbl.setEllipsis(true);
+				subHeader.add(pendingLbl).expandX().fillX().minWidth(0f);
+			} else {
+				subHeader.add().expandX();
+			}
+			card.add(subHeader).growX().row();
+		}
 
 		// 2. Navigation tab bar
 		final Table tabs = new Table();
-		tabs.defaults().height(30f).spaceRight(6f).growX();
+		tabs.defaults().height(compact ? 28f : 30f).spaceRight(compact ? 4f : 6f).uniformX().fillX();
 		for (InGameMenuController.View tab : InGameMenuController.View.values()) {
 			final boolean active = tab == view;
-			final TextButton tabBtn = button(tab.title(), active ? primaryButtonStyle : buttonStyle, () -> controller.openView(tab));
+			final TextButton tabBtn = button(tab.title(), active ? primaryButtonStyle : buttonStyle, () -> controller.openView(tab), compact);
 			if (tab == InGameMenuController.View.SKIN_SETTINGS
 					&& (main.getCurrentState() == null || !main.getCurrentState().canSwitchSkinFromMenu())) {
 				tabBtn.setDisabled(true);
@@ -367,20 +451,21 @@ public final class InGameMenuOverlay implements Disposable {
 		// 3. Scrollable content body
 		final Table content = new Table();
 		content.top().left().pad(4f);
-		content.defaults().growX().spaceBottom(6f);
+		content.defaults().width(innerContentW).spaceBottom(6f);
 		switch (view) {
-			case ROOT -> buildRootBody(content);
-			case PLAY_SETTINGS -> buildPlaySettingsBody(content);
-			case PRESETS -> buildPresetsBody(content);
-			case PLAYER_PROFILE -> buildPlayerProfileBody(content);
-			case SKIN_SETTINGS -> buildRootBody(content);
+			case ROOT -> buildRootBody(content, compact);
+			case PLAY_SETTINGS -> buildPlaySettingsBody(content, compact);
+			case PRESETS -> buildPresetsBody(content, compact);
+			case PLAYER_PROFILE -> buildPlayerProfileBody(content, compact);
+			case SKIN_SETTINGS -> buildRootBody(content, compact);
 		}
 
 		final ScrollPane scroll = new ScrollPane(content, scrollStyle);
 		scroll.setScrollingDisabled(true, false);
 		scroll.setFadeScrollBars(false);
 		scroll.setOverscroll(false, false);
-		final float bodyMaxH = Math.max(180f, cardMaxH - 165f);
+		final float chromeHeight = compact ? 185f : 165f;
+		final float bodyMaxH = Math.max(150f, cardMaxH - chromeHeight);
 		card.add(scroll).growX().maxHeight(bodyMaxH).prefHeight(Math.min(bodyMaxH, content.getPrefHeight() + 12f)).row();
 		activeScrollPane = scroll;
 		stage.setScrollFocus(scroll);
@@ -388,32 +473,41 @@ public final class InGameMenuOverlay implements Disposable {
 		// 4. Footer status + control hint
 		final Table footer = new Table();
 		footer.setBackground(whiteDrawable.tint(COLOR_SECTION_BG));
-		footer.pad(8f);
+		footer.pad(compact ? 6f : 8f);
 		final String status = controller.getStatusMessage();
 		if (status != null && !status.isEmpty()) {
 			final Label statusLabel = new Label(status, controller.isStatusError() ? errorStyle : successStyle);
 			statusLabel.setWrap(true);
-			footer.add(statusLabel).growX().left().row();
+			footer.add(statusLabel).growX().minWidth(0f).left().row();
 		}
 		final String hintText = mode == MenuInputMode.LIVE_PLAY_MENU
 				? "游玩中按键与长条保持实时生效 · 长按 ESC 中止本局 · 短按 ESC 返回上级/关闭"
 				: "方向键 / 转盘移动 · 白键 / Enter 确认 · 黑键 / ESC 返回上级";
 		final Label hintLabel = new Label(hintText, mutedStyle);
 		hintLabel.setWrap(true);
-		footer.add(hintLabel).growX().left();
+		footer.add(hintLabel).growX().minWidth(0f).left();
 		card.add(footer).growX().spaceBottom(0f);
 
 		frame.add(card).width(cardW).maxHeight(cardMaxH);
 		centeredWrapper.center().add(frame);
 		centeredWrapper.validate();
-		if (restoreScrollY > 0f) {
-			scroll.layout();
+		scroll.validate();
+		if (scrollToFocus && focusedScrollTarget != null) {
+			if (controller.getFocusedIndex() == 0) {
+				scroll.setScrollY(0f);
+			} else {
+				tmpScrollCoords.set(0f, 0f);
+				focusedScrollTarget.localToAscendantCoordinates(content, tmpScrollCoords);
+				scroll.scrollTo(0f, tmpScrollCoords.y, focusedScrollTarget.getWidth(), focusedScrollTarget.getHeight(), false, true);
+			}
+			scroll.updateVisualScroll();
+		} else if (restoreScrollY > 0f) {
 			scroll.setScrollY(restoreScrollY);
 			scroll.updateVisualScroll();
 		}
 	}
 
-	private void buildRootBody(Table content) {
+	private void buildRootBody(Table content, boolean compact) {
 		final List<InGameMenuController.RootAction> actions = controller.getRootActions();
 		final int focused = controller.getFocusedIndex();
 		for (int i = 0; i < actions.size(); i++) {
@@ -425,42 +519,49 @@ public final class InGameMenuOverlay implements Disposable {
 			final String text = action.hint().isEmpty()
 					? action.label()
 					: (action.label() + "   [" + action.hint() + "]");
-			final TextButton btn = button(text, style, () -> controller.executeRootAction(action.id()));
+			final TextButton btn = button(text, style, () -> controller.executeRootAction(action.id()), compact);
 			btn.setDisabled(!action.enabled());
-			content.add(btn).height(38f).growX().row();
+			content.add(btn).height(compact ? 34f : 38f).growX().row();
+			if (i == focused) {
+				focusedScrollTarget = btn;
+			}
 		}
 	}
 
-	private void buildPlaySettingsBody(Table content) {
+	private void buildPlaySettingsBody(Table content, boolean compact) {
 		// Control strip: Mode, Single-Skin Override toggle, Default Save Target, Explicit Edit Target, Undo All Session
 		final Table controls = new Table();
 		controls.setBackground(whiteDrawable.tint(COLOR_SECTION_BG));
-		controls.pad(8f);
-		controls.defaults().space(6f).left();
+		controls.pad(compact ? 6f : 8f);
+		controls.defaults().space(compact ? 4f : 6f).left();
 
-		// Row 1: Mode + Skin override toggle
+		// Row 1: Mode + Skin override toggle (+ Undo All Session on wide viewports)
 		final Table r1 = new Table();
 		r1.defaults().spaceRight(6f).left();
 		r1.add(new Label("模式:", mutedStyle));
 		if (!controller.isModeLocked()) {
-			r1.add(button("<", compactButtonStyle, () -> controller.stepSelectedMode(-1))).size(28f, 26f);
+			r1.add(button("<", compactButtonStyle, () -> controller.stepSelectedMode(-1), compact)).size(26f, 26f);
 		}
-		r1.add(new Label(controller.getActiveMode().name() + (controller.isModeLocked() ? " (当前谱面)" : ""), accentStyle));
+		final Label modeLbl = new Label(controller.getActiveMode().name() + (controller.isModeLocked() ? " (当前谱面)" : ""), accentStyle);
+		modeLbl.setEllipsis(true);
+		r1.add(modeLbl).minWidth(0f);
 		if (!controller.isModeLocked()) {
-			r1.add(button(">", compactButtonStyle, () -> controller.stepSelectedMode(1))).size(28f, 26f);
+			r1.add(button(">", compactButtonStyle, () -> controller.stepSelectedMode(1), compact)).size(26f, 26f);
 		}
-		r1.add().width(14f);
 		final boolean skinOverride = controller.isSkinOverrideEnabled();
 		final TextButton skinToggle = button(
-				"单皮肤覆盖: " + (skinOverride ? "开" : "关"),
+				"单皮肤覆盖:" + (skinOverride ? "开" : "关"),
 				skinOverride ? primaryButtonStyle : compactButtonStyle,
-				() -> controller.setSkinOverrideEnabled(!skinOverride));
+				() -> controller.setSkinOverrideEnabled(!skinOverride),
+				compact);
 		if (controller.getActiveSkinPath() == null) {
 			skinToggle.setDisabled(true);
 		}
 		r1.add(skinToggle).height(26f);
 		r1.add().expandX();
-		r1.add(button("撤销全部本局", compactButtonStyle, controller::undoAllSession)).height(26f);
+		if (!compact) {
+			r1.add(button("撤销全部本局", compactButtonStyle, controller::undoAllSession, false)).height(26f);
+		}
 		controls.add(r1).growX().row();
 
 		// Row 2: Default Save Target + Explicit Edit Target
@@ -470,14 +571,24 @@ public final class InGameMenuOverlay implements Disposable {
 		r2.add(button(
 				InGameMenuController.formatDefaultSaveTarget(controller.getDefaultSaveTarget()),
 				compactButtonStyle,
-				() -> controller.cycleDefaultSaveTarget(1))).height(26f);
-		r2.add().width(12f);
-		r2.add(new Label("编辑目标层:", mutedStyle));
+				() -> controller.cycleDefaultSaveTarget(1),
+				compact)).height(26f);
+		r2.add(new Label("编辑目标:", mutedStyle));
 		r2.add(button(
 				InGameMenuController.formatExplicitEditTarget(controller.getExplicitEditTarget()),
 				controller.getExplicitEditTarget() != null ? primaryButtonStyle : compactButtonStyle,
-				() -> controller.cycleExplicitEditTarget(1))).height(26f);
+				() -> controller.cycleExplicitEditTarget(1),
+				compact)).height(26f);
+		r2.add().expandX();
 		controls.add(r2).growX().row();
+
+		if (compact) {
+			final Table r3 = new Table();
+			r3.defaults().spaceRight(6f).left();
+			r3.add(button("撤销全部本局", compactButtonStyle, controller::undoAllSession, true)).height(26f);
+			r3.add().expandX();
+			controls.add(r3).growX().row();
+		}
 
 		content.add(controls).growX().row();
 
@@ -489,55 +600,112 @@ public final class InGameMenuOverlay implements Disposable {
 			content.add(groupHeader).left().padTop(4f).row();
 			for (InGameMenuController.SettingRow row : controller.getSettingRows(group)) {
 				final boolean isFocused = globalRowIndex == focused;
+				final boolean editable = row.isEditableAtTarget();
 				final Table item = new Table();
 				item.setBackground(whiteDrawable.tint(isFocused ? COLOR_ROW_FOCUSED_BG : COLOR_ROW_BG));
 				item.pad(6f, 8f, 6f, 8f);
-				item.defaults().spaceRight(6f);
 
-				final Table leftInfo = new Table();
-				leftInfo.left();
-				leftInfo.add(new Label(row.label(), bodyStyle)).left().row();
-				final String meta = "来源:" + InGameMenuController.tierLabel(row.sourceTier())
-						+ " · 保存:" + InGameMenuController.tierLabel(row.saveTarget())
-						+ " · " + InGameMenuController.timingLabel(row.applyTiming());
-				leftInfo.add(new Label(meta, row.hasSessionOverride() ? warnStyle : mutedStyle)).left();
-				item.add(leftInfo).expandX().left();
-
-				if (row.key().type() == PlaySettingKey.Type.BOOL) {
-					final boolean on = Boolean.TRUE.equals(row.effectiveValue());
-					item.add(button(on ? "开" : "关", on ? primaryButtonStyle : compactButtonStyle,
-							() -> controller.toggleSetting(row.key()))).width(64f).height(26f);
+				final String targetText;
+				if (editable) {
+					targetText = InGameMenuController.tierLabel(row.saveTarget());
+				} else if (controller.getExplicitEditTarget() == SettingTier.SKIN && row.key().allows(SettingTier.SKIN)) {
+					targetText = "需开单皮肤覆盖";
 				} else {
-					item.add(button("-", compactButtonStyle, () -> controller.stepSetting(row.key(), -1))).size(28f, 26f);
-					final Label val = new Label(row.formattedValue(), titleStyle);
-					val.setAlignment(Align.center);
-					item.add(val).width(92f);
-					item.add(button("+", compactButtonStyle, () -> controller.stepSetting(row.key(), 1))).size(28f, 26f);
+					targetText = "不支持(仅" + InGameMenuController.allowedTiersLabel(row.key()) + ")";
+				}
+				final String meta = "来源:" + InGameMenuController.tierLabel(row.sourceTier())
+						+ " · 保存:" + targetText
+						+ " · " + InGameMenuController.timingLabel(row.applyTiming());
+				final Label.LabelStyle metaStyle = !editable ? warnStyle : (row.hasSessionOverride() ? warnStyle : mutedStyle);
+
+				final TextButton undoBtn = button("撤销本次", compactButtonStyle, () -> controller.undoSession(row.key()), compact);
+				undoBtn.setDisabled(!row.hasSessionOverride());
+				final TextButton inheritBtn = button("恢复跟随", compactButtonStyle, () -> controller.resetToInherit(row.key()), compact);
+				inheritBtn.setDisabled(!editable);
+				final TextButton defaultBtn = button("恢复默认", compactButtonStyle, () -> controller.resetToDefault(row.key()), compact);
+				defaultBtn.setDisabled(!editable);
+
+				if (compact) {
+					// 2-line responsive card: guarantees zero horizontal clipping even on 640x480.
+					final Table topLine = new Table();
+					topLine.defaults().spaceRight(4f);
+					final Label nameLbl = new Label(row.label(), bodyStyle);
+					nameLbl.setEllipsis(true);
+					topLine.add(nameLbl).expandX().fillX().minWidth(0f).left();
+					addValueControls(topLine, row, editable, true);
+					item.add(topLine).growX().row();
+
+					final Table bottomLine = new Table();
+					bottomLine.defaults().spaceRight(4f);
+					final Label metaLbl = new Label(meta, metaStyle);
+					metaLbl.setEllipsis(true);
+					bottomLine.add(metaLbl).expandX().fillX().minWidth(0f).left();
+					bottomLine.add(undoBtn).height(24f);
+					bottomLine.add(inheritBtn).height(24f);
+					bottomLine.add(defaultBtn).height(24f).spaceRight(0f);
+					item.add(bottomLine).growX().padTop(4f).row();
+				} else {
+					item.defaults().spaceRight(6f);
+					final Table leftInfo = new Table();
+					leftInfo.left();
+					final Label nameLbl = new Label(row.label(), bodyStyle);
+					nameLbl.setEllipsis(true);
+					leftInfo.add(nameLbl).expandX().fillX().minWidth(0f).left().row();
+					final Label metaLbl = new Label(meta, metaStyle);
+					metaLbl.setEllipsis(true);
+					leftInfo.add(metaLbl).expandX().fillX().minWidth(0f).left();
+					item.add(leftInfo).expandX().fillX().minWidth(0f).left();
+
+					addValueControls(item, row, editable, false);
+					item.add(undoBtn).height(26f);
+					item.add(inheritBtn).height(26f);
+					item.add(defaultBtn).height(26f).spaceRight(0f);
 				}
 
-				final TextButton undoBtn = button("撤销本次", compactButtonStyle, () -> controller.undoSession(row.key()));
-				undoBtn.setDisabled(!row.hasSessionOverride());
-				item.add(undoBtn).height(26f);
-				item.add(button("恢复跟随", compactButtonStyle, () -> controller.resetToInherit(row.key()))).height(26f);
-				item.add(button("恢复默认", compactButtonStyle, () -> controller.resetToDefault(row.key()))).height(26f);
-
 				content.add(item).growX().row();
+				if (isFocused) {
+					focusedScrollTarget = item;
+				}
 				globalRowIndex++;
 			}
 		}
 	}
 
-	private void buildPresetsBody(Table content) {
+	private void addValueControls(Table container, InGameMenuController.SettingRow row, boolean editable, boolean compact) {
+		final float btnH = compact ? 24f : 26f;
+		if (row.key().type() == PlaySettingKey.Type.BOOL) {
+			final boolean on = Boolean.TRUE.equals(row.effectiveValue());
+			final TextButton toggleBtn = button(on ? "开" : "关", on ? primaryButtonStyle : compactButtonStyle,
+					() -> controller.toggleSetting(row.key()), compact);
+			toggleBtn.setDisabled(!editable);
+			container.add(toggleBtn).width(compact ? 54f : 64f).height(btnH);
+		} else {
+			final TextButton minusBtn = button("-", compactButtonStyle, () -> controller.stepSetting(row.key(), -1), compact);
+			minusBtn.setDisabled(!editable);
+			final Label val = new Label(row.formattedValue(), titleStyle);
+			val.setAlignment(Align.center);
+			final TextButton plusBtn = button("+", compactButtonStyle, () -> controller.stepSetting(row.key(), 1), compact);
+			plusBtn.setDisabled(!editable);
+			container.add(minusBtn).size(26f, btnH);
+			container.add(val).width(compact ? 74f : 86f);
+			container.add(plusBtn).size(26f, btnH);
+		}
+	}
+
+	private void buildPresetsBody(Table content, boolean compact) {
 		final Table top = new Table();
 		top.setBackground(whiteDrawable.tint(COLOR_SECTION_BG));
-		top.pad(8f);
-		top.defaults().spaceRight(8f).left();
+		top.pad(compact ? 6f : 8f);
+		top.defaults().spaceRight(6f).left();
 		top.add(new Label("应用目标层级:", mutedStyle));
 		top.add(button(
 				InGameMenuController.tierLabel(controller.getPresetApplyTarget()),
 				primaryButtonStyle,
-				() -> controller.cyclePresetApplyTarget(1))).height(28f);
-		top.add(new Label("（点击切换：模式 / 单皮肤 / 本局 / 全局）", mutedStyle));
+				() -> controller.cyclePresetApplyTarget(1),
+				compact)).height(28f);
+		final Label noteLbl = new Label("（点击切换：模式 / 单皮肤 / 本局 / 全局）", mutedStyle);
+		noteLbl.setEllipsis(true);
+		top.add(noteLbl).expandX().fillX().minWidth(0f);
 		content.add(top).growX().row();
 
 		final List<InGameMenuController.PresetRow> rows = controller.getPresetRows();
@@ -546,49 +714,73 @@ public final class InGameMenuOverlay implements Disposable {
 			final InGameMenuController.PresetRow row = rows.get(i);
 			final Table card = new Table();
 			card.setBackground(whiteDrawable.tint(i == focused ? COLOR_ROW_FOCUSED_BG : COLOR_ROW_BG));
-			card.pad(10f);
-			card.defaults().spaceRight(8f);
+			card.pad(compact ? 8f : 10f);
 
 			final Table info = new Table();
 			info.left();
-			info.add(new Label(row.name(), titleStyle)).left().row();
-			info.add(new Label(row.summary(), row.empty() ? mutedStyle : accentStyle)).left();
-			card.add(info).expandX().left();
+			final Label nameLbl = new Label(row.name(), titleStyle);
+			nameLbl.setEllipsis(true);
+			info.add(nameLbl).expandX().fillX().minWidth(0f).left().row();
+			final Label sumLbl = new Label(row.summary(), row.empty() ? mutedStyle : accentStyle);
+			sumLbl.setEllipsis(true);
+			info.add(sumLbl).expandX().fillX().minWidth(0f).left();
 
-			card.add(button("保存当前", buttonStyle, () -> controller.savePreset(row.slot()))).height(30f);
+			final TextButton saveBtn = button("保存当前", buttonStyle, () -> controller.savePreset(row.slot()), compact);
 			final TextButton applyBtn = button("应用", primaryButtonStyle,
-					() -> controller.applyPreset(row.slot(), controller.getPresetApplyTarget()));
+					() -> controller.applyPreset(row.slot(), controller.getPresetApplyTarget()), compact);
 			applyBtn.setDisabled(row.empty());
-			card.add(applyBtn).height(30f);
-			final TextButton clearBtn = button("清空", dangerButtonStyle, () -> controller.clearPreset(row.slot()));
+			final TextButton clearBtn = button("清空", dangerButtonStyle, () -> controller.clearPreset(row.slot()), compact);
 			clearBtn.setDisabled(row.empty());
-			card.add(clearBtn).height(30f);
+
+			if (compact) {
+				card.add(info).growX().row();
+				final Table actions = new Table();
+				actions.defaults().spaceRight(6f).height(26f);
+				actions.add().expandX();
+				actions.add(saveBtn);
+				actions.add(applyBtn);
+				actions.add(clearBtn).spaceRight(0f);
+				card.add(actions).growX().padTop(6f).row();
+			} else {
+				card.defaults().spaceRight(8f);
+				card.add(info).expandX().fillX().minWidth(0f).left();
+				card.add(saveBtn).height(30f);
+				card.add(applyBtn).height(30f);
+				card.add(clearBtn).height(30f).spaceRight(0f);
+			}
 
 			content.add(card).growX().row();
+			if (i == focused) {
+				focusedScrollTarget = card;
+			}
 		}
 	}
 
-	private void buildPlayerProfileBody(Table content) {
+	private void buildPlayerProfileBody(Table content, boolean compact) {
+		final List<String> players = controller.getAvailablePlayerIds();
+		final int focused = controller.getFocusedIndex();
+
 		if (controller.isPendingRestartSwitch()) {
 			final Table banner = new Table();
 			banner.setBackground(whiteDrawable.tint(COLOR_BANNER_BG));
-			banner.pad(10f);
-			banner.defaults().spaceRight(10f);
+			banner.pad(compact ? 8f : 10f);
+			banner.defaults().spaceRight(8f);
 			final Label bannerLabel = new Label("【重启生效】 " + controller.getPendingRestartBannerText(), warnStyle);
 			bannerLabel.setWrap(true);
-			banner.add(bannerLabel).expandX().fillX().left();
-			banner.add(button("取消待切换", dangerButtonStyle, controller::cancelPendingSwitch)).height(30f);
+			banner.add(bannerLabel).expandX().fillX().minWidth(0f).left();
+			banner.add(button("取消待切换", dangerButtonStyle, controller::cancelPendingSwitch, compact)).height(28f).spaceRight(0f);
 			content.add(banner).growX().row();
+			if (focused == players.size()) {
+				focusedScrollTarget = banner;
+			}
 		}
 
 		final Label infoNote = new Label("切换玩家将写入下次启动配置并在重启游戏后生效，当前档案与本局设置保持独立不串档。", mutedStyle);
 		infoNote.setWrap(true);
-		content.add(infoNote).growX().left().padBottom(6f).row();
+		content.add(infoNote).growX().minWidth(0f).left().padBottom(6f).row();
 
-		final List<String> players = controller.getAvailablePlayerIds();
 		final String activeId = controller.getActivePlayerId();
 		final String pendingId = controller.getPendingPlayerSwitchId();
-		final int focused = controller.getFocusedIndex();
 
 		if (players.isEmpty()) {
 			content.add(new Label("未找到可用玩家档案。", mutedStyle)).left().row();
@@ -600,29 +792,33 @@ public final class InGameMenuOverlay implements Disposable {
 			final boolean isPending = id.equals(pendingId);
 			final Table row = new Table();
 			row.setBackground(whiteDrawable.tint(i == focused ? COLOR_ROW_FOCUSED_BG : COLOR_ROW_BG));
-			row.pad(8f, 10f, 8f, 10f);
+			row.pad(compact ? 6f : 8f, compact ? 8f : 10f, compact ? 6f : 8f, compact ? 8f : 10f);
 			row.defaults().spaceRight(8f);
 
 			final StringBuilder title = new StringBuilder(id);
 			if (isActive) title.append("  [当前玩家]");
 			if (isPending) title.append("  [下次启动生效]");
-			row.add(new Label(title.toString(), isPending ? warnStyle : (isActive ? successStyle : bodyStyle)))
-					.expandX().left();
+			final Label titleLbl = new Label(title.toString(), isPending ? warnStyle : (isActive ? successStyle : bodyStyle));
+			titleLbl.setEllipsis(true);
+			row.add(titleLbl).expandX().fillX().minWidth(0f).left();
 
 			if (isPending) {
-				row.add(button("取消待切换", dangerButtonStyle, controller::cancelPendingSwitch)).height(28f);
+				row.add(button("取消待切换", dangerButtonStyle, controller::cancelPendingSwitch, compact)).height(28f).spaceRight(0f);
 			} else if (isActive) {
-				final TextButton currentBtn = button("当前使用中", compactButtonStyle, () -> {});
+				final TextButton currentBtn = button("当前使用中", compactButtonStyle, () -> {}, compact);
 				currentBtn.setDisabled(true);
-				row.add(currentBtn).height(28f);
+				row.add(currentBtn).height(28f).spaceRight(0f);
 			} else {
-				row.add(button("切换（重启生效）", primaryButtonStyle, () -> controller.requestSwitchToPlayer(id))).height(28f);
+				row.add(button("切换（重启生效）", primaryButtonStyle, () -> controller.requestSwitchToPlayer(id), compact)).height(28f).spaceRight(0f);
 			}
 			content.add(row).growX().row();
+			if (i == focused) {
+				focusedScrollTarget = row;
+			}
 		}
 	}
 
-	private TextButton button(String text, TextButton.TextButtonStyle style, Runnable action) {
+	private TextButton button(String text, TextButton.TextButtonStyle style, Runnable action, boolean compact) {
 		final TextButton btn = new TextButton(" " + text + " ", style);
 		btn.addListener(new ChangeListener() {
 			@Override

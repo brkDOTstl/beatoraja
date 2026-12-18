@@ -152,6 +152,9 @@ public final class InGameMenuController {
 			boolean hasSkinOverride,
 			boolean hasModeOverride,
 			boolean hasGlobalOverride) {
+		public boolean isEditableAtTarget() {
+			return saveTarget != null;
+		}
 	}
 
 	public record PresetRow(int slot, String name, boolean empty, int keyCount, String summary) {
@@ -177,6 +180,7 @@ public final class InGameMenuController {
 	private SettingTier explicitEditTarget = null; // null = follow resolved saveTarget
 	private SettingTier presetApplyTarget = SettingTier.MODE;
 	private int focusedIndex;
+	private boolean focusChanged = true;
 	private boolean adjustMode;
 	private String statusMessage = "";
 	private boolean statusError;
@@ -226,6 +230,12 @@ public final class InGameMenuController {
 		return wasDirty;
 	}
 
+	public boolean consumeFocusChanged() {
+		final boolean wasChanged = focusChanged;
+		focusChanged = false;
+		return wasChanged;
+	}
+
 	public void markDirty() {
 		dirty = true;
 	}
@@ -237,6 +247,7 @@ public final class InGameMenuController {
 	public void onMenuModeChanged(MenuInputMode nextMode) {
 		setAdjustMode(false);
 		focusedIndex = 0;
+		focusChanged = true;
 		if (nextMode != null && nextMode.isOpen()) {
 			currentView = View.ROOT;
 			syncInitialMode();
@@ -257,6 +268,7 @@ public final class InGameMenuController {
 		setAdjustMode(false);
 		syncViewFromMenuState();
 		focusedIndex = 0;
+		focusChanged = true;
 		dirty = true;
 	}
 
@@ -316,6 +328,7 @@ public final class InGameMenuController {
 			}
 		}
 		focusedIndex = 0;
+		focusChanged = true;
 		dirty = true;
 	}
 
@@ -342,6 +355,7 @@ public final class InGameMenuController {
 		final InGameMenuState.EscLayerResult result = state.handleBack();
 		syncViewFromMenuState();
 		focusedIndex = 0;
+		focusChanged = true;
 		dirty = true;
 		return result;
 	}
@@ -357,6 +371,7 @@ public final class InGameMenuController {
 		}
 		currentView = View.ROOT;
 		focusedIndex = 0;
+		focusChanged = true;
 		dirty = true;
 	}
 
@@ -539,8 +554,12 @@ public final class InGameMenuController {
 		final Mode mode = getActiveMode();
 		final boolean changed = player.getHierarchicalSettings().setSkinOverrideEnabled(mode, skinPath, enabled);
 		if (changed) {
-			persistPlayerConfig();
 			refreshLivePlayAll();
+			if (!persistPlayerConfig()) {
+				setStatus("单皮肤覆盖状态已在内存中切换，但保存到磁盘失败（请检查玩家目录权限）", true);
+				dirty = true;
+				return false;
+			}
 			setStatus(enabled ? "已开启单皮肤覆盖（仅保存在玩家档案，不改皮肤文件）" : "已关闭单皮肤覆盖（已恢复跟随上级）", false);
 		} else {
 			setStatus(enabled ? "单皮肤覆盖已开启" : "单皮肤覆盖已关闭", false);
@@ -554,19 +573,25 @@ public final class InGameMenuController {
 		return player != null ? player.getHierarchicalSettings().getDefaultSaveTarget() : SettingTier.MODE;
 	}
 
-	public void setDefaultSaveTarget(SettingTier target) {
+	public boolean setDefaultSaveTarget(SettingTier target) {
 		final PlayerConfig player = main.getPlayerConfig();
 		if (player == null || target == null) {
-			return;
+			return false;
 		}
 		if (target == SettingTier.SKIN && !isSkinOverrideEnabled()) {
 			setStatus("请先开启「单皮肤覆盖开关」，再将默认保存目标设为单皮肤", true);
-			return;
+			dirty = true;
+			return false;
 		}
 		player.getHierarchicalSettings().setDefaultSaveTarget(target);
-		persistPlayerConfig();
+		if (!persistPlayerConfig()) {
+			setStatus("默认保存目标已修改但保存到磁盘失败（请检查玩家目录权限）", true);
+			dirty = true;
+			return false;
+		}
 		setStatus("默认保存目标: " + formatDefaultSaveTarget(target), false);
 		dirty = true;
+		return true;
 	}
 
 	public void cycleDefaultSaveTarget(int delta) {
@@ -634,6 +659,7 @@ public final class InGameMenuController {
 		final String skinPath = getActiveSkinPath();
 		for (PlaySettingKey key : group.keys()) {
 			final ResolvedSetting<Object> r = resolver.resolve(key, mode, skinPath);
+			final SettingTier effectiveSaveTarget = peekEffectiveWriteTarget(key, r, skinPath);
 			rows.add(new SettingRow(
 					key,
 					group,
@@ -641,7 +667,7 @@ public final class InGameMenuController {
 					formatSettingValue(key, r.effectiveValue()),
 					r.effectiveValue(),
 					r.sourceTier(),
-					r.saveTarget(),
+					effectiveSaveTarget,
 					r.applyTiming(),
 					r.hasSessionOverride(),
 					r.hasSkinOverride(),
@@ -676,10 +702,13 @@ public final class InGameMenuController {
 		}
 		final boolean changed = resolver.set(key, nextValue, target, mode, skinPath);
 		if (changed) {
-			if (target.isPersistent()) {
-				persistPlayerConfig();
-			}
 			applyLiveIfImmediate(key);
+			if (target.isPersistent() && !persistPlayerConfig()) {
+				setStatus("「" + labelFor(key) + "」已在内存中更新为 " + formatSettingValue(key, nextValue)
+						+ "，但保存到磁盘失败（请检查玩家目录权限）", true);
+				dirty = true;
+				return false;
+			}
 			setStatus(labelFor(key) + " = " + formatSettingValue(key, nextValue)
 					+ " [" + tierLabel(target) + " / " + timingLabel(key.applyTiming()) + "]", false);
 		}
@@ -722,7 +751,10 @@ public final class InGameMenuController {
 	}
 
 	/**
-	 * Reset to Inherit (恢复跟随) for the key's active source tier (or selected explicit tier if set).
+	 * Reset to Inherit (恢复跟随).
+	 * <p>When {@link #explicitEditTarget} is selected, ONLY clears that explicit tier (never cascading
+	 * upward to parent MODE/GLOBAL tiers or affecting sibling skins). When automatic ({@code null}),
+	 * clears the active {@link ResolvedSetting#sourceTier()}.
 	 */
 	public boolean resetToInherit(PlaySettingKey key) {
 		if (key == null || main.getPlayerConfig() == null) {
@@ -732,24 +764,47 @@ public final class InGameMenuController {
 		final Mode mode = getActiveMode();
 		final String skinPath = getActiveSkinPath();
 		final ResolvedSetting<Object> resolved = resolver.resolve(key, mode, skinPath);
-		final SettingTier tierToClear = resolved.sourceTier();
-		if (tierToClear == SettingTier.DEFAULT || !key.allows(tierToClear)) {
-			setStatus("「" + labelFor(key) + "」已处于默认继承状态", false);
+
+		final SettingTier tierToClear;
+		if (explicitEditTarget != null) {
+			if (!key.allows(explicitEditTarget)) {
+				setStatus("「" + labelFor(key) + "」不支持「" + tierLabel(explicitEditTarget)
+						+ "」层（仅支持：" + allowedTiersLabel(key) + "）", true);
+				dirty = true;
+				return false;
+			}
+			if (explicitEditTarget == SettingTier.SKIN && (skinPath == null || !isSkinOverrideEnabled())) {
+				setStatus("单皮肤覆盖未开启，未修改上级配置", true);
+				dirty = true;
+				return false;
+			}
+			tierToClear = explicitEditTarget;
+		} else {
+			tierToClear = resolved.sourceTier();
+			if (tierToClear == SettingTier.DEFAULT || !key.allows(tierToClear)) {
+				setStatus("「" + labelFor(key) + "」已处于默认继承状态", false);
+				dirty = true;
+				return false;
+			}
+		}
+
+		final boolean changed = resolver.resetToInherit(key, tierToClear, mode, skinPath);
+		if (!changed) {
+			setStatus("「" + labelFor(key) + "」在「" + tierLabel(tierToClear) + "」层无独立覆盖，已在跟随上级", false);
 			dirty = true;
 			return false;
 		}
-		final boolean changed = resolver.resetToInherit(key, tierToClear, mode, skinPath);
-		if (changed) {
-			if (tierToClear.isPersistent()) {
-				persistPlayerConfig();
-			}
-			applyLiveIfImmediate(key);
-			final ResolvedSetting<Object> after = resolver.resolve(key, mode, skinPath);
-			setStatus("「" + labelFor(key) + "」已恢复跟随 → " + tierLabel(after.sourceTier())
-					+ " (" + formatSettingValue(key, after.effectiveValue()) + ")", false);
+		applyLiveIfImmediate(key);
+		if (tierToClear.isPersistent() && !persistPlayerConfig()) {
+			setStatus("「" + labelFor(key) + "」已在内存中恢复跟随，但保存到磁盘失败（请检查玩家目录权限）", true);
+			dirty = true;
+			return false;
 		}
+		final ResolvedSetting<Object> after = resolver.resolve(key, mode, skinPath);
+		setStatus("「" + labelFor(key) + "」已清除「" + tierLabel(tierToClear) + "」覆盖 → 跟随 "
+				+ tierLabel(after.sourceTier()) + " (" + formatSettingValue(key, after.effectiveValue()) + ")", false);
 		dirty = true;
-		return changed;
+		return true;
 	}
 
 	/**
@@ -770,40 +825,60 @@ public final class InGameMenuController {
 			return false;
 		}
 		resolver.resetToDefault(key, target, mode, skinPath);
-		if (target.isPersistent()) {
-			persistPlayerConfig();
-		}
 		applyLiveIfImmediate(key);
+		if (target.isPersistent() && !persistPlayerConfig()) {
+			setStatus("「" + labelFor(key) + "」已在内存中恢复默认，但保存到磁盘失败（请检查玩家目录权限）", true);
+			dirty = true;
+			return false;
+		}
 		setStatus("「" + labelFor(key) + "」已在 " + tierLabel(target) + " 层恢复默认值 ("
 				+ formatSettingValue(key, key.defaultValue()) + ")", false);
 		dirty = true;
 		return true;
 	}
 
+	/** Read-only mirror of {@link #resolveEffectiveWriteTarget} for UI display (no status mutation). */
+	private SettingTier peekEffectiveWriteTarget(PlaySettingKey key, ResolvedSetting<Object> resolved, String skinPath) {
+		if (explicitEditTarget == null) {
+			final SettingTier autoTarget = resolved.saveTarget();
+			if (autoTarget == SettingTier.SKIN && (skinPath == null || !isSkinOverrideEnabled())) {
+				return null;
+			}
+			return autoTarget;
+		}
+		if (!key.allows(explicitEditTarget)) {
+			return null;
+		}
+		if (explicitEditTarget == SettingTier.SKIN && (skinPath == null || !isSkinOverrideEnabled())) {
+			return null;
+		}
+		return explicitEditTarget;
+	}
+
+	/**
+	 * Resolves the exact write tier. Never silently falls back to GLOBAL/MODE when an explicit edit
+	 * target is selected for a key that does not support that tier.
+	 */
 	private SettingTier resolveEffectiveWriteTarget(PlaySettingKey key, ResolvedSetting<Object> resolved, String skinPath) {
 		if (explicitEditTarget == null) {
 			final SettingTier autoTarget = resolved.saveTarget();
-			if (autoTarget == SettingTier.SKIN && !isSkinOverrideEnabled()) {
+			if (autoTarget == SettingTier.SKIN && (skinPath == null || !isSkinOverrideEnabled())) {
 				setStatus("单皮肤覆盖未开启，请先开启「单皮肤覆盖开关」", true);
 				dirty = true;
 				return null;
 			}
 			return autoTarget;
 		}
-		if (explicitEditTarget == SettingTier.SKIN) {
-			if (!key.allows(SettingTier.SKIN)) {
-				setStatus("「" + labelFor(key) + "」为全局/本局参数，不支持单皮肤层，已写入 " + tierLabel(resolved.saveTarget()), false);
-				return resolved.saveTarget();
-			}
-			if (skinPath == null || !isSkinOverrideEnabled()) {
-				setStatus("请先开启「单皮肤覆盖开关」，再写入单皮肤层（不改皮肤文件）", true);
-				dirty = true;
-				return null;
-			}
-			return SettingTier.SKIN;
-		}
 		if (!key.allows(explicitEditTarget)) {
-			return resolved.saveTarget();
+			setStatus("「" + labelFor(key) + "」不支持写入「" + tierLabel(explicitEditTarget)
+					+ "」层（仅支持：" + allowedTiersLabel(key) + "）", true);
+			dirty = true;
+			return null;
+		}
+		if (explicitEditTarget == SettingTier.SKIN && (skinPath == null || !isSkinOverrideEnabled())) {
+			setStatus("请先开启「单皮肤覆盖开关」，再写入单皮肤层（不改皮肤文件）", true);
+			dirty = true;
+			return null;
 		}
 		return explicitEditTarget;
 	}
@@ -886,7 +961,11 @@ public final class InGameMenuController {
 				? customName
 				: ("预设 " + (slot + 1) + " (" + mode.name() + ")");
 		resolver.savePreset(slot, name, mode, getActiveSkinPath());
-		persistPlayerConfig();
+		if (!persistPlayerConfig()) {
+			setStatus("预设 " + (slot + 1) + " 已写入内存，但保存到磁盘失败（请检查玩家目录权限）", true);
+			dirty = true;
+			return false;
+		}
 		setStatus("已将当前生效设置保存到预设 " + (slot + 1), false);
 		dirty = true;
 		return true;
@@ -910,10 +989,12 @@ public final class InGameMenuController {
 			dirty = true;
 			return false;
 		}
-		if (effectiveTarget.isPersistent()) {
-			persistPlayerConfig();
-		}
 		refreshLivePlayAll();
+		if (effectiveTarget.isPersistent() && !persistPlayerConfig()) {
+			setStatus("预设 " + (slot + 1) + " 已在内存中生效，但保存到磁盘失败（请检查玩家目录权限）", true);
+			dirty = true;
+			return false;
+		}
 		setStatus("已将预设 " + (slot + 1) + " 应用到 " + tierLabel(effectiveTarget) + " 层", false);
 		dirty = true;
 		return true;
@@ -925,7 +1006,11 @@ public final class InGameMenuController {
 		}
 		final SettingsResolver resolver = main.createSettingsResolver();
 		resolver.clearPreset(slot);
-		persistPlayerConfig();
+		if (!persistPlayerConfig()) {
+			setStatus("预设 " + (slot + 1) + " 已在内存中清空，但保存到磁盘失败（请检查玩家目录权限）", true);
+			dirty = true;
+			return false;
+		}
 		setStatus("已清空预设 " + (slot + 1), false);
 		dirty = true;
 		return true;
@@ -1068,8 +1153,14 @@ public final class InGameMenuController {
 		}
 		clampFocus(actions.size());
 		switch (action) {
-			case UP -> focusedIndex = Math.floorMod(focusedIndex - 1, actions.size());
-			case DOWN -> focusedIndex = Math.floorMod(focusedIndex + 1, actions.size());
+			case UP -> {
+				focusedIndex = Math.floorMod(focusedIndex - 1, actions.size());
+				focusChanged = true;
+			}
+			case DOWN -> {
+				focusedIndex = Math.floorMod(focusedIndex + 1, actions.size());
+				focusChanged = true;
+			}
 			case CONFIRM -> {
 				final RootAction selected = actions.get(focusedIndex);
 				if (selected.enabled()) {
@@ -1094,10 +1185,12 @@ public final class InGameMenuController {
 			case UP -> {
 				setAdjustMode(false);
 				focusedIndex = Math.floorMod(focusedIndex - 1, rows.size());
+				focusChanged = true;
 			}
 			case DOWN -> {
 				setAdjustMode(false);
 				focusedIndex = Math.floorMod(focusedIndex + 1, rows.size());
+				focusChanged = true;
 			}
 			case LEFT -> stepSetting(focusedKey, -1);
 			case RIGHT -> stepSetting(focusedKey, 1);
@@ -1120,8 +1213,14 @@ public final class InGameMenuController {
 		}
 		clampFocus(rows.size());
 		switch (action) {
-			case UP -> focusedIndex = Math.floorMod(focusedIndex - 1, rows.size());
-			case DOWN -> focusedIndex = Math.floorMod(focusedIndex + 1, rows.size());
+			case UP -> {
+				focusedIndex = Math.floorMod(focusedIndex - 1, rows.size());
+				focusChanged = true;
+			}
+			case DOWN -> {
+				focusedIndex = Math.floorMod(focusedIndex + 1, rows.size());
+				focusChanged = true;
+			}
 			case LEFT -> cyclePresetApplyTarget(-1);
 			case RIGHT -> cyclePresetApplyTarget(1);
 			case CONFIRM -> {
@@ -1145,8 +1244,14 @@ public final class InGameMenuController {
 		}
 		clampFocus(totalRows);
 		switch (action) {
-			case UP -> focusedIndex = Math.floorMod(focusedIndex - 1, totalRows);
-			case DOWN -> focusedIndex = Math.floorMod(focusedIndex + 1, totalRows);
+			case UP -> {
+				focusedIndex = Math.floorMod(focusedIndex - 1, totalRows);
+				focusChanged = true;
+			}
+			case DOWN -> {
+				focusedIndex = Math.floorMod(focusedIndex + 1, totalRows);
+				focusChanged = true;
+			}
 			case CONFIRM -> {
 				if (isPendingRestartSwitch() && focusedIndex == players.size()) {
 					cancelPendingSwitch();
@@ -1184,13 +1289,16 @@ public final class InGameMenuController {
 
 	// ---- Helpers & Formatting ------------------------------------------------------------------
 
-	private void persistPlayerConfig() {
+	private boolean persistPlayerConfig() {
 		final Config config = main.getConfig();
 		final PlayerConfig player = main.getPlayerConfig();
-		if (config == null || player == null || PreviewGuard.blocks("player config write")) {
-			return;
+		if (PreviewGuard.blocks("player config write")) {
+			return true;
 		}
-		PlayerConfig.writeWithResult(config.getPlayerpath(), player);
+		if (config == null || player == null) {
+			return false;
+		}
+		return PlayerConfig.writeWithResult(config.getPlayerpath(), player);
 	}
 
 	private void applyLiveIfImmediate(PlaySettingKey key) {
@@ -1291,6 +1399,20 @@ public final class InGameMenuController {
 			case ENABLE_LANECOVER, ENABLE_LIFT, ENABLE_HIDDEN, CONSTANT, HISPEED_AUTO_ADJUST,
 					ANALOG_SCRATCH_HISPEED, AUTO_JUDGETIMING -> Boolean.TRUE.equals(value) ? "开" : "关";
 		};
+	}
+
+	public static String allowedTiersLabel(PlaySettingKey key) {
+		if (key == null) {
+			return "";
+		}
+		final StringBuilder sb = new StringBuilder();
+		for (SettingTier t : new SettingTier[] { SettingTier.GLOBAL, SettingTier.MODE, SettingTier.SKIN, SettingTier.SESSION }) {
+			if (key.allows(t)) {
+				if (sb.length() > 0) sb.append("/");
+				sb.append(tierLabel(t));
+			}
+		}
+		return sb.toString();
 	}
 
 	public static String tierLabel(SettingTier tier) {

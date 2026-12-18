@@ -107,11 +107,17 @@ public final class InGameMenuWave2UiAndSkinSwitchTest {
 		testSection6DraggableSkinSettingsMetadataOffsetsAndClamping();
 		testSection7LivePlayAndNonPlaySkinSwitchingAndF5Coexistence();
 		testSection8EscAbortProgressHudAndLiveMenuZeroLnDrop();
+		testSection9StrictExplicitEditTargetIsolationAndZeroSilentFallback();
+		testSection10LiveSkinSwitchOffsetsSameSkinOmittedRollbackAndCrossScreen();
+		testSection11PersistenceFailureVisibility();
+		testSection12RealEscExitsAdjustModeFirstAndFocusChangedAndCjkFonts();
 		System.out.println("InGameMenuWave2UiAndSkinSwitchTest PASSED (" + passedSections
-				+ "/8 sections: root actions & layout separation, 4-tier editor/scoped reset/live sync, "
+				+ "/12 sections: root actions & layout separation, 4-tier editor/scoped reset/live sync, "
 				+ "3 presets UI flow, PENDING_RESTART player switch & failure safety, modal controller nav, "
 				+ "draggable SkinSettingsController & clamping, live in-play/non-play skin switch & F5 coexistence, "
-				+ "ESC abort progress HUD & zero-LN-drop across centered<->draggable)");
+				+ "ESC abort progress HUD & zero-LN-drop, strict explicit target isolation, "
+				+ "live skin-switch offset preservation & cross-screen reopen, persistence failure visibility, "
+				+ "real ESC adjust-mode exit + focusChanged + system CJK fallback fonts)");
 	}
 
 	// ---- Section 1 -----------------------------------------------------------------------------
@@ -1077,6 +1083,359 @@ public final class InGameMenuWave2UiAndSkinSwitchTest {
 				realInput.dispose();
 			}
 			Gdx.input = previousGdxInput;
+		}
+		passedSections++;
+	}
+
+	// ---- Section 9 -----------------------------------------------------------------------------
+
+	private static void testSection9StrictExplicitEditTargetIsolationAndZeroSilentFallback() throws Exception {
+		Path tempDir = Files.createTempDirectory("wave2-sec9-");
+		try {
+			PlayFixture fx = new PlayFixture(tempDir);
+			fx.menuState.openLivePlayMenu(false);
+			fx.controller.openView(View.PLAY_SETTINGS);
+
+			// Setup: MODE LIFT = 0.35, GLOBAL LIFT = 0.42, Skin A override enabled (NO LIFT override on Skin A), Skin B untouched
+			fx.resolver().set(PlaySettingKey.LIFT, 0.42f, SettingTier.GLOBAL, Mode.BEAT_7K, null);
+			fx.resolver().set(PlaySettingKey.LIFT, 0.35f, SettingTier.MODE, Mode.BEAT_7K, null);
+			check(fx.controller.setSkinOverrideEnabled(true), "enable Skin A override");
+			fx.controller.setExplicitEditTarget(SettingTier.SKIN);
+
+			// 1. SettingRow metadata under explicitEditTarget=SKIN: LIFT editable at SKIN, JUDGETIMING & ESC_ABORT not editable!
+			List<SettingRow> rows = fx.controller.getSettingRows();
+			SettingRow liftRow = findSettingRow(rows, PlaySettingKey.LIFT);
+			SettingRow jtRow = findSettingRow(rows, PlaySettingKey.JUDGETIMING);
+			SettingRow escRow = findSettingRow(rows, PlaySettingKey.ESC_ABORT_PRESS_DURATION);
+			checkEq(SettingTier.SKIN, liftRow.saveTarget(), "LIFT saveTarget == SKIN");
+			check(liftRow.isEditableAtTarget(), "LIFT isEditableAtTarget() == true at SKIN");
+			checkEq(null, jtRow.saveTarget(), "JUDGETIMING saveTarget == null at SKIN");
+			check(!jtRow.isEditableAtTarget(), "JUDGETIMING isEditableAtTarget() == false at SKIN");
+			checkEq(null, escRow.saveTarget(), "ESC_ABORT_PRESS_DURATION saveTarget == null at SKIN");
+			check(!escRow.isEditableAtTarget(), "ESC_ABORT_PRESS_DURATION isEditableAtTarget() == false at SKIN");
+
+			// 2. Clicking resetToInherit(LIFT) TWICE on Skin A (no Skin A LIFT override) returns false both times
+			//    and NEVER deletes MODE (0.35), GLOBAL (0.42), or Skin B effective LIFT (0.35)!
+			check(!fx.controller.resetToInherit(PlaySettingKey.LIFT), "resetToInherit(LIFT) #1 returns false");
+			check(!fx.controller.resetToInherit(PlaySettingKey.LIFT), "resetToInherit(LIFT) #2 returns false");
+			checkFloat(0.35f, (Float) fx.resolver().effectiveValue(PlaySettingKey.LIFT, Mode.BEAT_7K, SKIN_B_PATH),
+					"Skin B effective LIFT stays 0.35");
+			checkFloat(0.35f, fx.playerConfig.getMode7().getPlayconfig().getLift(), "MODE LIFT stays 0.35");
+			check(!fx.playerConfig.getHierarchicalSettings().isModeFollowingGlobal(Mode.BEAT_7K, PlaySettingKey.LIFT),
+					"MODE LIFT did not revert to followGlobal");
+			checkFloat(0.42f, (Float) fx.playerConfig.getHierarchicalSettings().getGlobal().get(PlaySettingKey.LIFT),
+					"GLOBAL LIFT stays 0.42 (NOT deleted)");
+
+			// 3. Zero silent fallback under explicitEditTarget=SKIN for GLOBAL-only / PLAYER-only keys!
+			checkEq(1500, fx.playerConfig.getEscAbortPressDuration(), "baseline escAbortPressDuration == 1500");
+			checkEq(0, fx.playerConfig.getJudgetiming(), "baseline judgetiming == 0");
+			check(!fx.controller.stepSetting(PlaySettingKey.ESC_ABORT_PRESS_DURATION, 1),
+					"stepSetting(ESC_ABORT) rejected at explicit SKIN");
+			check(fx.controller.isStatusError(), "statusError=true on rejected ESC_ABORT at SKIN");
+			checkEq(1500, fx.playerConfig.getEscAbortPressDuration(), "escAbortPressDuration stayed 1500");
+
+			check(!fx.controller.stepSetting(PlaySettingKey.JUDGETIMING, 1),
+					"stepSetting(JUDGETIMING) rejected at explicit SKIN");
+			check(fx.controller.isStatusError(), "statusError=true on rejected JUDGETIMING at SKIN");
+			checkEq(0, fx.playerConfig.getJudgetiming(), "judgetiming stayed 0");
+
+			// 4. Zero silent fallback under explicitEditTarget=SESSION for ESC_ABORT_PRESS_DURATION (GLOBAL-only)!
+			fx.controller.setExplicitEditTarget(SettingTier.SESSION);
+			check(!fx.controller.stepSetting(PlaySettingKey.ESC_ABORT_PRESS_DURATION, 1),
+					"stepSetting(ESC_ABORT) rejected at explicit SESSION");
+			check(fx.controller.isStatusError(), "statusError=true on rejected ESC_ABORT at SESSION");
+			checkEq(1500, fx.playerConfig.getEscAbortPressDuration(), "escAbortPressDuration stayed 1500 at SESSION");
+
+			// 5. Under explicitEditTarget=SKIN with skin override OFF: saveTarget==null and step/resetToInherit/resetToDefault all reject cleanly!
+			check(fx.controller.setSkinOverrideEnabled(false), "disable Skin A override");
+			fx.controller.setExplicitEditTarget(SettingTier.SKIN);
+			SettingRow liftDisabledRow = findSettingRow(fx.controller.getSettingRows(), PlaySettingKey.LIFT);
+			checkEq(null, liftDisabledRow.saveTarget(), "LIFT saveTarget == null when skin override OFF");
+			check(!liftDisabledRow.isEditableAtTarget(), "LIFT isEditableAtTarget() == false when skin override OFF");
+
+			check(!fx.controller.stepSetting(PlaySettingKey.LIFT, 1), "stepSetting(LIFT) rejected when skin override OFF");
+			check(fx.controller.isStatusError(), "stepSetting sets statusError=true");
+			check(!fx.controller.resetToInherit(PlaySettingKey.LIFT), "resetToInherit(LIFT) rejected when skin override OFF");
+			check(!fx.controller.resetToDefault(PlaySettingKey.LIFT), "resetToDefault(LIFT) rejected when skin override OFF");
+			checkFloat(0.35f, fx.playerConfig.getMode7().getPlayconfig().getLift(), "MODE LIFT untouched (0.35)");
+			checkFloat(0.42f, (Float) fx.playerConfig.getHierarchicalSettings().getGlobal().get(PlaySettingKey.LIFT),
+					"GLOBAL LIFT untouched (0.42)");
+		} finally {
+			deleteTree(tempDir);
+		}
+		passedSections++;
+	}
+
+	// ---- Section 10 ----------------------------------------------------------------------------
+
+	private static void testSection10LiveSkinSwitchOffsetsSameSkinOmittedRollbackAndCrossScreen() throws Exception {
+		Path tempDir = Files.createTempDirectory("wave2-sec10-");
+		try {
+			PlayFixture fx = new PlayFixture(tempDir);
+
+			SkinHeader headerA = makeHeader(SKIN_A_PATH, SkinType.PLAY_7KEYS, "SkinA10");
+			headerA.setCustomOffsets(new SkinHeader.CustomOffset[] {
+					new SkinHeader.CustomOffset("All", OFFSET_ALL, true, true, false, false, false, false)
+			});
+			SkinHeader headerB = makeHeader(SKIN_B_PATH, SkinType.PLAY_7KEYS, "SkinB10");
+			headerB.setCustomOffsets(new SkinHeader.CustomOffset[] {
+					new SkinHeader.CustomOffset("All", OFFSET_ALL, true, true, false, false, false, false)
+			});
+			SkinHeader headerC = makeHeader("skin/wave2/gamma_no_offset.json", SkinType.PLAY_7KEYS, "SkinC10");
+			// headerC declares NO OFFSET_ALL!
+			SkinHeader headerD = makeHeader("skin/wave2/broken_d.json", SkinType.PLAY_7KEYS, "SkinD10");
+
+			ProbePlaySkin skinA = new ProbePlaySkin(headerA);
+			skinA.getOffset().put(OFFSET_ALL, makeOffset("All", 10, 0, 0, 0, 0, 0));
+			fx.player.setSkin(skinA);
+			checkFloat(10f, fx.liveOffsets[OFFSET_ALL].x, "Skin A initial OFFSET_ALL.x == 10");
+
+			SkinSettingsController skinCtrl = new SkinSettingsController(
+					fx.main, () -> List.of(headerA, headerB, headerC, headerD), fx.main::getOffset);
+			skinCtrl.refresh();
+
+			// 1. Skin A (x=10) -> Skin B (x=71): applyLive() preserves 71 (NOT reverted back to 10!)
+			ProbePlaySkin skinB = new ProbePlaySkin(headerB);
+			skinB.getOffset().put(OFFSET_ALL, makeOffset("All", 71, 0, 0, 0, 0, 0));
+			fx.injectedLoader.set((type, cfg) -> skinB);
+			check(skinCtrl.stepSkin(1), "select Skin B");
+			check(skinCtrl.applyLive(), "Skin A -> Skin B applyLive succeeds");
+			check(fx.player.getSkin() == skinB, "active skin is B");
+			checkFloat(71f, fx.liveOffsets[OFFSET_ALL].x, "Skin B OFFSET_ALL.x == 71 (NOT 10)");
+
+			// 2. Adjust B offset +3 -> 74, then cancel() -> reverts to 71 (NOT 10!)
+			check(skinCtrl.stepOffset(0, SkinSettingsController.AXIS_X, 3), "step B X +3");
+			checkFloat(74f, fx.liveOffsets[OFFSET_ALL].x, "live preview X == 74");
+			skinCtrl.cancel();
+			checkFloat(71f, fx.liveOffsets[OFFSET_ALL].x, "cancel reverted B X to 71 (NOT 10)");
+
+			// 3. Same-skin offset apply: adjust B offset +5 -> 76 -> applyLive() -> stays 76, subsequent cancel() stays 76!
+			check(skinCtrl.stepOffset(0, SkinSettingsController.AXIS_X, 5), "step B X +5 -> 76");
+			checkFloat(76f, fx.liveOffsets[OFFSET_ALL].x, "live preview X == 76");
+			fx.injectedLoader.set((type, cfg) -> {
+				ProbePlaySkin reloadedB = new ProbePlaySkin(headerB);
+				SkinConfig.Offset applied = cfg.getProperties() != null && cfg.getProperties().getOffset() != null
+						&& cfg.getProperties().getOffset().length > 0
+						? cfg.getProperties().getOffset()[0]
+						: makeOffset("All", 76, 0, 0, 0, 0, 0);
+				reloadedB.getOffset().put(OFFSET_ALL, applied);
+				return reloadedB;
+			});
+			check(skinCtrl.applyLive(), "same-skin offset apply succeeds");
+			checkFloat(76f, fx.liveOffsets[OFFSET_ALL].x, "committed same-skin B X == 76");
+			skinCtrl.cancel();
+			checkFloat(76f, fx.liveOffsets[OFFSET_ALL].x, "cancel after commit keeps B X == 76");
+
+			// 4. Failed switch B (with unsaved preview edit +4 -> 80) -> Broken D rolls back cleanly to B & 76!
+			Skin skinBBeforeFail = fx.player.getSkin();
+			check(skinCtrl.stepOffset(0, SkinSettingsController.AXIS_X, 4), "unsaved edit on B -> 80");
+			checkFloat(80f, fx.liveOffsets[OFFSET_ALL].x, "unsaved preview 80");
+			ProbePlaySkin brokenD = new ProbePlaySkin(headerD);
+			brokenD.failPrepare = true;
+			brokenD.getOffset().put(OFFSET_ALL, makeOffset("All", 999, 0, 0, 0, 0, 0));
+			fx.injectedLoader.set((type, cfg) -> brokenD);
+			check(skinCtrl.selectSkinIndex(3), "select Broken D");
+			check(!skinCtrl.applyLive(), "switch B -> Broken D fails cleanly");
+			check(skinCtrl.isStatusError(), "Broken D failure sets statusError=true");
+			check(fx.player.getSkin() == skinBBeforeFail, "Skin B preserved on Broken D failure");
+			checkFloat(76f, fx.liveOffsets[OFFSET_ALL].x, "B baseline offset 76 preserved on failure rollback");
+
+			// 5. Switch B (OFFSET_ALL.x = 76) -> Skin C (no OFFSET_ALL declared) -> main.getOffset(OFFSET_ALL).x == 0!
+			ProbePlaySkin skinC = new ProbePlaySkin(headerC); // no OFFSET_ALL in skinC.getOffset()
+			fx.injectedLoader.set((type, cfg) -> skinC);
+			check(skinCtrl.selectSkinIndex(2), "select Skin C (no OFFSET_ALL)");
+			check(skinCtrl.applyLive(), "switch B -> Skin C succeeds");
+			check(fx.player.getSkin() == skinC, "active skin is C");
+			checkFloat(0f, fx.liveOffsets[OFFSET_ALL].x, "omitted OFFSET_ALL cleared to 0 (NOT 76)");
+
+			// 6. Cross-screen reopen: commit B (76), switch current to MusicSelector, call refresh() -> X is NOT overwritten back to 10!
+			ProbePlaySkin skinBRecommit = new ProbePlaySkin(headerB);
+			skinBRecommit.getOffset().put(OFFSET_ALL, makeOffset("All", 76, 0, 0, 0, 0, 0));
+			fx.injectedLoader.set((type, cfg) -> skinBRecommit);
+			check(skinCtrl.selectSkinIndex(1), "select Skin B again");
+			check(skinCtrl.applyLive(), "switch back to B (76)");
+			checkFloat(76f, fx.liveOffsets[OFFSET_ALL].x, "B offset is 76 before cross-screen reopen");
+
+			MusicSelector select = allocate(MusicSelector.class);
+			set(select, MainState.class, "main", fx.main);
+			set(select, MainState.class, "resource", fx.resource);
+			set(select, MainState.class, "timer", new TimerManager());
+			SkinHeader selHeader = makeHeader("skin/wave2/select_reopen.json", SkinType.MUSIC_SELECT, "SelectReopen");
+			ProbeSelectSkin selSkin = new ProbeSelectSkin(selHeader);
+			select.setSkin(selSkin);
+			set(fx.main, MainController.class, "current", select);
+
+			skinCtrl.refresh();
+			checkFloat(76f, fx.liveOffsets[OFFSET_ALL].x,
+					"cross-screen MusicSelector refresh does NOT overwrite OFFSET_ALL.x back to 10");
+		} finally {
+			deleteTree(tempDir);
+		}
+		passedSections++;
+	}
+
+	// ---- Section 11 ----------------------------------------------------------------------------
+
+	private static void testSection11PersistenceFailureVisibility() throws Exception {
+		Path tempDir = Files.createTempDirectory("wave2-sec11-");
+		try {
+			PlayFixture fx = new PlayFixture(tempDir);
+			fx.menuState.openLivePlayMenu(false);
+			fx.controller.openView(View.PLAY_SETTINGS);
+
+			// Seed preset slot 0 while disk is still writable so applyPreset(0, MODE) & clearPreset(0) exercise persistence!
+			check(fx.controller.savePreset(0, "PreFail"), "seed preset 0 before breaking playerpath");
+
+			// Point config.playerpath to a regular FILE (NOT a directory) so PlayerConfig.writeWithResult MUST fail!
+			Path regularFile = tempDir.resolve("not_a_directory.txt");
+			Files.writeString(regularFile, "blocker", StandardCharsets.UTF_8);
+			fx.config.setPlayerpath(regularFile.toString());
+
+			// 1. Persistent MODE edits return false AND statusError == true
+			fx.controller.setExplicitEditTarget(SettingTier.MODE);
+			check(!fx.controller.stepSetting(PlaySettingKey.LIFT, 1), "stepSetting(LIFT) at MODE returns false on write fail");
+			check(fx.controller.isStatusError(), "stepSetting write fail sets statusError=true");
+
+			check(!fx.controller.resetToDefault(PlaySettingKey.LIFT), "resetToDefault(LIFT) at MODE returns false on write fail");
+			check(fx.controller.isStatusError(), "resetToDefault write fail sets statusError=true");
+
+			check(!fx.controller.setSkinOverrideEnabled(true), "setSkinOverrideEnabled(true) returns false on write fail");
+			check(fx.controller.isStatusError(), "setSkinOverrideEnabled write fail sets statusError=true");
+
+			check(!fx.controller.setDefaultSaveTarget(SettingTier.SESSION), "setDefaultSaveTarget(SESSION) returns false on write fail");
+			check(fx.controller.isStatusError(), "setDefaultSaveTarget write fail sets statusError=true");
+
+			// 2. Preset persistent ops return false AND statusError == true
+			check(!fx.controller.savePreset(0, "FailSave"), "savePreset(0) returns false on write fail");
+			check(fx.controller.isStatusError(), "savePreset write fail sets statusError=true");
+
+			check(!fx.controller.applyPreset(0, SettingTier.MODE), "applyPreset(0, MODE) returns false on write fail");
+			check(fx.controller.isStatusError(), "applyPreset(MODE) write fail sets statusError=true");
+
+			check(!fx.controller.clearPreset(0), "clearPreset(0) returns false on write fail");
+			check(fx.controller.isStatusError(), "clearPreset write fail sets statusError=true");
+
+			// 3. Transient SESSION stepSetting(LIFT, +1) STILL returns true AND isStatusError == false (never writes disk!)
+			fx.controller.setExplicitEditTarget(SettingTier.SESSION);
+			check(fx.controller.stepSetting(PlaySettingKey.LIFT, 1), "transient SESSION stepSetting(LIFT) succeeds despite unwritable playerpath");
+			check(!fx.controller.isStatusError(), "transient SESSION stepSetting has statusError=false");
+
+			// 4. SkinSettingsController.applyLive() on BMSPlayer returns false + statusError=true while keeping new skin's live offset!
+			SkinHeader headerA = makeHeader(SKIN_A_PATH, SkinType.PLAY_7KEYS, "SkinA11");
+			SkinHeader headerB = makeHeader(SKIN_B_PATH, SkinType.PLAY_7KEYS, "SkinB11");
+			headerB.setCustomOffsets(new SkinHeader.CustomOffset[] {
+					new SkinHeader.CustomOffset("All", OFFSET_ALL, true, false, false, false, false, false)
+			});
+			ProbePlaySkin skinA = new ProbePlaySkin(headerA);
+			skinA.getOffset().put(OFFSET_ALL, makeOffset("All", 12, 0, 0, 0, 0, 0));
+			fx.player.setSkin(skinA);
+			ProbePlaySkin skinB = new ProbePlaySkin(headerB);
+			skinB.getOffset().put(OFFSET_ALL, makeOffset("All", 88, 0, 0, 0, 0, 0));
+			fx.injectedLoader.set((type, cfg) -> skinB);
+
+			SkinSettingsController playSkinCtrl = new SkinSettingsController(
+					fx.main, () -> List.of(headerA, headerB), fx.main::getOffset);
+			playSkinCtrl.refresh();
+			check(playSkinCtrl.stepSkin(1), "select Skin B on BMSPlayer");
+			check(!playSkinCtrl.applyLive(), "BMSPlayer applyLive() returns false when persistence fails");
+			check(playSkinCtrl.isStatusError(), "BMSPlayer applyLive() sets statusError=true on persistence fail");
+			check(fx.player.getSkin() == skinB, "newly applied PlaySkin B remains active live");
+			checkFloat(88f, fx.liveOffsets[OFFSET_ALL].x, "newly applied PlaySkin B live offset 88 preserved");
+
+			// 5. SkinSettingsController.applyLive() on MusicSelector returns false + statusError=true while keeping new skin's live offset!
+			TestableMusicSelector select = allocate(TestableMusicSelector.class);
+			select.loaderRef = new AtomicReference<>();
+			set(select, MainState.class, "main", fx.main);
+			set(select, MainState.class, "resource", fx.resource);
+			set(select, MainState.class, "timer", new TimerManager());
+			SkinHeader selA = makeHeader("skin/wave2/sel11_a.json", SkinType.MUSIC_SELECT, "SelA11");
+			SkinHeader selB = makeHeader("skin/wave2/sel11_b.json", SkinType.MUSIC_SELECT, "SelB11");
+			ProbeSelectSkin selSkinA = new ProbeSelectSkin(selA);
+			selSkinA.getOffset().put(OFFSET_ALL, makeOffset("All", 14, 0, 0, 0, 0, 0));
+			select.setSkin(selSkinA);
+			ProbeSelectSkin selSkinB = new ProbeSelectSkin(selB);
+			selSkinB.getOffset().put(OFFSET_ALL, makeOffset("All", 92, 0, 0, 0, 0, 0));
+			select.loaderRef.set((type, cfg) -> selSkinB);
+			set(fx.main, MainController.class, "current", select);
+
+			SkinSettingsController selSkinCtrl = new SkinSettingsController(
+					fx.main, () -> List.of(selA, selB), fx.main::getOffset);
+			selSkinCtrl.refresh();
+			check(selSkinCtrl.stepSkin(1), "select SelB11 on MusicSelector");
+			check(!selSkinCtrl.applyLive(), "MusicSelector applyLive() returns false when persistence fails");
+			check(selSkinCtrl.isStatusError(), "MusicSelector applyLive() sets statusError=true on persistence fail");
+			check(select.getSkin() == selSkinB, "newly applied MusicSelectSkin B remains active live");
+			checkFloat(92f, fx.liveOffsets[OFFSET_ALL].x, "newly applied MusicSelectSkin B live offset 92 preserved");
+		} finally {
+			deleteTree(tempDir);
+		}
+		passedSections++;
+	}
+
+	// ---- Section 12 ----------------------------------------------------------------------------
+
+	private static void testSection12RealEscExitsAdjustModeFirstAndFocusChangedAndCjkFonts() throws Exception {
+		Path tempDir = Files.createTempDirectory("wave2-sec12-");
+		try {
+			PlayFixture fx = new PlayFixture(tempDir);
+			set(fx.player, BMSPlayer.class, "state", BMSPlayer.STATE_READY);
+
+			// Wire inGameMenuNavListener into MainController just like MainController.create() does!
+			fx.main.setInGameMenuHooks(null, null, fx.controller::handleNavAction);
+
+			// 1. Open MODAL menu via real MainController.toggleInGameMenu(), enter PLAY_SETTINGS, CONFIRM into adjustMode
+			fx.main.toggleInGameMenu();
+			checkEq(MenuInputMode.MODAL, fx.menuState.getInputMode(), "STATE_READY toggleInGameMenu opens MODAL");
+			fx.controller.openView(View.PLAY_SETTINGS);
+			checkEq(View.PLAY_SETTINGS, fx.controller.getCurrentView(), "in PLAY_SETTINGS");
+			fx.controller.handleNavAction(InGameMenuState.PrePlayNavAction.CONFIRM);
+			check(fx.controller.isAdjustMode(), "adjustMode == true after CONFIRM on HISPEED");
+
+			// ESC #1 via real MainController.toggleInGameMenu() -> exits adjustMode ONLY, STAYS in PLAY_SETTINGS!
+			fx.main.toggleInGameMenu();
+			check(!fx.controller.isAdjustMode(), "real ESC #1 exited adjustMode");
+			checkEq(View.PLAY_SETTINGS, fx.controller.getCurrentView(), "real ESC #1 stayed in PLAY_SETTINGS (NOT ROOT)");
+			check(fx.menuState.isOpen(), "menu still open after ESC #1");
+
+			// ESC #2 -> pops PLAY_SETTINGS to ROOT
+			fx.main.toggleInGameMenu();
+			checkEq(View.ROOT, fx.controller.getCurrentView(), "real ESC #2 popped to ROOT");
+			check(fx.menuState.isOpen(), "menu still open at ROOT after ESC #2");
+
+			// ESC #3 -> closes menu
+			fx.main.toggleInGameMenu();
+			check(!fx.menuState.isOpen(), "real ESC #3 closed menu");
+
+			// 2. consumeFocusChanged(): true on UP/DOWN focus moves, false on pure value edits (stepSetting)
+			fx.menuState.openModal(true);
+			fx.controller.openView(View.PLAY_SETTINGS);
+			fx.controller.consumeFocusChanged(); // drain initial open flag
+			check(!fx.controller.consumeFocusChanged(), "consumeFocusChanged drains to false");
+
+			fx.controller.handleNavAction(InGameMenuState.PrePlayNavAction.DOWN);
+			check(fx.controller.consumeFocusChanged(), "DOWN focus move sets focusChanged=true");
+			check(!fx.controller.consumeFocusChanged(), "consumeFocusChanged resets after read");
+
+			fx.controller.handleNavAction(InGameMenuState.PrePlayNavAction.UP);
+			check(fx.controller.consumeFocusChanged(), "UP focus move sets focusChanged=true");
+
+			// Pure value edit via stepSetting must NOT trigger focusChanged (no scroll jump on mouse click!)
+			check(fx.controller.stepSetting(PlaySettingKey.LANECOVER, 1), "pure stepSetting succeeds");
+			check(!fx.controller.consumeFocusChanged(), "pure value edit leaves focusChanged=false");
+
+			// 3. InGameMenuOverlay.discoverSystemCjkFallbackFonts() returns non-empty readable font paths on Windows!
+			String[] cjkFonts = InGameMenuOverlay.discoverSystemCjkFallbackFonts();
+			check(cjkFonts != null && cjkFonts.length > 0, "discoverSystemCjkFallbackFonts() non-empty on Windows");
+			boolean anyReadable = false;
+			for (String fontPath : cjkFonts) {
+				if (fontPath != null && Files.isRegularFile(Path.of(fontPath)) && Files.isReadable(Path.of(fontPath))) {
+					anyReadable = true;
+					break;
+				}
+			}
+			check(anyReadable, "at least one discovered system CJK fallback font is a readable file: " + Arrays.toString(cjkFonts));
+		} finally {
+			deleteTree(tempDir);
 		}
 		passedSections++;
 	}

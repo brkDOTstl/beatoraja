@@ -510,6 +510,17 @@ public final class MainController {
 
 	private InGameMenuState.EscLayerResult resolveInGameMenuEsc(Runnable openAction) {
 		final boolean hasSelectClickPanel = current instanceof MusicSelector select && select.getClickPanel() != 0;
+		if (!isAnyTextInputActive()
+				&& favoriteOverlay == null
+				&& skinAdjustment == null
+				&& !hasSelectClickPanel
+				&& inGameMenuState != null
+				&& inGameMenuState.isOpen()
+				&& inGameMenuAdjustMode
+				&& inGameMenuNavListener != null) {
+			inGameMenuNavListener.accept(InGameMenuState.PrePlayNavAction.BACK);
+			return InGameMenuState.EscLayerResult.NONE;
+		}
 		return getInGameMenuState().resolveEscPress(
 				isAnyTextInputActive(),
 				favoriteOverlay != null,
@@ -1023,7 +1034,11 @@ public final class MainController {
 		}
 		if (inGameMenuState != null && inGameMenuState.isModalMenu()) {
 			if (!inGameMenuState.isTextInputActive() && input.isControlKeyPressed(ControlKeys.ESCAPE)) {
-				resolveInGameMenuEsc(null);
+				if (inGameMenuAdjustMode && inGameMenuNavListener != null) {
+					inGameMenuNavListener.accept(InGameMenuState.PrePlayNavAction.BACK);
+				} else {
+					resolveInGameMenuEsc(null);
+				}
 			}
 			if (inGameMenuState.isModalMenu()) {
 				final InGameMenuState.PrePlayNavAction nav = inGameMenuState.pollPrePlayNavigation(

@@ -299,18 +299,28 @@ public final class SkinSettingsController {
 
 	/**
 	 * Reloads the active screen's skin catalog, custom options, custom files, and custom offsets.
-	 * Reverts any pending unsaved live offset edits from a previous session first.
+	 * Reverts any pending unsaved live offset edits on the still-active skin first.
 	 */
 	public void refresh() {
-		revertLiveOffsetsOnly();
+		refresh(true);
+	}
+
+	private void refresh(boolean revertPendingLiveOffsets) {
+		final MainState nextState = stateSupplier.get();
+		final Skin nextSkin = nextState != null ? nextState.getSkin() : null;
+		// Only revert unsaved live offsets when still bound to the exact same screen and skin instance;
+		// after a committed swap or cross-screen transition, stale snapshots must never overwrite live offsets.
+		if (revertPendingLiveOffsets && boundState != null && boundState == nextState && boundSkin != null && boundSkin == nextSkin) {
+			revertLiveOffsetsOnly();
+		}
 		options.clear();
 		files.clear();
 		offsets.clear();
 		availableSkins = List.of();
 		activeSkinIndex = -1;
 		selectedSkinIndex = -1;
-		boundState = stateSupplier.get();
-		boundSkin = boundState != null ? boundState.getSkin() : null;
+		boundState = nextState;
+		boundSkin = nextSkin;
 		activeHeader = boundSkin != null ? boundSkin.header : null;
 		activeSkinType = boundState != null ? boundState.getActiveSkinType() : null;
 		activePlaySide = boundState != null && boundState.getActiveSkinPlaySide() != null
@@ -371,8 +381,18 @@ public final class SkinSettingsController {
 
 		final boolean applied = boundState.applyInGameMenuSkinChange(target, draft);
 		if (applied) {
+			final boolean persistFailed = boundState.wasLastMenuSkinPersistFailed();
 			final String appliedName = target != null ? skinDisplayName(target) : getActiveSkinName();
-			refresh();
+			// Discard old skin offset snapshots BEFORE re-binding so the newly applied skin's
+			// live offsets (including newly applied values or cleared offsets) are never overwritten.
+			offsets.clear();
+			refresh(false);
+			if (persistFailed) {
+				setStatus(switching
+						? ("皮肤已切换为 " + appliedName + "，但保存玩家配置失败（下次启动可能无法保留）")
+						: ("皮肤设置已应用，但保存玩家配置失败（下次启动可能无法保留）"), true);
+				return false;
+			}
 			setStatus(switching ? ("已切换皮肤: " + appliedName) : ("已应用皮肤设置: " + appliedName), false);
 			return true;
 		}

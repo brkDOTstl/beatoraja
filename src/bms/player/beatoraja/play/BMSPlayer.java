@@ -1291,6 +1291,7 @@ public class BMSPlayer extends MainState {
 	@Override
 	protected boolean applyInGameMenuSkinChange(
 			SkinHeader target, SkinConfig.Property draft, BiFunction<SkinType, SkinConfig, Skin> loader) {
+		setLastMenuSkinPersistFailed(false);
 		if (preparingSkinPreview || !canSwitchSkinFromMenu() || loader == null) {
 			return false;
 		}
@@ -1361,7 +1362,8 @@ public class BMSPlayer extends MainState {
 		candidate.setEditableNoteProperties(storedProps);
 		activeSkinKey = SettingsResolver.skinPathFor(profile, type, side);
 		if (resource.getConfig() != null && !PreviewGuard.blocks("player config write")) {
-			PlayerConfig.writeWithResult(resource.getConfig().getPlayerpath(), profile);
+			final boolean persisted = PlayerConfig.writeWithResult(resource.getConfig().getPlayerpath(), profile);
+			setLastMenuSkinPersistFailed(!persisted);
 		}
 		if (switching && restoredHSReplayConfig == null) {
 			refreshAllLivePlaySettingsFromMenu();

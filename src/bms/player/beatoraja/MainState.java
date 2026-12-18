@@ -33,6 +33,7 @@ public abstract class MainState {
 	private Skin skin;
 
 	private Stage stage;
+	private boolean lastMenuSkinPersistFailed;
 	
 	public final TimerManager timer;
 	
@@ -255,9 +256,18 @@ public abstract class MainState {
 		return applyInGameMenuSkinChange(target, draft, (type, candidate) -> SkinLoader.loadPracticePreview(this, type, candidate));
 	}
 
+	public boolean wasLastMenuSkinPersistFailed() {
+		return lastMenuSkinPersistFailed;
+	}
+
+	protected final void setLastMenuSkinPersistFailed(boolean failed) {
+		this.lastMenuSkinPersistFailed = failed;
+	}
+
 	/** Test seam of {@link #applyInGameMenuSkinChange(SkinHeader, SkinConfig.Property)} with an injected loader. */
 	protected boolean applyInGameMenuSkinChange(SkinHeader target, SkinConfig.Property draft,
 			BiFunction<SkinType, SkinConfig, Skin> loader) {
+		setLastMenuSkinPersistFailed(false);
 		if (loader == null || !canSwitchSkinFromMenu() || resource == null || resource.getPlayerConfig() == null) {
 			return false;
 		}
@@ -294,8 +304,9 @@ public abstract class MainState {
 			return false;
 		}
 		storeMenuSkinSelection(profile, type, side, configured, path, switching, saved, properties);
-		if (resource.getConfig() != null) {
-			PlayerConfig.writeWithResult(resource.getConfig().getPlayerpath(), profile);
+		if (resource.getConfig() != null && !bms.player.beatoraja.preview.PreviewGuard.blocks("player config write")) {
+			final boolean persisted = PlayerConfig.writeWithResult(resource.getConfig().getPlayerpath(), profile);
+			setLastMenuSkinPersistFailed(!persisted);
 		}
 		return true;
 	}

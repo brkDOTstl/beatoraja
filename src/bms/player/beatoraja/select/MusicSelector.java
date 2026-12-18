@@ -404,6 +404,7 @@ public class MusicSelector extends MainState {
 			}
 		}
 		manager.updateIRTables();
+		manager.applyLoadedScoreOrder();
 		final Bar current = manager.getSelected();
         if(timer.getNowTime() > getSkin().getInput()){
         	timer.switchTimer(TIMER_STARTINPUT, true);

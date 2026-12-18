@@ -356,10 +356,76 @@ public final class Stage3AFolderLampAndBatchScoreTest {
 				}
 			}
 			check(sawRivalScore, "S2 at least one SongBar received a batched rival score");
+			verifyColdScoreSort(w);
 		}
 	}
 
 	// =============================================================================================
+	private static void verifyColdScoreSort(World w) throws Exception {
+		var manager = w.barManager;
+		var renderer = allocate(BarRenderer.class);
+		set(w.select, MusicSelector.class, "bar", renderer);
+		set(manager, BarManager.class, "structureDirty", false);
+		set(manager, BarManager.class, "currentDirIsSortable", true);
+		w.pconfig.setSortid(BarSorter.CLEAR.name());
+		set(w.select, MusicSelector.class, "rivalcache", null);
+		final SongData a = w.allScannedSongs.get(0), b = w.allScannedSongs.get(1), c = w.allScannedSongs.get(2);
+		AtomicInteger reads = new AtomicInteger();
+		ScoreDataCache scores = new ScoreDataCache() {
+			@Override protected ScoreData readScoreDatasFromSource(SongData song, int lnmode) {
+				throw new AssertionError("Got a single score lookup during cold directory loading");
+			}
+			@Override protected void readScoreDatasFromSource(ScoreDataCollector collector, SongData[] songs, int lnmode) {
+				reads.incrementAndGet();
+				for (SongData song : songs) {
+					ScoreData score = new ScoreData();
+					score.setClear(song == a ? 7 : song == b ? 2 : 4);
+					collector.collect(song, score);
+				}
+			}
+		};
+		set(w.select, MusicSelector.class, "scorecache", scores);
+		Bar pinned = new SongBar(b), one = new SongBar(a), two = new SongBar(b), three = new SongBar(c);
+		Bar[] initial = {pinned, one, two, three};
+		manager.currentsongs = initial;
+		manager.selectedindex = 1;
+		var loader = new BarManager.BarContentsLoaderThread(w.select, initial, false, BarSorter.CLEAR, 1);
+		set(manager, BarManager.class, "initialLoader", loader);
+		manager.loader = loader;
+		loader.start();
+		loader.join(10000);
+		check(!loader.isAlive(), "score sort finished");
+		check(reads.get() == 1 && manager.currentsongs == initial && initial[1] == one, "worker never reorders the live bar array");
+		manager.selectedindex = 3; // Player moved after the directory opened.
+		manager.applyLoadedScoreOrder();
+		check(manager.currentsongs[0] == pinned && manager.currentsongs[1] == two
+				&& manager.currentsongs[2] == three && manager.currentsongs[3] == one, "CLEAR sorted on first entry");
+		check(manager.selectedindex == 2 && manager.getSelected() == three, "keep latest selected object");
+		Bar[] applied = manager.currentsongs;
+		manager.applyLoadedScoreOrder();
+		check(applied == manager.currentsongs && reads.get() == 1, "no repeated work per frame");
+
+		for (String change : new String[]{"sort", "directory", "stop", "fixed-order"}) {
+			w.pconfig.setSortid("CLEAR");
+			Bar[] stale = {new SongBar(a), new SongBar(b)};
+			manager.currentsongs = stale;
+			manager.selectedindex = 0;
+			loader = new BarManager.BarContentsLoaderThread(w.select, stale, false, BarSorter.CLEAR, 0);
+			set(manager, BarManager.class, "initialLoader", loader);
+			manager.loader = loader;
+			loader.run();
+			switch (change) {
+				case "sort" -> w.pconfig.setSortid("TITLE");
+				case "directory" -> manager.currentsongs = stale.clone();
+				case "stop" -> manager.stopLoader();
+				case "fixed-order" -> set(manager, BarManager.class, "currentDirIsSortable", false);
+			}
+			Bar[] expected = manager.currentsongs;
+			manager.applyLoadedScoreOrder();
+			check(manager.currentsongs == expected && manager.getSelected() == stale[0], "discard stale sort after " + change);
+		}
+	}
+
 	// S3: Restart cold first-open (folder_lamp_cache.v1.bin) + strict invalidation
 	// =============================================================================================
 	private static void verifyS3RestartDiskCacheAndStrictInvalidation(Path dir) throws Exception {

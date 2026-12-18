@@ -575,10 +575,8 @@ public final class BarManager {
 				}
 			}
 
-			if(isSortable) {
-				final BarSorter sorter = BarSorter.valueOf(select.main.getPlayerConfig().getSortid());
-			    sort(newcurrentsongs, sorter != null ? sorter : BarSorter.TITLE);
-			}
+			final BarSorter sorter = isSortable ? BarSorter.valueOf(config.getSortid()) : null;
+			if (sorter != null) sort(newcurrentsongs, sorter);
 
 			Array<Bar> bars = new Array<Bar>();
 			boolean scoreFilteredRandom = false;
@@ -646,7 +644,7 @@ public final class BarManager {
 			if (loader != null) {
 				loader.stopRunning();
 			}
-			loader = new BarContentsLoaderThread(select, currentsongs, false);
+			loader = new BarContentsLoaderThread(select, currentsongs, false, sorter, leadingExecutableCount);
 			initialLoader = loader;
 			loader.start();
 			select.getScoreDataProperty().update(currentsongs[selectedindex].getScore(),
@@ -670,6 +668,29 @@ public final class BarManager {
 		}
 		Logger.getGlobal().warning("楽曲がありません");
 		return false;
+	}
+
+	/** Apply a completed cold-cache sort once, on the selection thread, without moving the cursor to a different chart. */
+	void applyLoadedScoreOrder() {
+		BarContentsLoaderThread active = loader;
+		if (active == null) return;
+		Bar[] sorted = active.scoreOrder;
+		if (sorted == null) return;
+		active.scoreOrder = null;
+		if (active != initialLoader || active.stop || disposed || structureDirty
+				|| !currentDirIsSortable || active.bars != currentsongs
+				|| active.rival != select.getRivalScoreDataCache()) return;
+		PlayerConfig player = select.resource.getPlayerConfig();
+		if (!active.sorter.name().equals(player.getSortid()) || active.loadedLnMode != player.getLnmode()) return;
+		Bar selected = getSelected();
+		if (selected == null) return;
+		for (int i = 0; i < sorted.length; i++) {
+			if (sorted[i] != selected) continue;
+			currentsongs = sorted;
+			selectedindex = i;
+			select.getBarRender().updateBarText();
+			return;
+		}
 	}
 
 	static void sort(Bar[] bars, BarSorter sorter) {
@@ -1212,8 +1233,12 @@ public final class BarManager {
 		/**
 		 * データ読み込み対象の選曲バー
 		 */
-		private Bar[] bars;
+		private final Bar[] bars;
 		private final boolean pixmapsOnly;
+		private final BarSorter sorter;
+		private final int pinned;
+		private int loadedLnMode;
+		private volatile Bar[] scoreOrder;
 		/**
 		 * 読み込み終了フラグ
 		 */
@@ -1228,6 +1253,12 @@ public final class BarManager {
 		}
 
 		BarContentsLoaderThread(MusicSelector select, Bar[] bar, boolean pixmapsOnly) {
+			this(select, bar, pixmapsOnly, null, 0);
+		}
+
+		BarContentsLoaderThread(MusicSelector select, Bar[] bar, boolean pixmapsOnly, BarSorter sorter, int pinned) {
+			this.sorter = sorter;
+			this.pinned = pinned;
 			this.select = select;
 			this.bars = bar;
 			this.pixmapsOnly = pixmapsOnly;
@@ -1240,6 +1271,7 @@ public final class BarManager {
 			final MainController main = select.main;
 			if (!pixmapsOnly) {
 				boolean nonPixmapFailed = false;
+				boolean fetched = false;
 				final PlayerConfig config = select.resource.getPlayerConfig();
 				final int lnmode = config.getLnmode();
 				final ScoreDataCache scoreCache = select.getScoreDataCache();
@@ -1262,6 +1294,7 @@ public final class BarManager {
 							}
 						}
 						if (!pendingSongs.isEmpty() && !stop) {
+							fetched = true;
 							scoreCache.readScoreDatas((sd, score) -> {
 								if (stop) {
 									return;
@@ -1301,6 +1334,7 @@ public final class BarManager {
 							}
 						}
 						if (pendingRivalSongs != null && !pendingRivalSongs.isEmpty() && !stop) {
+							fetched = true;
 							rival.readScoreDatas((sd, rivalScore) -> {
 								if (stop) {
 									return;
@@ -1319,6 +1353,21 @@ public final class BarManager {
 					} catch (RuntimeException e) {
 						nonPixmapFailed = true;
 						Logger.getGlobal().warning("選曲バーのライバルスコアを読み込めませんでした : " + e);
+					}
+				}
+
+				// Publish only after both batches. Keep the original array stable for the rest of
+				// this loader (replays, banners, folder lamps), and keep random actions pinned.
+				if (fetched && !stop && sorter != null && sorter.isScoreDependent() && bars.length - pinned > 1) {
+					Bar[] ordered = bars.clone();
+					try {
+						Arrays.sort(ordered, pinned, ordered.length, sorter.sorter);
+						if (!stop && !Arrays.equals(bars, ordered)) {
+							loadedLnMode = lnmode;
+							scoreOrder = ordered;
+						}
+					} catch (RuntimeException failure) {
+						Logger.getGlobal().warning("Could not sort newly loaded song scores: " + failure);
 					}
 				}
 

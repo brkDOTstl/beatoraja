@@ -26,7 +26,7 @@ final class MenuTheme implements Disposable {
 			SURFACE = Color.valueOf("121925"), SUBTLE = Color.valueOf("192332"),
 			ACTIVE = Color.valueOf("1d393f"), RULE = Color.valueOf("2b3545");
 
-	enum Symbol { PLAY, RETRY, STOP, MIXER, LAYERS, PRESET, USER, POWER, BACK, NEXT, CLOSE, GRIP, SOUND, KEYS }
+	enum Symbol { PLAY, RETRY, STOP, MIXER, LAYERS, PRESET, USER, POWER, BACK, NEXT, CLOSE, GRIP, SOUND, KEYS, SYSTEM }
 
 	final BitmapFont body, headline, small;
 	final Label.LabelStyle title, normal, emphasis, secondary, faint, accent, hint, error;
@@ -105,7 +105,7 @@ final class MenuTheme implements Disposable {
 	Image icon(Symbol symbol, Color tint) {
 		if (atlas == null) return new Image();
 		int index = symbol.ordinal();
-		Image icon = new Image(new TextureRegion(atlas, (index % 7) * 72, 48 + (index / 7) * 72, 72, 72));
+		Image icon = new Image(new TextureRegion(atlas, (index % 10) * 72, 48 + (index / 10) * 72, 72, 72));
 		icon.setColor(tint);
 		icon.setTouchable(Touchable.disabled);
 		return icon;
@@ -169,7 +169,7 @@ final class MenuTheme implements Disposable {
 
 	/** Icons are drawn once at 3x. Mipmaps keep thin strokes legible on small surfaces. */
 	private record Pen(Pixmap pix, int x, int y) {
-		Pen(Pixmap p, int i) { this(p, i % 7 * 72, 48 + i / 7 * 72); }
+		Pen(Pixmap p, int i) { this(p, i % 10 * 72, 48 + i / 10 * 72); }
 		void dot(int a, int b) { pix.fillCircle(x + 3 * a, y + 3 * b, 3); }
 		void line(int... points) {
 			for (int i = 2; i < points.length; i += 2) {
@@ -214,6 +214,18 @@ final class MenuTheme implements Disposable {
 			}
 			case SOUND -> { p.line(3, 10, 3, 14); p.line(8, 6, 8, 18); p.line(13, 3, 13, 21);
 				p.line(18, 7, 18, 17); p.line(22, 10, 22, 14); }
+			case SYSTEM -> {
+				p.arc(12, 12, 3, 0, 360);
+				p.arc(12, 12, 7, 0, 360);
+				for (int a = 0; a < 360; a += 45) {
+					double rad = Math.toRadians(a);
+					int x1 = 12 + (int) Math.round(7.2 * Math.cos(rad));
+					int y1 = 12 + (int) Math.round(7.2 * Math.sin(rad));
+					int x2 = 12 + (int) Math.round(10.0 * Math.cos(rad));
+					int y2 = 12 + (int) Math.round(10.0 * Math.sin(rad));
+					p.line(x1, y1, x2, y2);
+				}
+			}
 		}
 	}
 

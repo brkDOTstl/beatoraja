@@ -880,19 +880,138 @@ public class Config implements Validatable {
 	}
 
 	public static void write(Config config) {
-		if (config == null || bms.player.beatoraja.preview.PreviewGuard.blocks("config write")) {
-			return;
+		final String error = writeWithResult(configpath, config);
+		if (error != null) {
+			Logger.getGlobal().severe("設定ファイルの保存失敗 : " + error);
 		}
-		config.validate();
-		Json json = new Json();
-		json.setUsePrototypes(false);
-		json.setOutputType(OutputType.json);
+	}
+
+	/**
+	 * Validates and atomically writes {@code config} to {@code path}, recursively preserving any
+	 * unknown JSON keys at the root level and inside nested objects (e.g. external launcher fields).
+	 *
+	 * <p>If an existing non-empty file at {@code path} is unreadable, exceeds 16 MiB, contains
+	 * malformed JSON, or does not have a JSON object root, this method returns a short error message
+	 * (without raw JSON content) and leaves the existing file untouched.
+	 *
+	 * @return {@code null} on success (or when blocked by {@code PreviewGuard}), or a non-empty error string on failure
+	 */
+	public static String writeWithResult(Path path, Config config) {
+		if (config == null) {
+			return "config is null";
+		}
+		if (bms.player.beatoraja.preview.PreviewGuard.blocks("config write")) {
+			return null;
+		}
+		final Path targetPath = path != null ? path : configpath;
 		try {
-			SafeFiles.write(configpath, json.prettyPrint(config).getBytes(StandardCharsets.UTF_8));
-		} catch (IOException | RuntimeException e) {
-			Logger.getGlobal().severe("設定ファイルの保存失敗 : " + e);
-			e.printStackTrace();
+			config.validate();
+			final Json json = new Json();
+			json.setUsePrototypes(false);
+			json.setOutputType(OutputType.json);
+			final JsonReader reader = new JsonReader();
+			final JsonValue serialized = reader.parse(json.toJson(config));
+			if (serialized == null || !serialized.isObject()) {
+				return "failed to serialize system config";
+			}
+			final String mergeError = preserveUnknownKeys(targetPath, reader, serialized);
+			if (mergeError != null) {
+				return mergeError;
+			}
+			final byte[] payload = serialized.prettyPrint(OutputType.json, 0).getBytes(StandardCharsets.UTF_8);
+			if (payload.length > MAX_CONFIG_FILE_SIZE) {
+				return "serialized config_sys.json exceeds 16 MiB limit";
+			}
+			final Path parent = targetPath.toAbsolutePath().getParent();
+			if (parent != null) {
+				Files.createDirectories(parent);
+			}
+			SafeFiles.write(targetPath, payload);
+			return null;
+		} catch (IOException e) {
+			return "failed to write config_sys.json (" + e.getClass().getSimpleName() + ")";
+		} catch (RuntimeException e) {
+			return "failed to save config_sys.json (" + e.getClass().getSimpleName() + ")";
 		}
+	}
+
+	private static String preserveUnknownKeys(Path targetPath, JsonReader reader, JsonValue serialized) {
+		if (!Files.exists(targetPath)) {
+			return null;
+		}
+		if (!Files.isRegularFile(targetPath)) {
+			return "existing config_sys.json is not a regular file";
+		}
+		final long existingSize;
+		try {
+			existingSize = Files.size(targetPath);
+		} catch (IOException e) {
+			return "failed to stat existing config_sys.json (" + e.getClass().getSimpleName() + ")";
+		}
+		if (existingSize > MAX_CONFIG_FILE_SIZE) {
+			return "existing config_sys.json exceeds 16 MiB limit";
+		}
+		if (existingSize == 0L) {
+			return null;
+		}
+		final String raw;
+		try {
+			raw = Files.readString(targetPath, StandardCharsets.UTF_8);
+		} catch (IOException e) {
+			return "failed to read existing config_sys.json (" + e.getClass().getSimpleName() + ")";
+		}
+		final JsonValue existing;
+		try {
+			existing = reader.parse(raw);
+		} catch (RuntimeException e) {
+			return "existing config_sys.json is malformed JSON (" + e.getClass().getSimpleName() + ")";
+		}
+		if (existing == null || !existing.isObject()) {
+			return "existing config_sys.json root must be a JSON object";
+		}
+		mergeUnknownObjectChildren(existing, serialized);
+		return null;
+	}
+
+	/** Strictly read-only traversal of {@code source}; deep-copies unknown subtrees into {@code target}. */
+	private static void mergeUnknownObjectChildren(JsonValue source, JsonValue target) {
+		for (JsonValue child = source.child; child != null; child = child.next) {
+			if (child.name == null) {
+				continue;
+			}
+			final JsonValue existingTarget = target.get(child.name);
+			if (existingTarget == null) {
+				target.addChild(child.name, deepCopyJsonValue(child));
+			} else if (child.isObject() && existingTarget.isObject()) {
+				mergeUnknownObjectChildren(child, existingTarget);
+			}
+		}
+	}
+
+	private static JsonValue deepCopyJsonValue(JsonValue src) {
+		return switch (src.type()) {
+			case object -> {
+				final JsonValue copy = new JsonValue(JsonValue.ValueType.object);
+				for (JsonValue c = src.child; c != null; c = c.next) {
+					if (c.name != null) {
+						copy.addChild(c.name, deepCopyJsonValue(c));
+					}
+				}
+				yield copy;
+			}
+			case array -> {
+				final JsonValue copy = new JsonValue(JsonValue.ValueType.array);
+				for (JsonValue c = src.child; c != null; c = c.next) {
+					copy.addChild(deepCopyJsonValue(c));
+				}
+				yield copy;
+			}
+			case stringValue -> new JsonValue(src.asString());
+			case doubleValue -> new JsonValue(src.asDouble());
+			case longValue -> new JsonValue(src.asLong());
+			case booleanValue -> new JsonValue(src.asBoolean());
+			case nullValue -> new JsonValue(JsonValue.ValueType.nullValue);
+		};
 	}
 
 	public int getIrSendCount() {

@@ -3,7 +3,13 @@ package bms.player.beatoraja.menu;
 import static bms.player.beatoraja.input.KeyboardQueueTestSupport.allocate;
 import static bms.player.beatoraja.input.KeyboardQueueTestSupport.set;
 
+import java.io.IOException;
+import java.lang.reflect.Method;
+import java.nio.file.FileVisitResult;
+import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.SimpleFileVisitor;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -16,6 +22,7 @@ import com.badlogic.gdx.math.Rectangle;
 import com.badlogic.gdx.graphics.Color;
 import com.badlogic.gdx.graphics.Pixmap;
 import com.badlogic.gdx.graphics.Texture;
+import com.badlogic.gdx.graphics.g2d.BitmapFont;
 import com.badlogic.gdx.graphics.g2d.SpriteBatch;
 import com.badlogic.gdx.graphics.g2d.TextureRegion;
 import bms.player.beatoraja.BMSPlayerMode;
@@ -65,7 +72,9 @@ public final class InGameMenuStageTest extends ApplicationAdapter {
 	}
 
 	@Override public void create() {
+		Path tempDir = null;
 		try {
+			tempDir = Files.createTempDirectory("menu-stage-test-");
 			MainController main = allocate(MainController.class);
 			PlayerConfig player = new PlayerConfig();
 			player.setId("MenuTest");
@@ -73,6 +82,7 @@ public final class InGameMenuStageTest extends ApplicationAdapter {
 			set(main, MainController.class, "config", new Config());
 			set(main, MainController.class, "player", player);
 			set(main, MainController.class, "inGameMenuState", state);
+			setSystemConfigPath(main, tempDir.resolve("config_sys.json"));
 			SkinHeader header = new SkinHeader();
 			header.setPath(Path.of("skin/menu-test.json"));
 			header.setName("Test skin");
@@ -91,7 +101,7 @@ public final class InGameMenuStageTest extends ApplicationAdapter {
 			main.setInGameMenuHooks(stage, overlay::draw, controller::handleNavAction);
 			state.openModal(false);
 			overlay.draw();
-			check(count("游玩设置") == 1 && count("皮肤设置") == 1, "duplicate menu entries");
+			check(count("游玩设置") == 1 && count("皮肤设置") == 1 && count("系统设置") == 1, "duplicate or missing menu entries");
 			click("游玩设置");
 			check(controller.getCurrentView() == InGameMenuController.View.PLAY_SETTINGS, "settings click");
 			for (int i = 0; i < 14; i++) {
@@ -117,6 +127,10 @@ public final class InGameMenuStageTest extends ApplicationAdapter {
 					"ESC skipped a layer");
 			controller.handleBackAction();
 			overlay.draw();
+
+			// Wave 4: View.SYSTEM_SETTINGS across all 4 tabs + pending-restart banner (0 clipped buttons, 0 missing CJK glyphs)
+			checkSystemSettingsStage(main, state);
+
 			click("皮肤设置");
 			check(state.isDraggablePanelActive(), "missing floating skin panel");
 			float oldX = skins.getPanelX(), oldY = skins.getPanelY();
@@ -134,8 +148,100 @@ public final class InGameMenuStageTest extends ApplicationAdapter {
 			throw new AssertionError(ex);
 		} finally {
 			if (overlay != null) overlay.dispose();
+			if (tempDir != null) {
+				try { deleteRecursively(tempDir); } catch (IOException ignored) {}
+			}
 			Gdx.app.exit();
 		}
+	}
+
+	private void checkSystemSettingsStage(MainController main, InGameMenuState state) {
+		click("系统设置");
+		check(controller.getCurrentView() == InGameMenuController.View.SYSTEM_SETTINGS, "system settings click");
+		check(!state.isDraggablePanelActive(), "system settings must remain centered");
+		SystemSettingsController sys = main.getSystemSettingsController();
+		Resolution altRes = main.getConfig().getResolution() == Resolution.FULLHD ? Resolution.HD : Resolution.FULLHD;
+		check(sys.setResolution(altRes), "stage pending restart resolution for banner verification");
+		controller.markDirty();
+		overlay.draw();
+		check(count("撤销待重启") == 1, "pending-restart banner revert button must be visible");
+
+		for (SystemSettingsController.Tab tab : SystemSettingsController.Tab.values()) {
+			clickByName("SYSTEM_TAB_" + tab.name());
+			check(sys.getActiveTab() == tab, "active tab switched to " + tab);
+			check(count("撤销待重启") == 1, "pending-restart banner stays visible on tab " + tab);
+			checkNoClippedButtonsOrMissingGlyphs("SYSTEM_SETTINGS:" + tab.name());
+		}
+
+		click("撤销待重启");
+		check(!sys.hasPendingRestartSettings(), "clicking 撤销待重启 clears pending restart settings");
+		check(count("撤销待重启") == 0, "pending-restart banner dismissed after revert");
+		checkNoClippedButtonsOrMissingGlyphs("SYSTEM_SETTINGS:reverted");
+
+		clickByName("返回菜单");
+		check(controller.getCurrentView() == InGameMenuController.View.ROOT && state.isOpen(),
+				"header back button returns from SYSTEM_SETTINGS to ROOT");
+	}
+
+	private void checkNoClippedButtonsOrMissingGlyphs(String context) {
+		for (Actor actor : visible()) {
+			if (actor instanceof TextButton btn) {
+				float left = btn.localToStageCoordinates(new Vector2(0, 0)).x;
+				float right = btn.localToStageCoordinates(new Vector2(btn.getWidth(), 0)).x;
+				check(left >= -1f && right <= stage.getWidth() + 1f,
+						context + " clipped button '" + btn.getText() + "' [" + left + ", " + right
+								+ "] stageWidth=" + stage.getWidth());
+				checkFontGlyphs(btn.getLabel().getStyle().font, btn.getText(), context + " button");
+			} else if (actor instanceof Label lbl) {
+				checkFontGlyphs(lbl.getStyle().font, lbl.getText(), context + " label");
+			}
+		}
+	}
+
+	private static void checkFontGlyphs(BitmapFont font, CharSequence text, String context) {
+		if (font == null || text == null || text.length() == 0) return;
+		BitmapFont.BitmapFontData data = font.getData();
+		for (int i = 0; i < text.length(); i++) {
+			char ch = text.charAt(i);
+			if (Character.isWhitespace(ch) || Character.isISOControl(ch)) continue;
+			BitmapFont.Glyph glyph = data.getGlyph(ch);
+			check(glyph != null && glyph != data.missingGlyph && glyph.id == ch,
+					context + " missing glyph U+" + Integer.toHexString(ch) + " ('" + ch + "') in text: " + text);
+		}
+	}
+
+	private void clickByName(String name) {
+		Actor target = visible().stream()
+				.filter(a -> name.equals(a.getName()))
+				.findFirst()
+				.orElseThrow(() -> new AssertionError("Missing visible actor named " + name));
+		Vector2 at = target.localToScreenCoordinates(new Vector2(target.getWidth() / 2f, target.getHeight() / 2f));
+		check(stage.touchDown((int)at.x, (int)at.y, 0, 0), "down " + name);
+		check(stage.touchUp((int)at.x, (int)at.y, 0, 0), "up " + name);
+		overlay.draw();
+	}
+
+	private static void setSystemConfigPath(MainController main, Path path) throws Exception {
+		Method m = MainController.class.getDeclaredMethod("setSystemConfigPathForTest", Path.class);
+		m.setAccessible(true);
+		m.invoke(main, path);
+	}
+
+	private static void deleteRecursively(Path root) throws IOException {
+		if (root == null || !Files.exists(root)) return;
+		Files.walkFileTree(root, new SimpleFileVisitor<>() {
+			@Override
+			public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) throws IOException {
+				Files.deleteIfExists(file);
+				return FileVisitResult.CONTINUE;
+			}
+
+			@Override
+			public FileVisitResult postVisitDirectory(Path dir, IOException exc) throws IOException {
+				Files.deleteIfExists(dir);
+				return FileVisitResult.CONTINUE;
+			}
+		});
 	}
 
 	/** Inspect the actual framebuffer, including off-lane objects and both draw paths. */

@@ -42,6 +42,7 @@ public final class InGameMenuState {
 		NONE
 	}
 
+	public static final String SUBLAYER_SYSTEM_SETTINGS = "system-settings";
 	public static final int DEFAULT_REPEAT_INITIAL_MS = 300;
 	public static final int DEFAULT_REPEAT_INTERVAL_MS = 60;
 	public static final int DEFAULT_ANALOG_TICKS_PER_STEP = 3;

@@ -35,6 +35,7 @@ public final class InGameMenuController {
 	public static final String SUBLAYER_PLAY_SETTINGS = "play-settings";
 	public static final String SUBLAYER_SKIN_SETTINGS = SkinSettingsController.SUBLAYER_ID;
 	public static final String SUBLAYER_PRESETS = "presets";
+	public static final String SUBLAYER_SYSTEM_SETTINGS = InGameMenuState.SUBLAYER_SYSTEM_SETTINGS;
 	public static final String SUBLAYER_PLAYER_PROFILE = "player-profile";
 
 	public static final List<Mode> SELECTABLE_MODES = List.of(
@@ -51,6 +52,7 @@ public final class InGameMenuController {
 		PLAY_SETTINGS(SUBLAYER_PLAY_SETTINGS, "游玩设置"),
 		SKIN_SETTINGS(SUBLAYER_SKIN_SETTINGS, "皮肤设置"),
 		PRESETS(SUBLAYER_PRESETS, "自定义预设"),
+		SYSTEM_SETTINGS(SUBLAYER_SYSTEM_SETTINGS, "系统设置"),
 		PLAYER_PROFILE(SUBLAYER_PLAYER_PROFILE, "切换玩家");
 
 		private final String subLayerId;
@@ -89,6 +91,7 @@ public final class InGameMenuController {
 		PLAY_SETTINGS,
 		SKIN_SETTINGS,
 		PRESETS,
+		SYSTEM_SETTINGS,
 		PLAYER_PROFILE,
 		QUIT_GAME,
 		HOTKEY_SETTINGS
@@ -204,6 +207,10 @@ public final class InGameMenuController {
 		return skinSettingsController;
 	}
 
+	public SystemSettingsController getSystemSettingsController() {
+		return main.getSystemSettingsController();
+	}
+
 	public View getCurrentView() {
 		syncViewFromMenuState();
 		return currentView;
@@ -226,8 +233,11 @@ public final class InGameMenuController {
 	}
 
 	public boolean consumeDirty() {
-		final boolean wasDirty = dirty;
+		boolean wasDirty = dirty;
 		dirty = false;
+		if (currentView == View.SYSTEM_SETTINGS && main.getSystemSettingsController().consumeDirty()) {
+			wasDirty = true;
+		}
 		return wasDirty;
 	}
 
@@ -325,6 +335,8 @@ public final class InGameMenuController {
 				state.setDraggablePanelActive(false);
 				if (resolved == View.PLAY_SETTINGS) {
 					syncInitialMode();
+				} else if (resolved == View.SYSTEM_SETTINGS) {
+					main.getSystemSettingsController().onOpened();
 				}
 			}
 		}
@@ -416,6 +428,7 @@ public final class InGameMenuController {
 					canSkin ? "可拖动浮窗" : "当前不可切换"));
 			actions.add(new RootAction(RootActionId.HOTKEY_SETTINGS, "快捷键菜单", true, ""));
 			actions.add(new RootAction(RootActionId.PRESETS, "自定义预设 (1-3)", true, ""));
+			actions.add(new RootAction(RootActionId.SYSTEM_SETTINGS, "系统设置", true, "显示、音频、输入设备、性能监控与按键配置"));
 			actions.add(new RootAction(RootActionId.PLAYER_PROFILE, "切换玩家", true, pendingHint));
 		} else if (current instanceof MusicSelector) {
 			actions.add(new RootAction(RootActionId.RESUME, "继续选曲", true, "ESC"));
@@ -424,6 +437,7 @@ public final class InGameMenuController {
 					canSkin ? "可拖动浮窗" : "当前不可切换"));
 			actions.add(new RootAction(RootActionId.HOTKEY_SETTINGS, "快捷键菜单", true, ""));
 			actions.add(new RootAction(RootActionId.PRESETS, "自定义预设 (1-3)", true, ""));
+			actions.add(new RootAction(RootActionId.SYSTEM_SETTINGS, "系统设置", true, "显示、音频、输入设备、性能监控与按键配置"));
 			actions.add(new RootAction(RootActionId.PLAYER_PROFILE, "切换玩家", true, pendingHint));
 			actions.add(new RootAction(RootActionId.QUIT_GAME, "退出游戏", true, ""));
 		} else {
@@ -433,6 +447,7 @@ public final class InGameMenuController {
 					canSkin ? "可拖动浮窗" : "当前不可切换"));
 			actions.add(new RootAction(RootActionId.HOTKEY_SETTINGS, "快捷键菜单", true, ""));
 			actions.add(new RootAction(RootActionId.PRESETS, "自定义预设 (1-3)", true, ""));
+			actions.add(new RootAction(RootActionId.SYSTEM_SETTINGS, "系统设置", true, "显示、音频、输入设备、性能监控与按键配置"));
 			actions.add(new RootAction(RootActionId.PLAYER_PROFILE, "切换玩家", true, pendingHint));
 			actions.add(new RootAction(RootActionId.QUIT_GAME, "退出游戏", true, ""));
 		}
@@ -479,6 +494,11 @@ public final class InGameMenuController {
 			}
 			case PRESETS -> {
 				openView(View.PRESETS);
+				return true;
+			}
+			case SYSTEM_SETTINGS -> {
+				main.getSystemSettingsController().onOpened();
+				openView(View.SYSTEM_SETTINGS);
 				return true;
 			}
 			case PLAYER_PROFILE -> {
@@ -1138,6 +1158,7 @@ public final class InGameMenuController {
 			case PLAY_SETTINGS -> handlePlaySettingsNav(action);
 			case PRESETS -> handlePresetsNav(action);
 			case PLAYER_PROFILE -> handlePlayerProfileNav(action);
+			case SYSTEM_SETTINGS -> handleSystemSettingsNav(action);
 			case SKIN_SETTINGS -> handleSkinSettingsNav(action);
 		}
 		dirty = true;
@@ -1269,6 +1290,77 @@ public final class InGameMenuController {
 			default -> {
 			}
 		}
+	}
+
+	private void handleSystemSettingsNav(InGameMenuState.PrePlayNavAction action) {
+		final SystemSettingsController sys = main.getSystemSettingsController();
+		final List<SystemSettingsController.SettingRow> rows = sys.getActiveRows();
+		if (rows.isEmpty()) {
+			return;
+		}
+		clampFocus(rows.size());
+		final SystemSettingsController.SettingRow focused = rows.get(focusedIndex);
+		switch (action) {
+			case UP -> {
+				setAdjustMode(false);
+				focusedIndex = Math.floorMod(focusedIndex - 1, rows.size());
+				focusChanged = true;
+			}
+			case DOWN -> {
+				setAdjustMode(false);
+				focusedIndex = Math.floorMod(focusedIndex + 1, rows.size());
+				focusChanged = true;
+			}
+			case LEFT -> {
+				if (focused.enabled() && (focused.kind() == SystemSettingsController.RowKind.CHOICE
+						|| focused.kind() == SystemSettingsController.RowKind.STEPPER)) {
+					sys.step(focused.id(), -1);
+				} else if (!adjustMode) {
+					stepSystemSettingsTab(sys, -1);
+				}
+			}
+			case RIGHT -> {
+				if (focused.enabled() && (focused.kind() == SystemSettingsController.RowKind.CHOICE
+						|| focused.kind() == SystemSettingsController.RowKind.STEPPER)) {
+					sys.step(focused.id(), 1);
+				} else if (!adjustMode) {
+					stepSystemSettingsTab(sys, 1);
+				}
+			}
+			case CONFIRM -> {
+				if (!focused.enabled()) {
+					return;
+				}
+				switch (focused.kind()) {
+					case TOGGLE, ACTION -> sys.activate(focused.id());
+					case CHOICE, STEPPER -> setAdjustMode(!adjustMode);
+					case INFO -> {
+					}
+				}
+			}
+			default -> {
+			}
+		}
+	}
+
+	public void selectSystemSettingsTab(SystemSettingsController.Tab tab) {
+		final SystemSettingsController sys = main.getSystemSettingsController();
+		if (sys == null || tab == null) {
+			return;
+		}
+		if (tab != sys.getActiveTab()) {
+			setAdjustMode(false);
+			sys.setActiveTab(tab);
+			focusedIndex = 0;
+			focusChanged = true;
+			dirty = true;
+		}
+	}
+
+	private void stepSystemSettingsTab(SystemSettingsController sys, int delta) {
+		final SystemSettingsController.Tab[] tabs = SystemSettingsController.Tab.values();
+		final int idx = sys.getActiveTab().ordinal();
+		selectSystemSettingsTab(tabs[Math.floorMod(idx + (delta >= 0 ? 1 : -1), tabs.length)]);
 	}
 
 	private void clampFocus(int size) {

@@ -1,12 +1,7 @@
 package bms.player.beatoraja.menu;
 
-import java.io.IOException;
-import java.nio.charset.StandardCharsets;
-import java.nio.file.AtomicMoveNotSupportedException;
-import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
-import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -141,6 +136,15 @@ public final class PlayerProfileSwitchHelper {
 	 * Use this from a live {@code MainController} where final per-player services require a safe restart.
 	 */
 	public static CommitResult stageForNextLaunch(Config config, SwitchResult result, Path configPath) {
+		return stageForNextLaunch(config, null, result, configPath);
+	}
+
+	/**
+	 * Stages {@code result.toId()} into {@code configPath} for the next process launch while preserving
+	 * any staged {@link PendingSystemConfig} restart fields and unknown JSON keys.
+	 */
+	public static CommitResult stageForNextLaunch(
+			Config config, PendingSystemConfig pending, SwitchResult result, Path configPath) {
 		Objects.requireNonNull(config, "config");
 		final String activeId = config.getPlayername();
 		if (result == null || !result.ok()) {
@@ -155,7 +159,7 @@ public final class PlayerProfileSwitchHelper {
 		}
 		final Path targetPath = configPath != null ? configPath : DEFAULT_SYSTEM_CONFIG_PATH;
 		final List<String> problems = new ArrayList<>();
-		if (!writeConfigWithPlayerName(config, result.toId(), targetPath, problems)) {
+		if (!writeConfigWithPlayerName(config, result.toId(), pending, targetPath, problems)) {
 			return new CommitResult(CommitStatus.FAILED, activeId, null, problems);
 		}
 		return new CommitResult(CommitStatus.PENDING_RESTART, activeId, result.toId(), List.of());
@@ -166,6 +170,16 @@ public final class PlayerProfileSwitchHelper {
 	 * copy so live {@code config} is NEVER mutated. Returns {@code false} on any write error or preview block.
 	 */
 	public static boolean writeConfigWithPlayerName(Config config, String nextPlayerName, Path configPath, List<String> problemsOut) {
+		return writeConfigWithPlayerName(config, nextPlayerName, null, configPath, problemsOut);
+	}
+
+	/**
+	 * Writes {@code config} with {@code nextPlayerName} and any staged {@link PendingSystemConfig}
+	 * overrides atomically to {@code configPath} via {@link Config#writeWithResult(Path, Config)}
+	 * (preserving unknown JSON keys and using {@link bms.player.beatoraja.SafeFiles}).
+	 */
+	public static boolean writeConfigWithPlayerName(
+			Config config, String nextPlayerName, PendingSystemConfig pending, Path configPath, List<String> problemsOut) {
 		if (config == null) {
 			if (problemsOut != null) problemsOut.add("config must not be null");
 			return false;
@@ -180,50 +194,34 @@ public final class PlayerProfileSwitchHelper {
 		}
 		final Path targetPath = configPath != null ? configPath : DEFAULT_SYSTEM_CONFIG_PATH;
 		try {
-			final Json json = new Json();
-			json.setUsePrototypes(false);
-			json.setOutputType(OutputType.json);
-			final Config copy = json.fromJson(Config.class, json.toJson(config));
-			if (copy == null) {
-				if (problemsOut != null) problemsOut.add("failed to clone system config");
+			final Config copy;
+			if (pending != null) {
+				copy = pending.buildConfigForDisk(config, nextPlayerName);
+			} else {
+				final Json json = new Json();
+				json.setUsePrototypes(false);
+				json.setOutputType(OutputType.json);
+				copy = json.fromJson(Config.class, json.toJson(config));
+				if (copy == null) {
+					if (problemsOut != null) problemsOut.add("failed to clone system config");
+					return false;
+				}
+				copy.setPlayername(nextPlayerName);
+				copy.validate();
+			}
+			final String error = Config.writeWithResult(targetPath, copy);
+			if (error != null) {
+				if (problemsOut != null) {
+					problemsOut.add("could not write system config " + targetPath + ": " + error);
+				}
 				return false;
 			}
-			copy.setPlayername(nextPlayerName);
-			copy.validate();
-			final byte[] payload = json.prettyPrint(copy).getBytes(StandardCharsets.UTF_8);
-			writeAtomically(targetPath, payload);
 			return true;
-		} catch (IOException | RuntimeException e) {
+		} catch (RuntimeException e) {
 			if (problemsOut != null) {
 				problemsOut.add("could not write system config " + targetPath + ": " + e.getMessage());
 			}
 			return false;
-		}
-	}
-
-	private static void writeAtomically(Path target, byte[] bytes) throws IOException {
-		final Path abs = target.toAbsolutePath();
-		final Path parent = abs.getParent();
-		if (parent != null) {
-			Files.createDirectories(parent);
-		}
-		final Path tmp = Files.createTempFile(parent != null ? parent : Paths.get("."), ".config_sys_", ".tmp");
-		boolean moved = false;
-		try {
-			Files.write(tmp, bytes);
-			try {
-				Files.move(tmp, abs, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
-			} catch (AtomicMoveNotSupportedException e) {
-				Files.move(tmp, abs, StandardCopyOption.REPLACE_EXISTING);
-			}
-			moved = true;
-		} finally {
-			if (!moved) {
-				try {
-					Files.deleteIfExists(tmp);
-				} catch (IOException ignored) {
-				}
-			}
 		}
 	}
 

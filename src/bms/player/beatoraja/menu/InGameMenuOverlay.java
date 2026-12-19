@@ -68,6 +68,7 @@ public final class InGameMenuOverlay implements Disposable {
 	private ScrollPane activeScrollPane;
 	private Actor focusedScrollTarget;
 	private InGameMenuController.View lastBuiltView;
+	private SystemSettingsController.Tab lastBuiltSystemTab;
 	private boolean lastBuiltDraggable;
 	private MenuInputMode lastBuiltMode;
 	private int lastViewportWidth;
@@ -277,17 +278,23 @@ public final class InGameMenuOverlay implements Disposable {
 			return;
 		}
 		final InGameMenuController.View view = controller.getCurrentView();
+		final SystemSettingsController sys = controller.getSystemSettingsController();
+		final SystemSettingsController.Tab currentSystemTab = view == InGameMenuController.View.SYSTEM_SETTINGS && sys != null
+				? sys.getActiveTab() : null;
 		final boolean draggable = menuState.isDraggablePanelActive();
 		final MenuInputMode mode = menuState.getInputMode();
 		final boolean dirty = controller.consumeDirty();
 		final boolean focusChanged = controller.consumeFocusChanged();
-		if (!force && !dirty && !focusChanged && view == lastBuiltView && draggable == lastBuiltDraggable && mode == lastBuiltMode) {
+		if (!force && !dirty && !focusChanged && view == lastBuiltView && currentSystemTab == lastBuiltSystemTab
+				&& draggable == lastBuiltDraggable && mode == lastBuiltMode) {
 			return;
 		}
-		final float savedScrollY = (activeScrollPane != null && view == lastBuiltView && !draggable)
+		final float savedScrollY = (activeScrollPane != null && view == lastBuiltView
+				&& currentSystemTab == lastBuiltSystemTab && !draggable)
 				? activeScrollPane.getScrollY() : 0f;
 
 		lastBuiltView = view;
+		lastBuiltSystemTab = currentSystemTab;
 		lastBuiltDraggable = draggable;
 		lastBuiltMode = mode;
 
@@ -320,8 +327,10 @@ public final class InGameMenuOverlay implements Disposable {
 		focusedScrollTarget = null;
 		float w = stage.getWidth(), h = stage.getHeight();
 		boolean root = view == InGameMenuController.View.ROOT;
+		boolean wide = view == InGameMenuController.View.PLAY_SETTINGS
+				|| view == InGameMenuController.View.SYSTEM_SETTINGS;
 		boolean shortScreen = h < 600;
-		float cardW = Math.min(root ? 510f : view == InGameMenuController.View.PLAY_SETTINGS ? 870f : 685f, w - 20f);
+		float cardW = Math.min(root ? 510f : wide ? 870f : 685f, w - 20f);
 		float pad = shortScreen || cardW < 500 ? 12f : 20f;
 		float innerW = cardW - pad * 2f - 2f;
 		boolean compact = innerW < 755f;
@@ -344,6 +353,7 @@ public final class InGameMenuOverlay implements Disposable {
 			case ROOT, SKIN_SETTINGS -> buildRootBody(content, shortScreen);
 			case PLAY_SETTINGS -> buildPlaySettingsBody(content, compact);
 			case PRESETS -> buildPresetsBody(content, innerW < 550);
+			case SYSTEM_SETTINGS -> buildSystemSettingsBody(content, compact);
 			case PLAYER_PROFILE -> buildPlayerProfileBody(content, innerW < 550);
 		}
 		ScrollPane scroll = new ScrollPane(content, theme.scroll);
@@ -361,8 +371,7 @@ public final class InGameMenuOverlay implements Disposable {
 		float footH = Math.max(27, footer.getPrefHeight());
 		float chrome = 2 * pad - 4f + headH + footH + (shortScreen ? 20f : 32f);
 		float bodyMaxH = Math.max(94f, Math.min(h - (shortScreen ? 20f : 48f), 820f) - chrome);
-		float bodyH = view == InGameMenuController.View.PLAY_SETTINGS
-				? bodyMaxH : Math.min(bodyMaxH, content.getPrefHeight());
+		float bodyH = wide ? bodyMaxH : Math.min(bodyMaxH, content.getPrefHeight());
 		card.add(scroll).height(bodyH).spaceBottom(shortScreen ? 10f : 16f).row();
 		card.add(footer).minWidth(0).height(footH).row();
 		frame.add(card).width(cardW - 2f);
@@ -406,9 +415,20 @@ public final class InGameMenuOverlay implements Disposable {
 		String name = root ? (lastBuiltMode == MenuInputMode.LIVE_PLAY_MENU ? "游戏菜单" : controller.getScreenTitle()) : view.title();
 		copy.add(truncate(name, theme.title)).growX().minWidth(0).row();
 		String player = controller.getActivePlayerId();
-		String info = view == InGameMenuController.View.PLAY_SETTINGS ? player : modeLabel() + "   /   " + player;
-		if (controller.isPendingRestartSwitch()) info += "    →    " + controller.getPendingPlayerSwitchId() + "  ·  重启生效";
-		copy.add(truncate(info, controller.isPendingRestartSwitch() ? theme.hint : theme.faint))
+		boolean compactHeaderInfo = view == InGameMenuController.View.PLAY_SETTINGS
+				|| view == InGameMenuController.View.SYSTEM_SETTINGS;
+		String info = compactHeaderInfo ? player : modeLabel() + "   /   " + player;
+		boolean highlightHint = controller.isPendingRestartSwitch();
+		if (highlightHint) {
+			info += "    →    " + controller.getPendingPlayerSwitchId() + "  ·  重启生效";
+		} else if (view == InGameMenuController.View.SYSTEM_SETTINGS) {
+			SystemSettingsController sys = controller.getSystemSettingsController();
+			if (sys != null && sys.hasPendingRestartSettings()) {
+				info += "    ·    有待重启系统设置";
+				highlightHint = true;
+			}
+		}
+		copy.add(truncate(info, highlightHint ? theme.hint : theme.faint))
 				.growX().minWidth(0).padTop(tight ? 2f : 5f);
 		h.add(copy).minWidth(0f).growX();
 		if (root && width >= 430 && !controller.isPendingRestartSwitch()) {
@@ -443,8 +463,16 @@ public final class InGameMenuOverlay implements Disposable {
 		Table footer = new Table();
 		footer.left();
 		String status = controller.getStatusMessage();
+		boolean statusError = controller.isStatusError();
+		if (view == InGameMenuController.View.SYSTEM_SETTINGS) {
+			SystemSettingsController sys = controller.getSystemSettingsController();
+			if (sys != null && sys.getStatusMessage() != null && !sys.getStatusMessage().isBlank()) {
+				status = sys.getStatusMessage();
+				statusError = sys.isStatusError();
+			}
+		}
 		if (status != null && !status.isBlank()) {
-			Label label = new Label(status, controller.isStatusError() ? theme.error : theme.accent);
+			Label label = new Label(status, statusError ? theme.error : theme.accent);
 			label.setWrap(true);
 			label.setWidth(width);
 			footer.add(label).width(width).maxHeight(theme.small.getLineHeight() * 3f).left();
@@ -487,6 +515,7 @@ public final class InGameMenuOverlay implements Disposable {
 				case SKIN_SETTINGS -> Symbol.LAYERS;
 				case PRESETS -> Symbol.PRESET;
 				case HOTKEY_SETTINGS -> Symbol.KEYS;
+				case SYSTEM_SETTINGS -> Symbol.SYSTEM;
 				case PLAYER_PROFILE -> Symbol.USER;
 				case QUIT_GAME -> Symbol.POWER;
 			};
@@ -669,6 +698,209 @@ public final class InGameMenuOverlay implements Disposable {
 			content.add(card).row();
 			if (selected) focusedScrollTarget = card;
 		}
+	}
+
+	private void buildSystemSettingsBody(Table content, boolean compact) {
+		final SystemSettingsController sys = controller.getSystemSettingsController();
+		if (sys == null) {
+			content.add(new Label("系统设置未就绪", theme.faint)).row();
+			return;
+		}
+		if (sys.hasPendingRestartSettings()) {
+			List<String> pendingItems = sys.getPendingRestartSummary();
+			String summaryText = pendingItems.isEmpty()
+					? "部分系统设置将在下次重启游戏后生效"
+					: pendingItems.size() + " 项待重启生效：" + String.join(" / ", pendingItems);
+			Table banner = new Table();
+			banner.setBackground(theme.banner);
+			banner.pad(8f, 12f, 8f, 10f);
+			Label copy = new Label(summaryText, theme.hint);
+			copy.setWrap(true);
+			banner.add(copy).expandX().fillX().minWidth(0).padRight(8f);
+			banner.add(button("撤销待重启", theme.quiet, () -> {
+				sys.revertPendingRestartSettings();
+				controller.markDirty();
+			}, true)).height(29f);
+			content.add(banner).row();
+		}
+
+		Table tabs = new Table();
+		tabs.setBackground(theme.section);
+		tabs.pad(6f, 8f, 6f, 8f);
+		SystemSettingsController.Tab activeTab = sys.getActiveTab();
+		SystemSettingsController.Tab[] allTabs = SystemSettingsController.Tab.values();
+		for (int i = 0; i < allTabs.length; i++) {
+			final SystemSettingsController.Tab tab = allTabs[i];
+			boolean active = tab == activeTab;
+			TextButton tabBtn = button(tab.label(), active ? theme.focusAction : theme.quiet,
+					() -> controller.selectSystemSettingsTab(tab), true);
+			tabBtn.setName("SYSTEM_TAB_" + tab.name());
+			tabBtn.getLabel().setEllipsis(true);
+			tabs.add(tabBtn).uniformX().fillX().minWidth(0).height(compact ? 30f : 33f)
+					.spaceRight(i + 1 < allTabs.length ? 6f : 0f);
+		}
+		content.add(tabs).row();
+
+		List<SystemSettingsController.SettingRow> rows = sys.getActiveRows();
+		if (rows.isEmpty()) {
+			content.add(new Label("当前分类下没有可显示的系统设置", theme.faint)).padTop(8f).row();
+			return;
+		}
+
+		int idx = 0;
+		for (var row : rows) {
+			boolean focused = idx++ == controller.getFocusedIndex();
+			Table item = new Table();
+			item.setBackground(focused ? theme.selected : theme.row);
+			item.pad(8f, 12f, 8f, 10f);
+
+			Label name = truncate(row.label(), focused ? theme.emphasis : theme.normal);
+			Table metaLine = new Table();
+			metaLine.left();
+			metaLine.add(new Label(row.timing().label(), timingStyle(row.timing()))).left();
+			if (row.pendingRestart()) {
+				metaLine.add(theme.badge("待重启", theme.hint, theme.keycap)).padLeft(7f);
+			}
+			if (row.hint() != null && !row.hint().isBlank()) {
+				metaLine.add(truncate("·   " + row.hint(), theme.faint)).growX().minWidth(0).left().padLeft(7f);
+			}
+
+			Table controls = new Table();
+			controls.defaults().spaceRight(compact ? 4f : 5f);
+			addSystemRowControls(controls, sys, row, focused, compact);
+
+			if (compact) {
+				item.add(name).growX().minWidth(0).left();
+				item.add(controls).right().padLeft(6f).row();
+				item.add(metaLine).colspan(2).growX().minWidth(0).left().padTop(4f).row();
+			} else {
+				Table info = new Table();
+				info.left();
+				info.add(name).growX().minWidth(0).left().row();
+				info.add(metaLine).growX().minWidth(0).left().padTop(4f);
+				item.add(info).growX().minWidth(0);
+				item.add(controls).right().padLeft(10f);
+			}
+			content.add(item).row();
+			if (focused) focusedScrollTarget = item;
+		}
+	}
+
+	private void addSystemRowControls(Table group, SystemSettingsController sys,
+			SystemSettingsController.SettingRow row, boolean focused, boolean compact) {
+		final float height = compact ? 28f : 31f;
+		final boolean enabled = row.enabled();
+		final Label.LabelStyle valStyle = !enabled ? theme.faint
+				: (focused && controller.isAdjustMode() ? theme.accent : theme.normal);
+		switch (row.kind()) {
+			case TOGGLE -> {
+				boolean on = "开".equals(row.formattedValue());
+				TextButton toggle = button(row.formattedValue(), on ? theme.focusAction : theme.quiet, () -> {
+					sys.activate(row.id());
+					controller.markDirty();
+				}, true);
+				toggle.setName("SYS_" + row.id().name());
+				toggle.setDisabled(!enabled);
+				group.add(toggle).width(compact ? 64f : 72f).height(height).spaceRight(0f);
+			}
+			case CHOICE -> {
+				TextButton minus = button("-", theme.quiet, () -> {
+					sys.step(row.id(), -1);
+					controller.markDirty();
+				}, true);
+				TextButton plus = button("+", theme.quiet, () -> {
+					sys.step(row.id(), 1);
+					controller.markDirty();
+				}, true);
+				minus.setDisabled(!enabled);
+				plus.setDisabled(!enabled);
+				Label val = truncate(row.formattedValue(), valStyle);
+				val.setAlignment(Align.center);
+				group.add(minus).size(30f, height);
+				group.add(val).width(compact ? 124f : 168f);
+				group.add(plus).size(30f, height).spaceRight(0f);
+			}
+			case STEPPER -> {
+				boolean fine = !compact && hasFineStep(row.id());
+				if (fine) {
+					TextButton coarseMinus = button("<<", theme.quiet, () -> {
+						sys.step(row.id(), -1);
+						controller.markDirty();
+					}, true);
+					TextButton fineMinus = button("-", theme.quiet, () -> {
+						sys.stepFine(row.id(), -1);
+						controller.markDirty();
+					}, true);
+					TextButton finePlus = button("+", theme.quiet, () -> {
+						sys.stepFine(row.id(), 1);
+						controller.markDirty();
+					}, true);
+					TextButton coarsePlus = button(">>", theme.quiet, () -> {
+						sys.step(row.id(), 1);
+						controller.markDirty();
+					}, true);
+					coarseMinus.setDisabled(!enabled);
+					fineMinus.setDisabled(!enabled);
+					finePlus.setDisabled(!enabled);
+					coarsePlus.setDisabled(!enabled);
+					Label val = truncate(row.formattedValue(), valStyle);
+					val.setAlignment(Align.center);
+					group.add(coarseMinus).size(32f, height);
+					group.add(fineMinus).size(28f, height);
+					group.add(val).width(104f);
+					group.add(finePlus).size(28f, height);
+					group.add(coarsePlus).size(32f, height).spaceRight(0f);
+				} else {
+					TextButton minus = button("-", theme.quiet, () -> {
+						sys.step(row.id(), -1);
+						controller.markDirty();
+					}, true);
+					TextButton plus = button("+", theme.quiet, () -> {
+						sys.step(row.id(), 1);
+						controller.markDirty();
+					}, true);
+					minus.setDisabled(!enabled);
+					plus.setDisabled(!enabled);
+					Label val = truncate(row.formattedValue(), valStyle);
+					val.setAlignment(Align.center);
+					group.add(minus).size(30f, height);
+					group.add(val).width(compact ? 104f : 116f);
+					group.add(plus).size(30f, height).spaceRight(0f);
+				}
+			}
+			case ACTION -> {
+				TextButton actionBtn = button(row.formattedValue(), enabled ? theme.primary : theme.quiet, () -> {
+					sys.activate(row.id());
+					controller.markDirty();
+				}, true);
+				actionBtn.setName("SYS_" + row.id().name());
+				actionBtn.setDisabled(!enabled);
+				group.add(actionBtn).minWidth(compact ? 108f : 128f).height(height).spaceRight(0f);
+			}
+			case INFO -> {
+				Label val = truncate(row.formattedValue(), theme.secondary);
+				val.setAlignment(Align.right);
+				group.add(val).width(compact ? 170f : 240f).right().spaceRight(0f);
+			}
+		}
+	}
+
+	private Label.LabelStyle timingStyle(SystemSettingsController.Timing timing) {
+		if (timing == null) {
+			return theme.faint;
+		}
+		return switch (timing) {
+			case IMMEDIATE -> theme.accent;
+			case NEXT_VOICE, NEXT_SONG, NEXT_SCREEN -> theme.secondary;
+			case RESTART_REQUIRED -> theme.hint;
+			case READ_ONLY -> theme.faint;
+		};
+	}
+
+	private static boolean hasFineStep(SystemSettingsController.SettingId id) {
+		return id == SystemSettingsController.SettingId.MAX_FPS
+				|| id == SystemSettingsController.SettingId.SCROLL_DURATION_LOW
+				|| id == SystemSettingsController.SettingId.SCROLL_DURATION_HIGH;
 	}
 
 	private void buildPlayerProfileBody(Table content, boolean compact) {

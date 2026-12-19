@@ -43,8 +43,11 @@ import bms.player.beatoraja.menu.InGameMenuController;
 import bms.player.beatoraja.menu.InGameMenuOverlay;
 import bms.player.beatoraja.menu.InGameMenuState;
 import bms.player.beatoraja.menu.MenuInputMode;
+import bms.player.beatoraja.menu.PendingSystemConfig;
+import bms.player.beatoraja.menu.PerformanceHudMode;
 import bms.player.beatoraja.menu.PlayerProfileSwitchHelper;
 import bms.player.beatoraja.menu.SettingsResolver;
+import bms.player.beatoraja.menu.SystemSettingsController;
 import bms.player.beatoraja.play.BMSPlayer;
 import bms.player.beatoraja.play.PlaySkin;
 import bms.player.beatoraja.play.SkinAdjustmentOverlay;
@@ -92,6 +95,8 @@ public final class MainController {
 	private InGameMenuOverlay inGameMenuOverlay;
 	private HotkeyMenuController hotkeyMenuController;
 	private HotkeyMenuOverlay hotkeyMenuOverlay;
+	private PendingSystemConfig pendingSystemConfig;
+	private SystemSettingsController systemSettingsController;
 	private boolean hotkeyMenuOpen;
 	private InputProcessor inGameMenuInputDelegate;
 	private Runnable inGameMenuRenderer;
@@ -147,6 +152,11 @@ public final class MainController {
 	 * FPSを描画するかどうか
 	 */
 	private boolean showfps;
+	private PerformanceHudMode performanceHudMode = PerformanceHudMode.OFF;
+	private float perfFrameEmaMs;
+	private float perfWorstFrameMs;
+	private float perfWindowWorstMs;
+	private long perfWindowStartNanos;
 	/**
 	 * プレイデータアクセサ
 	 */
@@ -317,9 +327,149 @@ public final class MainController {
 		return config;
 	}
 
+	public boolean isShowfps() {
+		return showfps || getPerformanceHudMode().isVisible();
+	}
+
+	public void setShowfps(boolean enabled) {
+		if (bms.player.beatoraja.preview.PreviewGuard.blocks("performance hud")) return;
+		if (enabled) {
+			final PerformanceHudMode cur = getPerformanceHudMode();
+			setPerformanceHudMode(cur == PerformanceHudMode.OFF ? PerformanceHudMode.FPS : cur);
+		} else {
+			setPerformanceHudMode(PerformanceHudMode.OFF);
+		}
+	}
+
+	public PerformanceHudMode getPerformanceHudMode() {
+		if (performanceHudMode == null) {
+			return showfps ? PerformanceHudMode.FPS : PerformanceHudMode.OFF;
+		}
+		if (showfps && performanceHudMode == PerformanceHudMode.OFF) {
+			return PerformanceHudMode.FPS;
+		}
+		return performanceHudMode;
+	}
+
+	public void setPerformanceHudMode(PerformanceHudMode mode) {
+		if (bms.player.beatoraja.preview.PreviewGuard.blocks("performance hud")) return;
+		final PerformanceHudMode next = mode != null ? mode : PerformanceHudMode.OFF;
+		this.performanceHudMode = next;
+		this.showfps = next.isVisible();
+		if (next != PerformanceHudMode.DETAILED) {
+			this.perfFrameEmaMs = 0f;
+			this.perfWorstFrameMs = 0f;
+			this.perfWindowWorstMs = 0f;
+			this.perfWindowStartNanos = 0L;
+		}
+	}
+
+	public boolean isInActivePlay() {
+		return current instanceof BMSPlayer bp && bp.getState() == BMSPlayer.STATE_PLAY;
+	}
+
+	public boolean canApplyLiveDisplayModeToggle() {
+		return Gdx.graphics != null && windowMode != null;
+	}
+
+	public String applyVsyncLive(boolean enabled) {
+		if (bms.player.beatoraja.preview.PreviewGuard.blocks("vsync change")) {
+			return "预览模式下禁止修改系统设置";
+		}
+		if (config == null) {
+			return "系统配置未就绪";
+		}
+		final boolean prev = config.isVsync();
+		config.setVsync(enabled);
+		if (Gdx.graphics != null) {
+			Gdx.graphics.setVSync(enabled);
+			GameLauncher.applyRuntimeVsyncForegroundFps(config);
+		}
+		final String err = persistSystemConfigWithResult();
+		if (err != null) {
+			config.setVsync(prev);
+			if (Gdx.graphics != null) {
+				Gdx.graphics.setVSync(prev);
+				GameLauncher.applyRuntimeVsyncForegroundFps(config);
+			}
+		}
+		return err;
+	}
+
+	public String applyMaxFpsLive(int maxFps) {
+		if (bms.player.beatoraja.preview.PreviewGuard.blocks("max fps change")) {
+			return "预览模式下禁止修改系统设置";
+		}
+		if (config == null) {
+			return "系统配置未就绪";
+		}
+		final int prev = config.getMaxFramePerSecond();
+		final int clamped = Math.max(Config.MAX_FPS_MIN, Math.min(Config.MAX_FPS_MAX, maxFps));
+		config.setMaxFramePerSecond(clamped);
+		GameLauncher.applyRuntimeVsyncForegroundFps(config);
+		final String err = persistSystemConfigWithResult();
+		if (err != null) {
+			config.setMaxFramePerSecond(prev);
+			GameLauncher.applyRuntimeVsyncForegroundFps(config);
+		}
+		return err;
+	}
+
+	/**
+	 * Safely toggles between {@link Config.DisplayMode#WINDOW} and {@link Config.DisplayMode#FULLSCREEN}
+	 * outside active play, verifying the resulting GLFW fullscreen state before mutating or saving {@link #config}.
+	 */
+	public String applyLiveDisplayModeToggle(Config.DisplayMode targetMode) {
+		if (bms.player.beatoraja.preview.PreviewGuard.blocks("display mode change")) {
+			return "预览模式下禁止修改系统设置";
+		}
+		if (config == null) {
+			return "系统配置未就绪";
+		}
+		if (targetMode != Config.DisplayMode.WINDOW && targetMode != Config.DisplayMode.FULLSCREEN) {
+			return "仅支持窗口与全屏之间的即时切换";
+		}
+		if (config.getDisplaymode() == Config.DisplayMode.BORDERLESS) {
+			return "无边框模式不支持即时切换，请重启生效";
+		}
+		if (isInActivePlay()) {
+			return "游玩中不可即时切换显示模式";
+		}
+		if (Gdx.graphics == null || windowMode == null) {
+			return "图形窗口尚未就绪";
+		}
+		final boolean wantFullscreen = (targetMode == Config.DisplayMode.FULLSCREEN);
+		final Config.DisplayMode prevMode = config.getDisplaymode();
+		if (Gdx.graphics.isFullscreen() == wantFullscreen) {
+			config.setDisplaymode(targetMode);
+			final String err = persistSystemConfigWithResult();
+			if (err != null) {
+				config.setDisplaymode(prevMode);
+			}
+			return err;
+		}
+		windowMode.toggle();
+		if (Gdx.graphics.isFullscreen() != wantFullscreen) {
+			return "切换显示模式失败，已保持当前窗口状态";
+		}
+		config.setDisplaymode(targetMode);
+		GameLauncher.applyRuntimeVsyncForegroundFps(config);
+		final String err = persistSystemConfigWithResult();
+		if (err != null) {
+			windowMode.toggle();
+			final Config.DisplayMode actual = Gdx.graphics.isFullscreen()
+					? Config.DisplayMode.FULLSCREEN : Config.DisplayMode.WINDOW;
+			config.setDisplaymode(actual);
+			GameLauncher.applyRuntimeVsyncForegroundFps(config);
+		}
+		return err;
+	}
+
 	public void toggleScreenMode() {
 		if (windowMode != null && windowMode.toggle()) {
-			config.setDisplaymode(Gdx.graphics.isFullscreen() ? Config.DisplayMode.FULLSCREEN : Config.DisplayMode.WINDOW);
+			final Config.DisplayMode actual = Gdx.graphics.isFullscreen()
+					? Config.DisplayMode.FULLSCREEN : Config.DisplayMode.WINDOW;
+			config.setDisplaymode(actual);
 			GameLauncher.applyRuntimeVsyncForegroundFps(config);
 		}
 	}
@@ -591,6 +741,20 @@ public final class MainController {
 		return hotkeyMenuController;
 	}
 
+	public PendingSystemConfig getPendingSystemConfig() {
+		if (pendingSystemConfig == null) {
+			pendingSystemConfig = new PendingSystemConfig();
+		}
+		return pendingSystemConfig;
+	}
+
+	public SystemSettingsController getSystemSettingsController() {
+		if (systemSettingsController == null) {
+			systemSettingsController = new SystemSettingsController(this);
+		}
+		return systemSettingsController;
+	}
+
 	public boolean isHotkeyMenuOpen() {
 		return hotkeyMenuOpen;
 	}
@@ -758,7 +922,7 @@ public final class MainController {
 					List.of("active player changed since prepare: expected " + prepared.fromId() + ", actual " + player.getId()));
 		}
 		final PlayerProfileSwitchHelper.CommitResult staged = PlayerProfileSwitchHelper.stageForNextLaunch(
-				config, prepared, effectiveSystemConfigPath());
+				config, getPendingSystemConfig(), prepared, effectiveSystemConfigPath());
 		if (!staged.isSuccess()) {
 			return new PlayerProfileSwitchHelper.CommitResult(
 					PlayerProfileSwitchHelper.CommitStatus.FAILED,
@@ -792,7 +956,8 @@ public final class MainController {
 			return true;
 		}
 		final String activeId = player != null ? player.getId() : (config != null ? config.getPlayername() : null);
-		if (!PlayerProfileSwitchHelper.writeConfigWithPlayerName(config, activeId, effectiveSystemConfigPath(), null)) {
+		if (!PlayerProfileSwitchHelper.writeConfigWithPlayerName(
+				config, activeId, getPendingSystemConfig(), effectiveSystemConfigPath(), null)) {
 			return false;
 		}
 		pendingPlayerSwitchId = null;
@@ -994,12 +1159,47 @@ public final class MainController {
 		if (current == drawnState) memoryDiagnostics.frameRendered(this, current.type.name());
 		if (current == drawnState) bms.player.beatoraja.skin.lua.LuaCallDiagnostics.frameRendered(current.type.name());
 
-		// show fps
-		if (showfps && systemfont != null) {
+		// show fps / zero-alloc performance HUD
+		final PerformanceHudMode hudMode = getPerformanceHudMode();
+		if (hudMode != PerformanceHudMode.OFF && systemfont != null) {
+			if (hudMode == PerformanceHudMode.DETAILED) {
+				final float rawDtMs = Gdx.graphics != null ? Gdx.graphics.getDeltaTime() * 1000f : 0f;
+				final float dtMs = rawDtMs > 0f && rawDtMs < 1000f ? rawDtMs : 0f;
+				perfFrameEmaMs = perfFrameEmaMs <= 0f ? dtMs : perfFrameEmaMs * 0.9f + dtMs * 0.1f;
+				final long nowNanos = System.nanoTime();
+				if (perfWindowStartNanos == 0L) {
+					perfWindowStartNanos = nowNanos;
+					perfWindowWorstMs = dtMs;
+					perfWorstFrameMs = dtMs;
+				} else {
+					if (dtMs > perfWindowWorstMs) {
+						perfWindowWorstMs = dtMs;
+					}
+					if (nowNanos - perfWindowStartNanos >= 1_000_000_000L) {
+						perfWorstFrameMs = perfWindowWorstMs;
+						perfWindowWorstMs = dtMs;
+						perfWindowStartNanos = nowNanos;
+					}
+				}
+			}
 			sprite.begin();
 			systemfont.setColor(Color.CYAN);
 			message.setLength(0);
-			systemfont.draw(sprite, message.append("FPS ").append(Gdx.graphics.getFramesPerSecond()), debugTextXpos,
+			message.append("FPS ").append(Gdx.graphics.getFramesPerSecond());
+			if (hudMode == PerformanceHudMode.DETAILED) {
+				final int emaTenths = Math.round(perfFrameEmaMs * 10f);
+				final int maxTenths = Math.round(Math.max(perfWorstFrameMs, perfWindowWorstMs) * 10f);
+				final Runtime rt = Runtime.getRuntime();
+				final long totalMb = rt.totalMemory() >>> 20;
+				final long usedMb = (rt.totalMemory() - rt.freeMemory()) >>> 20;
+				message.append("  ")
+						.append(emaTenths / 10).append('.').append(emaTenths % 10)
+						.append("ms (max ")
+						.append(maxTenths / 10).append('.').append(maxTenths % 10)
+						.append("ms)  Heap ")
+						.append(usedMb).append('/').append(totalMb).append("MB");
+			}
+			systemfont.draw(sprite, message, debugTextXpos,
 					config.getResolution().height - 2);
 					if(debug) {
 				message.setLength(0);
@@ -1187,7 +1387,8 @@ public final class MainController {
 
 			// FPS表示切替
             if (input.isActivated(KeyboardShortcut.SHOW_FPS)) {
-                showfps = !showfps;
+                setPerformanceHudMode(getPerformanceHudMode() == PerformanceHudMode.OFF
+                        ? PerformanceHudMode.FPS : PerformanceHudMode.OFF);
             }
             // fullscrees - windowed
             if (input.isActivated(KeyboardShortcut.SWITCH_SCREEN_MODE)) {
@@ -1342,18 +1543,44 @@ public final class MainController {
 		current.resume();
 	}
 
+	/**
+	 * Persists system settings to {@code config_sys.json} (or the active test override path),
+	 * preserving both {@link PendingSystemConfig} restart fields, {@link #pendingPlayerSwitchId},
+	 * and unknown external JSON keys.
+	 *
+	 * @return {@code null} on success, or an error description on failure
+	 */
+	public String persistSystemConfigWithResult() {
+		if (bms.player.beatoraja.preview.PreviewGuard.blocks("system config write")) {
+			return "预览模式下禁止保存系统设置";
+		}
+		if (config == null) {
+			return "系统配置未就绪";
+		}
+		final Config diskConfig;
+		try {
+			diskConfig = getPendingSystemConfig().buildConfigForDisk(config, pendingPlayerSwitchId);
+		} catch (RuntimeException e) {
+			final String detail = e.getMessage() != null && !e.getMessage().isBlank()
+					? e.getMessage() : e.getClass().getSimpleName();
+			if (messageRenderer != null) {
+				messageRenderer.addMessage("系统设置保存失败: " + detail, 3500, Color.ORANGE, 0);
+			}
+			return detail;
+		}
+		final String error = Config.writeWithResult(effectiveSystemConfigPath(), diskConfig);
+		if (error != null && messageRenderer != null) {
+			messageRenderer.addMessage("系统设置保存失败: " + error, 3500, Color.ORANGE, 0);
+		}
+		return error;
+	}
+
 	public void saveConfig(){
 		saveConfigAndReportPlayerResult();
 	}
 
 	public boolean saveConfigAndReportPlayerResult() {
-		if (pendingPlayerSwitchId != null) {
-			PlayerProfileSwitchHelper.writeConfigWithPlayerName(config, pendingPlayerSwitchId, effectiveSystemConfigPath(), null);
-		} else if (systemConfigPathOverride != null) {
-			PlayerProfileSwitchHelper.writeConfigWithPlayerName(config, config.getPlayername(), systemConfigPathOverride, null);
-		} else {
-			Config.write(config);
-		}
+		persistSystemConfigWithResult();
 		boolean saved = PlayerConfig.writeWithResult(config.getPlayerpath(), player);
 		if (saved) Logger.getGlobal().info("設定情報を保存");
 		return saved;

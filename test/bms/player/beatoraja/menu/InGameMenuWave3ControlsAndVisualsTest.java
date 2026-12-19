@@ -111,6 +111,7 @@ public final class InGameMenuWave3ControlsAndVisualsTest {
 		testSection3FunctionRuntimeControls();
 		testSection4LiftSuddenDualEnableFullLaneAndSchemaV2Migration();
 		testSection5ConfigurablePlayHotkeysAndReplaySpeedPriority();
+		testPrePlayHotkeyStartGate();
 		testSection6UnclampedAutoJudgeCalibration();
 		testSection7CoreVisualGroupingBombHoldSplitTranslucentAndJudgeModes();
 		testSection8HotkeyMenuSingleStorageLiveZeroLnDropAndPersistence();
@@ -852,6 +853,120 @@ public final class InGameMenuWave3ControlsAndVisualsTest {
 		passedSections++;
 	}
 
+	private static void testPrePlayHotkeyStartGate() throws Exception {
+		Path root = Files.createTempDirectory("preplay-digit-gate-");
+		try {
+			var fx = new Wave3PlayFixture(BMSPlayerMode.PLAY, false, root);
+			var probe = new bms.player.beatoraja.play.PrePlayStartupProbe(fx.player);
+			AtomicLong clock = new AtomicLong();
+			var time = new TimerManager(clock::get);
+			set(fx.player, MainState.class, "timer", time);
+			time.setMainState(fx.player);
+			setControlNanoClock(fx.control, clock);
+			fx.playSkin.setPlaystart(50);
+			set(fx.player, BMSPlayer.class, "state", BMSPlayer.STATE_PRELOAD);
+			fx.playerConfig.setChartPreview(true);
+			final int playTimer = bms.player.beatoraja.skin.SkinProperty.TIMER_PLAY;
+			final int readyTimer = bms.player.beatoraja.skin.SkinProperty.TIMER_READY;
+
+			// Media and load timer both ready. The frame renders BEFORE dispatching the first digit.
+			clock.set(2_000L * MS_TO_NS);
+			time.update();
+			setControlKey(fx.input, ControlKeys.NUM1, true, 1);
+			setControlKey(fx.input, ControlKeys.RIGHT, true, 1);
+			fx.player.render();
+			checkEq(BMSPlayer.STATE_PRELOAD, fx.player.getState(), "first preload edge holds even at load deadline");
+			check(!time.isTimerOn(141) && !time.isTimerOn(readyTimer), "hotkeys do not start chart preview or READY");
+			fx.player.input();
+			checkEq(2, fx.playerConfig.getCoreVisualSettings().get(CoreVisualSettings.Tune.LANE_X), "adjust before READY");
+			check(fx.main.getHotkeyMenuController().hintAt(clock.get()).contains("LANE POSITION"), "preload feedback");
+			setControlKey(fx.input, ControlKeys.RIGHT, false, Long.MIN_VALUE);
+			clock.set(8_000L * MS_TO_NS);
+			time.update();
+			fx.player.render();
+			checkEq(BMSPlayer.STATE_PRELOAD, fx.player.getState(), "holding 1 for six seconds waits");
+			setControlKey(fx.input, ControlKeys.NUM1, false, Long.MIN_VALUE);
+			fx.player.input();
+			clock.set(8_999L * MS_TO_NS);
+			time.update();
+			fx.player.render();
+			checkEq(BMSPlayer.STATE_PRELOAD, fx.player.getState(), "release leaves time to switch digits");
+			setControlKey(fx.input, ControlKeys.NUM5, true, 2);
+			clock.set(9_200L * MS_TO_NS);
+			time.update();
+			fx.player.render();
+			fx.player.input();
+			checkEq(BMSPlayer.STATE_PRELOAD, fx.player.getState(), "switching digits renews the pre-load wait");
+			check(!time.isTimerOn(141), "holding 5 never triggers START/EFFECT preview");
+			setControlKey(fx.input, ControlKeys.NUM5, false, Long.MIN_VALUE);
+			fx.player.input();
+			clock.set(10_201L * MS_TO_NS);
+			time.update();
+			fx.player.render();
+			checkEq(BMSPlayer.STATE_READY, fx.player.getState(), "release resumes READY");
+
+			// Press 6 on the exact frame an extremely short READY would have advanced to PLAY.
+			clock.set(10_252L * MS_TO_NS);
+			time.update();
+			setControlKey(fx.input, ControlKeys.NUM6, true, 3);
+			fx.player.render();
+			fx.player.input();
+			checkEq(BMSPlayer.STATE_READY, fx.player.getState(), "same-frame READY input wins");
+			clock.set(18_000L * MS_TO_NS);
+			time.update();
+			fx.player.render();
+			check(!time.isTimerOn(playTimer) && probe.judgeStarts == 0 && probe.bgmStarts == 0,
+					"pre-play hold starts neither chart clock nor judgment nor audio");
+			setControlKey(fx.input, ControlKeys.NUM6, false, Long.MIN_VALUE);
+			fx.player.input();
+			clock.set(18_999L * MS_TO_NS);
+			time.update();
+			fx.player.render();
+			checkEq(BMSPlayer.STATE_READY, fx.player.getState(), "short READY skin honors release grace");
+			clock.set(19_001L * MS_TO_NS);
+			time.update();
+			fx.player.render();
+			checkEq(BMSPlayer.STATE_PLAY, fx.player.getState(), "PLAY starts after release");
+			check(time.isTimerOn(playTimer) && probe.judgeStarts == 1 && probe.bgmStarts == 1,
+					"chart clock, judgment and audio all start once");
+			setControlKey(fx.input, ControlKeys.NUM4, true, 4);
+			fx.player.input();
+			clock.addAndGet(400L * MS_TO_NS);
+			time.update();
+			checkEq(400L, time.getNowTime(playTimer), "a held digit cannot stop the running clock");
+			check(!fx.main.isPrePlayMenuHoldActive(), "playing digits do not open a modal");
+
+			for (int caseId = 0; caseId < 5; caseId++) {
+				var mode = switch (caseId) { case 0 -> BMSPlayerMode.AUTOPLAY; case 1 -> BMSPlayerMode.REPLAY_1; default -> BMSPlayerMode.PLAY; };
+				var other = new Wave3PlayFixture(mode, false);
+				var initial = new bms.player.beatoraja.play.PrePlayStartupProbe(other.player);
+				set(other.player, BMSPlayer.class, "state", BMSPlayer.STATE_PRELOAD);
+				var otherTime = new TimerManager(clock::get);
+				set(other.player, MainState.class, "timer", otherTime);
+				otherTime.setMainState(other.player);
+				if (caseId == 2) other.playerConfig.getPlayHotkeys().setEnabled(false);
+				if (caseId == 3) other.playerConfig.getPlayHotkeys().setAction(1, PlayHotkeyAction.NONE);
+				if (caseId == 4) {
+					var kb = other.playerConfig.getMode7().getKeyboardConfig();
+					kb.setFunction(Keys.NUM_1);
+					other.input.setKeyboardConfig(kb);
+				}
+				setControlKey(other.input, ControlKeys.NUM1, true, 1);
+				clock.addAndGet(2_100L * MS_TO_NS);
+				otherTime.update();
+				other.player.render();
+				checkEq(BMSPlayer.STATE_READY, other.player.getState(), "ineligible digit cannot hold start " + caseId);
+				clock.addAndGet(700L * MS_TO_NS);
+				otherTime.update();
+				other.player.render();
+				checkEq(1, initial.judgeStarts, "no phantom delay at READY " + caseId);
+			}
+			System.out.println("PrePlayStart: PRELOAD -> READY -> PLAY, six/eight second holds, judge and audio start once; 5 exclusions passed");
+		} finally {
+			deleteTree(root);
+		}
+	}
+
 	// ---- Section 6 -----------------------------------------------------------------------------
 
 	private static void testSection6UnclampedAutoJudgeCalibration() {
@@ -1303,6 +1418,7 @@ public final class InGameMenuWave3ControlsAndVisualsTest {
 			model.setAllTimeLine(new TimeLine[0]);
 
 			laneRenderer = allocate(LaneRenderer.class);
+			set(laneRenderer, LaneRenderer.class, "config", playerConfig);
 			PlayConfig runtime = pc7.clone();
 			set(laneRenderer, LaneRenderer.class, "playconfig", runtime);
 			set(laneRenderer, LaneRenderer.class, "basebpm", 120d);
@@ -1366,6 +1482,7 @@ public final class InGameMenuWave3ControlsAndVisualsTest {
 	private static final class SpeedTrackingBMSPlayer extends BMSPlayer {
 		AtomicInteger speedRef;
 		boolean battleFlag;
+		@Override public void play(bms.player.beatoraja.SystemSoundManager.SoundType sound) {}
 
 		SpeedTrackingBMSPlayer() {
 			super(null, null);

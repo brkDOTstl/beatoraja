@@ -525,10 +525,16 @@ public class KeyBoardInputProcesseor extends BMSPlayerInputDevice implements Inp
 	/** Render-thread only. Catch control taps completed between two keyboard polls.
 	 * Scoring lanes and held-at-entry controls must never be synthesized here. */
 	public boolean isPlayControlTap(ControlKeys key) {
+		return isFreshPlayControl(key, true);
+	}
+
+	/** Includes a fresh physical press before the next keyboard poll when releasedOnly is false. */
+	public boolean isFreshPlayControl(ControlKeys key, boolean releasedOnly) {
 		int code = key.keycode;
-		if (Gdx.input == null || !Gdx.input.isKeyJustPressed(code) || Gdx.input.isKeyPressed(code)) return false;
+		if (Gdx.input == null || !Gdx.input.isKeyJustPressed(code)
+				|| (releasedOnly && Gdx.input.isKeyPressed(code))) return false;
 		if (Gdx.input instanceof PollingLwjgl3Input input && !input.isWindowInputActive()) return false;
-		// Only completed taps need the flags shared with the polling thread.
+		// Only fresh presses need the flags shared with the polling thread.
 		synchronized (this) {
 			if (shortcutScreen != MainStateType.PLAY || textmode || imeTextMode || shortcutEditorActive
 					|| bmsPlayerInputProcessor.isOverlayInput() || suppressedTextControlKeys[code]

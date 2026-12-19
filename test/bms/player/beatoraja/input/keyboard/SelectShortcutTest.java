@@ -132,9 +132,16 @@ public final class SelectShortcutTest {
         check(input.isPlayControlTap(ControlKeys.NUM5), "a tap between keyboard polls reaches the play UI");
         held[Keys.NUM_5] = true;
         check(!input.isPlayControlTap(ControlKeys.NUM5), "a physical hold uses normal keyboard polling");
+        check(keyboard.isFreshPlayControl(ControlKeys.NUM5, false), "start gate sees the edge before the first poll");
+        keyboard.setShortcutContext(player, MUSICSELECT, false);
+        keyboard.setShortcutContext(player, PLAY, true);
+        check(!keyboard.isFreshPlayControl(ControlKeys.NUM5, false), "a digit carried from selection does not hold startup");
         held[Keys.NUM_5] = false;
+        keyboard.setShortcutContext(player, MUSICSELECT, false);
+        keyboard.setShortcutContext(player, PLAY, true);
         input.setOverlayInput(true);
         check(!input.isPlayControlTap(ControlKeys.NUM5), "an overlay blocks play taps");
+        check(!keyboard.isFreshPlayControl(ControlKeys.NUM5, false), "an overlay cannot prolong the start gate");
         input.setOverlayInput(false);
         check(input.isPlayControlTap(ControlKeys.NUM5), "the tap is available outside the overlay");
         justPressed[Keys.F12] = true;
@@ -146,6 +153,7 @@ public final class SelectShortcutTest {
         keyboard.setTextInputMode(true, true);
         check(!keyboard.isOverlayTogglePressed(), "IME suppresses the render-thread overlay shortcut too");
         check(!input.isPlayControlTap(ControlKeys.NUM5), "IME consumes short taps");
+        check(!keyboard.isFreshPlayControl(ControlKeys.NUM5, false), "text editing does not hold the start gate");
         keyboard.setTextInputMode(false);
         keyboard.setShortcutContext(player, MUSICSELECT, false);
         check(!keyboard.isOverlayTogglePressed(), "The overlay cannot toggle from Music Select");

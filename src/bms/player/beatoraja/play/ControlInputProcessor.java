@@ -8,6 +8,7 @@ import java.util.function.LongSupplier;
 import com.badlogic.gdx.Gdx;
 
 import bms.player.beatoraja.PlayConfig;
+import bms.player.beatoraja.PlayerConfig;
 import bms.player.beatoraja.BMSPlayerMode;
 import bms.player.beatoraja.input.BMSPlayerInputProcessor;
 import bms.player.beatoraja.input.PollingLwjgl3Input;
@@ -228,14 +229,39 @@ public final class ControlInputProcessor {
 	private int heldAdjustment = -1;
 	private long lastTapFrame = Long.MIN_VALUE;
 
+	private boolean acceptsDigitInput(PlayerConfig config) {
+		return enableControl && side == 0 && player.acceptsPlayHotkeys()
+				&& config != null && config.getPlayHotkeys().isEnabled()
+				&& (player.getSkin() == null || !player.getSkin().isTextInputActive())
+				&& !player.main.getInGameMenuState().isOpen() && !player.isEscAbortHolding()
+				&& !(Gdx.input instanceof PollingLwjgl3Input polling && !polling.isWindowInputActive());
+	}
+
+	private boolean reservedForSpeed(int digit) {
+		return digit >= 1 && digit <= 4 && (autoplay.mode == BMSPlayerMode.Mode.AUTOPLAY
+				|| autoplay.mode == BMSPlayerMode.Mode.REPLAY);
+	}
+
+	/** Non-consuming pre-render check. Lane/control bindings and replay speed keys take priority. */
+	boolean holdsPlayStart(BMSPlayerInputProcessor input) {
+		var config = player.resource.getPlayerConfig();
+		if (input == null || !acceptsDigitInput(config)) return false;
+		var keyboard = input.getKeyBoardInputProcesseor();
+		for (int digit = 0; digit < DIGIT_CONTROL_KEYS.length; digit++) {
+			if (reservedForSpeed(digit)) continue;
+			ControlKeys key = DIGIT_CONTROL_KEYS[digit];
+			if (!input.getControlKeyState(key)
+					&& (keyboard == null || !keyboard.isFreshPlayControl(key, false))) continue;
+			if (!input.isActivePlayKey(key.keycode, false)
+					&& config.getPlayHotkeys().getAction(digit) != PlayHotkeyAction.NONE) return true;
+		}
+		return false;
+	}
+
 	/** Returns whether the arrow keys are consumed by an in-play adjustment. */
 	private boolean handlePlayHotkeys(BMSPlayerInputProcessor input) {
 		var config = player.resource.getPlayerConfig();
-		if ((player.getSkin() != null && player.getSkin().isTextInputActive())
-				|| player.main.getInGameMenuState().isOpen() || player.isEscAbortHolding()
-				|| (player.getState() != BMSPlayer.STATE_PLAY && player.getState() != BMSPlayer.STATE_READY)
-				|| (Gdx.input instanceof PollingLwjgl3Input polling && !polling.isWindowInputActive())
-				|| config == null || !config.getPlayHotkeys().isEnabled()) {
+		if (!acceptsDigitInput(config)) {
 			if (heldAdjustment >= 0) player.main.getHotkeyMenuController().clearHint();
 			heldAdjustment = -1;
 			return false;
@@ -243,10 +269,8 @@ public final class ControlInputProcessor {
 		long frame = Gdx.graphics != null ? Gdx.graphics.getFrameId() : Long.MIN_VALUE;
 		boolean readTaps = frame != lastTapFrame;
 		lastTapFrame = frame;
-		boolean speedKeys = autoplay.mode == BMSPlayerMode.Mode.AUTOPLAY
-				|| autoplay.mode == BMSPlayerMode.Mode.REPLAY;
 		for (int digit = 0; digit < DIGIT_CONTROL_KEYS.length; digit++) {
-			if (speedKeys && digit >= 1 && digit <= 4) continue;
+			if (reservedForSpeed(digit)) continue;
 			ControlKeys key = DIGIT_CONTROL_KEYS[digit];
 			boolean down = input.getControlKeyState(key);
 			if (!down && (!readTaps || !input.isPlayControlTap(key))) continue;

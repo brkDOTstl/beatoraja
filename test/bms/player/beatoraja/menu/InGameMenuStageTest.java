@@ -320,7 +320,9 @@ public final class InGameMenuStageTest extends ApplicationAdapter {
 			}
 			Gdx.gl.glClearColor(1f, 0f, 0f, 1f);
 			Gdx.gl.glClear(com.badlogic.gdx.graphics.GL20.GL_COLOR_BUFFER_BIT);
-			player.executePlayHotkey(PlayHotkeyAction.ADJUST_BOMB);
+			set(player, BMSPlayer.class, "state", BMSPlayer.STATE_PRELOAD);
+			check(player.acceptsPlayHotkeys() && player.executePlayHotkey(PlayHotkeyAction.ADJUST_BOMB),
+					"PRELOAD accepts a visible adjustment before the chart starts");
 			hints.drawHint(System.nanoTime());
 			checkVisibleHint();
 			check(!fx.main.isHotkeyMenuOpen() && !fx.input.isLiveMenuInput(), "inline feedback captured input");

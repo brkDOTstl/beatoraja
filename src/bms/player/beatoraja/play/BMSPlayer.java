@@ -131,6 +131,8 @@ public class BMSPlayer extends MainState {
 	private boolean preparingSkinPreview;
 	private final BMSPlayerRule playRule;
 	private long startpressedtime;
+	private static final long PREPLAY_RELEASE_US = 1_000_000L;
+	private long hotkeyResumeAt;
 	/** 判定のキー音・ガイド SE の出力先。null なら本体のオーディオ(スキンプレビューのデモ画面では無音のもの) */
 	private AudioDriver keysoundDriver;
 
@@ -739,6 +741,11 @@ public class BMSPlayer extends MainState {
 		if(input.startPressed() || input.isSelectPressed()){
 			startpressedtime = micronow;
 		}
+		// The start gates run before this frame's input(). Observe the keys without
+		// consuming them; startpressedtime also controls chart preview (timer 141).
+		boolean hotkeyDown = (state == STATE_PRELOAD || state == STATE_READY)
+				&& control != null && control.holdsPlayStart(input);
+		if (hotkeyDown) hotkeyResumeAt = micronow + PREPLAY_RELEASE_US;
 		
 
 		switch (state) {
@@ -763,7 +770,8 @@ public class BMSPlayer extends MainState {
 				}
 				
 				if (resource.mediaLoadFinished() && micronow > (skin.getLoadstart() + skin.getLoadend()) * 1000
-						&& micronow - startpressedtime > 1000000
+						&& micronow - startpressedtime > PREPLAY_RELEASE_US
+						&& micronow >= hotkeyResumeAt
 						&& (main == null || !main.isPrePlayMenuHoldActive())) {
 					if(config.isChartPreview()) {
 						timer.setTimerOff(141);
@@ -888,9 +896,9 @@ public class BMSPlayer extends MainState {
 			}
 			// GET READY
 			case STATE_READY -> {
-				if (main != null && main.isPrePlayMenuHoldActive()) {
+				if (hotkeyDown || (main != null && main.isPrePlayMenuHoldActive())) {
 					timer.setMicroTimer(TIMER_READY, micronow);
-				} else if (timer.getNowTime(TIMER_READY) > skin.getPlaystart()) {
+				} else if (micronow >= hotkeyResumeAt && timer.getNowTime(TIMER_READY) > skin.getPlaystart()) {
 					replayConfig = players[0].lanerender.getPlayConfig().clone();
                     replayConfig2P = battleLaneRenderer != null ? battleLaneRenderer.getPlayConfig().clone() : null;
 					state = STATE_PLAY;
@@ -1559,6 +1567,11 @@ public class BMSPlayer extends MainState {
 		return true;
 	}
 
+	/** The play screen accepts number-row controls before the chart clock starts. */
+	public boolean acceptsPlayHotkeys() {
+		return state == STATE_PRELOAD || state == STATE_READY || state == STATE_PLAY;
+	}
+
 	public boolean executePlayHotkey(PlayHotkeyAction action) {
 		return executePlayHotkey(action, System.nanoTime());
 	}
@@ -1568,7 +1581,7 @@ public class BMSPlayer extends MainState {
 			return false;
 		}
 		if (action.isAdjustment()) {
-			if (main == null || (state != STATE_PLAY && state != STATE_READY)) return false;
+			if (main == null || !acceptsPlayHotkeys()) return false;
 			main.getHotkeyMenuController().selectAdjustment(action, now);
 			return true;
 		}

@@ -60,8 +60,10 @@ final class PlaySkinDark {
 			var timer = obj.getDestinationTimer();
 			int dst = timer == null ? 0 : timer.getTimerId();
 			if (image.isJudgeLine() || obj.gaugeCondition || keepTimer(src) || keepTimer(dst)
-					|| notes || hidden || lift || matchesJudgeLine(image, skin)) return Visibility.KEEP;
+					|| notes || hidden) return Visibility.KEEP;
+			// A top board may also follow LIFT. Keep the board's own mask and motion.
 			if (cover) return Visibility.COVER;
+			if (lift || matchesJudgeLine(image, skin)) return Visibility.KEEP;
 			return src > 0 || dst > 0 || (timer != null && dst < 0) || image.hasDynamicSource() || image.getClickevent() != null
 					? Visibility.HUD : Visibility.DECORATION;
 		}

@@ -117,7 +117,8 @@ public final class SelectShortcutTest {
         var binding = chord(Keys.F8, MASK_CTRL);
         check(player.setShortcutBinding(ADJUST_SKIN, binding), "The overlay can use a modified shortcut");
         Gdx.input = null;
-        var keyboard = KeyboardQueueTestSupport.input(new KeyboardConfig()).getKeyBoardInputProcesseor();
+        var input = KeyboardQueueTestSupport.input(new KeyboardConfig());
+        var keyboard = input.getKeyBoardInputProcesseor();
         var held = new boolean[256];
         var justPressed = new boolean[256];
         Gdx.input = (Input) Proxy.newProxyInstance(Input.class.getClassLoader(), new Class<?>[]{Input.class},
@@ -127,6 +128,15 @@ public final class SelectShortcutTest {
                     default -> false;
                 });
         keyboard.setShortcutContext(player, PLAY, true);
+        justPressed[Keys.NUM_5] = true;
+        check(input.isPlayControlTap(ControlKeys.NUM5), "a tap between keyboard polls reaches the play UI");
+        held[Keys.NUM_5] = true;
+        check(!input.isPlayControlTap(ControlKeys.NUM5), "a physical hold uses normal keyboard polling");
+        held[Keys.NUM_5] = false;
+        input.setOverlayInput(true);
+        check(!input.isPlayControlTap(ControlKeys.NUM5), "an overlay blocks play taps");
+        input.setOverlayInput(false);
+        check(input.isPlayControlTap(ControlKeys.NUM5), "the tap is available outside the overlay");
         justPressed[Keys.F12] = true;
         check(!keyboard.isOverlayTogglePressed(), "Old F12 no longer toggles the overlay");
         justPressed[Keys.F8] = true;
@@ -135,9 +145,11 @@ public final class SelectShortcutTest {
         check(keyboard.isOverlayTogglePressed(), "Remapped overlay key works even without the input polling thread");
         keyboard.setTextInputMode(true, true);
         check(!keyboard.isOverlayTogglePressed(), "IME suppresses the render-thread overlay shortcut too");
+        check(!input.isPlayControlTap(ControlKeys.NUM5), "IME consumes short taps");
         keyboard.setTextInputMode(false);
         keyboard.setShortcutContext(player, MUSICSELECT, false);
         check(!keyboard.isOverlayTogglePressed(), "The overlay cannot toggle from Music Select");
+        check(!input.isPlayControlTap(ControlKeys.NUM5), "short taps stay in their screen");
     }
 
     private static void routesAndReplay() throws Exception {

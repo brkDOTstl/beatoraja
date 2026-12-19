@@ -8,6 +8,9 @@ import com.badlogic.gdx.math.Rectangle;
 import bms.player.beatoraja.Resolution;
 import bms.player.beatoraja.play.PlaySkin;
 import bms.player.beatoraja.play.SkinJudge;
+import bms.player.beatoraja.play.SkinBGA;
+import bms.player.beatoraja.play.SkinGauge;
+import bms.player.beatoraja.play.SkinNote;
 import bms.player.beatoraja.skin.property.IntegerPropertyFactory;
 
 /** Load-time semantics shared by LR2, JSON and Lua play skins; no display needed. */
@@ -37,6 +40,12 @@ public final class PlaySkinDarkTest {
 		expect(skin, image(0, TIMER_PLAY, 0), HUD, "timer-driven HUD");
 		expect(skin, image(0, SkinPropertyMapper.keyOnTimerId(1, 17), 0), HUD, "extended key beam");
 		expect(skin, new SkinJudge(0, false), KEEP, "judge and combo");
+		expect(skin, new SkinBGA(0), KEEP, "BGA");
+		expect(skin, new SkinGauge(new TextureRegion[][]{PIXELS}, 0, 0, 50, 0, 0, 1), KEEP, "gauge");
+		expect(skin, new SkinNote(new SkinSource[0], new SkinSource[0][], new SkinSource[0]), KEEP, "notes");
+		var board = new SkinImage(PIXELS, 0, 0);
+		board.setOffsetID(new int[]{OFFSET_LIFT, OFFSET_LANECOVER_2P});
+		expect(skin, board, COVER, "SUDDEN+ following LIFT is still a board");
 		for (int id : new int[]{2, 3, 42, 43, 44, 45, 48, 49, 50, 69, 70, 89, 140,
 				SkinPropertyMapper.bombTimerId(0, 15), SkinPropertyMapper.holdTimerId(1, 15),
 				SkinPropertyMapper.hcnActiveTimerId(0, 14), SkinPropertyMapper.hcnDamageTimerId(1, 24)}) {

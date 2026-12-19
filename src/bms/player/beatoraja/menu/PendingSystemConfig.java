@@ -376,7 +376,7 @@ public final class PendingSystemConfig {
 			list.add("显示模式 → " + formatDisplayMode(displaymode));
 		}
 		if (hasPendingResolution(live)) {
-			list.add("分辨率 → " + resolution.name() + " (" + resolution.width + "x" + resolution.height + ")");
+			list.add("分辨率 → " + formatResolution(resolution));
 		}
 		if (hasPendingAudioDriver(live)) {
 			list.add("音频驱动 → " + audioDriver.name());
@@ -476,6 +476,11 @@ public final class PendingSystemConfig {
 
 	private static AudioConfig audioOf(Config live) {
 		return live != null ? live.getAudioConfig() : null;
+	}
+
+	static String formatResolution(Resolution res) {
+		if (res == null) return "未设置";
+		return res.width + "x" + res.height + " (" + res.name() + ")";
 	}
 
 	static String formatDisplayMode(Config.DisplayMode mode) {

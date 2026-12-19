@@ -284,7 +284,7 @@ public final class SystemSettingsController {
 		final Resolution effRes = pending.effectiveResolution(config);
 		rows.add(new SettingRow(
 				SettingId.RESOLUTION, Tab.DISPLAY, RowKind.CHOICE,
-				"分辨率", effRes.name() + " (" + effRes.width + "x" + effRes.height + ")",
+				"分辨率", PendingSystemConfig.formatResolution(effRes),
 				Timing.RESTART_REQUIRED, true, pending.hasPendingResolution(config),
 				"修改后仅写入下次启动配置，不扰动当前画面与鼠标映射"));
 
@@ -657,8 +657,8 @@ public final class SystemSettingsController {
 			return false;
 		}
 		setStatus(pending.hasPendingResolution(config)
-				? "分辨率已设为 " + target.name() + " (" + target.width + "x" + target.height + ")（重启后生效）"
-				: "分辨率保持为 " + target.name() + " (" + target.width + "x" + target.height + ")", false);
+				? "分辨率已设为 " + PendingSystemConfig.formatResolution(target) + "（重启后生效）"
+				: "分辨率保持为 " + PendingSystemConfig.formatResolution(target), false);
 		dirty = true;
 		return true;
 	}

@@ -2,6 +2,7 @@ package bms.player.beatoraja.menu;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.lang.reflect.Proxy;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -75,10 +76,11 @@ public final class InGameMenuInputAndEscTest {
 		testLivePlayLnHoldInvariantAndFilter();
 		testControlInputProcessorEscAndLiveMenuIntegration();
 		testSelectAndResultEscIntegration();
+		testConsumeMenuEscapeUltraShortTapAndSingleConsumerGuard();
 		System.out.println("InGameMenuInputAndEscTest PASSED (" + passedSections
 				+ " sections: EscHoldTracker, strict 1-layer ESC stack, pre-play controller nav & suppression, "
 				+ "HARD LN-hold invariant + LivePlayMenuInputFilter + setOverlayInput contrast, "
-				+ "ControlInputProcessor/Select/Result ESC wiring)");
+				+ "ControlInputProcessor/Select/Result ESC wiring, consumeMenuEscape ultra-short tap & single-consumer guard)");
 	}
 
 	private static void testEscHoldTracker() {
@@ -870,12 +872,14 @@ public final class InGameMenuInputAndEscTest {
 			MusicSelectInputProcessor selectInput = new MusicSelectInputProcessor(select);
 
 			// Press 1 with clickPanel == 1: closes clickPanel ONLY, does NOT open in-game menu
+			input.beginSkinInputFrame();
 			setControlKey(input, ControlKeys.ESCAPE, true, 1000L);
 			selectInput.input();
 			checkEq(0, select.getClickPanel(), "Select ESC press 1 closes clickPanel");
 			check(!menuState.isOpen(), "Select ESC press 1 does NOT simultaneously open in-game menu");
 
 			// Press 2 with clickPanel == 0: opens MODAL in-game menu (does NOT exit)
+			input.beginSkinInputFrame();
 			setControlKey(input, ControlKeys.ESCAPE, true, 2000L);
 			selectInput.input();
 			checkEq(MenuInputMode.MODAL, menuState.getInputMode(), "Select ESC press 2 opens MODAL in-game menu");
@@ -886,6 +890,114 @@ public final class InGameMenuInputAndEscTest {
 		}
 
 		passedSections++;
+	}
+
+	private static void testConsumeMenuEscapeUltraShortTapAndSingleConsumerGuard() throws Exception {
+		Input previousGdxInput = Gdx.input;
+		BMSPlayerInputProcessor input = null;
+		try {
+			AtomicBoolean gdxEscJustPressed = new AtomicBoolean(false);
+			AtomicBoolean gdxEscPressed = new AtomicBoolean(false);
+			Input stubInput = (Input) Proxy.newProxyInstance(
+					Input.class.getClassLoader(),
+					new Class<?>[] { Input.class },
+					(proxy, method, args) -> {
+						String name = method.getName();
+						if ("isKeyJustPressed".equals(name) && args != null && args.length == 1
+								&& ((Integer) args[0]) == Keys.ESCAPE) {
+							return gdxEscJustPressed.get();
+						}
+						if ("isKeyPressed".equals(name) && args != null && args.length == 1
+								&& ((Integer) args[0]) == Keys.ESCAPE) {
+							return gdxEscPressed.get();
+						}
+						Class<?> rt = method.getReturnType();
+						if (rt == boolean.class) return false;
+						if (rt == int.class) return 0;
+						if (rt == long.class) return 0L;
+						if (rt == float.class) return 0f;
+						if (rt == double.class) return 0d;
+						return null;
+					});
+			Gdx.input = stubInput;
+
+			Config config = new Config();
+			PlayerConfig player = new PlayerConfig();
+			input = KeyboardQueueTestSupport.input(config, player, new Array<>());
+			input.resetAllKeyState();
+			KeyBoardInputProcesseor kb = input.getKeyBoardInputProcesseor();
+
+			// 1. Ultra-short inter-poll ESC tap (justPressed=true, pressed=false) fires ONCE per frame
+			gdxEscJustPressed.set(true);
+			gdxEscPressed.set(false);
+			input.beginSkinInputFrame();
+			check(input.consumeMenuEscape(), "ultra-short inter-poll ESC tap returns true on 1st call");
+			check(!input.consumeMenuEscape(), "2nd consumeMenuEscape in same frame returns false (1-consumer guard)");
+
+			// 2. beginSkinInputFrame() resets for the next render frame
+			input.beginSkinInputFrame();
+			check(input.consumeMenuEscape(), "beginSkinInputFrame resets and catches next frame ultra-short tap");
+			check(!input.consumeMenuEscape(), "2nd call on next frame still blocked");
+
+			// 3. Blocked while textmode == true, AND blocked on the SAME frame right after setTextInputMode(false)
+			input.beginSkinInputFrame();
+			kb.setTextInputMode(true);
+			check(!input.consumeMenuEscape(), "ultra-short ESC blocked while textmode == true");
+			kb.setTextInputMode(false);
+			check(!input.consumeMenuEscape(), "ultra-short ESC blocked on same frame immediately after setTextInputMode(false)");
+			input.beginSkinInputFrame();
+			check(input.consumeMenuEscape(), "ultra-short ESC works again on frame after exiting textmode");
+
+			// 4. Blocked after explicit consumeEscapeTapThisFrame()
+			input.beginSkinInputFrame();
+			input.consumeEscapeTapThisFrame();
+			check(!input.consumeMenuEscape(), "ultra-short ESC blocked after consumeEscapeTapThisFrame()");
+			input.beginSkinInputFrame();
+			check(input.consumeMenuEscape(), "ultra-short ESC unblocked after next beginSkinInputFrame()");
+
+			// 5. Blocked when polling already fired ESC in the same frame (0 double-fire)
+			input.beginSkinInputFrame();
+			setControlKey(input, ControlKeys.ESCAPE, true, 12_345L);
+			check(input.consumeMenuEscape(), "polled ESC press fires on 1st consumeMenuEscape()");
+			check(!input.consumeMenuEscape(), "fallback justPressed does NOT double-fire after polled ESC in same frame");
+			setControlKey(input, ControlKeys.ESCAPE, false, Long.MIN_VALUE);
+
+			// 6. Still physically held (isKeyPressed=true) without polled edge does not synthesize tap
+			input.beginSkinInputFrame();
+			gdxEscJustPressed.set(true);
+			gdxEscPressed.set(true);
+			check(!input.consumeMenuEscape(), "physically held ESC (pressed=true) does not trigger inter-poll tap path");
+
+			// 7. Same-frame race: consumer 1 eats justPressed, then poll publishes ESC edge -> consumer 2 must return false AND drain polled edge
+			gdxEscJustPressed.set(true);
+			gdxEscPressed.set(false);
+			input.beginSkinInputFrame();
+			check(input.consumeMenuEscape(), "consumer 1 eats ultra-short justPressed ESC tap");
+			setControlKey(input, ControlKeys.ESCAPE, true, 22_222L);
+			check(!input.consumeMenuEscape(), "consumer 2 blocked even if poll publishes ESC later in same frame");
+			gdxEscJustPressed.set(false);
+			input.beginSkinInputFrame();
+			check(!input.consumeMenuEscape(), "drained same-frame polled ESC edge does NOT leak into next frame");
+			setControlKey(input, ControlKeys.ESCAPE, false, Long.MIN_VALUE);
+
+			// 8. Same-frame race after consumeEscapeTapThisFrame(): polled ESC published in same frame is blocked & drained
+			gdxEscJustPressed.set(false);
+			gdxEscPressed.set(false);
+			input.beginSkinInputFrame();
+			input.consumeEscapeTapThisFrame();
+			setControlKey(input, ControlKeys.ESCAPE, true, 33_333L);
+			check(!input.consumeMenuEscape(), "polled ESC edge blocked on same frame after consumeEscapeTapThisFrame()");
+			input.beginSkinInputFrame();
+			check(!input.consumeMenuEscape(), "polled ESC edge drained after consumeEscapeTapThisFrame() does not leak to next frame");
+			setControlKey(input, ControlKeys.ESCAPE, false, Long.MIN_VALUE);
+
+			passedSections++;
+		} finally {
+			if (input != null) {
+				input.dispose();
+			}
+			Gdx.input = previousGdxInput;
+		}
 	}
 
 	private static long getInputBoundaryGeneration(BMSPlayerInputProcessor input) throws Exception {

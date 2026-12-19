@@ -223,9 +223,12 @@ public class BMSPlayerInputProcessor {
 		return skinMouseInput;
 	}
 
-	/** Publishes mouse press edges once per render frame. */
+	/** Publishes mouse press edges and resets per-frame ESC tap consumption once per render frame. */
 	public void beginSkinInputFrame() {
 		skinMouseInput.beginFrame();
+		if (kbinput != null) {
+			kbinput.beginRenderFrame();
+		}
 	}
 
 	public boolean isSkinMouseJustPressed(int button) {
@@ -602,6 +605,18 @@ public class BMSPlayerInputProcessor {
 	/** Read a short UI control tap without modifying the keyboard / judge queues. */
 	public boolean isPlayControlTap(ControlKeys key) {
 		return kbinput != null && kbinput.isPlayControlTap(key);
+	}
+
+	/** Consume a single ESC press for non-PLAY menus/panels, including ultra-short inter-poll taps. */
+	public boolean consumeMenuEscape() {
+		return kbinput != null && kbinput.consumeMenuEscape();
+	}
+
+	/** Mark any same-frame ESC tap as consumed after a modal or text overlay closes. */
+	public void consumeEscapeTapThisFrame() {
+		if (kbinput != null) {
+			kbinput.consumeEscapeTapThisFrame();
+		}
 	}
 
 	public boolean getControlKeyState(ControlKeys key) {

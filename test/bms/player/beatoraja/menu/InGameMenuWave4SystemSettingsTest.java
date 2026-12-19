@@ -398,7 +398,18 @@ public final class InGameMenuWave4SystemSettingsTest {
 			checkEq(DisplayMode.WINDOW, afterRevert.getDisplaymode(), "disk reverted displaymode to live WINDOW");
 			checkEq(AudioConfig.DriverType.OpenAL, afterRevert.getAudioConfig().getDriver(), "disk reverted audio driver");
 
-			// Re-stage a pending system setting, then cancel player switch -> preserves pending system setting!
+			// Re-stage a pending system setting (QUADVGA), verify width-first formatting, then cancel player switch -> preserves pending!
+			checkEq("1280x960 (QUADVGA)", PendingSystemConfig.formatResolution(Resolution.QUADVGA),
+					"formatResolution formats QUADVGA width-first");
+			check(sys.setResolution(Resolution.QUADVGA), "re-stage QUADVGA");
+			SettingRow resRowQuad = findRow(sys.getRows(Tab.DISPLAY), SettingId.RESOLUTION);
+			checkEq("1280x960 (QUADVGA)", resRowQuad.formattedValue(),
+					"DISPLAY tab RESOLUTION row formats QUADVGA width-first");
+			check(sys.getPendingRestartSummary().contains("分辨率 → 1280x960 (QUADVGA)"),
+					"PendingSystemConfig.describePendingChanges formats QUADVGA width-first: " + sys.getPendingRestartSummary());
+			check(sys.getStatusMessage() != null && sys.getStatusMessage().contains("1280x960 (QUADVGA)"),
+					"setResolution status message formats QUADVGA width-first: " + sys.getStatusMessage());
+
 			check(sys.setResolution(Resolution.WQHD), "re-stage WQHD");
 			check(fx.main.cancelPendingPlayerProfileSwitch(), "cancelPendingPlayerProfileSwitch succeeds");
 			check(fx.main.getPendingPlayerSwitchId() == null, "pendingPlayerSwitchId cleared");

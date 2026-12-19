@@ -299,7 +299,7 @@ public final class MusicSelectInputProcessor {
             bar.resetInput();
             input.resetScroll();
             select.setPanelState(select.getClickPanel());
-            if (input.isControlKeyPressed(ControlKeys.ESCAPE)) {
+            if (input.consumeMenuEscape()) {
                 select.closePanel();
             }
         } else {
@@ -387,7 +387,8 @@ public final class MusicSelectInputProcessor {
         }
 
         if ((select.getSkin() == null || !select.getSkin().isTextInputActive())
-                && input.isControlKeyPressed(ControlKeys.ESCAPE)) {
+                && (select.getStage() == null || select.getStage().getKeyboardFocus() == null)
+                && input.consumeMenuEscape()) {
             select.main.toggleInGameMenu();
         }
     }

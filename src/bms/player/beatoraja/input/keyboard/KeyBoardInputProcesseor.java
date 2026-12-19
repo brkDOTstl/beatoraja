@@ -52,6 +52,7 @@ public class KeyBoardInputProcesseor extends BMSPlayerInputDevice implements Inp
 
 	private boolean textmode = false;
 	private final boolean[] suppressedTextControlKeys = new boolean[256];
+	private boolean escapeTapConsumedThisFrame;
 
 	/**
 	 * 画面の解像度。マウスの入力イベント処理で使用
@@ -210,6 +211,7 @@ public class KeyBoardInputProcesseor extends BMSPlayerInputDevice implements Inp
 		Arrays.fill(keyboardEventTimes, Long.MIN_VALUE);
 		lastRawDispatchedMicro = Long.MIN_VALUE;
 		Arrays.fill(suppressedTextControlKeys, false);
+		escapeTapConsumedThisFrame = true;
 		lastPressedKey = -1;
 		mouseScratchInput.clear();
 		if (Gdx.input instanceof PollingLwjgl3Input input) input.resetKeyboardEvents();
@@ -468,6 +470,7 @@ public class KeyBoardInputProcesseor extends BMSPlayerInputDevice implements Inp
 				suppressedTextControlKeys[key] = Gdx.input.isKeyPressed(key);
 			}
 		}
+		escapeTapConsumedThisFrame = true;
 	}
 
 	private static int currentlyHeldModifiers() {
@@ -477,6 +480,47 @@ public class KeyBoardInputProcesseor extends BMSPlayerInputDevice implements Inp
 		return (shift ? MASK_SHIFT : 0) | (ctrl ? MASK_CTRL : 0) | (alt ? MASK_ALT : 0);
 	}
 
+
+	public synchronized void beginRenderFrame() {
+		escapeTapConsumedThisFrame = false;
+	}
+
+	public synchronized void consumeEscapeTapThisFrame() {
+		escapeTapConsumedThisFrame = true;
+		isKeyPressed(ControlKeys.ESCAPE.keycode);
+	}
+
+	/**
+	 * Render-thread only. Consumes a single ESC press for non-PLAY menus/panels,
+	 * catching ultra-short press+release taps completed between two keyboard polls
+	 * while guaranteeing at most one consumer per render frame (1-layer priority).
+	 */
+	public boolean consumeMenuEscape() {
+		final int code = ControlKeys.ESCAPE.keycode;
+		final boolean justPressedReleased = Gdx.input != null
+				&& Gdx.input.isKeyJustPressed(code)
+				&& !Gdx.input.isKeyPressed(code)
+				&& (!(Gdx.input instanceof PollingLwjgl3Input input) || input.isWindowInputActive());
+		synchronized (this) {
+			if (escapeTapConsumedThisFrame) {
+				isKeyPressed(code);
+				return false;
+			}
+			if (isKeyPressed(code)) {
+				escapeTapConsumedThisFrame = true;
+				return true;
+			}
+			if (!justPressedReleased
+					|| textmode
+					|| imeTextMode
+					|| shortcutEditorActive
+					|| suppressedTextControlKeys[code]) {
+				return false;
+			}
+			escapeTapConsumedThisFrame = true;
+			return true;
+		}
+	}
 
 	/** Render-thread only. Catch control taps completed between two keyboard polls.
 	 * Scoring lanes and held-at-entry controls must never be synthesized here. */
@@ -592,6 +636,7 @@ public class KeyBoardInputProcesseor extends BMSPlayerInputDevice implements Inp
 			}
 		}
 		if (this.textmode && !textmode) {
+			escapeTapConsumedThisFrame = true;
 			if (Gdx.input instanceof PollingLwjgl3Input input) input.suppressHeldConversionKeys();
 			for (ControlKeys key : ControlKeys.VALUES) {
 				if (isEditingControl(key) && Gdx.input.isKeyPressed(key.keycode)) {

@@ -418,15 +418,17 @@ public final class InGameMenuOverlay implements Disposable {
 		boolean compactHeaderInfo = view == InGameMenuController.View.PLAY_SETTINGS
 				|| view == InGameMenuController.View.SYSTEM_SETTINGS;
 		String info = compactHeaderInfo ? player : modeLabel() + "   /   " + player;
-		boolean highlightHint = controller.isPendingRestartSwitch();
-		if (highlightHint) {
+		boolean pendingSwitch = controller.isPendingRestartSwitch();
+		SystemSettingsController sys = view == InGameMenuController.View.SYSTEM_SETTINGS
+				? controller.getSystemSettingsController() : null;
+		boolean pendingSys = sys != null && sys.hasPendingRestartSettings();
+		boolean highlightHint = pendingSwitch || pendingSys;
+		if (pendingSwitch && pendingSys) {
+			info += "    →    " + controller.getPendingPlayerSwitchId() + "  ·  含待重启系统设置  ·  重启生效";
+		} else if (pendingSwitch) {
 			info += "    →    " + controller.getPendingPlayerSwitchId() + "  ·  重启生效";
-		} else if (view == InGameMenuController.View.SYSTEM_SETTINGS) {
-			SystemSettingsController sys = controller.getSystemSettingsController();
-			if (sys != null && sys.hasPendingRestartSettings()) {
-				info += "    ·    有待重启系统设置";
-				highlightHint = true;
-			}
+		} else if (pendingSys) {
+			info += "    ·    有待重启系统设置";
 		}
 		copy.add(truncate(info, highlightHint ? theme.hint : theme.faint))
 				.growX().minWidth(0).padTop(tight ? 2f : 5f);

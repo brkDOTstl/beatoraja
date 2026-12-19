@@ -656,6 +656,7 @@ public final class MainController {
 
 	private void consumeEscAfterModalClose() {
 		if (input != null) {
+			input.consumeEscapeTapThisFrame();
 			input.isControlKeyPressed(ControlKeys.ESCAPE);
 		}
 		if (current instanceof BMSPlayer play) {
@@ -1314,7 +1315,7 @@ public final class MainController {
 		if (hotkeyMenuOpen && hotkeyMenuOverlay != null) {
 			hotkeyMenuOverlay.draw();
 			if (!isHotkeyMenuLivePlay()) {
-				if (input.isControlKeyPressed(ControlKeys.ESCAPE)) {
+				if (input.consumeMenuEscape()) {
 					closeHotkeyMenu();
 					consumeEscAfterModalClose();
 				}
@@ -1333,7 +1334,7 @@ public final class MainController {
 			inGameMenuOverlay.drawEscAbortProgress(play.getEscAbortHoldProgress(), abortMs);
 		}
 		if (inGameMenuState != null && inGameMenuState.isModalMenu()) {
-			if (!inGameMenuState.isTextInputActive() && input.isControlKeyPressed(ControlKeys.ESCAPE)) {
+			if (!inGameMenuState.isTextInputActive() && input.consumeMenuEscape()) {
 				if (inGameMenuAdjustMode && inGameMenuNavListener != null) {
 					inGameMenuNavListener.accept(InGameMenuState.PrePlayNavAction.BACK);
 				} else {

@@ -400,12 +400,14 @@ public final class ControlInputProcessor {
 					escHoldTracker.suppressCurrentHold();
 				}
 			} else {
-				final boolean escDown = input.getControlKeyState(ControlKeys.ESCAPE)
-						|| input.isPlayControlTap(ControlKeys.ESCAPE);
+				final boolean escDown = input.getControlKeyState(ControlKeys.ESCAPE);
 				final var pconfig = player.main != null ? player.main.getPlayerConfig() : null;
 				final long abortDurationMs = EscHoldTracker.normalizeAbortDurationMs(
 						pconfig != null ? pconfig.getEscAbortPressDuration() : EscHoldTracker.DEFAULT_ABORT_DURATION_MS);
-				final EscHoldTracker.Action escAction = escHoldTracker.update(escDown, nanoClock.getAsLong(), true, abortDurationMs);
+				final long nowNanos = nanoClock.getAsLong();
+				final EscHoldTracker.Action escAction = !escDown && Gdx.graphics != null && input.isPlayControlTap(ControlKeys.ESCAPE)
+						? escHoldTracker.completedTap(Gdx.graphics.getFrameId(), nowNanos, abortDurationMs)
+						: escHoldTracker.update(escDown, nowNanos, true, abortDurationMs);
 				// Consume legacy ESC edge so no downstream handler double-triggers.
 				input.isControlKeyPressed(ControlKeys.ESCAPE);
 				if (escAction == EscHoldTracker.Action.LONG_ABORT) {

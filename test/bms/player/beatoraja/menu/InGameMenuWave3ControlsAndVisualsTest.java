@@ -1124,6 +1124,11 @@ public final class InGameMenuWave3ControlsAndVisualsTest {
 			check(hkCtrl.isStatusError(), "HotkeyMenuController sets isStatusError=true on write failure");
 			check(!hkCtrl.stepJudgeTiming(-2), "stepJudgeTiming returns false on write failure");
 			check(hkCtrl.isStatusError(), "stepJudgeTiming sets isStatusError=true on write failure");
+			hkCtrl.selectAdjustment(PlayHotkeyAction.CYCLE_DARK, 0);
+			hkCtrl.getCoreVisualSettings().set(CoreVisualSettings.Tune.DARK, 1);
+			hkCtrl.clearHint();
+			check(hkCtrl.isStatusError() && hkCtrl.getStatusMessage().contains("config_player.json"),
+					"ending a pending adjustment retains a failed write status after the transient hint closes");
 
 			// 3. Live-play toggleHotkeyMenu() during STATE_PLAY: sets liveMenuInput=true, NEVER overlayInput=true,
 			//    0 LN drop, inputBoundaryGeneration unchanged, and ESC closes Hotkey Menu in 1 press without opening ESC menu!

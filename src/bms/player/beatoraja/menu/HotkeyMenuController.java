@@ -6,6 +6,7 @@ import java.util.Locale;
 import java.util.Objects;
 
 import com.badlogic.gdx.Input;
+import com.badlogic.gdx.graphics.Color;
 
 import bms.model.Mode;
 import bms.player.beatoraja.BMSPlayerMode;
@@ -161,6 +162,10 @@ public final class HotkeyMenuController {
 
 	public void saveHotkeyChange() {
 		if (!persistPlayerConfig("快捷键设置已保存")) {
+			// The menu or state transition that flushes this change can also clear the digit hint.
+			if (main.getMessageRenderer() != null) {
+				main.getMessageRenderer().addMessage(statusMessage, 3500, Color.ORANGE, 0);
+			}
 			hint = statusMessage;
 			dirty = true;
 		}

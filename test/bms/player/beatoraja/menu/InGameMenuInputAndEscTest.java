@@ -96,6 +96,17 @@ public final class InGameMenuInputAndEscTest {
 		checkEq(10_000L, EscHoldTracker.normalizeAbortDurationMs(10_001L), "10001 -> max 10000ms");
 		checkEq(10_000L, EscHoldTracker.normalizeAbortDurationMs(99_999L), "99999 -> max 10000ms");
 
+		var taps = new EscHoldTracker();
+		checkEq(EscHoldTracker.Action.SHORT_RELEASE, taps.completedTap(11, 0, 200), "completed tap acts now");
+		check(!taps.isHoldingForAbort(), "completed tap does not arm a long abort");
+		checkEq(EscHoldTracker.Action.NONE, taps.completedTap(11, 900 * MS_TO_NS, 200), "same frame cannot retrigger");
+		checkEq(EscHoldTracker.Action.NONE, taps.update(false, 1800 * MS_TO_NS, 200), "stall after tap never aborts");
+		taps.onFocusLost();
+		checkEq(EscHoldTracker.Action.NONE, taps.completedTap(12, 2000 * MS_TO_NS, 200), "focus suppression still applies");
+		taps.suppressCurrentHold();
+		checkEq(EscHoldTracker.Action.NONE, taps.completedTap(13, 2100 * MS_TO_NS, 200), "consumed ESC stays consumed");
+		checkEq(EscHoldTracker.Action.SHORT_RELEASE, taps.completedTap(14, 2150 * MS_TO_NS, 200), "next distinct tap");
+
 		// 2. Short press under default (1000ms) and custom thresholds (800ms, 2500ms)
 		for (long threshold : new long[] { 1000L, 800L, 2500L }) {
 			EscHoldTracker tracker = new EscHoldTracker();

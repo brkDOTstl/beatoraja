@@ -44,6 +44,15 @@ public final class EscHoldTracker {
 	private boolean suppressUntilRelease;
 	private boolean pendingFocusReleaseCheck;
 	private long pressStartNanos;
+	private long lastTapFrame = Long.MIN_VALUE;
+
+	/** A press and release already completed between polls. Never charge a later frame stall to it. */
+	public Action completedTap(long frame, long nowNanos, long abortDurationMs) {
+		if (lastTapFrame == frame) return Action.NONE;
+		lastTapFrame = frame;
+		if (!wasDown) update(true, nowNanos, abortDurationMs);
+		return update(false, nowNanos, abortDurationMs);
+	}
 
 	public static long normalizeAbortDurationMs(long configuredMs) {
 		if (configuredMs <= 0L) {

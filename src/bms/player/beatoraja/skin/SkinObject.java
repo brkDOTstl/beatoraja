@@ -637,10 +637,18 @@ public abstract class SkinObject extends DisposableObject {
 		region.x += offsetX;
 		region.y += offsetY;
 		prepareClip(offsetX, offsetY);
-		if (mouseRect != null && (!isPanelActive(state) || !mouseRect.contains(state.main.getInputProcessor().getMouseX() -region.x,
-				state.main.getInputProcessor().getMouseY() - region.y))) {
-			draw = false;
-			return;
+		if (mouseRect != null) {
+			var input = state.main.getInputProcessor();
+			var skin = state.getSkin();
+			float x = input.getMouseX(), y = input.getMouseY();
+			if (skin != null) {
+				x = skin.localX(this, x);
+				y = skin.localY(this, y);
+			}
+			if (!isPanelActive(state) || !mouseRect.contains(x - region.x, y - region.y)) {
+				draw = false;
+				return;
+			}
 		}
 
 		prepareColor();

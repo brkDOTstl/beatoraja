@@ -144,6 +144,7 @@ public final class InGameMenuStageTest extends ApplicationAdapter {
 			state.close();
 			overlay.drawEscAbortProgress(.55f, 1000);
 			checkDarkLayers();
+			checkScreenView();
 		} catch (Exception ex) {
 			throw new AssertionError(ex);
 		} finally {
@@ -351,6 +352,108 @@ public final class InGameMenuStageTest extends ApplicationAdapter {
 			check(sampleRgb(640, 360) == 0xff0000, "hint must leave the center clear");
 		} finally {
 			pixels.dispose();
+		}
+	}
+
+	private static SkinImage rectangle(PlaySkin skin, TextureRegion tex, int timer, int offset,
+			int x, int y, int w, int h, int rgb) {
+		var image = new SkinImage(new TextureRegion[]{tex}, 0, 0);
+		image.setDestination(0, x, y, w, h, 0, 255, rgb >> 16, (rgb >> 8) & 255, rgb & 255,
+				0, 0, 0, 0, 0, timer, 0, 0, 0, offset);
+		skin.add(image);
+		return image;
+	}
+
+	private void checkScreenView() throws Exception {
+		var fx = new InGameMenuWave3ControlsAndVisualsTest.Wave3PlayFixture(BMSPlayerMode.PLAY, false);
+		BMSPlayer player = fx.player;
+		PlaySkin skin = new PlaySkin(fx.playSkin.header);
+		skin.setLaneRegion(new Rectangle[]{new Rectangle(120, 160, 90, 360)});
+		player.setSkin(skin);
+		Pixmap pix = new Pixmap(1, 1, Pixmap.Format.RGBA8888);
+		pix.setColor(Color.WHITE);
+		pix.fill();
+		Texture texture = new Texture(pix);
+		pix.dispose();
+		var tex = new TextureRegion(texture);
+		var batch = new SpriteBatch();
+		try {
+			// Oversize art, a clipped off-lane panel, an offset-bound lane, a judge and a hover target.
+			rectangle(skin, tex, 0, 0, -300, -200, 1900, 1120, 0x303030);
+			var panel = rectangle(skin, tex, 0, 0, 880, 410, 160, 100, 0x00ff00);
+			panel.setDestinationClip(0, new Rectangle(920, 430, 80, 50));
+			rectangle(skin, tex, 0, SkinProperty.OFFSET_NOTES_1P, 120, 160, 90, 360, 0xff0000);
+			rectangle(skin, tex, SkinProperty.TIMER_JUDGE_1P, 0, 300, 380, 80, 40, 0x0000ff);
+			var hover = rectangle(skin, tex, 0, 0, 990, 125, 80, 70, 0xffff00);
+			hover.setMouseRect(0, 0, 80, 70);
+			float[] value = {-1f};
+			var slider = new SkinSlider(new TextureRegion[]{tex}, 0, 0, 1, 200, state -> 0f,
+					(state, position) -> value[0] = position);
+			slider.setDestination(0, 100, 100, 14, 24, 0, 255, 255, 255, 255, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+			skin.add(slider);
+			set(fx.input, bms.player.beatoraja.input.BMSPlayerInputProcessor.class, "mousex", 910);
+			set(fx.input, bms.player.beatoraja.input.BMSPlayerInputProcessor.class, "mousey", 168);
+			fx.timer.setTimerOn(SkinProperty.TIMER_JUDGE_1P);
+			skin.prepare(player);
+			var view = fx.playerConfig.getCoreVisualSettings();
+			view.set(CoreVisualSettings.Tune.LANE_X, 80);
+			view.set(CoreVisualSettings.Tune.LANE_Y, -36);
+			view.set(CoreVisualSettings.Tune.LANE_WIDTH, 50);
+			view.set(CoreVisualSettings.Tune.LANE_HEIGHT, 75);
+			view.set(CoreVisualSettings.Tune.JUDGE_X, 40);
+			view.set(CoreVisualSettings.Tune.JUDGE_Y, 16);
+			batch.getProjectionMatrix().setToOrtho2D(0, 0, 1280, 720);
+			for (boolean safe : new boolean[]{false, true}) {
+				Gdx.gl.glClearColor(0f, 0f, 0f, 1f);
+				Gdx.gl.glClear(com.badlogic.gdx.graphics.GL20.GL_COLOR_BUFFER_BIT);
+				fx.timer.update();
+				batch.begin();
+				if (safe) skin.drawAllObjectsSafely(batch, player);
+				else skin.drawAllObjects(batch, player);
+				check(java.util.Arrays.equals(batch.getTransformMatrix().val, new com.badlogic.gdx.math.Matrix4().val), "play transform leaked into system overlays");
+				batch.end();
+				// Center (640,360) -> (720,324); x'=400+.5x, y'=54+.75y.
+				check(sampleRgb(380, 300) == 0 && sampleRgb(1060, 300) == 0, "art leaked into horizontal margins");
+				check(sampleRgb(640, 40) == 0 && sampleRgb(640, 605) == 0, "art leaked into vertical margins");
+				check(sampleRgb(415, 120) != 0, "background did not follow the screen");
+				check(sampleRgb(878, 390) == 0x00ff00, "off-lane panel did not move with the play screen");
+				check(sampleRgb(848, 390) != 0x00ff00, "transformed clip ignored");
+				check(sampleRgb(477, 244) == 0xff0000, "lane moved around the wrong anchor");
+				check(sampleRgb(600, 375) == 0x0000ff && sampleRgb(558, 366) != 0x0000ff, "judge offset composed incorrectly");
+				check(skin.containsObjectWithTimer(SkinProperty.TIMER_JUDGE_1P, 600, 375), "transformed judge hit");
+				check(!skin.containsObjectWithTimer(SkinProperty.TIMER_JUDGE_1P, 340, 400), "old hit region remained active");
+				check(sampleRgb(910, 168) == 0xffff00, "hover did not use inverse screen transform");
+				skin.mousePressed(player, 0, 500, 138);
+				check(Math.abs(value[0] - .5f) < .001f, "slider hit does not follow position and scale");
+				skin.mouseDragged(player, 0, 525, 138);
+				check(Math.abs(value[0] - .75f) < .001f, "slider drag does not follow position and scale");
+			}
+			// Existing skin offsets are already in the batch. Compose them before the view,
+			// restore them exactly and verify the cursor is unprojected with both transforms.
+			var offset = new com.badlogic.gdx.math.Matrix4().setToTranslation(24, 12, 0);
+			batch.setTransformMatrix(offset);
+			fx.timer.update();
+			batch.begin();
+			skin.drawAllObjects(batch, player);
+			batch.end();
+			check(java.util.Arrays.equals(batch.getTransformMatrix().val, offset.val), "lost existing skin offset");
+			skin.mousePressed(player, 0, 512, 147);
+			check(Math.abs(value[0] - .5f) < .001f, "existing offset must be applied before zoom");
+			check(sampleRgb(608, 385) == 0x0000ff, "judge lost the original skin offset");
+			batch.setTransformMatrix(offset.idt());
+			view.resetToDefaults();
+			fx.timer.update();
+			batch.begin();
+			skin.drawAllObjects(batch, player);
+			batch.end();
+			check(sampleRgb(970, 450) == 0x00ff00 && sampleRgb(380, 300) != 0,
+					"reset did not restore the original viewport and panel");
+			skin.mousePressed(player, 0, 200, 112);
+			check(Math.abs(value[0] - .5f) < .001f, "reset did not restore the original click region");
+		} finally {
+			batch.dispose();
+			player.setSkin(null);
+			texture.dispose();
 		}
 	}
 

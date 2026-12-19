@@ -277,9 +277,14 @@ public class Skin {
 	private SkinObjectRenderer renderer;
 	private final Matrix4 transform = new Matrix4();
 	private final Matrix4 baseTransform = new Matrix4();
-	private final Matrix4 laneTransform = new Matrix4();
+	private final Matrix4 screenTransform = new Matrix4();
+	private Matrix4 screenMatrix;
+	private Matrix4 judgeMatrix;
 	private final Matrix4 judgeTransform = new Matrix4();
 	private Matrix4 visualTransform;
+	private final Rectangle viewBounds = new Rectangle();
+	private boolean croppedView;
+	private boolean pushedViewClip;
 	private TextureRegion darkPixel;
 	private int darkLevel;
 
@@ -298,40 +303,75 @@ public class Skin {
 		return darkPixel;
 	}
 
-	/** Transform registered playfield objects together, including clip rectangles. Never edit skin data. */
-	private void beginPlayfieldTransform(SpriteBatch sprite, MainState state) {
+	/** Apply the player's view to the whole play skin, after the skin's own OFFSET_ALL.
+	 * Keep the last rendered matrices for mouse events, which arrive after drawing. */
+	private boolean beginPlayfieldTransform(SpriteBatch sprite, MainState state) {
 		darkLevel = 0;
-		if (!(this instanceof bms.player.beatoraja.play.PlaySkin play)) return;
+		if (!(this instanceof bms.player.beatoraja.play.PlaySkin)) return true;
 		CoreVisualSettings visual = SkinObject.activeVisualSettings(state);
-		if (visual == null) return;
+		screenMatrix = baseTransform.set(sprite.getTransformMatrix());
+		judgeMatrix = screenMatrix;
+		croppedView = false;
+		if (visual == null) return true;
 		if (state instanceof BMSPlayer player && player.isPlayerReady()) darkLevel = visual.get(CoreVisualSettings.Tune.DARK);
+		// The serialized LANE_* names are retained for compatibility with existing profiles.
+		if (visual.movesLane()) {
+			float sx = visual.get(CoreVisualSettings.Tune.LANE_WIDTH) * .01f;
+			float sy = visual.get(CoreVisualSettings.Tune.LANE_HEIGHT) * .01f;
+			float x = (width - width * sx) * .5f + visual.get(CoreVisualSettings.Tune.LANE_X);
+			float y = (height - height * sy) * .5f + visual.get(CoreVisualSettings.Tune.LANE_Y);
+			viewBounds.set(x, y, width * sx, height * sy);
+			screenTransform.setToTranslation(x, y, 0).scale(sx, sy, 1);
+			// Oversized cover art and offscreen animation frames must not spill into the margins.
+			croppedView = x > 0 || y > 0 || x + viewBounds.width < width || y + viewBounds.height < height;
+			if (croppedView) {
+				pushedViewClip = renderer.pushClip(0, 0, width, height, screenTransform);
+				if (!pushedViewClip) return false;
+			}
+			screenMatrix = screenTransform.mul(baseTransform);
+		}
 		int jx = visual.get(CoreVisualSettings.Tune.JUDGE_X);
 		int jy = visual.get(CoreVisualSettings.Tune.JUDGE_Y);
-		if (!visual.movesLane() && jx == 0 && jy == 0) return;
-		Rectangle[] lanes = play.getLaneRegion();
-		float left = Float.POSITIVE_INFINITY, right = Float.NEGATIVE_INFINITY, bottom = Float.POSITIVE_INFINITY;
-		if (lanes != null) for (Rectangle lane : lanes) {
-			if (lane == null || lane.width <= 0) continue;
-			left = Math.min(left, lane.x);
-			right = Math.max(right, lane.x + lane.width);
-			bottom = Math.min(bottom, lane.y);
-		}
-		float cx = left <= right ? (left + right) * .5f : width * .5f;
-		float cy = left <= right ? bottom : 0;
-		visualTransform = baseTransform.set(sprite.getTransformMatrix());
-		laneTransform.set(baseTransform)
-				.translate(cx + visual.get(CoreVisualSettings.Tune.LANE_X), cy + visual.get(CoreVisualSettings.Tune.LANE_Y), 0)
-				.scale(visual.get(CoreVisualSettings.Tune.LANE_WIDTH) * .01f, visual.get(CoreVisualSettings.Tune.LANE_HEIGHT) * .01f, 1)
-				.translate(-cx, -cy, 0);
-		// Move the judge with the lane, but never stretch its glyphs or scale its pixel offsets.
-		judgeTransform.set(baseTransform).translate(visual.get(CoreVisualSettings.Tune.LANE_X) + jx,
-				visual.get(CoreVisualSettings.Tune.LANE_Y) + jy, 0);
+		judgeMatrix = jx == 0 && jy == 0 ? screenMatrix : judgeTransform.set(screenMatrix).translate(jx, jy, 0);
+		if (screenMatrix != baseTransform || judgeMatrix != baseTransform) visualTransform = baseTransform;
+		return true;
+	}
+
+	private Matrix4 matrixFor(SkinObject obj) {
+		return judgeMatrix != screenMatrix && obj.getVisualGroup() == SkinVisualGroup.JUDGE ? judgeMatrix : screenMatrix;
+	}
+
+	// Play transforms consist only of translations and axis-aligned scales. Input is
+	// already in logical screen pixels, so undo exactly the matrix used for this object.
+	float localX(SkinObject obj, float x) {
+		Matrix4 m = matrixFor(obj);
+		if (m == null) return x;
+		return (x - m.val[Matrix4.M03]) / m.val[Matrix4.M00];
+	}
+
+	float localY(SkinObject obj, float y) {
+		Matrix4 m = matrixFor(obj);
+		if (m == null) return y;
+		return (y - m.val[Matrix4.M13]) / m.val[Matrix4.M11];
+	}
+
+	Rectangle screenBounds(SkinObject obj, Rectangle local, Rectangle out) {
+		Matrix4 m = matrixFor(obj);
+		if (m == null) return local;
+		float sx = m.val[Matrix4.M00], sy = m.val[Matrix4.M11];
+		return out.set(local.x * sx + m.val[Matrix4.M03], local.y * sy + m.val[Matrix4.M13],
+				local.width * sx, local.height * sy);
 	}
 
 	private void endPlayfieldTransform(SpriteBatch sprite) {
-		if (visualTransform != null && visualTransform != baseTransform) sprite.setTransformMatrix(baseTransform);
-		visualTransform = null;
-		renderer.coverPixel = null;
+		try {
+			if (pushedViewClip) renderer.popClip();
+		} finally {
+			pushedViewClip = false;
+			if (visualTransform != null && visualTransform != baseTransform) sprite.setTransformMatrix(baseTransform);
+			visualTransform = null;
+			renderer.coverPixel = null;
+		}
 	}
 	private final OrthographicCamera scissorCamera = new OrthographicCamera();
 	
@@ -340,9 +380,8 @@ public class Skin {
 
 	public void drawAllObjects(SpriteBatch sprite, MainState state) {
 		ensureRenderer(sprite, state);
-		beginPlayfieldTransform(sprite, state);
 		try {
-			drawAllObjectsInBatch(state);
+			if (beginPlayfieldTransform(sprite, state)) drawAllObjectsInBatch(state);
 		} finally {
 			endPlayfieldTransform(sprite);
 			renderer.restoreNormalBlend();
@@ -429,7 +468,10 @@ public class Skin {
 	/** 例外になった部品はクリックを受け取ったものとして扱う / An object that fails has taken the click */
 	private boolean pressObject(SkinObject obj, MainState state, int button, int x, int y) {
 		try {
-			return obj.mousePressed(state, button, x, y);
+			float localX = localX(obj, x), localY = localY(obj, y);
+			if (screenMatrix != null && obj.hasClip() && !obj.getClip().contains(localX, localY)) return false;
+			return Float.isFinite(localX) && Float.isFinite(localY)
+					&& obj.mousePressed(state, button, Math.round(localX), Math.round(localY));
 		} catch (RuntimeException | StackOverflowError e) {
 			logObjectFailure(obj, e);
 			return true;
@@ -444,9 +486,8 @@ public class Skin {
 
 	public void drawAllObjectsSafely(SpriteBatch sprite, MainState state) {
 		ensureRenderer(sprite, state);
-		beginPlayfieldTransform(sprite, state);
 		try {
-			drawAllObjectsSafelyInBatch(state);
+			if (beginPlayfieldTransform(sprite, state)) drawAllObjectsSafelyInBatch(state);
 		} finally {
 			endPlayfieldTransform(sprite);
 			renderer.restoreNormalBlend();
@@ -484,8 +525,7 @@ public class Skin {
 		renderer.coverPixel = darkLevel == 2 && obj.darkVisibility == PlaySkinDark.Visibility.COVER
 				? opaqueCoverPixel() : null;
 		if (visualTransform != null) {
-			Matrix4 next = obj.getVisualGroup() == SkinVisualGroup.JUDGE ? judgeTransform :
-					obj.laneElement ? laneTransform : baseTransform;
+			Matrix4 next = matrixFor(obj);
 			if (next != visualTransform) {
 				renderer.sprite.setTransformMatrix(next);
 				visualTransform = next;
@@ -531,10 +571,14 @@ public class Skin {
 		if (textInput != null) {
 			textInput.commitIfOutside(x, y);
 		}
+		if (croppedView && !viewBounds.contains(x, y)) {
+			state.mousePressedOutside(button, x, y);
+			return;
+		}
 		for (int i = objectarray.length - 1; i >= 0; i--) {
 			final SkinObject obj = objectarray[i];
 			if (darkLevel > obj.darkVisibility.lastVisibleLevel) continue;
-			if (obj instanceof SkinText text && text.isEditable() && text.draw && text.getInputBounds().contains(x, y)) {
+			if (obj instanceof SkinText text && text.isEditable() && text.draw && text.getInputBounds().contains(localX(text, x), localY(text, y))) {
 				if (textInput == null) {
 					textInput = new SkinTextInput(state.main.getConfig().isImeBridgeEnabled());
 				}
@@ -552,9 +596,10 @@ public class Skin {
 	 * 指定座標に、指定タイマーで描画されているオブジェクトがあるか(LR2パネルの範囲判定用)
 	 */
 	public boolean containsObjectWithTimer(int timerId, int x, int y) {
+		if (croppedView && !viewBounds.contains(x, y)) return false;
 		for (SkinObject obj : objectarray) {
 			final TimerProperty timer = obj.getDestinationTimer();
-			if (obj.draw && darkLevel <= obj.darkVisibility.lastVisibleLevel && timer != null && timer.getTimerId() == timerId && obj.region.contains(x, y)) {
+			if (obj.draw && darkLevel <= obj.darkVisibility.lastVisibleLevel && timer != null && timer.getTimerId() == timerId && obj.region.contains(localX(obj, x), localY(obj, y))) {
 				return true;
 			}
 		}
@@ -562,6 +607,7 @@ public class Skin {
 	}
 
 	public void mouseDragged(MainState state, int button, int x, int y) {
+		if (croppedView && !viewBounds.contains(x, y)) return;
 		if (textInput != null && textInput.isFinishing()) return;
 		for (int i = objectarray.length - 1; i >= 0; i--) {
 			final SkinObject obj = objectarray[i];
@@ -751,6 +797,10 @@ public class Skin {
 		}
 
 		public boolean pushClip(float x, float y, float width, float height) {
+			return pushClip(x, y, width, height, sprite.getTransformMatrix());
+		}
+
+		private boolean pushClip(float x, float y, float width, float height, Matrix4 matrix) {
 			if (width <= 0 || height <= 0) {
 				return false;
 			}
@@ -761,7 +811,7 @@ public class Skin {
 			Rectangle next = scissors.get(clipDepth);
 			SkinRenderTarget target = SkinRenderTarget.current();
 			if (target != null) {
-				ScissorStack.calculateScissors(camera, 0, 0, target.width(), target.height(), sprite.getTransformMatrix(), clipBounds, next);
+				ScissorStack.calculateScissors(camera, 0, 0, target.width(), target.height(), matrix, clipBounds, next);
 				if (next.width < 0) { next.x += next.width; next.width = -next.width; }
 				if (next.height < 0) { next.y += next.height; next.height = -next.height; }
 				float left = Math.max(0, Math.round(next.x)), bottom = Math.max(0, Math.round(next.y));
@@ -779,7 +829,7 @@ public class Skin {
 				clipDepth++;
 				return true;
 			}
-			ScissorStack.calculateScissors(camera, sprite.getTransformMatrix(), clipBounds, next);
+			ScissorStack.calculateScissors(camera, matrix, clipBounds, next);
 			if (!ScissorStack.pushScissors(next)) return false;
 			clipDepth++;
 			return true;

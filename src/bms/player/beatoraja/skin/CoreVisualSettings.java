@@ -18,8 +18,8 @@ public class CoreVisualSettings implements Validatable {
 
 	/** Controls shared by the digit shortcuts and the menu. Pixel offsets are in skin coordinates. */
 	public enum Tune {
-		LANE_X("轨道水平", -320, 320, 0, 2), LANE_Y("轨道垂直", -240, 240, 0, 2),
-		LANE_WIDTH("轨道宽度", 50, 160, 100, 1), LANE_HEIGHT("轨道高度", 50, 160, 100, 1),
+		LANE_X("画面水平", -320, 320, 0, 2), LANE_Y("画面垂直", -240, 240, 0, 2),
+		LANE_WIDTH("画面宽度", 50, 160, 100, 1), LANE_HEIGHT("画面高度", 50, 160, 100, 1),
 		JUDGE_X("判定字水平", -320, 320, 0, 2), JUDGE_Y("判定字垂直", -240, 240, 0, 2),
 		NOTE_WIDTH("音符宽度", 25, 200, 100, 5), NOTE_HEIGHT("音符厚度", 25, 300, 100, 5),
 		DARK("DARK", 0, 2, 0, 1), BEAM_ALPHA("键光不透明度", 0, 100, 100, 5),
@@ -51,6 +51,7 @@ public class CoreVisualSettings implements Validatable {
 	public int get(Tune t) { return tuning[t.ordinal()]; }
 	public void set(Tune t, int value) { tuning[t.ordinal()] = Math.max(t.min, Math.min(t.max, value)); }
 	public void step(Tune t, int direction) { set(t, get(t) + Integer.signum(direction) * t.step); }
+	/** Legacy API name. The first four tuning slots now control the entire play screen. */
 	public boolean movesLane() {
 		return get(Tune.LANE_X) != 0 || get(Tune.LANE_Y) != 0
 				|| get(Tune.LANE_WIDTH) != 100 || get(Tune.LANE_HEIGHT) != 100;

@@ -697,10 +697,10 @@ public final class InGameMenuWave3ControlsAndVisualsTest {
 		setControlKey(fx.input, ControlKeys.NUM1, true, 1000L);
 		fx.control.input();
 		check(!fx.main.isHotkeyMenuOpen() && !fx.input.isLiveMenuInput(), "1 never captures the chart");
-		check(fx.main.getHotkeyMenuController().hintAt(System.nanoTime()).contains("LANE POSITION"), "one-line lane feedback");
+		check(fx.main.getHotkeyMenuController().hintAt(System.nanoTime()).contains("SCREEN POSITION"), "one-line play screen feedback");
 		checkEq(PlayHotkeyAction.ADJUST_LANE_POSITION, fx.main.getHotkeyMenuController().getAdjustment(), "position group");
 		pressControlDigit(fx, ControlKeys.RIGHT);
-		checkEq(2, fx.playerConfig.getCoreVisualSettings().get(CoreVisualSettings.Tune.LANE_X), "right moves lane");
+		checkEq(2, fx.playerConfig.getCoreVisualSettings().get(CoreVisualSettings.Tune.LANE_X), "right moves play screen");
 		setControlKey(fx.input, ControlKeys.NUM1, false, Long.MIN_VALUE);
 		fx.control.input();
 		pressControlDigit(fx, ControlKeys.RIGHT);
@@ -711,6 +711,7 @@ public final class InGameMenuWave3ControlsAndVisualsTest {
 		pressControlDigit(fx, ControlKeys.UP);
 		setControlKey(fx.input, ControlKeys.NUM2, false, Long.MIN_VALUE);
 		checkEq(101, fx.playerConfig.getCoreVisualSettings().get(CoreVisualSettings.Tune.LANE_HEIGHT), "same poll hotkey and arrow");
+		check(fx.main.getHotkeyMenuController().hintAt(System.nanoTime()).contains("SCREEN SCALE"), "whole view scale feedback");
 		checkFloat(coverBefore, fx.laneRenderer.getLanecover(), "adjusting scale never adjusts SUDDEN+");
 		setControlKey(fx.input, ControlKeys.NUM7, true, 6000L);
 		pressControlDigit(fx, ControlKeys.LEFT);
@@ -879,7 +880,7 @@ public final class InGameMenuWave3ControlsAndVisualsTest {
 			check(!time.isTimerOn(141) && !time.isTimerOn(readyTimer), "hotkeys do not start chart preview or READY");
 			fx.player.input();
 			checkEq(2, fx.playerConfig.getCoreVisualSettings().get(CoreVisualSettings.Tune.LANE_X), "adjust before READY");
-			check(fx.main.getHotkeyMenuController().hintAt(clock.get()).contains("LANE POSITION"), "preload feedback");
+			check(fx.main.getHotkeyMenuController().hintAt(clock.get()).contains("SCREEN POSITION"), "preload feedback");
 			setControlKey(fx.input, ControlKeys.RIGHT, false, Long.MIN_VALUE);
 			clock.set(8_000L * MS_TO_NS);
 			time.update();

@@ -33,6 +33,7 @@ import com.badlogic.gdx.utils.viewport.StretchViewport;
 class SkinTextInput {
 
 	private MainState state;
+	private final Rectangle fieldBounds = new Rectangle();
 	private SkinText target;
 	private StringWriter writer;
 	private TextField textField;
@@ -455,6 +456,8 @@ class SkinTextInput {
 	}
 
 	private Rectangle getBounds(SkinText text) {
-		return text.getInputBounds();
+		var skin = state != null ? state.getSkin() : null;
+		var local = text.getInputBounds();
+		return skin == null ? local : skin.screenBounds(text, local, fieldBounds);
 	}
 }

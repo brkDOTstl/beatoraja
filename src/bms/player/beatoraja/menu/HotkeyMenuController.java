@@ -197,8 +197,8 @@ public final class HotkeyMenuController {
 		var lane = main.getCurrentState() instanceof BMSPlayer play && play.isPlayerReady()
 				? play.getLanerender() : null;
 		hint = switch (action) {
-			case ADJUST_LANE_POSITION -> "LANE POSITION    " + axes(v, Tune.LANE_X, Tune.LANE_Y);
-			case ADJUST_LANE_SCALE -> "LANE SCALE    " + axes(v, Tune.LANE_WIDTH, Tune.LANE_HEIGHT);
+			case ADJUST_LANE_POSITION -> "SCREEN POSITION    " + axes(v, Tune.LANE_X, Tune.LANE_Y);
+			case ADJUST_LANE_SCALE -> "SCREEN SCALE    " + axes(v, Tune.LANE_WIDTH, Tune.LANE_HEIGHT);
 			case ADJUST_JUDGE_POSITION -> "JUDGE POSITION    " + axes(v, Tune.JUDGE_X, Tune.JUDGE_Y);
 			case ADJUST_NOTE_SIZE -> "NOTE SIZE    " + axes(v, Tune.NOTE_WIDTH, Tune.NOTE_HEIGHT);
 			case ADJUST_BOMB -> "BOMB    ← → OPACITY " + Math.round(v.getBombAlpha() * 100)

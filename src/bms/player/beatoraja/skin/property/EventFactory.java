@@ -798,18 +798,30 @@ public class EventFactory {
 		 * 選択ライバル変更
 		 */
 		rival(79, (state, arg1) -> {
-			if(state instanceof MusicSelector selector) {
+			if (state instanceof MusicSelector selector) {
 				final RivalDataAccessor rivals = state.main.getRivalDataAccessor();
-	            int index = -1;
-	            for(int i = 0;i < rivals.getRivalCount();i++) {
-	            	if(selector.getRival() == rivals.getRivalInformation(i)) {
-	            		index = i;
-	            		break;
-	            	}
-	            }
-	            index = (index + (arg1 >= 0 ? 2 : rivals.getRivalCount() + 1)) % (rivals.getRivalCount() + 1) - 1;
-	            selector.setRival(index != -1 ? rivals.getRivalInformation(index) : null);
-	            selector.play(OPTION_CHANGE);
+				final int realCount = rivals.getRivalCount();
+				final PlayerInformation virtualRival = selector.resource != null
+						&& selector.resource.getPlayerConfig() != null
+						&& selector.resource.getPlayerConfig().isSyncScoring()
+						? rivals.getLocalOppositeRuleRivalInformation() : null;
+				final int totalCount = realCount + (virtualRival != null ? 1 : 0);
+				final PlayerInformation current = selector.getRival();
+				int index = -1;
+				for (int i = 0; i < realCount; i++) {
+					if (current == rivals.getRivalInformation(i)) {
+						index = i;
+						break;
+					}
+				}
+				if (index == -1 && virtualRival != null && rivals.isBoundLocalOppositeRuleRival(current)) {
+					index = realCount;
+				}
+				index = (index + (arg1 >= 0 ? 2 : totalCount + 1)) % (totalCount + 1) - 1;
+				final PlayerInformation next = index == -1 ? null
+						: (index < realCount ? rivals.getRivalInformation(index) : virtualRival);
+				selector.setRival(next);
+				selector.play(OPTION_CHANGE);
 			}
 		}),
 		screen_mode(SkinProperty.BUTTON_SCREEN_MODE, (state) -> state.main.toggleScreenMode()),

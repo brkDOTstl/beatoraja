@@ -159,6 +159,55 @@ public final class ScoreData implements Validatable {
 	public ScoreData(Mode playmode) {
 		this.playmode = playmode;
 	}
+
+	/** Returns a detached deep copy of this score, preserving {@code playmode} and cloning mutable arrays. */
+	public ScoreData copy() {
+		final ScoreData c = new ScoreData(this.playmode);
+		c.sha256 = this.sha256;
+		c.id = this.id;
+		c.player = this.player;
+		c.mode = this.mode;
+		c.clear = this.clear;
+		c.date = this.date;
+		c.playtime = this.playtime;
+		c.playcount = this.playcount;
+		c.clearcount = this.clearcount;
+		c.epg = this.epg;
+		c.lpg = this.lpg;
+		c.egr = this.egr;
+		c.lgr = this.lgr;
+		c.egd = this.egd;
+		c.lgd = this.lgd;
+		c.ebd = this.ebd;
+		c.lbd = this.lbd;
+		c.epr = this.epr;
+		c.lpr = this.lpr;
+		c.ems = this.ems;
+		c.lms = this.lms;
+		c.maxcombo = this.maxcombo;
+		c.notes = this.notes;
+		c.nativeScore = this.nativeScore;
+		c.nativeMaxScore = this.nativeMaxScore;
+		c.ruleProgressMaxima = this.ruleProgressMaxima != null ? this.ruleProgressMaxima.clone() : null;
+		c.passnotes = this.passnotes;
+		c.minbp = this.minbp;
+		c.avgjudge = this.avgjudge;
+		c.totalDuration = this.totalDuration;
+		c.trophy = this.trophy;
+		c.ghost = this.ghost;
+		c.random = this.random;
+		c.option = this.option;
+		c.seed = this.seed;
+		c.assist = this.assist;
+		c.gauge = this.gauge;
+		c.deviceType = this.deviceType;
+		c.state = this.state;
+		c.scorehash = this.scorehash;
+		c.judgeAlgorithm = this.judgeAlgorithm;
+		c.rule = this.rule;
+		c.skin = this.skin;
+		return c;
+	}
 	
 	public long getDate() {
 		return date;

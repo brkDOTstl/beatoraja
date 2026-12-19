@@ -565,12 +565,34 @@ public final class BarManager {
 				}
 			}
 
+			if (loader != null) {
+				loader.stopRunning();
+				loader = null;
+			}
+
 			Bar[] newcurrentsongs = l.toArray(Bar.class);
+			final ScoreDataCache scoreCache = select.getScoreDataCache();
+			final ScoreDataCache rivalCache = select.getRivalScoreDataCache();
+			final boolean virtualRivalActive = select.isVirtualOppositeRuleRivalActive();
+			final String rivalName = rivalCache != null && select.getRival() != null ? select.getRival().getName() : null;
 			for (Bar b : newcurrentsongs) {
 				if (b instanceof SongBar sb) {
 					SongData sd = sb.getSongData();
-					if (sd != null && select.getScoreDataCache().existsScoreDataCache(sd, config.getLnmode())) {
-						b.setScore(select.getScoreDataCache().readScoreData(sd, config.getLnmode()));
+					if (sd != null && scoreCache != null && scoreCache.existsScoreDataCache(sd, config.getLnmode())) {
+						sb.setScore(scoreCache.readScoreData(sd, config.getLnmode()));
+					} else {
+						sb.setScore(null);
+					}
+					if (sd != null && rivalCache != null && select.canCompareRival(sb)
+							&& rivalCache.existsScoreDataCache(sd, config.getLnmode())) {
+						ScoreData rivalScore = rivalCache.readScoreData(sd, config.getLnmode());
+						if (rivalScore != null && (!virtualRivalActive
+								|| rivalScore.getPlayer() == null || rivalScore.getPlayer().isEmpty())) {
+							rivalScore.setPlayer(rivalName);
+						}
+						sb.setRivalScore(rivalScore);
+					} else {
+						sb.setRivalScore(null);
 					}
 				}
 			}
@@ -641,9 +663,6 @@ public final class BarManager {
 			}
 			saveCursorState(targetDirKey, currentsongs[selectedindex]);
 
-			if (loader != null) {
-				loader.stopRunning();
-			}
 			loader = new BarContentsLoaderThread(select, currentsongs, false, sorter, leadingExecutableCount);
 			initialLoader = loader;
 			loader.start();
@@ -688,7 +707,8 @@ public final class BarManager {
 		active.scoreOrder = null;
 		if (active != initialLoader || active.stop || disposed || structureDirty
 				|| !currentDirIsSortable || active.bars != currentsongs
-				|| active.rival != select.getRivalScoreDataCache()) return;
+				|| active.rival != select.getRivalScoreDataCache()
+				|| active.isContextStale()) return;
 		PlayerConfig player = select.resource.getPlayerConfig();
 		if (!active.sorter.name().equals(player.getSortid()) || active.loadedLnMode != player.getLnmode()) return;
 		Bar selected = getSelected();
@@ -776,6 +796,7 @@ public final class BarManager {
 		final int lnmode = config.getLnmode();
 		final ScoreDataCache scoreCache = select.getScoreDataCache();
 		final ScoreDataCache rivalCache = select.getRivalScoreDataCache();
+		final boolean virtualRivalActive = select.isVirtualOppositeRuleRivalActive();
 		final String rivalName = rivalCache != null && select.getRival() != null ? select.getRival().getName() : null;
 		final PlayDataAccessor pda = select.main != null ? select.main.getPlayDataAccessor() : null;
 
@@ -817,13 +838,13 @@ public final class BarManager {
 				SongData sd = sb.getSongData();
 				if (updatedSha256 != null && sd != null && updatedSha256.contains(sd.getSha256())) {
 					sb.setScore(scoreCache.readScoreData(sd, lnmode));
-					boolean compatible = !(scoreCache instanceof PrimaryScoreDataCache cache)
-							|| cache.usesStandardRule(sd, lnmode);
-					if (!compatible) {
+					boolean compatible = select.canCompareRival(sb);
+					if (!compatible || rivalCache == null) {
 						sb.setRivalScore(null);
-					} else if (rivalCache != null && sb.getRivalScore() == null) {
+					} else if (sb.getRivalScore() == null || virtualRivalActive) {
 						ScoreData rivalScore = rivalCache.readScoreData(sd, lnmode);
-						if (rivalScore != null) {
+						if (rivalScore != null && (!virtualRivalActive
+								|| rivalScore.getPlayer() == null || rivalScore.getPlayer().isEmpty())) {
 							rivalScore.setPlayer(rivalName);
 						}
 						sb.setRivalScore(rivalScore);
@@ -1255,7 +1276,10 @@ public final class BarManager {
 		private volatile boolean nonPixmapPhaseCompleted = false;
 		/** 読み込み中にライバルを変えられても、名前とスコアの組を保つ。 / Taken together: the rival may change while loading. */
 		private final ScoreDataCache rival;
+		private final boolean virtualRivalActive;
 		private final String rivalName;
+		private final int loadedScoringContext;
+		private final boolean loadedSyncScoring;
 
 		public BarContentsLoaderThread(MusicSelector select, Bar[] bar) {
 			this(select, bar, false);
@@ -1272,7 +1296,24 @@ public final class BarManager {
 			this.bars = bar;
 			this.pixmapsOnly = pixmapsOnly;
 			this.rival = select.getRivalScoreDataCache();
+			this.virtualRivalActive = select.isVirtualOppositeRuleRivalActive();
 			this.rivalName = rival != null && select.getRival() != null ? select.getRival().getName() : null;
+			final ScoreDataCache sc = select.getScoreDataCache();
+			this.loadedScoringContext = sc instanceof PrimaryScoreDataCache cache ? cache.selectionContext() : 0;
+			final PlayerConfig cfg = select.resource != null ? select.resource.getPlayerConfig() : null;
+			this.loadedSyncScoring = cfg != null && cfg.isSyncScoring();
+		}
+
+		boolean isContextStale() {
+			if (stop || rival != select.getRivalScoreDataCache()) {
+				return true;
+			}
+			final PlayerConfig cfg = select.resource != null ? select.resource.getPlayerConfig() : null;
+			if (cfg != null && cfg.isSyncScoring() != loadedSyncScoring) {
+				return true;
+			}
+			final ScoreDataCache sc = select.getScoreDataCache();
+			return sc instanceof PrimaryScoreDataCache cache && cache.selectionContext() != loadedScoringContext;
 		}
 
 		@Override
@@ -1288,13 +1329,16 @@ public final class BarManager {
 				final SongData[] songs = Stream.of(bars).filter(bar -> bar instanceof SongBar && ((SongBar) bar).existsSong())
 						.map(bar -> ((SongBar) bar).getSongData()).toArray(SongData[]::new);
 
-				// Batched score prefetch for all SongBars missing a score (1 batched query for BEATORAJA + 1 for LR2).
-				if (!stop && scoreCache != null) {
+				// Batched score prefetch for all SongBars (refreshes reused ContainerBar SongBars across rule switches).
+				if (!isContextStale() && scoreCache != null) {
 					try {
 						final List<SongData> pendingSongs = new ArrayList<>();
 						final Map<SongData, List<SongBar>> barsBySong = new IdentityHashMap<>();
 						for (Bar bar : bars) {
-							if (bar instanceof SongBar sb && sb.existsSong() && sb.getScore() == null) {
+							if (isContextStale()) {
+								break;
+							}
+							if (bar instanceof SongBar sb && sb.existsSong()) {
 								SongData sd = sb.getSongData();
 								if (barsBySong.putIfAbsent(sd, new ArrayList<>(1)) == null) {
 									pendingSongs.add(sd);
@@ -1302,10 +1346,17 @@ public final class BarManager {
 								barsBySong.get(sd).add(sb);
 							}
 						}
-						if (!pendingSongs.isEmpty() && !stop) {
+						if (!pendingSongs.isEmpty() && !isContextStale()) {
+							for (List<SongBar> targetBars : barsBySong.values()) {
+								for (SongBar sb : targetBars) {
+									if (sb.getScore() != null && !scoreCache.existsScoreDataCache(sb.getSongData(), lnmode)) {
+										sb.setScore(null);
+									}
+								}
+							}
 							fetched = true;
 							scoreCache.readScoreDatas((sd, score) -> {
-								if (stop) {
+								if (isContextStale()) {
 									return;
 								}
 								List<SongBar> targetBars = barsBySong.get(sd);
@@ -1322,19 +1373,21 @@ public final class BarManager {
 					}
 				}
 
-				// Batched rival score prefetch for compatible SongBars.
-				if (!stop) {
+				// Batched rival score prefetch for compatible SongBars (clears/refreshes reused ContainerBar SongBars).
+				if (!isContextStale()) {
 					try {
 						final List<SongData> pendingRivalSongs = rival != null ? new ArrayList<>() : null;
 						final Map<SongData, List<SongBar>> rivalBarsBySong = rival != null ? new IdentityHashMap<>() : null;
 						for (Bar bar : bars) {
+							if (isContextStale()) {
+								break;
+							}
 							if (bar instanceof SongBar sb && sb.existsSong()) {
 								SongData sd = sb.getSongData();
-								boolean compatible = !(scoreCache instanceof PrimaryScoreDataCache cache)
-										|| cache.usesStandardRule(sd, lnmode);
+								boolean compatible = rival != null && select.canCompareRival(sb);
 								if (!compatible) {
 									sb.setRivalScore(null);
-								} else if (rival != null && sb.getRivalScore() == null) {
+								} else {
 									if (rivalBarsBySong.putIfAbsent(sd, new ArrayList<>(1)) == null) {
 										pendingRivalSongs.add(sd);
 									}
@@ -1342,13 +1395,21 @@ public final class BarManager {
 								}
 							}
 						}
-						if (pendingRivalSongs != null && !pendingRivalSongs.isEmpty() && !stop) {
+						if (pendingRivalSongs != null && !pendingRivalSongs.isEmpty() && !isContextStale()) {
+							for (List<SongBar> targetBars : rivalBarsBySong.values()) {
+								for (SongBar sb : targetBars) {
+									if (sb.getRivalScore() != null && !rival.existsScoreDataCache(sb.getSongData(), lnmode)) {
+										sb.setRivalScore(null);
+									}
+								}
+							}
 							fetched = true;
 							rival.readScoreDatas((sd, rivalScore) -> {
-								if (stop) {
+								if (isContextStale()) {
 									return;
 								}
-								if (rivalScore != null) {
+								if (rivalScore != null && (!virtualRivalActive
+										|| rivalScore.getPlayer() == null || rivalScore.getPlayer().isEmpty())) {
 									rivalScore.setPlayer(rivalName);
 								}
 								List<SongBar> targetBars = rivalBarsBySong.get(sd);
@@ -1367,11 +1428,11 @@ public final class BarManager {
 
 				// Publish only after both batches. Keep the original array stable for the rest of
 				// this loader (replays, banners, folder lamps), and keep random actions pinned.
-				if (fetched && !stop && sorter != null && sorter.isScoreDependent() && bars.length - pinned > 1) {
+				if (fetched && !isContextStale() && sorter != null && sorter.isScoreDependent() && bars.length - pinned > 1) {
 					Bar[] ordered = bars.clone();
 					try {
 						Arrays.sort(ordered, pinned, ordered.length, sorter.sorter);
-						if (!stop && !Arrays.equals(bars, ordered)) {
+						if (!isContextStale() && !Arrays.equals(bars, ordered)) {
 							loadedLnMode = lnmode;
 							scoreOrder = ordered;
 						}
@@ -1425,7 +1486,7 @@ public final class BarManager {
 				if (info != null && !stop && songs.length > 0) {
 					info.getInformation(songs);
 				}
-				if (!stop && !nonPixmapFailed) {
+				if (!isContextStale() && !nonPixmapFailed) {
 					nonPixmapPhaseCompleted = true;
 				}
 			}

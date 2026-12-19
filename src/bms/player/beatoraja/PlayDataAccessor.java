@@ -247,20 +247,58 @@ public final class PlayDataAccessor implements AutoCloseable {
 	}
 
 	/**
+	 * Strictly read-only single-song best lookup that NEVER creates {@code score_lr2.db}, {@code scorelog_lr2.db},
+	 * or {@code scoredatalog_lr2.db} and never runs legacy write-migration. Returns {@code null} only when genuinely
+	 * absent, and throws {@link SQLException} on transient storage errors so caches do not poison negative entries.
+	 */
+	public ScoreData findRuleBestReadOnly(SecondaryScoringRule rule, String sha256, int mode) throws SQLException {
+		if (sha256 == null || sha256.isEmpty()) {
+			return null;
+		}
+		if (rule == null || rule == SecondaryScoringRule.BEATORAJA) {
+			return scoredb != null ? scoredb.findScoreData(sha256, mode) : null;
+		}
+		if (playerpath == null || player == null) {
+			return null;
+		}
+		Path profile = Path.of(playerpath, player);
+		Path scoreDbPath = profile.resolve("score" + rule.databaseSuffix() + ".db");
+		Path legacyPath = rule == SecondaryScoringRule.LR2 ? profile.resolve("score-lunaticrave2.db") : null;
+		boolean hasScore = Files.isRegularFile(scoreDbPath);
+		boolean hasLegacy = legacyPath != null && Files.isRegularFile(legacyPath);
+		if (!hasScore && !hasLegacy) {
+			return null;
+		}
+		return RuleScoreStore.readBestReadOnly(
+				hasScore ? scoreDbPath : null,
+				hasLegacy ? legacyPath : null,
+				sha256, mode, rule.scoreRule());
+	}
+
+	/**
 	 * Batched rule-best lookup matching {@link #readScoreDatas(ScoreDataCollector, SongData[], int)} semantics.
 	 * Strictly read-only: never creates {@code score_lr2.db}, {@code scorelog_lr2.db}, or {@code scoredatalog_lr2.db}.
 	 */
 	public void readRuleBests(SecondaryScoringRule rule, ScoreDataCollector collector, SongData[] songs, int lnmode) {
+		readRuleBestsReadOnly(rule, collector, songs, lnmode);
+	}
+
+	/**
+	 * Strictly read-only batched lookup returning {@code true} when every song was authoritatively resolved
+	 * (including genuinely absent databases emitting {@code null}), or {@code false} when a transient
+	 * {@link SQLException} aborted the query (emitting nothing so callers do not cache negative sentinels).
+	 */
+	public boolean readRuleBestsReadOnly(SecondaryScoringRule rule, ScoreDataCollector collector, SongData[] songs, int lnmode) {
 		if (songs == null || songs.length == 0) {
-			return;
+			return true;
 		}
 		if (rule == null || rule == SecondaryScoringRule.BEATORAJA) {
 			readScoreDatas(collector, songs, lnmode);
-			return;
+			return true;
 		}
 		if (playerpath == null || player == null) {
 			emitNullScores(collector, songs);
-			return;
+			return true;
 		}
 		Path profile = Path.of(playerpath, player);
 		Path scoreDbPath = profile.resolve("score" + rule.databaseSuffix() + ".db");
@@ -269,16 +307,17 @@ public final class PlayDataAccessor implements AutoCloseable {
 		boolean hasLegacy = legacyPath != null && Files.isRegularFile(legacyPath);
 		if (!hasScore && !hasLegacy) {
 			emitNullScores(collector, songs);
-			return;
+			return true;
 		}
 		try {
 			RuleScoreStore.readBestsReadOnly(
 					hasScore ? scoreDbPath : null,
 					hasLegacy ? legacyPath : null,
 					collector, songs, lnmode, rule.scoreRule());
+			return true;
 		} catch (SQLException e) {
 			Logger.getGlobal().log(Level.WARNING, "Could not read local scores for " + rule.id(), e);
-			emitNullScores(collector, songs);
+			return false;
 		}
 	}
 

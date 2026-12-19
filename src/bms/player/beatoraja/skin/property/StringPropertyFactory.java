@@ -314,9 +314,7 @@ public class StringPropertyFactory {
 		
 		rival(1, (state) -> {
 			if (state instanceof MusicSelector selector) {
-				if (!selector.canCompareRival()) return "";
-				final PlayerInformation rival = selector.getRival();
-				return rival != null ? rival.getName() : "";
+				return selector.getRivalDisplayName();
 			} else if (state instanceof MusicDecide) {
 				final ScoreData rival = state.resource.getRivalScoreData();
 				return rival != null ? rival.getPlayer() : "";
@@ -330,7 +328,7 @@ public class StringPropertyFactory {
 		target(3, (state) -> {
 			if (state instanceof MusicSelector selector) {
 				String id = state.resource.getPlayerConfig().getTargetid();
-				if (!selector.canCompareRival() && (id.startsWith("IR_") || id.startsWith("RIVAL_"))) return "";
+				if (!selector.canCompareRealRival() && (id.startsWith("IR_") || id.startsWith("RIVAL_"))) return "";
 				return TargetProperty.getTargetName(state.resource.getPlayerConfig().getTargetid());					
 			} else {
 				if ((state instanceof BMSPlayer || state instanceof AbstractResult) && !TargetProperty.isTargetAvailable(state)) return "";

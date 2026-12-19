@@ -26,6 +26,7 @@ import bms.player.beatoraja.ir.IRResponse;
 import bms.player.beatoraja.ir.IRScoreData;
 import bms.player.beatoraja.ir.IRScoreDataSyncResponse;
 import bms.player.beatoraja.select.ScoreDataCache;
+import bms.player.beatoraja.select.VirtualOppositeRuleScoreCache;
 import bms.player.beatoraja.song.SongData;
 
 /**
@@ -43,7 +44,11 @@ public final class RivalDataAccessor implements AutoCloseable {
 	});
 	private final AtomicBoolean syncScheduled = new AtomicBoolean();
 
+	/** Reserved non-null ID for the opt-in virtual local opposite-rule rival under {@code syncScoring}. */
+	public static final String LOCAL_OPPOSITE_RULE_RIVAL_ID = "__local_opposite_rule__";
+
 	private volatile RivalData[] rivals = new RivalData[0];
+	private volatile LocalOppositeRuleBinding localOppositeRival;
 
 	public RivalDataAccessor() {
 		this(Paths.get("rival"));
@@ -65,6 +70,55 @@ public final class RivalDataAccessor implements AutoCloseable {
 
 	public int getRivalCount() {
 		return rivals.length;
+	}
+
+	public static boolean isLocalOppositeRuleRival(PlayerInformation info) {
+		return info != null && LOCAL_OPPOSITE_RULE_RIVAL_ID.equals(info.getId());
+	}
+
+	public boolean isBoundLocalOppositeRuleRival(PlayerInformation info) {
+		final LocalOppositeRuleBinding binding = localOppositeRival;
+		return binding != null && info != null && info == binding.info();
+	}
+
+	public boolean isBoundLocalOppositeRuleRivalCache(ScoreDataCache cache) {
+		final LocalOppositeRuleBinding binding = localOppositeRival;
+		return binding != null && cache != null && cache == binding.cache();
+	}
+
+	public void bindLocalOppositeRuleRival(PlayerConfig config, VirtualOppositeRuleScoreCache cache) {
+		if (config == null || cache == null) {
+			localOppositeRival = null;
+			return;
+		}
+		final LocalOppositeRuleBinding existing = localOppositeRival;
+		final PlayerInformation info = existing != null ? existing.info() : new PlayerInformation();
+		info.setId(LOCAL_OPPOSITE_RULE_RIVAL_ID);
+		info.setRank("");
+		info.setName(cache.activeRivalName());
+		localOppositeRival = new LocalOppositeRuleBinding(config, cache, info);
+	}
+
+	public PlayerInformation getLocalOppositeRuleRivalInformation() {
+		final LocalOppositeRuleBinding binding = localOppositeRival;
+		if (binding == null || !binding.config().isSyncScoring()) {
+			return null;
+		}
+		final String activeName = binding.cache().activeRivalName();
+		if (!activeName.equals(binding.info().getName())) {
+			binding.info().setName(activeName);
+		}
+		return binding.info();
+	}
+
+	public ScoreDataCache getLocalOppositeRuleRivalScoreCache() {
+		final LocalOppositeRuleBinding binding = localOppositeRival;
+		return binding != null && binding.config().isSyncScoring() ? binding.cache() : null;
+	}
+
+	public VirtualOppositeRuleScoreCache getBoundLocalOppositeRuleScoreCache() {
+		final LocalOppositeRuleBinding binding = localOppositeRival;
+		return binding != null ? binding.cache() : null;
 	}
 
 	/**
@@ -283,5 +337,11 @@ public final class RivalDataAccessor implements AutoCloseable {
 	}
 
 	private record RivalData(PlayerInformation information, ScoreDataCache scores) {
+	}
+
+	private record LocalOppositeRuleBinding(
+			PlayerConfig config,
+			VirtualOppositeRuleScoreCache cache,
+			PlayerInformation info) {
 	}
 }

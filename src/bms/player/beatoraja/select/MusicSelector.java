@@ -141,8 +141,13 @@ public class MusicSelector extends MainState {
 
 		final PlayDataAccessor pda = main.getPlayDataAccessor();
 
-			scorecache = new PrimaryScoreDataCache(pda, main.getPlayerConfig());
-			scoringContext = ((PrimaryScoreDataCache) scorecache).selectionContext();
+		final PrimaryScoreDataCache primaryCache = new PrimaryScoreDataCache(pda, main.getPlayerConfig());
+		scorecache = primaryCache;
+		scoringContext = primaryCache.selectionContext();
+		if (main.getRivalDataAccessor() != null) {
+			main.getRivalDataAccessor().bindLocalOppositeRuleRival(
+					this.config, new VirtualOppositeRuleScoreCache(pda, this.config, primaryCache));
+		}
 		
 		try (var timing = StartupDiagnostics.measure(StartupDiagnostics.Step.SELECT_BAR_INIT)) {
 			bar = new BarRenderer(this, manager);
@@ -182,17 +187,78 @@ public class MusicSelector extends MainState {
 	}
 	
 	public void setRival(PlayerInformation rival) {
-		final RivalDataAccessor rivals = main.getRivalDataAccessor();
-		final int index = IntStream.range(0, rivals.getRivalCount()).filter(i -> rival == rivals.getRivalInformation(i)).findFirst().orElse(-1);
-		this.rival = index != -1 ? rivals.getRivalInformation(index) : null;
-		rivalcache = index != -1 ? rivals.getRivalScoreDataCache(index) : null;
-		manager.markStructureDirty();
-		manager.updateBar();
-		Logger.getGlobal().info("Rival変更:" + (rival != null ? rival.getName() : "なし"));
+		final RivalDataAccessor rivals = main != null ? main.getRivalDataAccessor() : null;
+		if (rivals == null || rival == null) {
+			this.rival = null;
+			this.rivalcache = null;
+		} else {
+			final int index = IntStream.range(0, rivals.getRivalCount())
+					.filter(i -> rival == rivals.getRivalInformation(i)).findFirst().orElse(-1);
+			if (index != -1) {
+				this.rival = rivals.getRivalInformation(index);
+				this.rivalcache = rivals.getRivalScoreDataCache(index);
+			} else if (rivals.isBoundLocalOppositeRuleRival(rival)) {
+				final PlayerInformation virtualInfo = config != null && config.isSyncScoring()
+						? rivals.getLocalOppositeRuleRivalInformation() : null;
+				final ScoreDataCache virtualCache = virtualInfo != null
+						? rivals.getLocalOppositeRuleRivalScoreCache() : null;
+				this.rival = virtualCache != null ? virtualInfo : null;
+				this.rivalcache = virtualCache;
+			} else {
+				this.rival = null;
+				this.rivalcache = null;
+			}
+		}
+		if (this.rival == null && resource != null) {
+			resource.setRivalScoreData(null);
+		}
+		if (manager != null) {
+			manager.markStructureDirty();
+			manager.updateBar();
+		}
+		Logger.getGlobal().info("Rival変更:" + (this.rival != null ? this.rival.getName() : "なし"));
 	}
 
 	public PlayerInformation getRival() {
 		return rival;
+	}
+
+	public boolean isVirtualOppositeRuleRivalActive() {
+		final RivalDataAccessor rivals = main != null ? main.getRivalDataAccessor() : null;
+		if (rivals != null) {
+			return rivals.isBoundLocalOppositeRuleRival(rival)
+					&& rivals.isBoundLocalOppositeRuleRivalCache(rivalcache);
+		}
+		return rivalcache instanceof VirtualOppositeRuleScoreCache && rival != null;
+	}
+
+	private VirtualOppositeRuleScoreCache getBoundVirtualRivalCache() {
+		if (rivalcache instanceof VirtualOppositeRuleScoreCache virtualCache) {
+			return virtualCache;
+		}
+		final RivalDataAccessor rivals = main != null ? main.getRivalDataAccessor() : null;
+		return rivals != null ? rivals.getBoundLocalOppositeRuleScoreCache() : null;
+	}
+
+	private boolean reconcileVirtualRivalOnContextChange() {
+		final VirtualOppositeRuleScoreCache virtualCache = getBoundVirtualRivalCache();
+		if (virtualCache != null) {
+			virtualCache.onScoringContextChanged();
+		}
+		if (isVirtualOppositeRuleRivalActive()) {
+			if (config == null || !config.isSyncScoring()) {
+				this.rival = null;
+				this.rivalcache = null;
+				if (resource != null) {
+					resource.setRivalScoreData(null);
+				}
+				return true;
+			}
+			if (virtualCache != null) {
+				this.rival.setName(virtualCache.activeRivalName());
+			}
+		}
+		return false;
 	}
 
 	@Override
@@ -222,12 +288,62 @@ public class MusicSelector extends MainState {
 		}
 		return folderLampIndex;
 	}
+	public boolean canCompareRealRival() {
+		return canCompareRealRival(getSelectedBar());
+	}
+	public boolean canCompareRealRival(Bar bar) {
+		return !(bar instanceof SongBar song) || !(scorecache instanceof PrimaryScoreDataCache cache)
+				|| cache.usesStandardRule(song.getSongData(), config.getLnmode());
+	}
 	public boolean canCompareRival() {
 		return canCompareRival(getSelectedBar());
 	}
 	public boolean canCompareRival(Bar bar) {
-		return !(bar instanceof SongBar song) || !(scorecache instanceof PrimaryScoreDataCache cache)
-				|| cache.usesStandardRule(song.getSongData(), config.getLnmode());
+		if (isVirtualOppositeRuleRivalActive()) {
+			if (config == null || !config.isSyncScoring() || !(bar instanceof SongBar song) || !song.existsSong()) {
+				return false;
+			}
+			final VirtualOppositeRuleScoreCache virtualCache = getBoundVirtualRivalCache();
+			return virtualCache != null && virtualCache.canCompare(song.getSongData(), config.getLnmode());
+		}
+		return canCompareRealRival(bar);
+	}
+	/**
+	 * Whether the given bar has a displayable rival comparison for skin numbers/options.
+	 * Separate from {@link #canCompareRival(Bar)} (which controls whether rival loading/refresh may run)
+	 * so an unplayed opposite-rule virtual rival ({@code rawRival == null}) never renders fake 0 / +diff / active
+	 * comparison state, while preserving real 0-point scores ({@code rawRival != null}) and upstream real-rival behavior.
+	 */
+	public boolean hasDisplayableRivalScore() {
+		return hasDisplayableRivalScore(getSelectedBar());
+	}
+	public boolean hasDisplayableRivalScore(Bar bar) {
+		if (rival == null || !canCompareRival(bar)) {
+			return false;
+		}
+		if (isVirtualOppositeRuleRivalActive()) {
+			return bar != null && bar.getRivalScore() != null;
+		}
+		return true;
+	}
+	public String getRivalDisplayName() {
+		if (!canCompareRival() || rival == null) {
+			return "";
+		}
+		if (isVirtualOppositeRuleRivalActive()) {
+			final VirtualOppositeRuleScoreCache virtualCache = getBoundVirtualRivalCache();
+			if (virtualCache != null) {
+				final Bar selected = getSelectedBar();
+				if (selected instanceof SongBar song && song.existsSong()) {
+					final String label = virtualCache.oppositeRuleLabel(song.getSongData(), config.getLnmode());
+					if (label != null && !label.isEmpty()) {
+						return label;
+					}
+				}
+				return virtualCache.activeRivalName();
+			}
+		}
+		return rival.getName() != null ? rival.getName() : "";
 	}
 	public bms.player.beatoraja.play.PrimaryScoringSelection.ScoringInfo getSelectedScoringInfo() {
 		return getSelectedBar() instanceof SongBar song && scorecache instanceof PrimaryScoreDataCache cache
@@ -336,9 +452,18 @@ public class MusicSelector extends MainState {
 		}
 		final SongData returnedSong = playedsong;
 		final CourseData returnedCourse = playedcourse;
+		final VirtualOppositeRuleScoreCache virtualCache = getBoundVirtualRivalCache();
+		final boolean virtualActive = isVirtualOppositeRuleRivalActive();
 		if (playedsong != null) {
 			config.refreshChartScoringPlan(playedsong.getSha256());
 			scorecache.update(playedsong, config.getLnmode());
+			if (virtualCache != null) {
+				if (virtualActive) {
+					virtualCache.update(playedsong, config.getLnmode());
+				} else {
+					virtualCache.clear();
+				}
+			}
 			getFolderLampIndex().onChartScoreChanged(this, playedsong, scorecache.readScoreData(playedsong, config.getLnmode()));
 			playedsong = null;
 		}
@@ -349,18 +474,42 @@ public class MusicSelector extends MainState {
 			for (SongData sd : courseSongs) {
 				config.refreshChartScoringPlan(sd.getSha256());
 				scorecache.update(sd, config.getLnmode());
+				if (virtualCache != null && virtualActive) {
+					virtualCache.update(sd, config.getLnmode());
+				}
 				updatedSongs.add(sd);
 				updatedScores.add(scorecache.readScoreData(sd, config.getLnmode()));
+			}
+			if (virtualCache != null && !virtualActive) {
+				virtualCache.clear();
 			}
 			getFolderLampIndex().onChartsScoreChanged(this, updatedSongs, updatedScores);
 			playedcourse = null;
 		}
+		boolean contextOrDriftChanged = false;
 		if (scorecache instanceof PrimaryScoreDataCache cache) {
 			int context = cache.selectionContext();
 			if (context != scoringContext) {
 				scoringContext = context;
-				manager.markStructureDirty();
+				reconcileVirtualRivalOnContextChange();
+				contextOrDriftChanged = true;
 			}
+			final PlayDataAccessor pda = main != null ? main.getPlayDataAccessor() : null;
+			if (pda != null && pda.getPlayerDirectoryPath() != null) {
+				final PlayDataAccessor.ScoreHeaderPair liveHdr = pda.captureScoreHeaderPair();
+				if (cache.invalidateIfExternallyDrifted(liveHdr)) {
+					contextOrDriftChanged = true;
+				}
+				if (virtualCache != null && virtualCache.invalidateIfExternallyDrifted(liveHdr) && virtualActive) {
+					contextOrDriftChanged = true;
+				}
+			}
+		} else if (virtualActive && (config == null || !config.isSyncScoring())) {
+			reconcileVirtualRivalOnContextChange();
+			contextOrDriftChanged = true;
+		}
+		if (contextOrDriftChanged) {
+			manager.markStructureDirty();
 		}
 
 		preview = new PreviewMusicProcessor(main.getAudioProcessor(), resource.getConfig());
@@ -398,10 +547,16 @@ public class MusicSelector extends MainState {
 			int context = cache.selectionContext();
 			if (context != scoringContext) {
 				scoringContext = context;
+				reconcileVirtualRivalOnContextChange();
 				manager.markStructureDirty();
 				manager.updateBar();
 				updateScoringRuleNotice();
 			}
+		} else if (isVirtualOppositeRuleRivalActive() && (config == null || !config.isSyncScoring())) {
+			reconcileVirtualRivalOnContextChange();
+			manager.markStructureDirty();
+			manager.updateBar();
+			updateScoringRuleNotice();
 		}
 		manager.updateIRTables();
 		manager.applyLoadedScoreOrder();
@@ -621,7 +776,7 @@ public class MusicSelector extends MainState {
 				main.getRankingDataCache().put(song, config.getLnmode(), currentir);
 			}
 			resource.setRankingData(currentir);
-			ScoreData rival = current.getRivalScore();
+			ScoreData rival = isVirtualOppositeRuleRivalActive() ? null : current.getRivalScore();
 			resource.setRivalScoreData(rival);
 			final var effectiveRule = scorecache instanceof PrimaryScoreDataCache cache
 					? cache.effectiveRule(song, config.getLnmode())

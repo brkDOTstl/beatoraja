@@ -108,6 +108,133 @@ final class RuleScoreStore implements AutoCloseable {
 	}
 
 	/**
+	 * Strictly read-only single-song lookup for {@code score_<rule>.db} (plus optional unmigrated legacy
+	 * {@code score-lunaticrave2.db}). Opens only existing files with {@code SQLiteConfig.setReadOnly(true)} and
+	 * {@code autoCommit=false} (single {@code BEGIN DEFERRED} snapshot), never creates any database or log files,
+	 * returns {@code null} only when genuinely absent, and throws {@link SQLException} on transient read errors.
+	 */
+	static ScoreData readBestReadOnly(Path scoreDbPath, Path legacyLr2Path, String sha256, int mode,
+			BMSPlayerRule scoreRule) throws SQLException {
+		if (sha256 == null || sha256.isEmpty()) {
+			return null;
+		}
+		ScoreData best = null;
+		boolean migrated = false;
+		final QueryRunner runner = new QueryRunner();
+
+		if (scoreDbPath != null && Files.isRegularFile(scoreDbPath)) {
+			var cfg = new SQLiteConfig();
+			cfg.setReadOnly(true);
+			cfg.setBusyTimeout(1_000);
+			cfg.setTransactionMode(SQLiteConfig.TransactionMode.DEFERRED);
+			try (var connection = cfg.createConnection("jdbc:sqlite:" + scoreDbPath.toAbsolutePath())) {
+				connection.setAutoCommit(false);
+				try {
+					boolean hasScore = tableExists(connection, "score");
+					boolean hasNativeScore = tableExists(connection, "native_score");
+					boolean hasMigration = tableExists(connection, "score_store_migration");
+					if (hasScore) {
+						for (ScoreData candidate : Validatable.removeInvalidElements(runner.query(
+								connection, "SELECT * FROM score WHERE sha256 = ? AND mode = ?", SCORE_HANDLER, sha256, mode))) {
+							if (best == null || candidate.getClear() > best.getClear()) {
+								best = candidate;
+							}
+						}
+						if (best != null) {
+							best.setRule(scoreRule);
+							if (hasNativeScore) {
+								try (var stmt = connection.prepareStatement(
+										"SELECT native_score, native_max_score FROM native_score WHERE sha256 = ? AND mode = ?")) {
+									stmt.setString(1, sha256);
+									stmt.setInt(2, mode);
+									try (var rows = stmt.executeQuery()) {
+										if (rows.next()) {
+											best.setNativeScore(rows.getInt(1));
+											best.setNativeMaxScore(rows.getInt(2));
+										}
+									}
+								}
+							}
+						}
+					}
+					if (hasMigration) {
+						try (var stmt = connection.prepareStatement("SELECT 1 FROM score_store_migration WHERE id = ?")) {
+							stmt.setString(1, LR2_MIGRATION);
+							try (var rs = stmt.executeQuery()) {
+								migrated = rs.next();
+							}
+						}
+					}
+					connection.commit();
+				} catch (SQLException | RuntimeException e) {
+					try {
+						connection.rollback();
+					} catch (SQLException rollback) {
+						e.addSuppressed(rollback);
+					}
+					throw e;
+				}
+			}
+		}
+
+		if (legacyLr2Path != null && Files.isRegularFile(legacyLr2Path) && !migrated) {
+			var cfg = new SQLiteConfig();
+			cfg.setReadOnly(true);
+			cfg.setBusyTimeout(1_000);
+			cfg.setTransactionMode(SQLiteConfig.TransactionMode.DEFERRED);
+			try (var connection = cfg.createConnection("jdbc:sqlite:" + legacyLr2Path.toAbsolutePath())) {
+				connection.setAutoCommit(false);
+				try {
+					if (tableExists(connection, "play_history")) {
+						try (var stmt = connection.prepareStatement(
+								"SELECT * FROM play_history WHERE sha256 = ? AND mode = ? ORDER BY id")) {
+							stmt.setString(1, sha256);
+							stmt.setInt(2, mode);
+							try (var rows = stmt.executeQuery()) {
+								while (rows.next()) {
+									ScoreAttempt attempt = legacyAttempt(rows);
+									boolean allowed = rows.getInt("best_eligible") != 0;
+									if (!(allowed && attempt.canUpdateBest())) {
+										continue;
+									}
+									long date = rows.getLong("played_at");
+									ScoreData score = attempt.toScoreData(null);
+									score.setDate(date);
+									if (best == null) {
+										best = new ScoreData();
+										best.setSha256(score.getSha256());
+										best.setMode(score.getMode());
+									}
+									PlayDataAccessor.updateScore(best, score, score.getSha256(), true);
+									var trophies = ScoreTrophies.forAttempt(score);
+									best.setTrophy(ScoreTrophies.merge(best.getTrophy(), trophies));
+									best.setPlaycount(best.getPlaycount() + 1);
+									if (score.getClear() > ClearType.Failed.id) {
+										best.setClearcount(best.getClearcount() + 1);
+									}
+									best.setDate(Math.max(best.getDate(), date));
+									best.setScorehash(PlayDataAccessor.getScoreHash(best));
+									best.setRule(scoreRule);
+								}
+							}
+						}
+					}
+					connection.commit();
+				} catch (SQLException | RuntimeException e) {
+					try {
+						connection.rollback();
+					} catch (SQLException rollback) {
+						e.addSuppressed(rollback);
+					}
+					throw e;
+				}
+			}
+		}
+
+		return best;
+	}
+
+	/**
 	 * Strictly read-only batched lookup for {@code score_<rule>.db} (plus optional unmigrated legacy
 	 * {@code score-lunaticrave2.db}). Opens only existing files with {@code SQLiteConfig.setReadOnly(true)} and
 	 * {@code autoCommit=false} (single {@code BEGIN DEFERRED} snapshot), never creates any database or log files,

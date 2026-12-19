@@ -560,9 +560,9 @@ public class BooleanPropertyFactory {
 					return false;
 				}),
 		not_compare_rival(OPTION_NOT_COMPARE_RIVAL, DrawProperty.TYPE_NO_STATIC,
-				(state) -> ((state instanceof MusicSelector selector) ? selector.getRival() == null || !selector.canCompareRival() : false)),
+				(state) -> ((state instanceof MusicSelector selector) ? !selector.hasDisplayableRivalScore() : false)),
 		compare_rival(OPTION_COMPARE_RIVAL, DrawProperty.TYPE_NO_STATIC,
-				(state) -> ((state instanceof MusicSelector selector) ? selector.getRival() != null && selector.canCompareRival() : false)),
+				(state) -> ((state instanceof MusicSelector selector) ? selector.hasDisplayableRivalScore() : false)),
 		select_bar_not_played(OPTION_SELECT_BAR_NOT_PLAYED, DrawProperty.TYPE_NO_STATIC,
 				(state) -> {
 					if(state instanceof MusicSelector) {

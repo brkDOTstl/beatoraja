@@ -148,7 +148,7 @@ public final class PrimaryScoreDataCache extends ScoreDataCache {
         }
     }
 
-    private boolean needsPlannedMode(SongData song) { return song.hasRandomSequence() || config.getLongnoteMode() > 0; }
+    boolean needsPlannedMode(SongData song) { return song.hasRandomSequence() || config.getLongnoteMode() > 0; }
 
     int scoringMode(SongData song, int lnmode) {
         if (!needsPlannedMode(song)) return song.hasUndefinedLongNote() ? lnmode : 0;

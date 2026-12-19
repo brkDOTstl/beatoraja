@@ -19,8 +19,17 @@ public abstract class ScoreDataCache {
     /** Sentinel storing a cached {@code null} (unplayed) entry in {@link ConcurrentHashMap} without Optional allocation. */
     private static final ScoreData NULL_SENTINEL = new ScoreData();
 
+    /**
+     * Sentinel returned by subclasses when a transient storage read error occurs (e.g. {@code SQLException}).
+     * Never cached as {@link #NULL_SENTINEL}, so subsequent lookups retry cleanly.
+     */
+    protected static final ScoreData TRANSIENT_READ_ERROR = new ScoreData();
+
     protected String cacheKey(SongData song) { return song.getSha256(); }
     protected String cacheKey(SongData song, int lnmode) { return cacheKey(song); }
+
+    /** Hook allowing subclasses (e.g. virtual rival caches) to return isolated defensive copies on every read. */
+    protected ScoreData adaptResult(ScoreData cached) { return cached; }
 
     /**
      * スコアデータのキャッシュ (thread-safe across render thread and background loader thread).
@@ -59,53 +68,59 @@ public abstract class ScoreDataCache {
         final String expectedKey = cacheKey(song, lnmode);
         final ScoreData cached = scorecache[cacheindex].get(expectedKey);
         if (cached != null) {
-            return decode(cached);
+            return adaptResult(decode(cached));
         }
         final long capturedEpoch;
         synchronized (publishLock) {
             capturedEpoch = mutationEpoch;
         }
         final ScoreData score = readScoreDatasFromSource(song, lnmode);
+        if (score == TRANSIENT_READ_ERROR) {
+            return null;
+        }
         final String currentKey = cacheKey(song, lnmode);
         if (!expectedKey.equals(currentKey)) {
             final ScoreData newer = scorecache[cacheindex].get(currentKey);
             if (newer != null) {
-                return decode(newer);
+                return adaptResult(decode(newer));
             }
             final long retryEpoch;
             synchronized (publishLock) {
                 retryEpoch = mutationEpoch;
             }
             final ScoreData fresh = readScoreDatasFromSource(song, lnmode);
+            if (fresh == TRANSIENT_READ_ERROR) {
+                return null;
+            }
             synchronized (publishLock) {
                 final String postRetryKey = cacheKey(song, lnmode);
                 if (mutationEpoch == retryEpoch && currentKey.equals(postRetryKey)) {
                     scorecache[cacheindex].put(currentKey, encode(fresh));
-                    return fresh;
+                    return adaptResult(fresh);
                 }
                 final ScoreData afterRetry = scorecache[cacheindex].get(postRetryKey);
                 if (afterRetry != null) {
-                    return decode(afterRetry);
+                    return adaptResult(decode(afterRetry));
                 }
             }
-            return fresh;
+            return adaptResult(fresh);
         }
         synchronized (publishLock) {
             final String lockKey = cacheKey(song, lnmode);
             if (!expectedKey.equals(lockKey)) {
                 final ScoreData newer = scorecache[cacheindex].get(lockKey);
-                return newer != null ? decode(newer) : score;
+                return adaptResult(newer != null ? decode(newer) : score);
             }
             if (mutationEpoch == capturedEpoch) {
                 scorecache[cacheindex].put(expectedKey, encode(score));
-                return score;
+                return adaptResult(score);
             }
             final ScoreData newer = scorecache[cacheindex].get(expectedKey);
             if (newer != null) {
-                return decode(newer);
+                return adaptResult(decode(newer));
             }
         }
-        return score;
+        return adaptResult(score);
     }
 
     /**
@@ -130,7 +145,7 @@ public abstract class ScoreDataCache {
             final String key = cacheKey(song, lnmode);
             final ScoreData cached = scorecache[cacheindex].get(key);
             if (cached != null) {
-                collector.collect(song, decode(cached));
+                collector.collect(song, adaptResult(decode(cached)));
             } else {
                 if (noscore == null) {
                     noscore = new ArrayList<>();
@@ -156,7 +171,7 @@ public abstract class ScoreDataCache {
         final List<FetchedEntry> fetched = new ArrayList<>(noscores.length);
         final IdentityHashMap<SongData, PendingMiss> pendingLookup = pendingBySong;
         final ScoreDataCollector cachecollector = (song, score) -> {
-            if (song == null) {
+            if (song == null || score == TRANSIENT_READ_ERROR) {
                 return;
             }
             final PendingMiss pm = pendingLookup.get(song);
@@ -207,7 +222,7 @@ public abstract class ScoreDataCache {
                 }
             }
             if (shouldEmit) {
-                collector.collect(entry.song(), valueToEmit);
+                collector.collect(entry.song(), adaptResult(valueToEmit));
             }
         }
     }
@@ -234,7 +249,11 @@ public abstract class ScoreDataCache {
         synchronized (publishLock) {
             mutationEpoch++;
             if (key.equals(cacheKey(song, lnmode))) {
-                scorecache[cacheindex].put(key, encode(score));
+                if (score == TRANSIENT_READ_ERROR) {
+                    scorecache[cacheindex].remove(key);
+                } else {
+                    scorecache[cacheindex].put(key, encode(score));
+                }
             }
         }
     }

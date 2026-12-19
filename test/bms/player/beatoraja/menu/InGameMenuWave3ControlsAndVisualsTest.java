@@ -169,6 +169,11 @@ public final class InGameMenuWave3ControlsAndVisualsTest {
 			restored.normalizeLaneCover(true);
 			checkFloat(.20f, restored.getLanecover(), "replay units round-trip");
 			checkFloat(.25f, standalone.getLanecover(), "raw legacy replay unchanged");
+			standalone.setEnablelanecover(false);
+			standalone.normalizeLaneCover(true);
+			checkFloat(0f, standalone.fullLaneCoverAmount(), "disabled legacy SUDDEN+ is invisible");
+			standalone.setEnablelanecover(true);
+			checkFloat(.20f, standalone.fullLaneCoverAmount(), "disabled legacy SUDDEN+ is converted once");
 
 			// Explicit custom values 1800 and 750 preserved verbatim!
 			for (int custom : new int[] { 1800, 750 }) {
@@ -485,6 +490,18 @@ public final class InGameMenuWave3ControlsAndVisualsTest {
 		lr.setDuration(500);
 		lr.resetHispeed(120.0);
 		checkEq(500, lr.getCurrentDuration(), "resetHispeed preserves exact visible duration (currentduration == 500)");
+		float liftedSpeed = lr.getHispeed();
+		lr.setEnableLift(false);
+		check(lr.getHispeed() > liftedSpeed, "turning off LIFT recalculates fixed high speed");
+		lr.setEnableLift(true);
+		checkFloat(liftedSpeed, lr.getHispeed(), "LIFT round-trip preserves the fixed duration");
+		for (int id : new int[]{14, 15, 316}) {
+			var number = IntegerPropertyFactory.getIntegerProperty(id);
+			checkEq(200, number.get(fx.player), "absolute SUDDEN+ #" + id);
+			lr.setEnableLanecover(false);
+			checkEq(0, number.get(fx.player), "disabled SUDDEN+ #" + id);
+			lr.setEnableLanecover(true);
+		}
 		FloatProperty sliderProp = FloatPropertyFactory.getRateProperty(SLIDER_LANECOVER);
 		check(sliderProp != null, "SLIDER_LANECOVER rate property exists");
 		checkFloat(0.20f, sliderProp.get(fx.player),
@@ -647,13 +664,26 @@ public final class InGameMenuWave3ControlsAndVisualsTest {
 		rt.validate();
 		checkEq(PlayHotkeyAction.LIFT_UP, rt.getAction(1), "customized hotkey slot 1 round-trips");
 
-		// 2. PLAY mode: unbound digits 1-7 / 8-9 / 0 fire configured actions; bound digit MUST NOT fire hotkey!
-		Wave3PlayFixture fx = new Wave3PlayFixture(BMSPlayerMode.PLAY, false);
+		Path root = Files.createTempDirectory("wave3-digit-play-");
+		try {
+			checkInPlayHotkeys(root);
+		} finally {
+			deleteTree(root);
+		}
+	}
+
+	private static PlayerConfig saved(Wave3PlayFixture fx) {
+		return PlayerConfig.readPlayerConfig(fx.config.getPlayerpath(), fx.playerConfig.getId());
+	}
+
+	private static void checkInPlayHotkeys(Path root) throws Exception {
+		Wave3PlayFixture fx = new Wave3PlayFixture(BMSPlayerMode.PLAY, false, root);
 		// Default digits show one line of feedback, never taking focus away from the chart.
 		boolean auto = fx.playerConfig.isNotesDisplayTimingAutoAdjust();
 		pressControlDigit(fx, ControlKeys.NUM0);
 		checkEq(!auto, fx.playerConfig.isNotesDisplayTimingAutoAdjust(), "0 toggles calibration");
 		check(!fx.main.isHotkeyMenuOpen(), "0 is independent of the shortcut panel");
+		checkEq(!auto, saved(fx).isNotesDisplayTimingAutoAdjust(), "auto timing change persisted immediately");
 		setControlKey(fx.input, ControlKeys.NUM1, true, 1000L);
 		fx.control.input();
 		check(!fx.main.isHotkeyMenuOpen() && !fx.input.isLiveMenuInput(), "1 never captures the chart");
@@ -679,7 +709,47 @@ public final class InGameMenuWave3ControlsAndVisualsTest {
 		fx.control.input();
 		check(!fx.main.isHotkeyMenuOpen(), "digit adjustment never opens a floating panel");
 		pressControlDigit(fx, ControlKeys.NUM5);
-		checkEq(1, fx.playerConfig.getCoreVisualSettings().get(CoreVisualSettings.Tune.DARK), "DARK cycles separately");
+		var visual = fx.playerConfig.getCoreVisualSettings();
+		var dark = CoreVisualSettings.Tune.DARK;
+		fx.control.input();
+		checkEq(0, visual.get(dark), "a tap shows DARK status and does not switch");
+		check(fx.main.getHotkeyMenuController().hintAt(System.nanoTime()).contains("OFF"), "OFF hint");
+		set(fx.player, BMSPlayer.class, "state", BMSPlayer.STATE_READY);
+		setControlKey(fx.input, ControlKeys.NUM5, true, 6500L);
+		setControlKey(fx.input, ControlKeys.RIGHT, true, 6501L);
+		fx.control.input();
+		checkEq(1, visual.get(dark), "READY hold 5 + right");
+		checkEq(0, saved(fx).getCoreVisualSettings().get(dark), "no file write while held");
+		check(fx.main.getHotkeyMenuController().hintAt(System.nanoTime()).contains("DARK1"), "DARK1 hint");
+		fx.control.input();
+		checkEq(1, visual.get(dark), "held arrow does not spin modes");
+		setControlKey(fx.input, ControlKeys.RIGHT, false, Long.MIN_VALUE);
+		fx.control.input();
+		pressControlDigit(fx, ControlKeys.RIGHT);
+		checkEq(2, visual.get(dark), "DARK2");
+		pressControlDigit(fx, ControlKeys.NUM9);
+		checkEq(PlayHotkeyAction.CYCLE_DARK, fx.main.getHotkeyMenuController().getAdjustment(), "one-shot does not cancel held controls");
+		pressControlDigit(fx, ControlKeys.LEFT);
+		checkEq(1, visual.get(dark), "reverse step");
+		setControlKey(fx.input, ControlKeys.NUM5, false, Long.MIN_VALUE);
+		fx.control.input();
+		checkEq(1, saved(fx).getCoreVisualSettings().get(dark), "release persists final value");
+		checkEq(fx.playerConfig.getJudgetiming(), saved(fx).getJudgetiming(), "one-shot timing saved");
+		set(fx.player, BMSPlayer.class, "state", BMSPlayer.STATE_PLAY);
+		ControlKeys[] adjustKeys = {ControlKeys.NUM3, ControlKeys.NUM4, ControlKeys.NUM6};
+		for (ControlKeys key : adjustKeys) {
+			setControlKey(fx.input, key, true, 7000L);
+			for (int i = 0; i < 180; i++) {
+				pressControlDigit(fx, ControlKeys.RIGHT);
+				fx.control.input();
+			}
+			setControlKey(fx.input, key, false, Long.MIN_VALUE);
+			fx.control.input();
+		}
+		checkEq(320, visual.get(CoreVisualSettings.Tune.JUDGE_X), "3 position bounded");
+		checkEq(200, visual.get(CoreVisualSettings.Tune.NOTE_WIDTH), "4 note size bounded");
+		checkFloat(1f, visual.getBombAlpha(), "6 opacity bounded");
+		checkEq(visual.get(CoreVisualSettings.Tune.NOTE_WIDTH), saved(fx).getCoreVisualSettings().get(CoreVisualSettings.Tune.NOTE_WIDTH), "note edit persisted");
 		bindAlternateActions(fx.playerConfig.getPlayHotkeys());
 		// Bind NUM_2 to FUNCTION key to prove active-play-key protection blocks hotkey 2!
 		fx.playerConfig.getMode7().getKeyboardConfig().setFunction(Keys.NUM_2);
@@ -722,7 +792,15 @@ public final class InGameMenuWave3ControlsAndVisualsTest {
 
 		// 3. AUTOPLAY & REPLAY: digits 1-4 ALWAYS drive replay speed (25/50/200/300%) and NEVER fire play hotkeys 1-4; 5-9 & 0 still work!
 		for (BMSPlayerMode speedMode : new BMSPlayerMode[] { BMSPlayerMode.AUTOPLAY, BMSPlayerMode.REPLAY_1 }) {
-			Wave3PlayFixture rfx = new Wave3PlayFixture(speedMode, false);
+			Wave3PlayFixture rfx = new Wave3PlayFixture(speedMode, false, root.resolve(speedMode.mode.name()));
+			for (ControlKeys key : new ControlKeys[]{ControlKeys.NUM1, ControlKeys.NUM2, ControlKeys.NUM3, ControlKeys.NUM4}) {
+				setControlKey(rfx.input, key, true, 1000L);
+				pressControlDigit(rfx, ControlKeys.RIGHT);
+				check(rfx.main.getHotkeyMenuController().getAdjustment() == null, "replay has priority over default digit");
+				setControlKey(rfx.input, key, false, Long.MIN_VALUE);
+				rfx.control.input();
+			}
+			check(rfx.playerConfig.getCoreVisualSettings().isDefault(), "replay speed keys leave visual settings alone");
 			bindAlternateActions(rfx.playerConfig.getPlayHotkeys());
 			boolean rLc = rfx.laneRenderer.isEnableLanecover();
 			boolean rLift = rfx.laneRenderer.isEnableLift();

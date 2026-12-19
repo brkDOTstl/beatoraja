@@ -79,6 +79,7 @@ public final class HotkeyMenuController {
 	private final MainController main;
 	private Tab activeTab = Tab.VISUAL;
 	private PlayHotkeyAction adjustment;
+	private CoreVisualSettings adjustmentStart;
 	private String hint;
 	private long hintUntil;
 	private int lastX, lastY;
@@ -102,7 +103,7 @@ public final class HotkeyMenuController {
 
 	public void setActiveTab(Tab tab) {
 		if (tab != null && (tab != activeTab || adjustment != null)) {
-			adjustment = null;
+			clearHint();
 			activeTab = tab;
 			clearStatus();
 			dirty = true;
@@ -136,22 +137,37 @@ public final class HotkeyMenuController {
 	public PlayHotkeyAction getAdjustment() { return adjustment; }
 
 	public void selectAdjustment(PlayHotkeyAction action) {
+		selectAdjustment(action, System.nanoTime());
+	}
+
+	public void selectAdjustment(PlayHotkeyAction action, long now) {
 		if (action == null || !action.isAdjustment()) return;
+		if (adjustment == null) adjustmentStart = getCoreVisualSettings().copy();
 		adjustment = action;
 		lastX = lastY = 0;
 		nextRepeat = 0;
-		updateHint(action, System.nanoTime());
+		updateHint(action, now);
 	}
 
 	public void endAdjustment(long now) {
-		if (adjustment != null) {
-			adjustment = null;
-			hintUntil = now + 850_000_000L;
+		if (adjustment == null) return;
+		adjustment = null;
+		hintUntil = now + 850_000_000L;
+		// Compare once on release. No serialization or filesystem I/O while a key repeats.
+		CoreVisualSettings before = adjustmentStart;
+		adjustmentStart = null;
+		if (before != null && !before.equals(getCoreVisualSettings())) saveHotkeyChange();
+	}
+
+	public void saveHotkeyChange() {
+		if (!persistPlayerConfig("快捷键设置已保存")) {
+			hint = statusMessage;
+			dirty = true;
 		}
 	}
 
 	public void clearHint() {
-		adjustment = null;
+		endAdjustment(0);
 		hint = null;
 		hintUntil = 0;
 	}
@@ -177,7 +193,7 @@ public final class HotkeyMenuController {
 					+ "%    ↑ ↓ 大小 " + Math.round(v.getBombScale() * 100) + "%";
 			case ADJUST_BEAM -> "键光    ← → 不透明度 " + v.get(Tune.BEAM_ALPHA)
 					+ "%    ↑ ↓ 高度 " + v.get(Tune.BEAM_HEIGHT) + "%";
-			case CYCLE_DARK -> "DARK    " + Tune.DARK.format(v.get(Tune.DARK));
+			case CYCLE_DARK -> "DARK    ←  " + Tune.DARK.format(v.get(Tune.DARK)) + "  →";
 			case JUDGE_TIMING_MINUS, JUDGE_TIMING_PLUS -> "判定偏移    " + p.getJudgetiming() + " ms";
 			case TOGGLE_AUTO_JUDGE_CALIBRATION -> "自动校准    " +
 					(p.isNotesDisplayTimingAutoAdjust() ? getAutoJudgeCalibrationModeLabel() : "关");
@@ -213,6 +229,15 @@ public final class HotkeyMenuController {
 		lastX = dx;
 		lastY = dy;
 		if (dx == 0 && dy == 0) return;
+		if (adjustment == PlayHotkeyAction.CYCLE_DARK) {
+			// A discrete switch: holding the arrow must not run through all three modes.
+			if (!fresh) return;
+			var v = getCoreVisualSettings();
+			int direction = dx != 0 ? dx : dy;
+			v.set(Tune.DARK, Math.floorMod(v.get(Tune.DARK) + direction, 3));
+			updateHint(adjustment, now);
+			return;
+		}
 		if (!fresh && now - nextRepeat < 0) return;
 		nextRepeat = now + (fresh ? 280_000_000L : 48_000_000L);
 		CoreVisualSettings s = getCoreVisualSettings();
@@ -233,7 +258,7 @@ public final class HotkeyMenuController {
 
 	private static int arrow(BMSPlayerInputProcessor input,
 			ControlKeys key) {
-		return input.getControlKeyState(key) && !input.isActivePlayKey(key.keycode) ? 1 : 0;
+		return (input.getControlKeyState(key) || input.isPlayControlTap(key)) && !input.isActivePlayKey(key.keycode) ? 1 : 0;
 	}
 
 	public void closeMenu() {

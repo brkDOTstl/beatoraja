@@ -130,7 +130,7 @@ public class IntegerPropertyFactory {
         }),
 		notesdisplaytiming(12, (state) -> (state.resource.getPlayerConfig().getJudgetiming())), 
         lanecover_lr2_2p(NUMBER_LANECOVER_LR2_2P, state -> {
-            if (state instanceof BMSPlayer bp && bp.isPlayerReady()) return Math.round(bp.getLanerender(1).getLanecover() * 1000f);
+            if (state instanceof BMSPlayer bp && bp.isPlayerReady()) return Math.round(bp.getLanerender(1).getFullLaneLanecover() * 1000f);
             return Integer.MIN_VALUE;
         }),
         duration2p(NUMBER_DURATION_2P, state -> {
@@ -143,7 +143,7 @@ public class IntegerPropertyFactory {
         }),
 		lanecover1(NUMBER_LANECOVER1, (state) -> {
 			if (state instanceof BMSPlayer bp && bp.isPlayerReady()) {
-				return Math.round(bp.getLanerender().getLanecover() * 1000f);
+				return Math.round(bp.getLanerender().getFullLaneLanecover() * 1000f);
 			}
 			return Integer.MIN_VALUE;
 		}),

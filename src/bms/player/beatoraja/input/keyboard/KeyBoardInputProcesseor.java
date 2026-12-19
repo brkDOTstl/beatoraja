@@ -478,6 +478,17 @@ public class KeyBoardInputProcesseor extends BMSPlayerInputDevice implements Inp
 	}
 
 
+	/** Render-thread only. Catch control taps completed between two keyboard polls.
+	 * Scoring lanes and held-at-entry controls must never be synthesized here. */
+	public boolean isPlayControlTap(ControlKeys key) {
+		int code = key.keycode;
+		if (shortcutScreen != MainStateType.PLAY || textmode || imeTextMode || shortcutEditorActive
+				|| Gdx.input == null || !Gdx.input.isKeyJustPressed(code) || Gdx.input.isKeyPressed(code)
+				|| suppressedTextControlKeys[code] || isBoundToLaneOrControl(code)) return false;
+		if (Gdx.input instanceof PollingLwjgl3Input input && !input.isWindowInputActive()) return false;
+		return !KeyboardShortcut.isDigit(code) || !heldDigitsAtEntry[code - Keys.NUM_0];
+	}
+
 	public boolean getKeyState(int keycode) {
 		return keystate[keycode];
 	}

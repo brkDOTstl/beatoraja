@@ -22,7 +22,7 @@ public class CoreVisualSettings implements Validatable {
 		LANE_WIDTH("轨道宽度", 50, 160, 100, 1), LANE_HEIGHT("轨道高度", 50, 160, 100, 1),
 		JUDGE_X("判定字水平", -320, 320, 0, 2), JUDGE_Y("判定字垂直", -240, 240, 0, 2),
 		NOTE_WIDTH("音符宽度", 25, 200, 100, 5), NOTE_HEIGHT("音符厚度", 25, 300, 100, 5),
-		DARK("轨道暗度", 0, 2, 0, 1), BEAM_ALPHA("键光不透明度", 0, 100, 100, 5),
+		DARK("DARK", 0, 2, 0, 1), BEAM_ALPHA("键光不透明度", 0, 100, 100, 5),
 		BEAM_HEIGHT("键光高度", 25, 200, 100, 5), JUDGE_ALPHA("判定字不透明度", 0, 100, 100, 5);
 
 		public final String label;
@@ -35,7 +35,7 @@ public class CoreVisualSettings implements Validatable {
 			this.step = step;
 		}
 		public String format(int value) {
-			if (this == DARK) return value == 0 ? "关" : value == 1 ? "暗" : "黑";
+			if (this == DARK) return value == 0 ? "OFF" : value == 1 ? "DARK1" : "DARK2";
 			return value + (min < 0 ? " px" : "%");
 		}
 	}

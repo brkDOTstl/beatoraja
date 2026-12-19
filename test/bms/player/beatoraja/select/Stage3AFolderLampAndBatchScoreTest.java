@@ -397,7 +397,9 @@ public final class Stage3AFolderLampAndBatchScoreTest {
 		check(!loader.isAlive(), "score sort finished");
 		check(reads.get() == 1 && manager.currentsongs == initial && initial[1] == one, "worker never reorders the live bar array");
 		manager.selectedindex = 3; // Player moved after the directory opened.
-		manager.applyLoadedScoreOrder();
+		// The bar renderer gets here before the selector's next render.
+		check(manager.consumeFinishedLoader(), "terminal poll drains the pending score order");
+		check(manager.loader == null && !manager.consumeFinishedLoader(), "terminal loader consumed exactly once");
 		check(manager.currentsongs[0] == pinned && manager.currentsongs[1] == two
 				&& manager.currentsongs[2] == three && manager.currentsongs[3] == one, "CLEAR sorted on first entry");
 		check(manager.selectedindex == 2 && manager.getSelected() == three, "keep latest selected object");

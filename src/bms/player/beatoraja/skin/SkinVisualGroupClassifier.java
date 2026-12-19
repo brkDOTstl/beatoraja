@@ -75,12 +75,14 @@ public final class SkinVisualGroupClassifier {
 				continue;
 			}
 			obj.setVisualGroup(classify(obj, skin));
+			if (skin instanceof PlaySkin play) obj.darkVisibility = PlaySkinDark.classify(obj, play);
 			obj.laneElement = obj.getVisualGroup() != SkinVisualGroup.NONE
 					|| obj instanceof bms.player.beatoraja.play.SkinNote
 					|| obj instanceof bms.player.beatoraja.play.SkinHidden;
 			if (!obj.laneElement && obj.getOffsetID() != null) {
 				for (int offset : obj.getOffsetID()) {
 					if (offset == SkinProperty.OFFSET_LIFT || offset == SkinProperty.OFFSET_NOTES_1P
+							|| offset == SkinProperty.OFFSET_NOTES_2P
 							|| offset == SkinProperty.OFFSET_HIDDEN_COVER || offset == SkinProperty.OFFSET_LIFT_OBSOLETE) {
 						obj.laneElement = true;
 						break;

@@ -281,74 +281,30 @@ public class Skin {
 	private final Matrix4 judgeTransform = new Matrix4();
 	private Matrix4 visualTransform;
 	private TextureRegion darkPixel;
-	private final Rectangle[] darkRegions = {new Rectangle(), new Rectangle()};
-	private int darkRegionCount;
-	private int pendingDark;
+	private int darkLevel;
 
-	/**
-	 * DARK is a lane background. Drawing it at the SkinNote slot covers the judge line,
-	 * key beams and LIFT artwork on skins that draw those first. Prepare one continuous
-	 * rect per side from the lane geometry (the group height may only be a measure line).
-	 */
-	private void prepareDark(bms.player.beatoraja.play.PlaySkin skin, MainState state, CoreVisualSettings settings) {
-		pendingDark = 0;
-		int level = settings.get(CoreVisualSettings.Tune.DARK);
-		if (level == 0 || !(state instanceof BMSPlayer player) || !player.isPlayerReady()) return;
-		Rectangle[] lanes = skin.getLaneRegion();
-		if (lanes == null || lanes.length == 0) return;
-		int sides = player.getMode() != null && player.getMode().player == 2 && lanes.length % 2 == 0 ? 2 : 1;
-		darkRegionCount = 0;
-		for (int side = 0; side < sides; side++) {
-			float left = Float.POSITIVE_INFINITY, bottom = Float.POSITIVE_INFINITY;
-			float right = Float.NEGATIVE_INFINITY, top = Float.NEGATIVE_INFINITY;
-			for (int i = side * lanes.length / sides; i < (side + 1) * lanes.length / sides; i++) {
-				Rectangle lane = lanes[i];
-				if (lane == null || lane.width <= 0 || lane.height <= 0) continue;
-				left = Math.min(left, lane.x);
-				right = Math.max(right, lane.x + lane.width);
-				bottom = Math.min(bottom, lane.y);
-				top = Math.max(top, lane.y + lane.height);
-			}
-			if (left >= right || bottom >= top) continue;
-			var renderer = player.getLanerender(side);
-			if (renderer != null && renderer.isEnableLift()) bottom += (top - bottom) * renderer.getLiftRegion();
-			if (bottom < top) darkRegions[darkRegionCount++].set(left, bottom, right - left, top - bottom);
-		}
-		if (darkRegionCount != 0) pendingDark = level;
-	}
-
-	private void drawDark() {
-		int level = pendingDark;
-		pendingDark = 0;
+	/** Used only for the existing cover object's clipped, animated destination. */
+	private TextureRegion opaqueCoverPixel() {
 		if (darkPixel == null) {
 			var pixel = new com.badlogic.gdx.graphics.Pixmap(1, 1, com.badlogic.gdx.graphics.Pixmap.Format.RGBA8888);
 			try {
-				pixel.setColor(Color.WHITE);
+				pixel.setColor(Color.BLACK);
 				pixel.fill();
 				darkPixel = new TextureRegion(new Texture(pixel));
 			} finally {
 				pixel.dispose();
 			}
 		}
-		renderer.setType(SkinObjectRenderer.TYPE_NORMAL);
-		renderer.setBlend(0);
-		renderer.setColor(0f, 0f, 0f, level == 1 ? .5f : 1f);
-		try {
-			for (int i = 0; i < darkRegionCount; i++) {
-				Rectangle rect = darkRegions[i];
-				renderer.draw(darkPixel, rect.x, rect.y, rect.width, rect.height);
-			}
-		} finally {
-			renderer.setColor(Color.WHITE);
-		}
+		return darkPixel;
 	}
 
 	/** Transform registered playfield objects together, including clip rectangles. Never edit skin data. */
 	private void beginPlayfieldTransform(SpriteBatch sprite, MainState state) {
+		darkLevel = 0;
 		if (!(this instanceof bms.player.beatoraja.play.PlaySkin play)) return;
 		CoreVisualSettings visual = SkinObject.activeVisualSettings(state);
 		if (visual == null) return;
-		prepareDark(play, state, visual);
+		if (state instanceof BMSPlayer player && player.isPlayerReady()) darkLevel = visual.get(CoreVisualSettings.Tune.DARK);
 		int jx = visual.get(CoreVisualSettings.Tune.JUDGE_X);
 		int jy = visual.get(CoreVisualSettings.Tune.JUDGE_Y);
 		if (!visual.movesLane() && jx == 0 && jy == 0) return;
@@ -367,13 +323,15 @@ public class Skin {
 				.translate(cx + visual.get(CoreVisualSettings.Tune.LANE_X), cy + visual.get(CoreVisualSettings.Tune.LANE_Y), 0)
 				.scale(visual.get(CoreVisualSettings.Tune.LANE_WIDTH) * .01f, visual.get(CoreVisualSettings.Tune.LANE_HEIGHT) * .01f, 1)
 				.translate(-cx, -cy, 0);
-		judgeTransform.set(laneTransform).translate(jx, jy, 0);
+		// Move the judge with the lane, but never stretch its glyphs or scale its pixel offsets.
+		judgeTransform.set(baseTransform).translate(visual.get(CoreVisualSettings.Tune.LANE_X) + jx,
+				visual.get(CoreVisualSettings.Tune.LANE_Y) + jy, 0);
 	}
 
 	private void endPlayfieldTransform(SpriteBatch sprite) {
 		if (visualTransform != null && visualTransform != baseTransform) sprite.setTransformMatrix(baseTransform);
 		visualTransform = null;
-		pendingDark = 0;
+		renderer.coverPixel = null;
 	}
 	private final OrthographicCamera scissorCamera = new OrthographicCamera();
 	
@@ -522,13 +480,9 @@ public class Skin {
 	}
 
 	private void drawObject(SkinObject obj) {
-		if (pendingDark != 0 && obj.laneElement) {
-			if (visualTransform != null && visualTransform != laneTransform) {
-				renderer.sprite.setTransformMatrix(laneTransform);
-				visualTransform = laneTransform;
-			}
-			drawDark();
-		}
+		if (darkLevel > obj.darkVisibility.lastVisibleLevel) return;
+		renderer.coverPixel = darkLevel == 2 && obj.darkVisibility == PlaySkinDark.Visibility.COVER
+				? opaqueCoverPixel() : null;
 		if (visualTransform != null) {
 			Matrix4 next = obj.getVisualGroup() == SkinVisualGroup.JUDGE ? judgeTransform :
 					obj.laneElement ? laneTransform : baseTransform;
@@ -579,6 +533,7 @@ public class Skin {
 		}
 		for (int i = objectarray.length - 1; i >= 0; i--) {
 			final SkinObject obj = objectarray[i];
+			if (darkLevel > obj.darkVisibility.lastVisibleLevel) continue;
 			if (obj instanceof SkinText text && text.isEditable() && text.draw && text.getInputBounds().contains(x, y)) {
 				if (textInput == null) {
 					textInput = new SkinTextInput(state.main.getConfig().isImeBridgeEnabled());
@@ -599,7 +554,7 @@ public class Skin {
 	public boolean containsObjectWithTimer(int timerId, int x, int y) {
 		for (SkinObject obj : objectarray) {
 			final TimerProperty timer = obj.getDestinationTimer();
-			if (obj.draw && timer != null && timer.getTimerId() == timerId && obj.region.contains(x, y)) {
+			if (obj.draw && darkLevel <= obj.darkVisibility.lastVisibleLevel && timer != null && timer.getTimerId() == timerId && obj.region.contains(x, y)) {
 				return true;
 			}
 		}
@@ -610,7 +565,7 @@ public class Skin {
 		if (textInput != null && textInput.isFinishing()) return;
 		for (int i = objectarray.length - 1; i >= 0; i--) {
 			final SkinObject obj = objectarray[i];
-			if (obj instanceof SkinSlider && obj.draw && obj.isPanelActive(state) && pressObject(obj, state, button, x, y)) {
+			if (obj instanceof SkinSlider && obj.draw && darkLevel <= obj.darkVisibility.lastVisibleLevel && obj.isPanelActive(state) && pressObject(obj, state, button, x, y)) {
 				break;
 			}
 		}
@@ -725,6 +680,16 @@ public class Skin {
 	public static final class SkinObjectRenderer {
 		
 		private final SpriteBatch sprite;
+		private TextureRegion coverPixel;
+
+		boolean drawCover(float x, float y, float width, float height) {
+			if (coverPixel == null) return false;
+			setType(TYPE_NORMAL);
+			setBlend(0);
+			setColor(Color.WHITE);
+			draw(coverPixel, x, y, width, height);
+			return true;
+		}
 		private final Camera camera;
 		
 		private final ShaderProgram[] shaders = new ShaderProgram[6];

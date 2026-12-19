@@ -526,6 +526,7 @@ val regressionClasses = listOf(
     "bms.player.beatoraja.menu.InGameMenuInputAndEscTest",
     "bms.player.beatoraja.menu.HierarchicalSettingsIsolationTest",
     "bms.player.beatoraja.menu.InGameMenuWave2UiAndSkinSwitchTest",
+    "bms.player.beatoraja.skin.PlaySkinDarkTest",
     "bms.player.beatoraja.menu.InGameMenuWave3ControlsAndVisualsTest"
 )
 val regressionTasks = regressionClasses.map { className ->
@@ -569,10 +570,24 @@ tasks.register<JavaExec>("tableEditorWindowTest") {
     classpath = sourceSets.test.get().runtimeClasspath
     mainClass.set("bms.player.beatoraja.launcher.TableEditorWindowTest")
 }
+// GLFW needs an interactive desktop even when its window is invisible.
+val regressionInGameMenuStageTest by tasks.registering(JavaExec::class) {
+    group = "verification"
+    description = "Check actual Scene2D controls and DARK draw order in an invisible OpenGL window."
+    dependsOn(tasks.testClasses)
+    classpath = sourceSets.test.get().runtimeClasspath
+    mainClass.set("bms.player.beatoraja.menu.InGameMenuStageTest")
+    workingDir(projectDir)
+    enableAssertions = true
+    systemProperty("java.awt.headless", "true")
+    args(providers.gradleProperty("menuWidth").orElse("1280").get(),
+         providers.gradleProperty("menuHeight").orElse("720").get())
+}
 val regressionTest by tasks.registering {
     group = "verification"
     description = "Run all standalone regression tests (fail on any non-zero exit)."
     dependsOn(regressionTasks)
+    if (providers.gradleProperty("desktopMenuTests").orNull == "true") dependsOn(regressionInGameMenuStageTest)
 }
 tasks.named<Test>("test") {
     // Do not silently skip the main()-based tests or require a new test dependency.

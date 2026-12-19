@@ -249,9 +249,8 @@ public final class BarRenderer {
 		}
 
 		// check terminated loader thread and load song images
-		if(manager.loader != null && manager.loader.getState() == Thread.State.TERMINATED){
+		if (manager.consumeFinishedLoader()) {
 			select.loadSelectedSongImages();
-			manager.loader = null;
 		}
 
 		// bar image

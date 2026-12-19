@@ -32,7 +32,7 @@ public enum PlayHotkeyAction {
 	public boolean isAdjustment() {
 		return switch (this) {
 			case ADJUST_LANE_POSITION, ADJUST_LANE_SCALE, ADJUST_JUDGE_POSITION,
-					ADJUST_NOTE_SIZE, ADJUST_BOMB, ADJUST_BEAM -> true;
+					ADJUST_NOTE_SIZE, CYCLE_DARK, ADJUST_BOMB, ADJUST_BEAM -> true;
 			default -> false;
 		};
 	}

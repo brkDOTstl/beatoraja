@@ -1560,28 +1560,42 @@ public class BMSPlayer extends MainState {
 	}
 
 	public boolean executePlayHotkey(PlayHotkeyAction action) {
+		return executePlayHotkey(action, System.nanoTime());
+	}
+
+	boolean executePlayHotkey(PlayHotkeyAction action, long now) {
 		if (action == null || action == PlayHotkeyAction.NONE) {
 			return false;
 		}
 		if (action.isAdjustment()) {
-			if (main == null || state != STATE_PLAY) return false;
-			main.getHotkeyMenuController().selectAdjustment(action);
+			if (main == null || (state != STATE_PLAY && state != STATE_READY)) return false;
+			main.getHotkeyMenuController().selectAdjustment(action, now);
 			return true;
 		}
 		if (action == PlayHotkeyAction.TOGGLE_HOTKEY_MENU) {
 			return toggleHotkeyMenu();
 		}
+		if (!applySingleHotkey(action)) return false;
+		// Lane changes use the normal per-mode / skin / session write-back path.
+		switch (action) {
+			case TOGGLE_LANECOVER, TOGGLE_LIFT, TOGGLE_HIDDEN, LANECOVER_DOWN, LANECOVER_UP,
+					LIFT_DOWN, LIFT_UP, HIDDEN_DOWN, HIDDEN_UP -> {
+				if (settingsResolver == null || playSettingsStart == null || restoredHSReplayConfig != null
+						|| resource.getPlayMode() == null || (resource.getPlayMode().mode != BMSPlayerMode.Mode.PLAY
+						&& resource.getPlayMode().mode != BMSPlayerMode.Mode.PRACTICE)) return true;
+				saveConfig(0);
+			}
+			default -> { }
+		}
+		if (main != null) main.getHotkeyMenuController().saveHotkeyChange();
+		return true;
+	}
+
+	private boolean applySingleHotkey(PlayHotkeyAction action) {
 		final PlayerConfig pconfig = resource != null ? resource.getPlayerConfig() : null;
 		final LaneRenderer lanerender = getLanerender(0);
 		final boolean noSpeed = hasNoSpeedConstraint();
 		switch (action) {
-			case CYCLE_DARK -> {
-				if (pconfig == null) return false;
-				var settings = pconfig.getCoreVisualSettings();
-				var dark = bms.player.beatoraja.skin.CoreVisualSettings.Tune.DARK;
-				settings.set(dark, (settings.get(dark) + 1) % 3);
-				return true;
-			}
 			case TOGGLE_LANECOVER -> {
 				if (lanerender == null || noSpeed) return false;
 				lanerender.setEnableLanecover(!lanerender.isEnableLanecover());

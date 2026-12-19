@@ -27,6 +27,14 @@ public final class SkinImage extends SkinObject {
 	private final IntegerProperty ref;
 
 	private TextureRegion currentImage;
+	private boolean judgeLine;
+
+	public void markJudgeLine() { judgeLine = true; }
+	boolean isJudgeLine() { return judgeLine; }
+
+	boolean hasDynamicSource() {
+		return ref != null || (image != null && image.length != 0 && image[0] instanceof SkinSourceReference);
+	}
 	
 	private final Array<SkinSource> removedSources = new Array<SkinSource>();
 	

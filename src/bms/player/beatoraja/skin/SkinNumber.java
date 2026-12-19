@@ -28,6 +28,11 @@ public final class SkinNumber extends SkinObject {
 	 * 数値参照先
 	 */
 	private final IntegerProperty ref;
+
+	// JSON/Lua loaders can pass the cached property directly instead of its numeric id.
+	boolean reads(int id) {
+		return ref != null && ref == IntegerPropertyFactory.getIntegerProperty(id);
+	}
 	/**
 	 * 表示桁数
 	 */

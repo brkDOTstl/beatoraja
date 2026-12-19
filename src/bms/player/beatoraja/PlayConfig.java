@@ -184,7 +184,8 @@ public class PlayConfig implements Cloneable {
 
 	/** Convert legacy data once. Already absolute values only need bounds checking. */
 	public void normalizeLaneCover(boolean legacyInput) {
-		if (enablelift && enablelanecover) {
+		// A disabled SUDDEN+ still carries a saved relative value in legacy profiles.
+		if (enablelift && (enablelanecover || (legacyInput && !fullLaneCover))) {
 			float remaining = 1f - MathUtils.clamp(lift, 0f, 1f);
 			if (legacyInput && !fullLaneCover) lanecover *= remaining;
 			lanecover = MathUtils.clamp(lanecover, 0f, remaining);

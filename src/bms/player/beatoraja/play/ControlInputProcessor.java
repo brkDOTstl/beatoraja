@@ -226,40 +226,53 @@ public final class ControlInputProcessor {
 	}
 
 	private int heldAdjustment = -1;
+	private long lastTapFrame = Long.MIN_VALUE;
 
 	/** Returns whether the arrow keys are consumed by an in-play adjustment. */
 	private boolean handlePlayHotkeys(BMSPlayerInputProcessor input) {
 		var config = player.resource.getPlayerConfig();
 		if ((player.getSkin() != null && player.getSkin().isTextInputActive())
-				|| player.main.getInGameMenuState().isOpen()
+				|| player.main.getInGameMenuState().isOpen() || player.isEscAbortHolding()
+				|| (player.getState() != BMSPlayer.STATE_PLAY && player.getState() != BMSPlayer.STATE_READY)
+				|| (Gdx.input instanceof PollingLwjgl3Input polling && !polling.isWindowInputActive())
 				|| config == null || !config.getPlayHotkeys().isEnabled()) {
 			if (heldAdjustment >= 0) player.main.getHotkeyMenuController().clearHint();
 			heldAdjustment = -1;
 			return false;
 		}
+		long frame = Gdx.graphics != null ? Gdx.graphics.getFrameId() : Long.MIN_VALUE;
+		boolean readTaps = frame != lastTapFrame;
+		lastTapFrame = frame;
 		boolean speedKeys = autoplay.mode == BMSPlayerMode.Mode.AUTOPLAY
 				|| autoplay.mode == BMSPlayerMode.Mode.REPLAY;
 		for (int digit = 0; digit < DIGIT_CONTROL_KEYS.length; digit++) {
 			if (speedKeys && digit >= 1 && digit <= 4) continue;
 			ControlKeys key = DIGIT_CONTROL_KEYS[digit];
-			if (!input.getControlKeyState(key) || input.isActivePlayKey(key.keycode, false)) continue;
-			if (!input.isControlKeyPressed(key)) continue;
+			boolean down = input.getControlKeyState(key);
+			if (!down && (!readTaps || !input.isPlayControlTap(key))) continue;
+			if (input.isActivePlayKey(key.keycode, false) || (down && !input.isControlKeyPressed(key))) continue;
 			PlayHotkeyAction action = config.getPlayHotkeys().getAction(digit);
-			if (action == PlayHotkeyAction.NONE || !player.executePlayHotkey(action)) continue;
+			if (action == PlayHotkeyAction.NONE) continue;
+			long now = nanoClock.getAsLong();
+			if (!player.executePlayHotkey(action, now)) continue;
 			if (action.isAdjustment()) {
+				if (!down) {
+					var tips = player.main.getHotkeyMenuController();
+					tips.applyArrowInput(input, now);
+					tips.endAdjustment(now);
+					heldAdjustment = -1;
+					return true;
+				}
 				heldAdjustment = digit;
-			} else {
-				var tips = player.main.getHotkeyMenuController();
-				long now = nanoClock.getAsLong();
-				tips.endAdjustment(now);
-				tips.updateHint(action, now);
-				heldAdjustment = -1;
+			} else if (heldAdjustment < 0) {
+				player.main.getHotkeyMenuController().updateHint(action, now);
 			}
 		}
 		if (heldAdjustment < 0) return false;
 		var tips = player.main.getHotkeyMenuController();
 		long now = nanoClock.getAsLong();
-		if (!input.getControlKeyState(DIGIT_CONTROL_KEYS[heldAdjustment])) {
+		if (!input.getControlKeyState(DIGIT_CONTROL_KEYS[heldAdjustment]) || tips.getAdjustment() == null
+				|| input.isActivePlayKey(DIGIT_CONTROL_KEYS[heldAdjustment].keycode, false)) {
 			tips.endAdjustment(now);
 			heldAdjustment = -1;
 			return false;
@@ -387,7 +400,8 @@ public final class ControlInputProcessor {
 					escHoldTracker.suppressCurrentHold();
 				}
 			} else {
-				final boolean escDown = input.getControlKeyState(ControlKeys.ESCAPE);
+				final boolean escDown = input.getControlKeyState(ControlKeys.ESCAPE)
+						|| input.isPlayControlTap(ControlKeys.ESCAPE);
 				final var pconfig = player.main != null ? player.main.getPlayerConfig() : null;
 				final long abortDurationMs = EscHoldTracker.normalizeAbortDurationMs(
 						pconfig != null ? pconfig.getEscAbortPressDuration() : EscHoldTracker.DEFAULT_ABORT_DURATION_MS);

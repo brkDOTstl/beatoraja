@@ -138,6 +138,8 @@ public abstract class SkinObject extends DisposableObject {
 	private float peakDstAlpha = -1f;
 	private float judgeOpacity = 1f;
 	boolean laneElement;
+	PlaySkinDark.Visibility darkVisibility = PlaySkinDark.Visibility.KEEP;
+	boolean gaugeCondition;
 	
 	public SkinObjectDestination[] getAllDestination() {
 		return dst;
@@ -305,10 +307,13 @@ public abstract class SkinObject extends DisposableObject {
 	}
 
 	public void setDrawCondition(int[] dstop) {
+		// Preserve this semantic tag before static options are resolved and discarded.
+		gaugeCondition = false;
 		IntSet l = new IntSet(dstop.length);
 		IntArray op = new IntArray(dstop.length);
 		Array<BooleanProperty> draw = new Array(dstop.length);
 		for(int i : dstop) {
+			if (PlaySkinDark.isGaugeOption(Math.abs(i))) gaugeCondition = true;
 			if(i != 0 && !l.contains(i)) {
 				BooleanProperty dc = BooleanPropertyFactory.getBooleanProperty(i);
 				if(dc != null) {
@@ -663,7 +668,8 @@ public abstract class SkinObject extends DisposableObject {
 			return;
 		}
 		final CoreVisualSettings visual = activeVisualSettings(state);
-		if (visual == null) {
+		if (visual == null || visual.isDefault()) {
+			judgeOpacity = 1f;
 			return;
 		}
 		switch (visualGroup) {
@@ -674,6 +680,8 @@ public abstract class SkinObject extends DisposableObject {
 				region.height *= visual.get(CoreVisualSettings.Tune.BEAM_HEIGHT) * .01f;
 			}
 			case LANE_COVER -> {
+				if (visual.get(CoreVisualSettings.Tune.DARK) == 2
+						&& darkVisibility == PlaySkinDark.Visibility.COVER) return;
 				final float alpha = visual.getLaneCoverAlpha();
 				if (alpha <= 0.0001f) {
 					color.a = 0f;
@@ -760,6 +768,7 @@ public abstract class SkinObject extends DisposableObject {
 			return;
 		}
 		
+		if (sprite.drawCover(region.x, region.y, region.width, region.height)) return;
 		tmpRect.set(region);
 		if(stretch != null) {
 			stretch.stretchRect(tmpRect, tmpImage, image);
@@ -786,6 +795,7 @@ public abstract class SkinObject extends DisposableObject {
 		if (color == null || color.a == 0f || image == null) {
 			return;
 		}
+		if (sprite.drawCover(x, y, width, height)) return;
 		tmpRect.set(x, y, width, height);
 		if(stretch != null) {
 			stretch.stretchRect(tmpRect, tmpImage, image);

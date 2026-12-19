@@ -1097,6 +1097,7 @@ public class SkinProperty {
 	public static final int OFFSET_ALL = 10;
 
 	public static final int OFFSET_NOTES_1P = 30;
+	public static final int OFFSET_NOTES_2P = 31;
 	public static final int OFFSET_JUDGE_1P = 32;
 	public static final int OFFSET_JUDGEDETAIL_1P = 33;
 	public static final int OFFSET_JUDGE_2P = 32;

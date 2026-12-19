@@ -599,6 +599,11 @@ public class BMSPlayerInputProcessor {
 		}
 	}
 	
+	/** Read a short UI control tap without modifying the keyboard / judge queues. */
+	public boolean isPlayControlTap(ControlKeys key) {
+		return kbinput != null && kbinput.isPlayControlTap(key);
+	}
+
 	public boolean getControlKeyState(ControlKeys key) {
 		return kbinput.getKeyState(key.keycode);
 	}

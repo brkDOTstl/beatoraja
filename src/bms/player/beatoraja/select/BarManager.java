@@ -670,6 +670,15 @@ public final class BarManager {
 		return false;
 	}
 
+	/** The worker may publish the order after MusicSelector.render but before the bar draw. */
+	boolean consumeFinishedLoader() {
+		var finished = loader;
+		if (finished == null || finished.getState() != Thread.State.TERMINATED) return false;
+		applyLoadedScoreOrder();
+		if (loader == finished) loader = null;
+		return true;
+	}
+
 	/** Apply a completed cold-cache sort once, on the selection thread, without moving the cursor to a different chart. */
 	void applyLoadedScoreOrder() {
 		BarContentsLoaderThread active = loader;

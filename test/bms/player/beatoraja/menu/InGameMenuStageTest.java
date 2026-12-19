@@ -23,6 +23,8 @@ import bms.player.beatoraja.play.BMSPlayer;
 import bms.player.beatoraja.play.PlaySkin;
 import bms.player.beatoraja.skin.CoreVisualSettings;
 import bms.player.beatoraja.skin.SkinImage;
+import bms.player.beatoraja.skin.SkinSlider;
+import bms.player.beatoraja.play.SkinHidden;
 import bms.player.beatoraja.skin.SkinProperty;
 import com.badlogic.gdx.scenes.scene2d.Actor;
 import com.badlogic.gdx.scenes.scene2d.Group;
@@ -127,7 +129,7 @@ public final class InGameMenuStageTest extends ApplicationAdapter {
 			check(controller.getCurrentView() == InGameMenuController.View.ROOT && state.isOpen(), "bad return");
 			state.close();
 			overlay.drawEscAbortProgress(.55f, 1000);
-			checkLaneBackdrop();
+			checkDarkLayers();
 		} catch (Exception ex) {
 			throw new AssertionError(ex);
 		} finally {
@@ -136,8 +138,8 @@ public final class InGameMenuStageTest extends ApplicationAdapter {
 		}
 	}
 
-	/** A skin may draw a lifted judge line and key lights before notes. DARK belongs below them. */
-	private void checkLaneBackdrop() throws Exception {
+	/** Inspect the actual framebuffer, including off-lane objects and both draw paths. */
+	private void checkDarkLayers() throws Exception {
 		var fx = new InGameMenuWave3ControlsAndVisualsTest.Wave3PlayFixture(BMSPlayerMode.PLAY, false);
 		BMSPlayer player = fx.player;
 		PlaySkin skin = new PlaySkin(fx.playSkin.header);
@@ -165,30 +167,76 @@ public final class InGameMenuStageTest extends ApplicationAdapter {
 				image.setDestination(0, d[0], d[1], d[2], d[3], 0, 255, d[4], d[5], d[6], 0, 0, 0, 0, 0, 0, 0, 0, 0, d[7]);
 				skin.add(image);
 			}
+			// Separate static decoration, secondary HUD, rhythm line, LIFT and SUDDEN+.
+			var decoration = new SkinImage(new TextureRegion[]{sample}, 0, 0);
+			decoration.setDestination(0, 760, 420, 100, 75, 0, 255, 225, 130, 70, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+			skin.add(decoration);
+			var hud = new SkinSlider(new TextureRegion[]{sample}, 0, 0, 0, 0, state -> 0f);
+			hud.setDestination(0, 760, 320, 100, 60, 0, 255, 65, 200, 165, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+			skin.add(hud);
+			var beat = new SkinImage(new TextureRegion[]{sample}, SkinProperty.TIMER_RHYTHM, 0);
+			beat.setDestination(0, 760, 260, 100, 30, 0, 255, 100, 120, 255, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+			skin.add(beat);
+			var lift = new SkinHidden(new TextureRegion[]{sample}, 0, 0);
+			lift.setDestination(0, 420, 100, 55, 64, 0, 255, 225, 115, 22, 0, 0, 0, 0, 0, 0, 0, 0, 0, SkinProperty.OFFSET_LIFT);
+			skin.add(lift);
+			var top = new SkinSlider(new TextureRegion[]{sample}, 0, 0, 2, 0, SkinProperty.SLIDER_LANECOVER, false);
+			top.setDestination(0, 420, 500, 206, 90, 0, 255, 26, 211, 195, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+			skin.add(top);
+			fx.timer.setTimerOn(SkinProperty.TIMER_RHYTHM);
 			skin.prepare(player);
 			batch.getProjectionMatrix().setToOrtho2D(0, 0, 1280, 720);
-			int[] expected = new int[3];
-			for (int level = 0; level <= 2; level++) {
+			int[] expected = null;
+			for (int level : new int[]{0, 1, 2, 0}) {
 				fx.playerConfig.getCoreVisualSettings().set(CoreVisualSettings.Tune.DARK, level);
 				fx.timer.update();
+				Gdx.gl.glClearColor(.07f, .11f, .16f, 1f);
+				Gdx.gl.glClear(com.badlogic.gdx.graphics.GL20.GL_COLOR_BUFFER_BIT);
 				batch.begin();
-				skin.drawAllObjects(batch, player);
+				if (level == 1) skin.drawAllObjectsSafely(batch, player);
+				else skin.drawAllObjects(batch, player);
 				batch.end();
-				int[] colors = {sampleRgb(444, 150), sampleRgb(444, 196), sampleRgb(465, 290)};
-				if (level == 0) expected = colors;
-				check(colors[0] != 0 && colors[1] != 0 && colors[2] != 0, "foreground lost");
-				check(java.util.Arrays.equals(colors, expected), "DARK changed LIFT, judge line or note pixels");
+				int empty = sampleRgb(100, 400);
+				int[] colors = {sampleRgb(500, 150), sampleRgb(444, 196), sampleRgb(465, 290), sampleRgb(810, 272)};
+				if (expected == null) expected = colors;
+				for (int color : colors) check(color != empty, "foreground lost in DARK " + level);
+				check(java.util.Arrays.equals(colors, expected), "DARK changed the judge line, notes or beat line");
+				check((sampleRgb(805, 450) == empty) == (level != 0), "peripheral decoration level " + level);
+				check((sampleRgb(805, 350) == empty) == (level == 2), "secondary HUD level " + level);
+				check((sampleRgb(505, 400) == empty) == (level != 0), "lane background must disappear without a mask");
 				check(sampleRgb(505, 400) == sampleRgb(523, 400), "gap visible in the dark layer");
-				check((level == 2) == (sampleRgb(505, 400) == 0), "opaque dark mode only at level 2");
+				check((sampleRgb(444, 150) == 0) == (level == 2), "LIFT should be black only at DARK2");
+				check((sampleRgb(502, 545) == 0) == (level == 2), "SUDDEN+ should be black only at DARK2");
 			}
-			player.executePlayHotkey(PlayHotkeyAction.ADJUST_NOTE_SIZE);
+			Gdx.gl.glClearColor(0f, 0f, 0f, 1f);
+			Gdx.gl.glClear(com.badlogic.gdx.graphics.GL20.GL_COLOR_BUFFER_BIT);
+			player.executePlayHotkey(PlayHotkeyAction.CYCLE_DARK);
 			hints.drawHint(System.nanoTime());
+			checkVisibleHint();
 			check(!fx.main.isHotkeyMenuOpen() && !fx.input.isLiveMenuInput(), "inline feedback captured input");
 		} finally {
 			hints.dispose();
 			batch.dispose();
 			player.setSkin(null);
 			texture.dispose();
+		}
+	}
+
+	private static void checkVisibleHint() {
+		int w = Gdx.graphics.getBackBufferWidth(), h = Gdx.graphics.getBackBufferHeight();
+		int strip = Math.min(h, Math.round(70 * InGameMenuOverlay.displayScale(w, h)));
+		var pixels = Pixmap.createFromFrameBuffer(0, h - strip, w, strip);
+		try {
+			int glyphs = 0;
+			for (int y = 0; y < strip; y++) {
+				for (int x = 0; x < w; x++) {
+					if ((pixels.getPixel(x, y) >>> 24) > 160) glyphs++;
+				}
+			}
+			check(glyphs > 10, "inline DARK hint must draw bright glyphs in the top strip");
+			check(sampleRgb(640, 360) == 0, "hint must leave the center clear");
+		} finally {
+			pixels.dispose();
 		}
 	}
 

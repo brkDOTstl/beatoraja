@@ -497,6 +497,7 @@ public class LR2PlaySkinLoader extends LR2SkinCSVLoader<PlaySkin> {
 					// (part.getTiming()));
 				}
 				if (line != null) {
+					line.markJudgeLine();
 					skin.add(line);
 				}
 			}

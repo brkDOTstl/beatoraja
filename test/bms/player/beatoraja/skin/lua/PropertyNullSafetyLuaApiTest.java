@@ -151,7 +151,8 @@ public final class PropertyNullSafetyLuaApiTest {
         var gauge = new GrooveGauge(model, 2, GaugeProperty.SEVENKEYS); gauge.setValue(65.5f);
         set(player, BMSPlayer.class, "players", new BMSPlayer.PlayerProperty[]{
                 new BMSPlayer.PlayerProperty(lane, judge, gauge, null)});
-        eq(read(api, "number", 14).toint(), 250, "live lane cover");
+        // The pre-v2 profile stores SUDDEN+ relative to the space left above LIFT.
+        eq(read(api, "number", 14).toint(), 125, "legacy .25 x .50 of the full lane");
         eq(read(api, "number", 314).toint(), 500, "live lift");
         eq(read(api, "number", 315).toint(), 125, "live hidden");
         eq(read(api, "number", 312).toint(), 400, "live duration");
@@ -159,6 +160,12 @@ public final class PropertyNullSafetyLuaApiTest {
         eq(read(api, "number", 75).toint(), 12, "live combo");
         near(read(api, "float_number", 4).todouble(), .125, "live covered lane ratio");
         near(read(api, "float_number", 5).todouble(), .125, "legacy lane ratio ID");
+        config.normalizeLaneCover(true);
+        eq(read(api, "number", 14).toint(), 125, "migration preserves the physical position");
+        lane.setLanecover(.25f);
+        eq(read(api, "number", 14).toint(), 250, "live lane cover");
+        near(read(api, "float_number", 4).todouble(), .25, "absolute SUDDEN+ slider matches number");
+        near(read(api, "float_number", 5).todouble(), .25, "legacy slider id reads absolute values too");
         eq(api.get("judge").call(LuaValue.ZERO).toint(), 7, "live judge");
         near(api.get("gauge").call().todouble(), 65.5, "live Lua gauge");
         near(read(api, "float_number", 1107).todouble(), 65.5, "live float gauge");

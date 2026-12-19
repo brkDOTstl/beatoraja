@@ -240,20 +240,8 @@ public class LaneRenderer implements Disposable {
 	 * so this returns {@code S_full / (1 - L)}.
 	 */
 	public float getEffectiveLanecoverRatio() {
-		if (!playconfig.isEnablelanecover()) {
-			return 0f;
-		}
-		final float cover = MathUtils.clamp(playconfig.getLanecover(), 0f, 1f);
-		if (!playconfig.isEnablelift()) {
-			return cover;
-		}
-		final float lift = MathUtils.clamp(playconfig.getLift(), 0f, 1f);
-		final float remaining = Math.max(0f, 1f - lift);
-		if (remaining <= 0f) {
-			return 0f;
-		}
-		final float sFull = Math.min(cover, remaining);
-		return Math.min(1f, sFull / remaining);
+		float remaining = playconfig.isEnablelift() ? 1f - MathUtils.clamp(playconfig.getLift(), 0f, 1f) : 1f;
+		return remaining > 0f ? Math.min(1f, getFullLaneLanecover() / remaining) : 0f;
 	}
 
 	public float getFullLaneLanecover() {
@@ -290,9 +278,11 @@ public class LaneRenderer implements Disposable {
 
 	public void setEnableLift(boolean enableLift) {
 		playconfig.setEnablelift(enableLift);
-		if (enableLift && playconfig.isEnablelanecover()) {
-			final float maxCover = Math.max(0f, 1f - MathUtils.clamp(playconfig.getLift(), 0f, 1f));
-			playconfig.setLanecover(MathUtils.clamp(playconfig.getLanecover(), 0f, maxCover));
+		if (playconfig.isEnablelanecover()) {
+			if (enableLift) {
+				final float maxCover = Math.max(0f, 1f - MathUtils.clamp(playconfig.getLift(), 0f, 1f));
+				playconfig.setLanecover(MathUtils.clamp(playconfig.getLanecover(), 0f, maxCover));
+			}
 			final double targetBpm = resolveSpeedTargetBpm();
 			if (targetBpm > 0) {
 				resetHispeed(targetBpm);

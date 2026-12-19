@@ -1122,7 +1122,8 @@ public final class MainController {
 			}
 		}
 		if (!hotkeyMenuOpen && !menuOpen && hotkeyMenuOverlay != null
-				&& current instanceof BMSPlayer playing && playing.getState() == BMSPlayer.STATE_PLAY
+				&& current instanceof BMSPlayer playing
+				&& (playing.getState() == BMSPlayer.STATE_PLAY || playing.getState() == BMSPlayer.STATE_READY)
 				&& !playing.isEscAbortHolding()) {
 			hotkeyMenuOverlay.drawHint(System.nanoTime());
 		}

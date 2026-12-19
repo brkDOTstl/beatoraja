@@ -190,20 +190,31 @@ public final class HotkeyMenuController {
 		PlayerConfig p = main.getPlayerConfig();
 		if (p == null) return;
 		hint = switch (action) {
-			case ADJUST_LANE_POSITION -> "轨道位置    " + axes(v, Tune.LANE_X, Tune.LANE_Y);
-			case ADJUST_LANE_SCALE -> "轨道缩放    " + axes(v, Tune.LANE_WIDTH, Tune.LANE_HEIGHT);
-			case ADJUST_JUDGE_POSITION -> "判定位置    " + axes(v, Tune.JUDGE_X, Tune.JUDGE_Y);
-			case ADJUST_NOTE_SIZE -> "音符大小    " + axes(v, Tune.NOTE_WIDTH, Tune.NOTE_HEIGHT);
-			case ADJUST_BOMB -> "爆炸    ← → 不透明度 " + Math.round(v.getBombAlpha() * 100)
-					+ "%    ↑ ↓ 大小 " + Math.round(v.getBombScale() * 100) + "%";
-			case ADJUST_BEAM -> "键光    ← → 不透明度 " + v.get(Tune.BEAM_ALPHA)
-					+ "%    ↑ ↓ 高度 " + v.get(Tune.BEAM_HEIGHT) + "%";
+			case ADJUST_LANE_POSITION -> "LANE POSITION    " + axes(v, Tune.LANE_X, Tune.LANE_Y);
+			case ADJUST_LANE_SCALE -> "LANE SCALE    " + axes(v, Tune.LANE_WIDTH, Tune.LANE_HEIGHT);
+			case ADJUST_JUDGE_POSITION -> "JUDGE POSITION    " + axes(v, Tune.JUDGE_X, Tune.JUDGE_Y);
+			case ADJUST_NOTE_SIZE -> "NOTE SIZE    " + axes(v, Tune.NOTE_WIDTH, Tune.NOTE_HEIGHT);
+			case ADJUST_BOMB -> "BOMB    ← → OPACITY " + Math.round(v.getBombAlpha() * 100)
+					+ "%    ↑ ↓ SIZE " + Math.round(v.getBombScale() * 100) + "%";
+			case ADJUST_BEAM -> "KEY BEAM    ← → OPACITY " + v.get(Tune.BEAM_ALPHA)
+					+ "%    ↑ ↓ HEIGHT " + v.get(Tune.BEAM_HEIGHT) + "%";
 			case CYCLE_DARK -> "DARK    ←  " + Tune.DARK.format(v.get(Tune.DARK)) + "  →";
-			case JUDGE_TIMING_MINUS, JUDGE_TIMING_PLUS -> "判定偏移    " + p.getJudgetiming() + " ms";
-			case TOGGLE_AUTO_JUDGE_CALIBRATION -> "自动校准    " +
-					(p.isNotesDisplayTimingAutoAdjust() ? getAutoJudgeCalibrationModeLabel() : "关");
+			case JUDGE_TIMING_MINUS, JUDGE_TIMING_PLUS -> "JUDGE OFFSET    " + p.getJudgetiming() + " ms";
+			case TOGGLE_AUTO_JUDGE_CALIBRATION -> "AUTO ADJUST    " +
+					(!p.isNotesDisplayTimingAutoAdjust() ? "OFF" : switch (getAutoJudgeCalibrationMode()) {
+						case PlayerConfig.AUTO_JUDGE_CALIBRATION_BEATORAJA -> "beatoraja";
+						case PlayerConfig.AUTO_JUDGE_CALIBRATION_LR2 -> "LR2";
+						case PlayerConfig.AUTO_JUDGE_CALIBRATION_IIDX -> "IIDX";
+						default -> "OFF";
+					});
+			case TOGGLE_LANECOVER, LANECOVER_DOWN, LANECOVER_UP -> "SUDDEN+    " +
+					(isLaneCoverEnabled() ? Math.round(getLaneCover() * 1000) : "OFF");
+			case TOGGLE_LIFT, LIFT_DOWN, LIFT_UP -> "LIFT    " + (isLiftEnabled() ? Math.round(getLift() * 1000) : "OFF");
+			case TOGGLE_HIDDEN, HIDDEN_DOWN, HIDDEN_UP -> "HIDDEN    " + (isHiddenEnabled() ? Math.round(getHidden() * 1000) : "OFF");
+			case CYCLE_TRANSLUCENT_LANECOVER -> "COVER OPACITY    " + Math.round(v.getLaneCoverAlpha() * 100) + "%";
+			case TOGGLE_NO_BLINK -> "NO BLINK    " + (v.isNoBlink() ? "ON" : "OFF");
+			case TOGGLE_PGREAT_FIX -> "PGREAT FIX    " + (v.isPgreatFix() ? "ON" : "OFF");
 			case TOGGLE_HOTKEY_MENU, NONE -> null;
-			default -> action.label();
 		};
 		hintUntil = now + 1_050_000_000L;
 		dirty = true;

@@ -81,6 +81,8 @@ public final class HotkeyMenuOverlay implements Disposable {
 	private boolean disposed;
 	private final GlyphLayout hintLayout = new GlyphLayout();
 	private final Matrix4 hintProjection = new Matrix4();
+	private BitmapFont hintFont;
+	private int hintFontSize;
 
 	/** Retain the Wave 3 constructor for callers without coupling the two panels' styles. */
 	public HotkeyMenuOverlay(MainController main, HotkeyMenuController controller, InGameMenuOverlay menu) {
@@ -93,7 +95,8 @@ public final class HotkeyMenuOverlay implements Disposable {
 		this.stage = new Stage(new ScreenViewport());
 
 		final Config config = main.getConfig();
-		this.font = createMenuFont(config != null ? config.getSystemfontpath() : null);
+		this.font = createMenuFont(config != null ? config.getSystemfontpath() : null, 15);
+		updateHintFont();
 
 		final Pixmap pixmap = new Pixmap(1, 1, Pixmap.Format.RGBA8888);
 		try {
@@ -147,6 +150,7 @@ public final class HotkeyMenuOverlay implements Disposable {
 		if (disposed || width <= 0 || height <= 0) {
 			return;
 		}
+		updateHintFont();
 		lastViewportWidth = width;
 		lastViewportHeight = height;
 		stage.getViewport().update(width, height, true);
@@ -154,27 +158,33 @@ public final class HotkeyMenuOverlay implements Disposable {
 		controller.markDirty();
 	}
 
-	/** In-play digit feedback has no input processor, backdrop, or interactive panel. */
+	/** Rasterize at the framebuffer's pixel size, independently of the settings panel. */
+	private void updateHintFont() {
+		int width = Gdx.graphics.getBackBufferWidth(), height = Gdx.graphics.getBackBufferHeight();
+		int size = Math.round(17f * InGameMenuOverlay.displayScale(width, height));
+		if (hintFont != null && size == hintFontSize) return;
+		Config config = main.getConfig();
+		BitmapFont next = createMenuFont(config != null ? config.getSystemfontpath() : null, size);
+		if (hintFont != null) hintFont.dispose();
+		hintFont = next;
+		hintFontSize = size;
+	}
+
+	/** Plain text only. The play skin stays visible between and around the glyphs. */
 	public void drawHint(long now) {
 		if (disposed || Gdx.graphics == null) return;
 		String text = controller.hintAt(now);
 		if (text == null) return;
-		int width = Gdx.graphics.getWidth(), height = Gdx.graphics.getHeight();
+		int width = Gdx.graphics.getBackBufferWidth(), height = Gdx.graphics.getBackBufferHeight();
 		if (width < 96 || height < 64) return;
-		float scale = InGameMenuOverlay.displayScale(width, height);
-		float w = width / scale, h = height / scale;
 		var batch = stage.getBatch();
-		hintLayout.setText(font, text, 0, text.length(), Color.WHITE, w - 64, Align.left, false, "…");
-		float x = Math.round((w - hintLayout.width) / 2f);
-		batch.setProjectionMatrix(hintProjection.setToOrtho2D(0, 0, w, h));
+		hintLayout.setText(hintFont, text, 0, text.length(), Color.WHITE, width - 32, Align.left, false, "…");
+		float x = Math.round((width - hintLayout.width) / 2f);
+		batch.setProjectionMatrix(hintProjection.setToOrtho2D(0, 0, width, height));
 		batch.begin();
 		try {
-			batch.setColor(COLOR_BG);
-			batch.draw(pixel, x - 18, h - 56, hintLayout.width + 36, 38);
-			batch.setColor(Color.WHITE);
-			font.draw(batch, hintLayout, x, Math.round(h - 37f + hintLayout.height * .5f));
+			hintFont.draw(batch, hintLayout, x, height - hintFontSize);
 		} finally {
-			batch.setColor(Color.WHITE);
 			batch.end();
 		}
 	}
@@ -615,12 +625,12 @@ public final class HotkeyMenuOverlay implements Disposable {
 		}
 	}
 
-	private static BitmapFont createMenuFont(String fontPath) {
+	private static BitmapFont createMenuFont(String fontPath, int size) {
 		final String[] cjkFallbacks = discoverSystemCjkFallbackFonts();
 		if (fontPath != null && !fontPath.isBlank() && Gdx.files != null) {
 			try {
 				final FreeTypeFontGenerator.FreeTypeFontParameter param = new FreeTypeFontGenerator.FreeTypeFontParameter();
-				param.size = 15;
+				param.size = size;
 				param.incremental = true;
 				final BitmapFont generated = SystemFontFactory.createFont(Gdx.files.internal(fontPath), param, cjkFallbacks);
 				if (generated != null) {
@@ -633,7 +643,7 @@ public final class HotkeyMenuOverlay implements Disposable {
 		if (cjkFallbacks.length > 0 && Gdx.files != null) {
 			try {
 				final FreeTypeFontGenerator.FreeTypeFontParameter param = new FreeTypeFontGenerator.FreeTypeFontParameter();
-				param.size = 15;
+				param.size = size;
 				param.incremental = true;
 				final BitmapFont generated = SystemFontFactory.createFont(Gdx.files.absolute(cjkFallbacks[0]), param, cjkFallbacks);
 				if (generated != null) {
@@ -653,6 +663,7 @@ public final class HotkeyMenuOverlay implements Disposable {
 		}
 		disposed = true;
 		stage.dispose();
+		hintFont.dispose();
 		font.dispose();
 		pixel.dispose();
 	}

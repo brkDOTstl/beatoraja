@@ -281,8 +281,11 @@ public final class InGameMenuStageTest extends ApplicationAdapter {
 			hud.setDestination(0, 760, 320, 100, 60, 0, 255, 65, 200, 165, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
 			skin.add(hud);
 			var beat = new SkinImage(new TextureRegion[]{sample}, SkinProperty.TIMER_RHYTHM, 0);
-			beat.setDestination(0, 760, 260, 100, 30, 0, 255, 100, 120, 255, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+			beat.setDestination(0, 420, 268, 206, 8, 0, 255, 100, 120, 255, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
 			skin.add(beat);
+			var badge = new SkinImage(new TextureRegion[]{sample}, SkinProperty.TIMER_RHYTHM, 0);
+			badge.setDestination(0, 760, 260, 100, 30, 0, 255, 100, 120, 255, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+			skin.add(badge);
 			var lift = new SkinHidden(new TextureRegion[]{sample}, 0, 0);
 			lift.setDestination(0, 420, 100, 55, 64, 0, 255, 225, 115, 22, 0, 0, 0, 0, 0, 0, 0, 0, 0, SkinProperty.OFFSET_LIFT);
 			skin.add(lift);
@@ -303,10 +306,11 @@ public final class InGameMenuStageTest extends ApplicationAdapter {
 				else skin.drawAllObjects(batch, player);
 				batch.end();
 				int empty = sampleRgb(100, 400);
-				int[] colors = {sampleRgb(500, 150), sampleRgb(444, 196), sampleRgb(465, 290), sampleRgb(810, 272)};
+				int[] colors = {sampleRgb(500, 150), sampleRgb(444, 196), sampleRgb(465, 290), sampleRgb(504, 272)};
 				if (expected == null) expected = colors;
 				for (int color : colors) check(color != empty, "foreground lost in DARK " + level);
 				check(java.util.Arrays.equals(colors, expected), "DARK changed the judge line, notes or beat line");
+				check((sampleRgb(810, 272) == empty) == (level != 0), "off-lane beat badge hidden");
 				check((sampleRgb(805, 450) == empty) == (level != 0), "peripheral decoration level " + level);
 				check((sampleRgb(805, 350) == empty) == (level == 2), "secondary HUD level " + level);
 				check((sampleRgb(505, 400) == empty) == (level != 0), "lane background must disappear without a mask");
@@ -314,9 +318,9 @@ public final class InGameMenuStageTest extends ApplicationAdapter {
 				check((sampleRgb(444, 150) == 0) == (level == 2), "LIFT should be black only at DARK2");
 				check((sampleRgb(502, 545) == 0) == (level == 2), "SUDDEN+ should be black only at DARK2");
 			}
-			Gdx.gl.glClearColor(0f, 0f, 0f, 1f);
+			Gdx.gl.glClearColor(1f, 0f, 0f, 1f);
 			Gdx.gl.glClear(com.badlogic.gdx.graphics.GL20.GL_COLOR_BUFFER_BIT);
-			player.executePlayHotkey(PlayHotkeyAction.CYCLE_DARK);
+			player.executePlayHotkey(PlayHotkeyAction.ADJUST_BOMB);
 			hints.drawHint(System.nanoTime());
 			checkVisibleHint();
 			check(!fx.main.isHotkeyMenuOpen() && !fx.input.isLiveMenuInput(), "inline feedback captured input");
@@ -336,11 +340,13 @@ public final class InGameMenuStageTest extends ApplicationAdapter {
 			int glyphs = 0;
 			for (int y = 0; y < strip; y++) {
 				for (int x = 0; x < w; x++) {
-					if ((pixels.getPixel(x, y) >>> 24) > 160) glyphs++;
+					int rgba = pixels.getPixel(x, y);
+					check((rgba >>> 24) >= 254, "a tinted backdrop was drawn behind the text");
+					if (((rgba >>> 16) & 255) > 160) glyphs++;
 				}
 			}
-			check(glyphs > 10, "inline DARK hint must draw bright glyphs in the top strip");
-			check(sampleRgb(640, 360) == 0, "hint must leave the center clear");
+			check(glyphs > 10, "inline BOMB hint must draw bright glyphs in the top strip");
+			check(sampleRgb(640, 360) == 0xff0000, "hint must leave the center clear");
 		} finally {
 			pixels.dispose();
 		}

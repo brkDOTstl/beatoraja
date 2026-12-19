@@ -46,7 +46,7 @@ public final class PlaySkinDarkTest {
 		var board = new SkinImage(PIXELS, 0, 0);
 		board.setOffsetID(new int[]{OFFSET_LIFT, OFFSET_LANECOVER_2P});
 		expect(skin, board, COVER, "SUDDEN+ following LIFT is still a board");
-		for (int id : new int[]{2, 3, 42, 43, 44, 45, 48, 49, 50, 69, 70, 89, 140,
+		for (int id : new int[]{2, 3, 42, 43, 44, 45, 48, 49, 50, 69, 70, 89,
 				SkinPropertyMapper.bombTimerId(0, 15), SkinPropertyMapper.holdTimerId(1, 15),
 				SkinPropertyMapper.hcnActiveTimerId(0, 14), SkinPropertyMapper.hcnDamageTimerId(1, 24)}) {
 			expect(skin, image(id, TIMER_PLAY, 0), KEEP, "source timer " + id);
@@ -76,6 +76,34 @@ public final class PlaySkinDarkTest {
 			SkinVisualGroupClassifier.classifySkin(skin);
 			if (!obj.laneElement) throw new AssertionError("lane offset " + id);
 			expect(skin, obj, id == OFFSET_NOTES_1P || id == OFFSET_NOTES_2P ? KEEP : COVER, "offset " + id);
+		}
+		// Opening animation starts as a 3-pixel line but becomes the entire lane background.
+		var laneBg = new SkinImage(PIXELS, 0, 0);
+		laneBg.setDestination(1400, 12, 25, 90, 3, 0, 0, 255, 255, 255, 0, 0, 0, 0, 1800, 0, 0, 0, 0, 0);
+		laneBg.setDestination(1800, 12, 25, 90, 520, 0, 255, 255, 255, 255, 0, 0, 0, 0, 1800, 0, 0, 0, 0, 0);
+		expect(skin, laneBg, DECORATION, "expanded lane is not a judge line");
+		laneBg.getAllDestination()[0].color.a = 1f;
+		expect(skin, laneBg, DECORATION, "thin visible first frame is insufficient");
+		for (int timer : new int[]{0, TIMER_RHYTHM}) {
+			var beat = image(timer, timer == 0 ? TIMER_RHYTHM : 0, 0);
+			beat.getAllDestination()[0].region.set(12, 213, 90, 3);
+			expect(skin, beat, KEEP, "in-lane beat line on either timer");
+			beat.getAllDestination()[0].region.set(720, 700, 182, 35);
+			expect(skin, beat, DECORATION, "off-lane difficulty glow");
+		}
+		var halo = image(0, TIMER_RHYTHM, OFFSET_LIFT);
+		halo.getAllDestination()[0].region.set(12, 25, 432, 39);
+		expect(skin, halo, DECORATION, "rhythmic halo on LIFT");
+		var gauge = new SkinGauge(new TextureRegion[][]{PIXELS}, 0, 0, 50, 0, 0, 1);
+		gauge.setDestination(0, 24, 15, 600, 27, 0, 255, 255, 255, 255, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+		skin.add(gauge);
+		for (int timer : new int[]{42, 43, 44, 45}) {
+			var lamp = image(0, timer, 0);
+			lamp.getAllDestination()[0].region.set(630, 11, 14, 64);
+			expect(skin, lamp, KEEP, "lamp beside gauge " + timer);
+			var pulse = image(timer, 0, 0);
+			pulse.getAllDestination()[0].region.set(-2, 37, 256, 256);
+			expect(skin, pulse, DECORATION, "turntable pulse sharing gauge timer " + timer);
 		}
 		System.out.println("PlaySkinDarkTest OK");
 	}

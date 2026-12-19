@@ -75,7 +75,7 @@ public final class SkinVisualGroupClassifier {
 				continue;
 			}
 			obj.setVisualGroup(classify(obj, skin));
-			if (skin instanceof PlaySkin play) obj.darkVisibility = PlaySkinDark.classify(obj, play);
+			if (skin instanceof PlaySkin play) obj.darkVisibility = PlaySkinDark.classify(obj, play, all);
 			obj.laneElement = obj.getVisualGroup() != SkinVisualGroup.NONE
 					|| obj instanceof bms.player.beatoraja.play.SkinNote
 					|| obj instanceof bms.player.beatoraja.play.SkinHidden;

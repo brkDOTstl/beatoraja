@@ -683,11 +683,20 @@ public final class InGameMenuWave3ControlsAndVisualsTest {
 		pressControlDigit(fx, ControlKeys.NUM0);
 		checkEq(!auto, fx.playerConfig.isNotesDisplayTimingAutoAdjust(), "0 toggles calibration");
 		check(!fx.main.isHotkeyMenuOpen(), "0 is independent of the shortcut panel");
+		var feedback = fx.main.getHotkeyMenuController();
+		for (PlayHotkeyAction action : PlayHotkeyAction.values()) {
+			feedback.updateHint(action, 100);
+			String text = feedback.hintAt(100);
+			if (action == PlayHotkeyAction.NONE || action == PlayHotkeyAction.TOGGLE_HOTKEY_MENU) continue;
+			check(text != null && !text.isBlank() && text.codePoints().allMatch(ch ->
+					ch >= 32 && ch < 127 || "←→↑↓".indexOf(ch) >= 0), "plain, one-line English feedback " + action);
+		}
+		feedback.clearHint();
 		checkEq(!auto, saved(fx).isNotesDisplayTimingAutoAdjust(), "auto timing change persisted immediately");
 		setControlKey(fx.input, ControlKeys.NUM1, true, 1000L);
 		fx.control.input();
 		check(!fx.main.isHotkeyMenuOpen() && !fx.input.isLiveMenuInput(), "1 never captures the chart");
-		check(fx.main.getHotkeyMenuController().hintAt(System.nanoTime()).contains("轨道位置"), "one-line lane feedback");
+		check(fx.main.getHotkeyMenuController().hintAt(System.nanoTime()).contains("LANE POSITION"), "one-line lane feedback");
 		checkEq(PlayHotkeyAction.ADJUST_LANE_POSITION, fx.main.getHotkeyMenuController().getAdjustment(), "position group");
 		pressControlDigit(fx, ControlKeys.RIGHT);
 		checkEq(2, fx.playerConfig.getCoreVisualSettings().get(CoreVisualSettings.Tune.LANE_X), "right moves lane");

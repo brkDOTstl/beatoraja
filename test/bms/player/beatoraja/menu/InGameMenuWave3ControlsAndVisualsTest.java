@@ -831,6 +831,17 @@ public final class InGameMenuWave3ControlsAndVisualsTest {
 			checkEq(rHid, rfx.laneRenderer.isEnableHidden(), speedMode.mode + " digit 3 NEVER fired TOGGLE_HIDDEN");
 			checkEq(rAutoJt, rfx.playerConfig.isNotesDisplayTimingAutoAdjust(), speedMode.mode + " digit 4 NEVER fired AUTO_JUDGE");
 
+			rfx.playerConfig.getPlayHotkeys().setAction(5, PlayHotkeyAction.TOGGLE_LANECOVER);
+			pressControlDigit(rfx, ControlKeys.NUM5);
+			check(rfx.main.getHotkeyMenuController().hintAt(System.nanoTime()).endsWith("OFF"),
+					"temporary replay cover is OFF even though profile cover is ON");
+			check(rfx.playerConfig.getMode7().getPlayconfig().isEnablelanecover(), "replay never persists cover toggle");
+			rfx.playerConfig.getPlayHotkeys().setAction(5, PlayHotkeyAction.TOGGLE_LIFT);
+			pressControlDigit(rfx, ControlKeys.NUM5);
+			check(rfx.main.getHotkeyMenuController().hintAt(System.nanoTime()).endsWith("100"), "live LIFT feedback");
+			rfx.playerConfig.getPlayHotkeys().setAction(5, PlayHotkeyAction.TOGGLE_HIDDEN);
+			pressControlDigit(rfx, ControlKeys.NUM5);
+			check(rfx.main.getHotkeyMenuController().hintAt(System.nanoTime()).endsWith("100"), "live HIDDEN feedback");
 			// Digits 5-9 & 0 still work in AUTOPLAY/REPLAY!
 			pressControlDigit(rfx, ControlKeys.NUM6);
 			check(rfx.playerConfig.getCoreVisualSettings().isNoBlink(), speedMode.mode + " digit 6 still works");

@@ -160,6 +160,7 @@ public final class HotkeyMenuOverlay implements Disposable {
 
 	/** Rasterize at the framebuffer's pixel size, independently of the settings panel. */
 	private void updateHintFont() {
+		if (Gdx.graphics == null) return;
 		int width = Gdx.graphics.getBackBufferWidth(), height = Gdx.graphics.getBackBufferHeight();
 		int size = Math.round(17f * InGameMenuOverlay.displayScale(width, height));
 		if (hintFont != null && size == hintFontSize) return;
@@ -177,6 +178,7 @@ public final class HotkeyMenuOverlay implements Disposable {
 		if (text == null) return;
 		int width = Gdx.graphics.getBackBufferWidth(), height = Gdx.graphics.getBackBufferHeight();
 		if (width < 96 || height < 64) return;
+		if (hintFont == null) updateHintFont();
 		var batch = stage.getBatch();
 		hintLayout.setText(hintFont, text, 0, text.length(), Color.WHITE, width - 32, Align.left, false, "…");
 		float x = Math.round((width - hintLayout.width) / 2f);
@@ -663,7 +665,7 @@ public final class HotkeyMenuOverlay implements Disposable {
 		}
 		disposed = true;
 		stage.dispose();
-		hintFont.dispose();
+		if (hintFont != null) hintFont.dispose();
 		font.dispose();
 		pixel.dispose();
 	}

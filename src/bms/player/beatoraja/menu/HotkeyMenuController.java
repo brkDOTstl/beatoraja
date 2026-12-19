@@ -185,10 +185,17 @@ public final class HotkeyMenuController {
 		return "← →  " + x.format(visual.get(x)) + "      ↑ ↓  " + y.format(visual.get(y));
 	}
 
+	private static String coverValue(boolean enabled, float amount) {
+		return enabled ? Integer.toString(Math.round(amount * 1000)) : "OFF";
+	}
+
 	public void updateHint(PlayHotkeyAction action, long now) {
 		CoreVisualSettings v = getCoreVisualSettings();
 		PlayerConfig p = main.getPlayerConfig();
 		if (p == null) return;
+		// Replay and autoplay can adjust a temporary play config without changing the player's stored values.
+		var lane = main.getCurrentState() instanceof BMSPlayer play && play.isPlayerReady()
+				? play.getLanerender() : null;
 		hint = switch (action) {
 			case ADJUST_LANE_POSITION -> "LANE POSITION    " + axes(v, Tune.LANE_X, Tune.LANE_Y);
 			case ADJUST_LANE_SCALE -> "LANE SCALE    " + axes(v, Tune.LANE_WIDTH, Tune.LANE_HEIGHT);
@@ -207,10 +214,12 @@ public final class HotkeyMenuController {
 						case PlayerConfig.AUTO_JUDGE_CALIBRATION_IIDX -> "IIDX";
 						default -> "OFF";
 					});
-			case TOGGLE_LANECOVER, LANECOVER_DOWN, LANECOVER_UP -> "SUDDEN+    " +
-					(isLaneCoverEnabled() ? Math.round(getLaneCover() * 1000) : "OFF");
-			case TOGGLE_LIFT, LIFT_DOWN, LIFT_UP -> "LIFT    " + (isLiftEnabled() ? Math.round(getLift() * 1000) : "OFF");
-			case TOGGLE_HIDDEN, HIDDEN_DOWN, HIDDEN_UP -> "HIDDEN    " + (isHiddenEnabled() ? Math.round(getHidden() * 1000) : "OFF");
+			case TOGGLE_LANECOVER, LANECOVER_DOWN, LANECOVER_UP -> "SUDDEN+    " + (lane != null
+					? coverValue(lane.isEnableLanecover(), lane.getFullLaneLanecover()) : coverValue(isLaneCoverEnabled(), getLaneCover()));
+			case TOGGLE_LIFT, LIFT_DOWN, LIFT_UP -> "LIFT    " + (lane != null
+					? coverValue(lane.isEnableLift(), lane.getLiftRegion()) : coverValue(isLiftEnabled(), getLift()));
+			case TOGGLE_HIDDEN, HIDDEN_DOWN, HIDDEN_UP -> "HIDDEN    " + (lane != null
+					? coverValue(lane.isEnableHidden(), lane.getHiddenCover()) : coverValue(isHiddenEnabled(), getHidden()));
 			case CYCLE_TRANSLUCENT_LANECOVER -> "COVER OPACITY    " + Math.round(v.getLaneCoverAlpha() * 100) + "%";
 			case TOGGLE_NO_BLINK -> "NO BLINK    " + (v.isNoBlink() ? "ON" : "OFF");
 			case TOGGLE_PGREAT_FIX -> "PGREAT FIX    " + (v.isPgreatFix() ? "ON" : "OFF");

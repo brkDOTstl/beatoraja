@@ -4,6 +4,8 @@ import java.nio.file.*;
 import java.util.*;
 import java.util.logging.Logger;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.LockSupport;
 
 import com.portaudio.*;
@@ -32,9 +34,32 @@ public class PortAudioDriver extends AbstractAudioDriver<PCM> implements Runnabl
 	
 	private final float[] buffer;
 	
+	private static final long DEFAULT_WASAPI_RECONNECT_INITIAL_DELAY_MS = 250L;
+	private static final long DEFAULT_WASAPI_RECONNECT_MAX_DELAY_MS = 2000L;
+
+	private final Object wasapiLifecycleLock = new Object();
 	private final Thread mixer;
-	private final WindowsWasapiEngine wasapiEngine;
+	private volatile WindowsWasapiEngine wasapiEngine;
+	private volatile WindowsWasapiEngine wasapiOpeningEngine;
 	private volatile AudioDiagnostics diagnostics;
+	private volatile boolean disposed = false;
+	private volatile boolean audioOutputReady = false;
+	private volatile boolean wasapiReconnecting = false;
+	private volatile int wasapiReconnectCount = 0;
+	private long wasapiGeneration = 0L;
+	private Thread wasapiReconnectThread;
+	private final Set<WindowsWasapiEngine> pendingExitEngines = new HashSet<>();
+	private final List<AudioDiagnostics> pendingCloseDiagnostics = new ArrayList<>();
+	private boolean inputsClosed = false;
+	private WasapiBackend wasapiBackend;
+	private WasapiConfig wasapiConfig;
+	private AudioConfig wasapiAudioConfig;
+	private long wasapiInitTimeoutMs;
+	private long wasapiJoinTimeoutMs;
+	private long wasapiReconnectInitialDelayMs = DEFAULT_WASAPI_RECONNECT_INITIAL_DELAY_MS;
+	private long wasapiReconnectMaxDelayMs = DEFAULT_WASAPI_RECONNECT_MAX_DELAY_MS;
+	private boolean wasapiExplicitDevice;
+	private volatile String wasapiPinnedEndpointId;
 
 	public static synchronized DeviceInfo[] getDevices() {
 		if(devices == null) {
@@ -91,18 +116,36 @@ public class PortAudioDriver extends AbstractAudioDriver<PCM> implements Runnabl
 	}
 
 	public PortAudioDriver(Config config) {
-		this(config, WasapiConfig.fromSystemProperties(), null, null, 0L, 0L);
+		this(config, WasapiConfig.fromSystemProperties(), null, null, 0L, 0L,
+				DEFAULT_WASAPI_RECONNECT_INITIAL_DELAY_MS, DEFAULT_WASAPI_RECONNECT_MAX_DELAY_MS);
 	}
 
 	PortAudioDriver(Config config, WasapiConfig wasapiConfig, WasapiBackend injectedWasapiBackend) {
-		this(config, wasapiConfig, injectedWasapiBackend, null, 0L, 0L);
+		this(config, wasapiConfig, injectedWasapiBackend, null, 0L, 0L,
+				DEFAULT_WASAPI_RECONNECT_INITIAL_DELAY_MS, DEFAULT_WASAPI_RECONNECT_MAX_DELAY_MS);
 	}
 
 	PortAudioDriver(Config config, WasapiConfig wasapiConfig, WasapiBackend injectedWasapiBackend,
 			FallbackStreamOpener injectedPortAudioFallback, long wasapiInitTimeoutMs, long wasapiJoinTimeoutMs) {
+		this(config, wasapiConfig, injectedWasapiBackend, injectedPortAudioFallback,
+				wasapiInitTimeoutMs, wasapiJoinTimeoutMs,
+				DEFAULT_WASAPI_RECONNECT_INITIAL_DELAY_MS, DEFAULT_WASAPI_RECONNECT_MAX_DELAY_MS);
+	}
+
+	PortAudioDriver(Config config, WasapiConfig wasapiConfig, WasapiBackend injectedWasapiBackend,
+			FallbackStreamOpener injectedPortAudioFallback, long wasapiInitTimeoutMs, long wasapiJoinTimeoutMs,
+			long wasapiReconnectInitialDelayMs, long wasapiReconnectMaxDelayMs) {
 		super(config.getSongResourceGen());
 		AudioConfig audioConfig = config.getAudioConfig();
 		channels = 2;
+		this.wasapiAudioConfig = audioConfig;
+		this.wasapiConfig = wasapiConfig;
+		this.wasapiInitTimeoutMs = wasapiInitTimeoutMs;
+		this.wasapiJoinTimeoutMs = wasapiJoinTimeoutMs;
+		this.wasapiReconnectInitialDelayMs = wasapiReconnectInitialDelayMs > 0L
+				? wasapiReconnectInitialDelayMs : DEFAULT_WASAPI_RECONNECT_INITIAL_DELAY_MS;
+		this.wasapiReconnectMaxDelayMs = Math.max(this.wasapiReconnectInitialDelayMs,
+				wasapiReconnectMaxDelayMs > 0L ? wasapiReconnectMaxDelayMs : DEFAULT_WASAPI_RECONNECT_MAX_DELAY_MS);
 //		System.out.println( "  deviceId    = " + deviceId );
 //		System.out.println( "  sampleRate  = " + sampleRate );
 //		System.out.println( "  device name = " + deviceInfo.name );
@@ -124,6 +167,9 @@ public class PortAudioDriver extends AbstractAudioDriver<PCM> implements Runnabl
 					wasapiInitTimeoutMs, wasapiJoinTimeoutMs);
 		} catch (RuntimeException | Error e) {
 			stop = true;
+			disposed = true;
+			audioOutputReady = false;
+			wasapiBackend = null;
 			inputs.close();
 			AudioDiagnostics diag = diagnostics;
 			if (diag != null) {
@@ -133,13 +179,13 @@ public class PortAudioDriver extends AbstractAudioDriver<PCM> implements Runnabl
 			throw e;
 		}
 		if (openedWasapi != null) {
-			this.wasapiEngine = openedWasapi;
 			this.stream = null;
 			this.buffer = null;
 			this.mixer = null;
 			return;
 		}
 		this.wasapiEngine = null;
+		this.wasapiBackend = null;
 
 		mixer = new Thread(this, "PortAudio Mixer");
 		mixer.setPriority(Thread.MAX_PRIORITY);
@@ -215,10 +261,14 @@ public class PortAudioDriver extends AbstractAudioDriver<PCM> implements Runnabl
 		if (backend == null) {
 			return null;
 		}
+		this.wasapiBackend = backend;
+		final long initialGen = 1L;
+		final AtomicReference<WindowsWasapiEngine> engineRef = new AtomicReference<>();
 		WindowsWasapiEngine.OpenAttempt attempt = WindowsWasapiEngine.openAttempt(
 				backend,
 				wasapiConfig,
 				audioConfig.getDriverName(),
+				null,
 				audioConfig.getSampleRate(),
 				inputs::mix,
 				this::getGlobalPitch,
@@ -226,21 +276,20 @@ public class PortAudioDriver extends AbstractAudioDriver<PCM> implements Runnabl
 				System::nanoTime,
 				initTimeoutMs,
 				joinTimeoutMs,
-				() -> {
-					stop = true;
-					inputs.close();
-					AudioDiagnostics diag = diagnostics;
-					if (diag != null) diag.close();
-				});
+				() -> onWasapiWorkerExit(initialGen, engineRef.get()),
+				engineRef::set);
 		switch (attempt.outcome()) {
 			case SKIPPED, FALLBACK_SAFE -> {
+				this.wasapiBackend = null;
 				return null;
 			}
 			case DEVICE_IDENTITY_UNRESOLVED -> {
+				this.wasapiBackend = null;
 				throw new IllegalStateException("WASAPI explicit device identity could not be resolved ("
 						+ attempt.detail() + "); refusing PortAudio fallback to avoid switching audio devices");
 			}
 			case CLEANUP_UNCONFIRMED -> {
+				this.wasapiBackend = null;
 				throw new IllegalStateException("WASAPI initialization cleanup not confirmed ("
 						+ attempt.detail() + "); refusing unsafe PortAudio fallback");
 			}
@@ -261,6 +310,15 @@ public class PortAudioDriver extends AbstractAudioDriver<PCM> implements Runnabl
 			engine.setDiagnostics(diagnostics);
 			if (diagnostics != null) diagnostics.start();
 			if (engine.start()) {
+				String driverName = audioConfig.getDriverName();
+				synchronized (wasapiLifecycleLock) {
+					this.wasapiExplicitDevice = driverName != null && !driverName.isBlank();
+					this.wasapiPinnedEndpointId = this.wasapiExplicitDevice ? info.endpointId() : null;
+					this.wasapiGeneration = initialGen;
+					this.wasapiEngine = engine;
+					this.pendingExitEngines.add(engine);
+					this.audioOutputReady = true;
+				}
 				engine.confirmActiveOwner();
 				return engine;
 			}
@@ -273,6 +331,7 @@ public class PortAudioDriver extends AbstractAudioDriver<PCM> implements Runnabl
 				diagnostics = null;
 			}
 			boolean exited = engine.abortAndConfirmExited();
+			this.wasapiBackend = null;
 			if (e instanceof Error) {
 				throw e;
 			}
@@ -288,6 +347,7 @@ public class PortAudioDriver extends AbstractAudioDriver<PCM> implements Runnabl
 			diagnostics = null;
 		}
 		boolean exited = engine.abortAndConfirmExited();
+		this.wasapiBackend = null;
 		if (!exited) {
 			throw new IllegalStateException(
 					"WASAPI stream start did not complete and worker cleanup was not confirmed; refusing unsafe PortAudio fallback");
@@ -296,12 +356,416 @@ public class PortAudioDriver extends AbstractAudioDriver<PCM> implements Runnabl
 		return null;
 	}
 
+	private boolean drainDisposedCleanupLocked(List<AudioDiagnostics> diagsOut) {
+		if (!disposed) {
+			return false;
+		}
+		if (wasapiReconnectThread != null && wasapiReconnectThread.isAlive()) {
+			return false;
+		}
+		if (wasapiOpeningEngine != null) {
+			if (!wasapiOpeningEngine.isWorkerAlive() || wasapiOpeningEngine.hasWorkerExited()) {
+				pendingExitEngines.remove(wasapiOpeningEngine);
+				wasapiOpeningEngine = null;
+			} else {
+				return false;
+			}
+		}
+		Iterator<WindowsWasapiEngine> it = pendingExitEngines.iterator();
+		while (it.hasNext()) {
+			WindowsWasapiEngine engine = it.next();
+			if (engine == null || !engine.isWorkerAlive() || engine.hasWorkerExited()) {
+				it.remove();
+			}
+		}
+		if (!pendingExitEngines.isEmpty()) {
+			return false;
+		}
+		if (diagnostics != null) {
+			pendingCloseDiagnostics.add(diagnostics);
+			diagnostics = null;
+		}
+		if (!pendingCloseDiagnostics.isEmpty()) {
+			diagsOut.addAll(pendingCloseDiagnostics);
+			pendingCloseDiagnostics.clear();
+		}
+		if (!inputsClosed) {
+			inputsClosed = true;
+			return true;
+		}
+		return false;
+	}
+
+	private void completeDisposedCleanupIfReady() {
+		List<AudioDiagnostics> diagsToClose = null;
+		boolean shouldCloseInputs;
+		synchronized (wasapiLifecycleLock) {
+			List<AudioDiagnostics> drained = new ArrayList<>();
+			shouldCloseInputs = drainDisposedCleanupLocked(drained);
+			if (!drained.isEmpty()) {
+				diagsToClose = drained;
+			}
+		}
+		if (diagsToClose != null) {
+			for (AudioDiagnostics diag : diagsToClose) {
+				if (diag != null) {
+					diag.close();
+				}
+			}
+		}
+		if (shouldCloseInputs) {
+			inputs.close();
+		}
+	}
+
+	private void onWasapiWorkerExit(long gen, WindowsWasapiEngine exitedEngine) {
+		AudioDiagnostics reconnectDiagToClose = null;
+		List<AudioDiagnostics> disposedDiagsToClose = null;
+		boolean shouldCloseInputs = false;
+		synchronized (wasapiLifecycleLock) {
+			pendingExitEngines.remove(exitedEngine);
+			if (wasapiOpeningEngine == exitedEngine) {
+				wasapiOpeningEngine = null;
+			}
+			if (disposed) {
+				List<AudioDiagnostics> drained = new ArrayList<>();
+				shouldCloseInputs = drainDisposedCleanupLocked(drained);
+				if (!drained.isEmpty()) {
+					disposedDiagsToClose = drained;
+				}
+			} else {
+				if (gen != wasapiGeneration || exitedEngine != wasapiEngine) {
+					return;
+				}
+				audioOutputReady = false;
+				inputs.clearActiveInputs();
+				if (wasapiConfig != null && wasapiConfig.isAutoReconnect() && exitedEngine.wasDeviceInvalidated()) {
+					reconnectDiagToClose = diagnostics;
+					diagnostics = null;
+					final long reconnectGen = ++wasapiGeneration;
+					wasapiReconnecting = true;
+					Thread supervisor = new Thread(
+							() -> runWasapiReconnectSupervisor(reconnectGen, exitedEngine),
+							"WASAPI Reconnect");
+					supervisor.setDaemon(true);
+					wasapiReconnectThread = supervisor;
+					Logger.getGlobal().warning("WASAPI device invalidated ("
+							+ WasapiBackend.formatHr(exitedEngine.getFatalHr())
+							+ "); starting strict-endpoint auto-reconnect supervisor"
+							+ (wasapiExplicitDevice ? " (pinnedEndpointId=" + wasapiPinnedEndpointId + ")" : " (default endpoint)"));
+					supervisor.start();
+				} else {
+					stop = true;
+					disposed = true;
+					wasapiReconnecting = false;
+					wasapiGeneration++;
+					List<AudioDiagnostics> drained = new ArrayList<>();
+					shouldCloseInputs = drainDisposedCleanupLocked(drained);
+					if (!drained.isEmpty()) {
+						disposedDiagsToClose = drained;
+					}
+				}
+			}
+		}
+		if (reconnectDiagToClose != null) {
+			reconnectDiagToClose.close();
+		}
+		if (disposedDiagsToClose != null) {
+			for (AudioDiagnostics diag : disposedDiagsToClose) {
+				if (diag != null) {
+					diag.close();
+				}
+			}
+		}
+		if (shouldCloseInputs) {
+			inputs.close();
+		}
+	}
+
+	private void runWasapiReconnectSupervisor(long expectedGen, WindowsWasapiEngine failedEngine) {
+		try {
+			final long joinMs = wasapiJoinTimeoutMs > 0L ? wasapiJoinTimeoutMs : 2000L;
+			if (!failedEngine.awaitWorkerExit(joinMs)) {
+				synchronized (wasapiLifecycleLock) {
+					stop = true;
+					disposed = true;
+					audioOutputReady = false;
+					wasapiReconnecting = false;
+					wasapiGeneration++;
+					if (wasapiReconnectThread == Thread.currentThread()) {
+						wasapiReconnectThread = null;
+					}
+				}
+				Logger.getGlobal().warning("WASAPI reconnect aborted: previous worker did not exit within "
+						+ joinMs + "ms (CLEANUP_UNCONFIRMED)");
+				return;
+			}
+
+			long delayMs = wasapiReconnectInitialDelayMs;
+			final String pinnedId = wasapiExplicitDevice ? wasapiPinnedEndpointId : null;
+			while (true) {
+				synchronized (wasapiLifecycleLock) {
+					if (disposed || wasapiGeneration != expectedGen) {
+						return;
+					}
+					try {
+						wasapiLifecycleLock.wait(delayMs);
+					} catch (InterruptedException e) {
+						if (disposed || wasapiGeneration != expectedGen) {
+							return;
+						}
+					}
+					if (disposed || wasapiGeneration != expectedGen) {
+						return;
+					}
+				}
+				delayMs = Math.min(wasapiReconnectMaxDelayMs, Math.max(delayMs, delayMs * 2L));
+
+				final AtomicReference<WindowsWasapiEngine> candidateRef = new AtomicReference<>();
+				final AtomicLong publishedGenRef = new AtomicLong(-1L);
+				WindowsWasapiEngine.OpenAttempt attempt = WindowsWasapiEngine.openAttempt(
+						wasapiBackend,
+						wasapiConfig,
+						wasapiAudioConfig.getDriverName(),
+						pinnedId,
+						wasapiAudioConfig.getSampleRate(),
+						inputs::mix,
+						this::getGlobalPitch,
+						this::getTimeStretchRate,
+						System::nanoTime,
+						wasapiInitTimeoutMs,
+						wasapiJoinTimeoutMs,
+						() -> onWasapiWorkerExit(publishedGenRef.get(), candidateRef.get()),
+						engine -> {
+							candidateRef.set(engine);
+							boolean cancelNow = false;
+							synchronized (wasapiLifecycleLock) {
+								if (disposed || wasapiGeneration != expectedGen) {
+									cancelNow = true;
+								} else {
+									wasapiOpeningEngine = engine;
+									pendingExitEngines.add(engine);
+								}
+							}
+							if (cancelNow) {
+								engine.abortAndConfirmExited();
+							} else {
+								engine.armDeferredExitHook();
+							}
+						});
+
+				if (attempt.outcome() == WindowsWasapiEngine.OpenOutcome.CLEANUP_UNCONFIRMED) {
+					WindowsWasapiEngine stuckCandidate = candidateRef.get();
+					synchronized (wasapiLifecycleLock) {
+						if (wasapiOpeningEngine == stuckCandidate) {
+							wasapiOpeningEngine = null;
+						}
+						if (stuckCandidate != null) {
+							pendingExitEngines.add(stuckCandidate);
+						}
+						stop = true;
+						disposed = true;
+						audioOutputReady = false;
+						wasapiReconnecting = false;
+						wasapiGeneration++;
+					}
+					if (stuckCandidate != null) {
+						stuckCandidate.armDeferredExitHook();
+					}
+					Logger.getGlobal().warning("WASAPI reconnect permanently aborted: CLEANUP_UNCONFIRMED ("
+							+ attempt.detail() + ")");
+					return;
+				}
+				if (attempt.outcome() != WindowsWasapiEngine.OpenOutcome.READY || attempt.engine() == null) {
+					WindowsWasapiEngine failedCandidate = candidateRef.get();
+					synchronized (wasapiLifecycleLock) {
+						if (wasapiOpeningEngine == failedCandidate) {
+							wasapiOpeningEngine = null;
+						}
+						if (failedCandidate != null
+								&& (!failedCandidate.isWorkerAlive() || failedCandidate.hasWorkerExited())) {
+							pendingExitEngines.remove(failedCandidate);
+						}
+						if (disposed || wasapiGeneration != expectedGen) {
+							return;
+						}
+					}
+					continue;
+				}
+
+				final WindowsWasapiEngine newEngine = attempt.engine();
+				boolean revokedBeforeStart;
+				synchronized (wasapiLifecycleLock) {
+					revokedBeforeStart = disposed || wasapiGeneration != expectedGen;
+					if (revokedBeforeStart) {
+						if (wasapiOpeningEngine == newEngine) {
+							wasapiOpeningEngine = null;
+						}
+						pendingExitEngines.add(newEngine);
+					}
+				}
+				if (revokedBeforeStart) {
+					newEngine.armDeferredExitHook();
+					newEngine.dispose();
+					return;
+				}
+
+				AudioDiagnostics newDiag = null;
+				boolean started = false;
+				try {
+					WindowsWasapiEngine.OpenInfo info = newEngine.getOpenInfo();
+					setSampleRate(info.sampleRate());
+					inputs.clearActiveInputs();
+					inputs.ensureBusCapacity(info.actualBufferFrames());
+					inputs.resetOutputLimiter();
+					newDiag = AudioDiagnostics.createIfEnabled("WASAPI-" + info.activeMode(), wasapiAudioConfig,
+							getSampleRate(), channels, info.periodFrames());
+					if (newDiag != null) newDiag.attachMixer(inputs);
+					newEngine.setDiagnostics(newDiag);
+					if (newDiag != null) newDiag.start();
+					started = newEngine.start();
+				} catch (RuntimeException e) {
+					if (!disposed) {
+						Logger.getGlobal().log(java.util.logging.Level.WARNING,
+								"WASAPI reconnect stream start failed", e);
+					}
+					started = false;
+				}
+
+				if (!started) {
+					boolean alreadyDisposed;
+					synchronized (wasapiLifecycleLock) {
+						alreadyDisposed = disposed || wasapiGeneration != expectedGen;
+						if (alreadyDisposed) {
+							if (wasapiOpeningEngine == newEngine) {
+								wasapiOpeningEngine = null;
+							}
+							pendingExitEngines.add(newEngine);
+							if (newDiag != null) {
+								pendingCloseDiagnostics.add(newDiag);
+							}
+						}
+					}
+					if (alreadyDisposed) {
+						newEngine.armDeferredExitHook();
+						newEngine.dispose();
+						return;
+					}
+					newEngine.dispose();
+					boolean exited = !newEngine.isWorkerAlive() || newEngine.hasWorkerExited();
+					boolean closeDiagNow = false;
+					boolean abortPermanently = false;
+					synchronized (wasapiLifecycleLock) {
+						if (wasapiOpeningEngine == newEngine) {
+							wasapiOpeningEngine = null;
+						}
+						if (exited) {
+							pendingExitEngines.remove(newEngine);
+							closeDiagNow = (newDiag != null);
+							if (disposed || wasapiGeneration != expectedGen) {
+								abortPermanently = true;
+							}
+						} else {
+							pendingExitEngines.add(newEngine);
+							if (newDiag != null) {
+								pendingCloseDiagnostics.add(newDiag);
+							}
+							stop = true;
+							disposed = true;
+							audioOutputReady = false;
+							wasapiReconnecting = false;
+							wasapiGeneration++;
+							abortPermanently = true;
+						}
+					}
+					if (closeDiagNow) {
+						newDiag.close();
+					}
+					if (!exited) {
+						newEngine.armDeferredExitHook();
+						Logger.getGlobal().warning("WASAPI reconnect permanently aborted: failed start worker did not exit");
+					}
+					if (abortPermanently) {
+						return;
+					}
+					continue;
+				}
+
+				boolean published = false;
+				synchronized (wasapiLifecycleLock) {
+					if (wasapiOpeningEngine == newEngine) {
+						wasapiOpeningEngine = null;
+					}
+					if (!disposed && wasapiGeneration == expectedGen) {
+						final long activeGen = ++wasapiGeneration;
+						publishedGenRef.set(activeGen);
+						wasapiEngine = newEngine;
+						pendingExitEngines.add(newEngine);
+						diagnostics = newDiag;
+						audioOutputReady = true;
+						wasapiReconnecting = false;
+						wasapiReconnectCount++;
+						if (wasapiReconnectThread == Thread.currentThread()) {
+							wasapiReconnectThread = null;
+						}
+						published = true;
+					} else {
+						pendingExitEngines.add(newEngine);
+						if (newDiag != null) {
+							pendingCloseDiagnostics.add(newDiag);
+						}
+					}
+				}
+				if (!published) {
+					newEngine.armDeferredExitHook();
+					newEngine.dispose();
+					return;
+				}
+				WindowsWasapiEngine.OpenInfo info = newEngine.getOpenInfo();
+				Logger.getGlobal().info("WASAPI stream reconnected successfully (count=" + wasapiReconnectCount
+						+ ", mode=" + info.activeMode() + ", endpointId=" + info.endpointId() + ")");
+				newEngine.confirmActiveOwner();
+				return;
+			}
+		} finally {
+			boolean shouldCleanup;
+			synchronized (wasapiLifecycleLock) {
+				if (wasapiReconnectThread == Thread.currentThread()) {
+					wasapiReconnectThread = null;
+					wasapiReconnecting = false;
+				}
+				shouldCleanup = disposed;
+			}
+			if (shouldCleanup) {
+				completeDisposedCleanupIfReady();
+			}
+		}
+	}
+
 	WindowsWasapiEngine.OpenInfo getWasapiOpenInfo() {
-		return wasapiEngine != null ? wasapiEngine.getOpenInfo() : null;
+		WindowsWasapiEngine engine = wasapiEngine;
+		return engine != null ? engine.getOpenInfo() : null;
 	}
 
 	WindowsWasapiEngine.Summary getWasapiSummary() {
-		return wasapiEngine != null ? wasapiEngine.getSummary() : null;
+		WindowsWasapiEngine engine = wasapiEngine;
+		return engine != null ? engine.getSummary() : null;
+	}
+
+	boolean isWasapiReconnecting() {
+		return wasapiReconnecting;
+	}
+
+	boolean isAudioOutputReady() {
+		return audioOutputReady;
+	}
+
+	int getWasapiReconnectCount() {
+		return wasapiReconnectCount;
+	}
+
+	String getWasapiPinnedEndpointId() {
+		return wasapiPinnedEndpointId;
 	}
 
 	private static PortAudioAsioDiagnostics.BufferSizes getAsioBufferSizes(int deviceId, DeviceInfo deviceInfo) {
@@ -1026,25 +1490,34 @@ public class PortAudioDriver extends AbstractAudioDriver<PCM> implements Runnabl
 		return pcm;
 	}
 
+	private boolean isAudioOutputUnavailable() {
+		return stop || disposed || (wasapiBackend != null && !audioOutputReady);
+	}
+
 	@Override
 	protected void play(PCM pcm, int channel, float volume, float pitch, AudioBus bus) {
+		if (isAudioOutputUnavailable()) return;
 		put(pcm, channel, volume, pitch, false, bus);
 	}
 
 	@Override
 	protected void playReplacing(PCM pcm, int channel, float volume, float pitch, AudioBus bus) {
-		if (stop) return;
+		if (isAudioOutputUnavailable()) return;
 		inputs.replace(pcm, channel, volume, pitch, false, bus);
 	}
 
 	@Override
 	protected void play(AudioElement<PCM> id, float volume, boolean loop) {
+		if (isAudioOutputUnavailable()) {
+			if (id != null) id.id = -1;
+			return;
+		}
 		id.id = put(id.audio, -1, volume, 1.0f, loop, AudioBus.SYSTEM);
 	}
 
 	@Override
 	protected void playMonophonic(AudioElement<PCM> id, float volume, boolean loop) {
-		if (stop || id == null || id.audio == null) return;
+		if (isAudioOutputUnavailable() || id == null || id.audio == null) return;
 		id.id = inputs.replace(id.audio, -1, volume, 1.0f, loop, AudioBus.SYSTEM);
 	}
 
@@ -1058,7 +1531,7 @@ public class PortAudioDriver extends AbstractAudioDriver<PCM> implements Runnabl
 	}
 
 	private long put(PCM pcm, int channel, float volume, float pitch, boolean loop, AudioBus bus) {
-		if (stop) return -1;
+		if (isAudioOutputUnavailable()) return -1;
 		return inputs.put(pcm, channel, volume, pitch, loop, bus);
 	}
 
@@ -1183,16 +1656,70 @@ public class PortAudioDriver extends AbstractAudioDriver<PCM> implements Runnabl
 
 	public void dispose() {
 		stop = true;
-		if (wasapiEngine != null) {
-			wasapiEngine.dispose();
-			if (!wasapiEngine.isWorkerAlive()) {
-				inputs.close();
-				AudioDiagnostics diag = diagnostics;
-				if (diag != null) diag.close();
+		if (wasapiEngine != null || wasapiBackend != null) {
+			WindowsWasapiEngine activeEngine;
+			WindowsWasapiEngine openingEngine;
+			Thread reconnectThread;
+			synchronized (wasapiLifecycleLock) {
+				stop = true;
+				disposed = true;
+				audioOutputReady = false;
+				wasapiReconnecting = false;
+				wasapiGeneration++;
+				if (diagnostics != null) {
+					pendingCloseDiagnostics.add(diagnostics);
+					diagnostics = null;
+				}
+				wasapiLifecycleLock.notifyAll();
+				activeEngine = wasapiEngine;
+				openingEngine = wasapiOpeningEngine;
+				reconnectThread = wasapiReconnectThread;
 			}
+			if (reconnectThread != null && reconnectThread != Thread.currentThread()) {
+				reconnectThread.interrupt();
+			}
+			if (openingEngine != null) {
+				openingEngine.armDeferredExitHook();
+				openingEngine.dispose();
+			}
+			if (activeEngine != null && activeEngine != openingEngine) {
+				activeEngine.armDeferredExitHook();
+				activeEngine.dispose();
+			}
+			if (reconnectThread != null && reconnectThread != Thread.currentThread()) {
+				long joinWait = wasapiJoinTimeoutMs > 0L ? wasapiJoinTimeoutMs : 2000L;
+				boolean interrupted = false;
+				try {
+					reconnectThread.join(joinWait);
+				} catch (InterruptedException e) {
+					interrupted = true;
+				} finally {
+					if (interrupted) Thread.currentThread().interrupt();
+				}
+			}
+			WindowsWasapiEngine lateActive;
+			WindowsWasapiEngine lateOpening;
+			synchronized (wasapiLifecycleLock) {
+				lateActive = wasapiEngine;
+				lateOpening = wasapiOpeningEngine;
+				if (diagnostics != null) {
+					pendingCloseDiagnostics.add(diagnostics);
+					diagnostics = null;
+				}
+			}
+			if (lateOpening != null && lateOpening != openingEngine && lateOpening != activeEngine) {
+				lateOpening.armDeferredExitHook();
+				lateOpening.dispose();
+			}
+			if (lateActive != null && lateActive != activeEngine && lateActive != openingEngine && lateActive != lateOpening) {
+				lateActive.armDeferredExitHook();
+				lateActive.dispose();
+			}
+			completeDisposedCleanupIfReady();
 			super.dispose();
 			return;
 		}
+		disposed = true;
 		StreamLifecycle currentStream = stream;
 		if(currentStream != null) {
 			currentStream.abort();

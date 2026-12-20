@@ -12,6 +12,7 @@ import java.util.Locale;
 public final class WasapiConfig {
     public static final String MODE_PROPERTY = "beatoraja.wasapiMode";
     public static final String BUFFER_FRAMES_PROPERTY = "beatoraja.wasapiBufferFrames";
+    public static final String AUTO_RECONNECT_PROPERTY = "beatoraja.wasapiAutoReconnect";
     public static final int MAX_BUFFER_FRAMES = 4096;
 
     static final String PORTAUDIO_WASAPI_PREFIX = "Windows WASAPI : ";
@@ -46,10 +47,16 @@ public final class WasapiConfig {
 
     private final Mode mode;
     private final int requestedBufferFrames;
+    private final boolean autoReconnect;
 
     public WasapiConfig(Mode mode, int requestedBufferFrames) {
+        this(mode, requestedBufferFrames, true);
+    }
+
+    public WasapiConfig(Mode mode, int requestedBufferFrames, boolean autoReconnect) {
         this.mode = mode != null ? mode : Mode.OFF;
         this.requestedBufferFrames = Math.max(0, Math.min(MAX_BUFFER_FRAMES, requestedBufferFrames));
+        this.autoReconnect = autoReconnect;
     }
 
     public static WasapiConfig fromSystemProperties() {
@@ -63,7 +70,16 @@ public final class WasapiConfig {
                 frames = 0;
             }
         }
-        return new WasapiConfig(mode, frames);
+        boolean autoReconnect = parseAutoReconnect(System.getProperty(AUTO_RECONNECT_PROPERTY));
+        return new WasapiConfig(mode, frames, autoReconnect);
+    }
+
+    private static boolean parseAutoReconnect(String value) {
+        if (value == null || value.isBlank()) return true;
+        return switch (value.trim().toLowerCase(Locale.ROOT)) {
+            case "false", "0", "off" -> false;
+            default -> true;
+        };
     }
 
     public Mode mode() {
@@ -72,6 +88,10 @@ public final class WasapiConfig {
 
     public int requestedBufferFrames() {
         return requestedBufferFrames;
+    }
+
+    public boolean isAutoReconnect() {
+        return autoReconnect;
     }
 
     public boolean isEnabled() {
@@ -138,6 +158,26 @@ public final class WasapiConfig {
         }
         return new EndpointMatch(MatchStatus.NOT_FOUND, null,
                 "Configured WASAPI endpoint not found by exact friendlyName: '" + targetName + "'");
+    }
+
+    /**
+     * Strictly matches a previously locked endpoint by its immutable WASAPI endpoint ID only.
+     * Never falls back to friendlyName, same-name different-ID endpoints, or the OS default endpoint.
+     */
+    public static EndpointMatch matchPinnedEndpoint(String pinnedEndpointId, List<EndpointInfo> endpoints) {
+        if (pinnedEndpointId == null || pinnedEndpointId.isBlank()) {
+            return new EndpointMatch(MatchStatus.NOT_FOUND, null, "Pinned WASAPI endpoint ID is blank");
+        }
+        if (endpoints == null || endpoints.isEmpty()) {
+            return new EndpointMatch(MatchStatus.NOT_FOUND, null, "No active WASAPI render endpoints found");
+        }
+        for (EndpointInfo ep : endpoints) {
+            if (ep != null && pinnedEndpointId.equals(ep.id())) {
+                return new EndpointMatch(MatchStatus.MATCHED, ep, "exact pinned endpoint ID match");
+            }
+        }
+        return new EndpointMatch(MatchStatus.NOT_FOUND, null,
+                "Pinned WASAPI endpoint ID not found: " + pinnedEndpointId);
     }
 
     /**

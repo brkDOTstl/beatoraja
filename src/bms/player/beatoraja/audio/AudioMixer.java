@@ -258,6 +258,15 @@ final class AudioMixer {
 	}
 
 	/**
+	 * 再生中の全入力を解放するが、ミキサー自体はクローズしない（WASAPI再接続時の無音リセット用）。
+	 */
+	void clearActiveInputs() {
+		synchronized (inputs) {
+			while (activeHighWater > 0) clearSlot(inputs[--activeHighWater]);
+		}
+	}
+
+	/**
 	 * 全入力を解放し、以後の {@link #put} を拒否する。
 	 */
 	void close() {

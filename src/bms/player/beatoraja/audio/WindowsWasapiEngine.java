@@ -6,6 +6,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 import java.util.function.DoubleSupplier;
 import java.util.function.LongSupplier;
 import java.util.logging.Level;
@@ -84,6 +85,7 @@ final class WindowsWasapiEngine {
     private final WasapiBackend backend;
     private final WasapiConfig config;
     private final String configuredDriverName;
+    private final String pinnedEndpointId;
     private final int configuredSampleRate;
     private final MixCallback mixCallback;
     private final DoubleSupplier globalPitchSupplier;
@@ -101,6 +103,8 @@ final class WindowsWasapiEngine {
     private volatile String initFailureReason;
     private volatile boolean explicitEndpointResolved;
     private volatile boolean startSucceeded;
+    private volatile boolean deviceInvalidated;
+    private volatile int fatalHr;
     private volatile Summary summary;
 
     private final Object exitHookLock = new Object();
@@ -119,6 +123,7 @@ final class WindowsWasapiEngine {
             WasapiBackend backend,
             WasapiConfig config,
             String configuredDriverName,
+            String pinnedEndpointId,
             int configuredSampleRate,
             MixCallback mixCallback,
             DoubleSupplier globalPitchSupplier,
@@ -129,6 +134,7 @@ final class WindowsWasapiEngine {
         this.backend = backend;
         this.config = config;
         this.configuredDriverName = configuredDriverName;
+        this.pinnedEndpointId = pinnedEndpointId;
         this.configuredSampleRate = configuredSampleRate;
         this.mixCallback = mixCallback;
         this.globalPitchSupplier = globalPitchSupplier;
@@ -158,10 +164,30 @@ final class WindowsWasapiEngine {
             long initTimeoutMs,
             long joinTimeoutMs,
             Runnable onWorkerExit) {
+        return openAttempt(backend, config, configuredDriverName, null, configuredSampleRate,
+                mixCallback, globalPitchSupplier, timeStretchSupplier, nanoClock,
+                initTimeoutMs, joinTimeoutMs, onWorkerExit, null);
+    }
+
+    static OpenAttempt openAttempt(
+            WasapiBackend backend,
+            WasapiConfig config,
+            String configuredDriverName,
+            String pinnedEndpointId,
+            int configuredSampleRate,
+            MixCallback mixCallback,
+            DoubleSupplier globalPitchSupplier,
+            DoubleSupplier timeStretchSupplier,
+            LongSupplier nanoClock,
+            long initTimeoutMs,
+            long joinTimeoutMs,
+            Runnable onWorkerExit,
+            Consumer<WindowsWasapiEngine> onEngineCreated) {
         if (backend == null || config == null || !config.isEnabled()) {
             return new OpenAttempt(OpenOutcome.SKIPPED, null, "WASAPI disabled or native backend unavailable");
         }
-        if (WasapiConfig.isExplicitNonWasapiHostApi(configuredDriverName)) {
+        final boolean hasPinned = pinnedEndpointId != null && !pinnedEndpointId.isBlank();
+        if (!hasPinned && WasapiConfig.isExplicitNonWasapiHostApi(configuredDriverName)) {
             Logger.getGlobal().info("WASAPI skipped: configured audio device uses non-WASAPI host API ("
                     + configuredDriverName + ")");
             return new OpenAttempt(OpenOutcome.SKIPPED, null,
@@ -169,9 +195,18 @@ final class WindowsWasapiEngine {
         }
 
         WindowsWasapiEngine engine = new WindowsWasapiEngine(backend, config, configuredDriverName,
-                configuredSampleRate, mixCallback, globalPitchSupplier, timeStretchSupplier,
+                pinnedEndpointId, configuredSampleRate, mixCallback, globalPitchSupplier, timeStretchSupplier,
                 nanoClock, joinTimeoutMs, onWorkerExit);
         engine.state = State.INITIALIZING;
+        if (onEngineCreated != null) {
+            onEngineCreated.accept(engine);
+        }
+        if (engine.stopRequested) {
+            engine.state = State.FAILED;
+            engine.initLatch.countDown();
+            engine.startResultLatch.countDown();
+            return new OpenAttempt(OpenOutcome.FALLBACK_SAFE, null, "cancelled before worker start");
+        }
         engine.worker.start();
 
         long waitMs = initTimeoutMs > 0L ? initTimeoutMs : DEFAULT_INIT_TIMEOUT_MS;
@@ -185,7 +220,7 @@ final class WindowsWasapiEngine {
             if (interrupted) Thread.currentThread().interrupt();
         }
 
-        boolean explicitTarget = configuredDriverName != null && !configuredDriverName.isBlank();
+        boolean explicitTarget = hasPinned || (configuredDriverName != null && !configuredDriverName.isBlank());
         if (!ready || engine.openInfo == null || engine.state != State.READY) {
             boolean exited = engine.abortAndConfirmExited();
             String reason = engine.initFailureReason != null ? engine.initFailureReason
@@ -270,6 +305,45 @@ final class WindowsWasapiEngine {
         return worker.isAlive();
     }
 
+    boolean hasWorkerExited() {
+        synchronized (exitHookLock) {
+            return workerExited;
+        }
+    }
+
+    boolean wasDeviceInvalidated() {
+        return deviceInvalidated;
+    }
+
+    int getFatalHr() {
+        return fatalHr;
+    }
+
+    boolean awaitWorkerExit(long timeoutMs) {
+        if (worker == Thread.currentThread()) {
+            return false;
+        }
+        if (worker.isAlive()) {
+            long wait = timeoutMs > 0L ? timeoutMs : joinTimeoutMs;
+            boolean interrupted = false;
+            try {
+                worker.join(wait);
+            } catch (InterruptedException e) {
+                interrupted = true;
+            } finally {
+                if (interrupted) Thread.currentThread().interrupt();
+            }
+        }
+        return !worker.isAlive();
+    }
+
+    private void recordRuntimeFatalHr(int hr) {
+        this.fatalHr = hr;
+        if (hr == WasapiBackend.AUDCLNT_E_DEVICE_INVALIDATED) {
+            this.deviceInvalidated = true;
+        }
+    }
+
     void setDiagnostics(AudioDiagnostics diagnostics) {
         this.diagnostics = diagnostics;
     }
@@ -327,6 +401,28 @@ final class WindowsWasapiEngine {
             if (workerExited) {
                 runNow = true;
                 exitHookArmed = false;
+            }
+        }
+        if (runNow && onWorkerExit != null) {
+            try { onWorkerExit.run(); } catch (Throwable ignored) { }
+        }
+    }
+
+    /**
+     * Unconditionally arms the worker-exit hook for deferred cleanup of driver-owned resources
+     * (AudioMixer / AudioDiagnostics) once this worker finishes native teardown, even if
+     * stopRequested or ownershipRevoked was previously set during a concurrent dispose() or
+     * interrupted start(). Must ONLY be used once PortAudio fallback is impossible.
+     */
+    void armDeferredExitHook() {
+        boolean runNow = false;
+        synchronized (exitHookLock) {
+            ownershipRevoked = false;
+            if (workerExited) {
+                runNow = true;
+                exitHookArmed = false;
+            } else {
+                exitHookArmed = true;
             }
         }
         if (runNow && onWorkerExit != null) {
@@ -401,7 +497,9 @@ final class WindowsWasapiEngine {
             }
 
             List<WasapiConfig.EndpointInfo> endpoints = backend.enumerateRenderEndpoints(session);
-            WasapiConfig.EndpointMatch match = WasapiConfig.matchEndpoint(configuredDriverName, endpoints);
+            WasapiConfig.EndpointMatch match = (pinnedEndpointId != null && !pinnedEndpointId.isBlank())
+                    ? WasapiConfig.matchPinnedEndpoint(pinnedEndpointId, endpoints)
+                    : WasapiConfig.matchEndpoint(configuredDriverName, endpoints);
             if (match.status() != WasapiConfig.MatchStatus.MATCHED || match.endpoint() == null) {
                 initFailureReason = match.status() + ": " + match.detail();
                 state = State.FAILED;
@@ -549,6 +647,7 @@ final class WindowsWasapiEngine {
                     if (padding < 0) {
                         attempts++;
                         fatal++;
+                        recordRuntimeFatalHr(padding);
                         recordFailureDiag(wakeNow);
                         terminationReason = "padding-failed(" + WasapiBackend.formatHr(padding) + ")";
                         Logger.getGlobal().warning("WASAPI GetCurrentPadding failed hr="
@@ -598,6 +697,7 @@ final class WindowsWasapiEngine {
                         continue;
                     }
                     fatal++;
+                    recordRuntimeFatalHr(acqHr);
                     recordWasapiDiag(wakeNow, wakeNow, errNow, 0, AudioDiagnostics.FAILED, gpitch,
                             wakeNow, wakeGapNanos, padding, framesToWrite, periodFrames, maxFrames,
                             paddingZero, oversizedRefill, delayedWake);
@@ -631,6 +731,7 @@ final class WindowsWasapiEngine {
                 long writeEnded = nanoClock.getAsLong();
                 if (relHr < 0) {
                     fatal++;
+                    recordRuntimeFatalHr(relHr);
                     recordWasapiDiag(mixStarted, writeStarted, writeEnded, 0, AudioDiagnostics.FAILED, gpitch,
                             wakeNow, wakeGapNanos, padding, framesToWrite, periodFrames, maxFrames,
                             paddingZero, oversizedRefill, delayedWake, 0, 0, 0f);

@@ -16,6 +16,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.IntConsumer;
+import java.util.function.Supplier;
 import java.util.logging.ConsoleHandler;
 import java.util.logging.ErrorManager;
 import java.util.logging.FileHandler;
@@ -251,8 +252,10 @@ public final class GameLauncher {
 		try {
 			Lwjgl3ApplicationConfiguration cfg = createApplicationConfiguration(config);
 			FramePacingDiagnostics frames = FramePacingDiagnostics.createIfEnabled(config);
+			Supplier<String> stateSupplier = () -> main.getCurrentState() != null ? main.getCurrentState().type.name() : "STARTUP";
+			RenderHangWatchdog watchdog = RenderHangWatchdog.createIfEnabled(stateSupplier);
 			try {
-				new Lwjgl3GameApplication(FramePacingDiagnostics.wrap(new ApplicationListener() {
+				ApplicationListener listener = new ApplicationListener() {
 
 					public void resume() {
 						main.resume();
@@ -281,10 +284,16 @@ public final class GameLauncher {
 						applyRuntimeVsyncForegroundFps(main.getConfig());
 						DistributionDiagnostics.event("game-create-complete");
 					}
-				}, frames, () -> main.getCurrentState() != null ? main.getCurrentState().type.name() : "STARTUP"), cfg) {
+				};
+				listener = FramePacingDiagnostics.wrap(listener, frames, stateSupplier);
+				listener = RenderHangWatchdog.wrap(listener, watchdog);
+				new Lwjgl3GameApplication(listener, cfg) {
 					@Override public Lwjgl3Input createInput(Lwjgl3Window window) { return new PollingLwjgl3Input(window, frames); }
 				};
 			} finally {
+				if (watchdog != null) {
+					watchdog.close();
+				}
 				main.disposeInput();
 			}
 			if (!listenerDisposed[0]) {

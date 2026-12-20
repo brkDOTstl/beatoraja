@@ -73,6 +73,24 @@ final class RuleScoreStore implements AutoCloseable {
 		}
 	}
 
+	ScoreProvenanceStore.BestMetricSources readBestProvenance(String sha256, int mode) throws SQLException {
+		return readBestProvenanceReadOnly(scorePath, sha256, mode);
+	}
+
+	static ScoreProvenanceStore.BestMetricSources readBestProvenanceReadOnly(
+			Path scoreDbPath, String sha256, int mode) throws SQLException {
+		if (scoreDbPath == null || sha256 == null || sha256.isEmpty() || !Files.isRegularFile(scoreDbPath)) {
+			return null;
+		}
+		var cfg = new SQLiteConfig();
+		cfg.setReadOnly(true);
+		cfg.setBusyTimeout(1_000);
+		cfg.setTransactionMode(SQLiteConfig.TransactionMode.DEFERRED);
+		try (var connection = cfg.createConnection("jdbc:sqlite:" + scoreDbPath.toAbsolutePath())) {
+			return ScoreProvenanceStore.readBestSourcesReadOnly(connection, "main", sha256, mode);
+		}
+	}
+
 	/**
 	 * Batched read matching {@link ScoreDatabaseAccessor#getScoreDatas(ScoreDataCollector, SongData[], int)} semantics:
 	 * opens one {@code BEGIN DEFERRED} snapshot transaction, chunks {@code IN} queries up to
@@ -570,6 +588,12 @@ final class RuleScoreStore implements AutoCloseable {
 				best.setSha256(score.getSha256());
 				best.setMode(score.getMode());
 			}
+			final boolean clearImproved = best.getClear() < score.getClear();
+			final boolean exImproved = best.getNotes() <= 0
+					|| best.getRuleScore() < score.getRuleScore()
+					|| (best.getNativeScore() < 0 && score.getNativeScore() >= 0);
+			final boolean minbpImproved = best.getMinbp() > score.getMinbp();
+			final boolean comboImproved = best.getCombo() < score.getCombo();
 			var diff = PlayDataAccessor.updateScore(best, score, score.getSha256(), true);
 			var trophies = ScoreTrophies.forAttempt(score);
 			best.setTrophy(ScoreTrophies.merge(best.getTrophy(), trophies));
@@ -579,6 +603,8 @@ final class RuleScoreStore implements AutoCloseable {
 			best.setDate(Math.max(best.getDate(), date));
 			best.setScorehash(PlayDataAccessor.getScoreHash(best));
 			scores.setScoreData(connection, best);
+			ScoreProvenanceStore.updateBestSources(connection, "main", best.getSha256(), best.getMode(),
+					score.getArrangementSource(), clearImproved, exImproved, minbpImproved, comboImproved);
 			if (best.getNativeScore() >= 0) {
 				query.update(connection, "INSERT OR REPLACE INTO main.native_score VALUES (?, ?, ?, ?)",
 						best.getSha256(), best.getMode(), best.getNativeScore(), best.getNativeMaxScore());

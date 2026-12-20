@@ -847,6 +847,10 @@ public class MusicSelector extends MainState {
 						chartOption.doubleoption = replay.doubleoption;
 						KeyModeConvert.Setting.fromReplay(replay, KeyModeConvert.Setting.NONE).writeTo(chartOption);
 						chartOption.rand = replay.rand;
+						chartOption.arrangementMode = replay.arrangementMode;
+						chartOption.arrangementModes = ReplayData.copyArrangementModes(replay.arrangementModes);
+						chartOption.fixedLanePattern = ReplayData.copyLanePattern(replay.fixedLanePattern);
+						chartOption.fixedLaneIncludeScratch = replay.fixedLaneIncludeScratch;
 					}
 				}
 				case REPLAYOPTION -> {

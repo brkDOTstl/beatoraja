@@ -133,7 +133,7 @@ public class MusicResult extends AbstractResult {
 		// リプレイの自動保存。BATTLE は自己ベストと比べる条件が意味を持たず、通常のリプレイを上書きしうるので自動保存しない
 		// 自己ベストを読めなかったときも、良いリプレイを上書きしうるので自動保存しない
 		if (resource.getScoreData() != null && resource.getPlayMode().mode == BMSPlayerMode.Mode.PLAY && !isBattleResult()
-				&& previousBestKnown) {
+				&& previousBestKnown && resource.getPlayProvenance().autoReplayEligible()) {
 			for (int i = 0; i < REPLAY_SIZE; i++) {
 				if (ReplayAutoSaveConstraint.get(resource.getPlayerConfig().getAutoSaveReplay()[i]).isQualified(oldscore,
 						resource.getScoreData())) {
@@ -350,6 +350,8 @@ public class MusicResult extends AbstractResult {
 
 	boolean shouldSendIRScore(IRScoreSelection score, int policy) {
 		return score != null && resource.getScoringEligibility(SecondaryScoringRule.BEATORAJA).updateScore()
+				&& resource.getPlayProvenance().irUploadEligible()
+				&& (resource.getCourseBMSModels() == null || resource.isCourseIrUploadEligible())
 				&& score.shouldSend(policy);
 	}
 
@@ -388,16 +390,18 @@ public class MusicResult extends AbstractResult {
 		rankingOffset = 0;
 		// TODO スコアハッシュがあり、有効期限が切れていないものを送信する？
 		final IRStatus[] ir = main.getIRStatus();
-		if (ir.length > 0 && resource.getPlayMode().mode == BMSPlayerMode.Mode.PLAY && irScore != null) {
+		final boolean canEnqueueIr = resource.getPlayMode().mode == BMSPlayerMode.Mode.PLAY && irScore != null;
+		if (ir.length > 0 && (canEnqueueIr || !irSendStatus.isEmpty())) {
 			state = STATE_IR_PROCESSING;
 			
-        	for(IRStatus irc : ir) {
-				boolean send = shouldSendIRScore(irScore, irc.config.getIrsend());
-    			
-    			if(send) {
-					irSendStatus.add(new IRSendStatus(irc.connection, resultChart, irScore.score()));
-    			}
-        	}
+			if (canEnqueueIr) {
+				for (IRStatus irc : ir) {
+					boolean send = shouldSendIRScore(irScore, irc.config.getIrsend());
+					if (send) {
+						irSendStatus.add(new IRSendStatus(irc.connection, resultChart, irScore.score().copy()));
+					}
+				}
+			}
 			
 			Thread irprocess = new Thread(() -> {
 				try {
@@ -538,16 +542,27 @@ public class MusicResult extends AbstractResult {
 						Logger.getGlobal().info("オプションを変更せずリプレイ");
 						// オプションを変更せず同じ譜面でリプレイ
 						resource.getReplayData().randomoptionseed = -1;
+						resource.getReplayData().randomoption2seed = -1;
+						resource.getReplayData().fixedLanePattern = null;
+						resource.getReplayData().arrangementMode = null;
+						resource.getReplayData().arrangementModes = null;
+						resource.getReplayData().fixedLaneIncludeScratch = false;
 						resource.reloadBMSFile();
 						main.changeState(MainStateType.PLAY);
 					} else if (resource.getPlayMode().mode == BMSPlayerMode.Mode.PLAY
 							&& key == ResultKeyProperty.ResultKey.REPLAY_SAME) {
 						// 同じ譜面でリプレイ。BATTLE はスコアを保存しないので、アシスト扱いでも同じ譜面でリプレイできる
-						if(resource.isUpdateScore() || isBattleResult()) {
-							Logger.getGlobal().info("同じ譜面でリプレイ");							
+						if (resource.isUpdateScore() || isBattleResult()
+								|| !resource.getPlayProvenance().localScoreEligible()) {
+							Logger.getGlobal().info("同じ譜面でリプレイ");
 						} else {
 							Logger.getGlobal().info("アシストモード時は同じ譜面でリプレイできません");
 							resource.getReplayData().randomoptionseed = -1;
+							resource.getReplayData().randomoption2seed = -1;
+							resource.getReplayData().fixedLanePattern = null;
+							resource.getReplayData().arrangementMode = null;
+							resource.getReplayData().arrangementModes = null;
+							resource.getReplayData().fixedLaneIncludeScratch = false;
 						}
 						resource.reloadBMSFile();
 						main.changeState(MainStateType.PLAY);
@@ -639,7 +654,8 @@ public class MusicResult extends AbstractResult {
 		if (resource.getPlayMode().mode == BMSPlayerMode.Mode.PLAY && resource.getCourseBMSModels() == null
 				&& resource.getScoreData() != null) {
 			// BATTLE はアシスト扱いだがスコアを残さないので、リプレイだけは保存できる
-			if (saveReplay[index] != ReplayStatus.SAVED && (resource.isUpdateScore() || isBattleResult())) {
+			if (saveReplay[index] != ReplayStatus.SAVED
+					&& ((resource.isUpdateScore() && resource.getPlayProvenance().localScoreEligible()) || isBattleResult())) {
 				ReplayData rd = resource.getReplayData();
 				if (main.getPlayDataAccessor().wrireReplayData(rd, resource.getBMSModel(),
 						resource.getPlayerConfig().getLnmode(), index, resource.getPrimaryScoringSelection().effective())) {
@@ -674,32 +690,38 @@ public class MusicResult extends AbstractResult {
 					newscore.getNotes(), newscore.getRuleMaxScore());
 			getPrimaryScoreDataProperty().update(newscore);
 			if (resource.getPlayMode().mode == BMSPlayerMode.Mode.PLAY) {
-				newscore.setTrophy(ScoreTrophies.merge(null, resource.isUpdateScore() ? ScoreTrophies.forAttempt(newscore) : Set.of()));
-				var counts = new ArrayList<Integer>(12);
-				for (int i = 0; i < 6; i++) { counts.add(newscore.getJudgeCount(i, true)); counts.add(newscore.getJudgeCount(i, false)); }
-				boolean saved = data.tryWriteRuleAttempt(rule, new PlayDataAccessor.ScoreAttempt(model.getSHA256(), mode,
-						newscore.getClear() == Failed.id ? PlayDataAccessor.ScoreOutcome.FAILED : PlayDataAccessor.ScoreOutcome.FINISHED,
-						newscore.getNotes(), newscore.getPassnotes(), newscore.getCombo(), newscore.getMinbp(),
-						ClearType.getClearTypeByID(newscore.getClear()), newscore.getGauge(),
-						resource.getGrooveGauge().getValue(), counts, newscore.getNativeScore(), newscore.getNativeMaxScore()).withMetadata(newscore), resource.isUpdateScore());
-				for (var alternate : resource.getAlternateResultScores()) {
-					if (alternate.ruleId().equals(SecondaryScoringRule.BEATORAJA.id())) {
-						alternate.score().setPlaytime(newscore.getPlaytime());
-						alternate.score().setOption(newscore.getOption());
-						alternate.score().setSeed(newscore.getSeed());
-						alternate.score().setDeviceType(newscore.getDeviceType());
-						alternate.score().setSkin(newscore.getSkin());
-						var eligibility = resource.getScoringEligibility(SecondaryScoringRule.BEATORAJA);
-						alternate.score().setAssist(eligibility.assist());
-						if (alternate.score().getJudgeAlgorithm() == null)
-							alternate.score().setJudgeAlgorithm(resource.getScoringJudgeAlgorithm());
-						if (alternate.score().getClear() != Failed.id && eligibility.assist() > 0) {
-							alternate.score().setClear(eligibility.assist() == 1 ? LightAssistEasy.id : AssistEasy.id);
+				if (!resource.getPlayProvenance().localScoreEligible()) {
+					Logger.getGlobal().info("Training mode active; formal score database update skipped");
+				} else {
+					newscore.setTrophy(ScoreTrophies.merge(null, resource.isUpdateScore() ? ScoreTrophies.forAttempt(newscore) : Set.of()));
+					var counts = new ArrayList<Integer>(12);
+					for (int i = 0; i < 6; i++) { counts.add(newscore.getJudgeCount(i, true)); counts.add(newscore.getJudgeCount(i, false)); }
+					boolean saved = data.tryWriteRuleAttempt(rule, new PlayDataAccessor.ScoreAttempt(model.getSHA256(), mode,
+							newscore.getClear() == Failed.id ? PlayDataAccessor.ScoreOutcome.FAILED : PlayDataAccessor.ScoreOutcome.FINISHED,
+							newscore.getNotes(), newscore.getPassnotes(), newscore.getCombo(), newscore.getMinbp(),
+							ClearType.getClearTypeByID(newscore.getClear()), newscore.getGauge(),
+							resource.getGrooveGauge().getValue(), counts, newscore.getNativeScore(), newscore.getNativeMaxScore()).withMetadata(newscore), resource.isUpdateScore());
+					for (var alternate : resource.getAlternateResultScores()) {
+						if (alternate.ruleId().equals(SecondaryScoringRule.BEATORAJA.id())) {
+							alternate.score().setPlaytime(newscore.getPlaytime());
+							alternate.score().setOption(newscore.getOption());
+							alternate.score().setSeed(newscore.getSeed());
+							alternate.score().setDeviceType(newscore.getDeviceType());
+							alternate.score().setSkin(newscore.getSkin());
+							alternate.score().setArrangementSource(newscore.getArrangementSource());
+							alternate.score().setArrangementPattern(newscore.getArrangementPattern());
+							var eligibility = resource.getScoringEligibility(SecondaryScoringRule.BEATORAJA);
+							alternate.score().setAssist(eligibility.assist());
+							if (alternate.score().getJudgeAlgorithm() == null)
+								alternate.score().setJudgeAlgorithm(resource.getScoringJudgeAlgorithm());
+							if (alternate.score().getClear() != Failed.id && eligibility.assist() > 0) {
+								alternate.score().setClear(eligibility.assist() == 1 ? LightAssistEasy.id : AssistEasy.id);
+							}
+							saved &= data.tryWriteScoreData(alternate.score(), model, resource.getPlayerConfig().getLnmode(), eligibility.updateScore());
 						}
-						saved &= data.tryWriteScoreData(alternate.score(), model, resource.getPlayerConfig().getLnmode(), eligibility.updateScore());
 					}
+					if (!saved) noticeScoreNotSaved();
 				}
-				if (!saved) noticeScoreNotSaved();
 			}
 			return;
 		}
@@ -752,8 +774,10 @@ public class MusicResult extends AbstractResult {
 				cscore.setOption(newscore.getOption());
 				cscore.setJudgeAlgorithm(newscore.getJudgeAlgorithm());
 				cscore.setRule(newscore.getRule());
+				cscore.setArrangementSource(newscore.getArrangementSource());
 				resource.setCourseScoreData(cscore);
 			}
+			cscore.setArrangementSource(mergeCourseArrangementSource(cscore.getArrangementSource(), newscore.getArrangementSource()));
 			cscore.setPassnotes(cscore.getPassnotes() + newscore.getPassnotes());
 			cscore.setEpg(cscore.getEpg() + newscore.getEpg());
 			cscore.setLpg(cscore.getLpg() + newscore.getLpg());
@@ -817,7 +841,9 @@ public class MusicResult extends AbstractResult {
 			Logger.getGlobal().info("BATTLE のため、スコア登録はされません");
 		} else if (resource.getPlayMode().mode == BMSPlayerMode.Mode.PLAY
 				&& newscore.getRule() != BMSPlayerRule.LunaticRave2) {
-			if (!main.getPlayDataAccessor().tryWriteScoreData(resource.getScoreData(), resource.getBMSModel(),
+			if (!resource.getPlayProvenance().localScoreEligible()) {
+				Logger.getGlobal().info("Training mode active; formal score database update skipped");
+			} else if (!main.getPlayDataAccessor().tryWriteScoreData(resource.getScoreData(), resource.getBMSModel(),
 					resource.getPlayerConfig().getLnmode(), resource.isUpdateScore())) {
 				noticeScoreNotSaved();
 			}
@@ -850,6 +876,32 @@ public class MusicResult extends AbstractResult {
 		if (score != null) return score.getNotes();
 		var model = resource.getBMSModel();
 		return model != null ? model.getTotalNotes() : Integer.MIN_VALUE;
+	}
+
+	public static String mergeCourseArrangementSource(String current, String stage) {
+		if (stage == null || stage.isBlank()) {
+			return current;
+		}
+		if (current == null || current.isBlank()) {
+			return stage;
+		}
+		return arrangementSourcePriority(stage) > arrangementSourcePriority(current) ? stage : current;
+	}
+
+	private static int arrangementSourcePriority(String source) {
+		if ("CONSTRAINED".equals(source)) {
+			return 4;
+		}
+		if ("MANUAL".equals(source)) {
+			return 3;
+		}
+		if ("ASSIST".equals(source)) {
+			return 2;
+		}
+		if ("STANDARD".equals(source)) {
+			return 1;
+		}
+		return 0;
 	}
 
 	public ScoreData getNewScore() {

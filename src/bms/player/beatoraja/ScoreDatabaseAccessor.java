@@ -348,6 +348,68 @@ public class ScoreDatabaseAccessor extends SQLiteDatabaseAccessor implements Aut
 				new BeanHandler<>(ScoreData.class), hash, mode);
 	}
 
+	boolean trySetScoreDataWithProvenance(ScoreData score, String attemptSource,
+			boolean clearImproved, boolean exImproved, boolean minbpImproved, boolean comboImproved) {
+		try (Connection con = qr.getDataSource().getConnection()) {
+			con.setAutoCommit(false);
+			try {
+				setScoreData(con, score);
+				ScoreProvenanceStore.updateBestSources(con, "main", score.getSha256(), score.getMode(),
+						attemptSource, clearImproved, exImproved, minbpImproved, comboImproved);
+				con.commit();
+				return true;
+			} catch (Exception e) {
+				try {
+					con.rollback();
+				} catch (SQLException rollback) {
+					e.addSuppressed(rollback);
+				}
+				Logger.getGlobal().severe("スコア更新時の例外:" + summarizeQueryError(e));
+				return false;
+			}
+		} catch (Exception e) {
+			Logger.getGlobal().severe("スコア更新時の例外:" + summarizeQueryError(e));
+			return false;
+		}
+	}
+
+	void updateBestProvenance(String sha256, int mode, String attemptSource,
+			boolean clearImproved, boolean exImproved, boolean minbpImproved, boolean comboImproved) {
+		if (sha256 == null || sha256.isEmpty()
+				|| !(clearImproved || exImproved || minbpImproved || comboImproved)) {
+			return;
+		}
+		try (Connection con = qr.getDataSource().getConnection()) {
+			con.setAutoCommit(false);
+			try {
+				ScoreProvenanceStore.updateBestSources(con, "main", sha256, mode, attemptSource,
+						clearImproved, exImproved, minbpImproved, comboImproved);
+				con.commit();
+			} catch (SQLException | RuntimeException e) {
+				try {
+					con.rollback();
+				} catch (SQLException rollback) {
+					e.addSuppressed(rollback);
+				}
+				throw e;
+			}
+		} catch (Exception e) {
+			Logger.getGlobal().warning("スコア由来情報の更新失敗:" + summarizeQueryError(e));
+		}
+	}
+
+	ScoreProvenanceStore.BestMetricSources readBestProvenance(String sha256, int mode) {
+		if (sha256 == null || sha256.isEmpty()) {
+			return null;
+		}
+		try (Connection con = qr.getDataSource().getConnection()) {
+			return ScoreProvenanceStore.readBestSourcesReadOnly(con, "main", sha256, mode);
+		} catch (Exception e) {
+			Logger.getGlobal().warning("スコア由来情報の取得失敗:" + summarizeQueryError(e));
+			return null;
+		}
+	}
+
 	public void setScoreData(Map<String, Map<String, Object>> map) {
 		try (Connection con = qr.getDataSource().getConnection()) {
 			con.setAutoCommit(false);
@@ -369,12 +431,25 @@ public class ScoreDatabaseAccessor extends SQLiteDatabaseAccessor implements Aut
 	}
 
 	public void deleteScoreData(String sha256, int mode) {
-		try {
-			qr.update("DELETE FROM score WHERE sha256 = ? and mode = ?", sha256, mode);
-		} catch (SQLException e) {
-			e.printStackTrace();
+		try (Connection con = qr.getDataSource().getConnection()) {
+			con.setAutoCommit(false);
+			try {
+				qr.update(con, "DELETE FROM score WHERE sha256 = ? and mode = ?", sha256, mode);
+				if (ScoreProvenanceStore.tableExists(con, "main", "score_provenance")) {
+					qr.update(con, "DELETE FROM main.score_provenance WHERE sha256 = ? AND mode = ?", sha256, mode);
+				}
+				con.commit();
+			} catch (Exception e) {
+				try {
+					con.rollback();
+				} catch (SQLException rollback) {
+					e.addSuppressed(rollback);
+				}
+				throw e;
+			}
+		} catch (Exception e) {
+			Logger.getGlobal().severe("スコア削除時の例外:" + summarizeQueryError(e));
 		}
-
 	}
 
 	/**

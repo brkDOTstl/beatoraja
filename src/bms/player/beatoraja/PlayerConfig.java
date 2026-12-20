@@ -261,6 +261,8 @@ public final class PlayerConfig {
 			new bms.player.beatoraja.menu.PlayHotkeyConfig();
 	private bms.player.beatoraja.skin.CoreVisualSettings coreVisualSettings =
 			new bms.player.beatoraja.skin.CoreVisualSettings();
+	private bms.player.beatoraja.pattern.RandomTrainerConfig randomTrainer =
+			new bms.player.beatoraja.pattern.RandomTrainerConfig();
 
 	/**
 	 * Guide SE
@@ -1067,6 +1069,19 @@ public final class PlayerConfig {
 		this.coreVisualSettings.validate();
 	}
 
+	public bms.player.beatoraja.pattern.RandomTrainerConfig getRandomTrainer() {
+		if (randomTrainer == null) {
+			randomTrainer = new bms.player.beatoraja.pattern.RandomTrainerConfig();
+		}
+		return randomTrainer;
+	}
+
+	public void setRandomTrainer(bms.player.beatoraja.pattern.RandomTrainerConfig randomTrainer) {
+		this.randomTrainer = randomTrainer != null ? randomTrainer
+				: new bms.player.beatoraja.pattern.RandomTrainerConfig();
+		this.randomTrainer.validate();
+	}
+
 	public boolean isGuideSE() {
 		return isGuideSE;
 	}
@@ -1499,6 +1514,7 @@ public final class PlayerConfig {
 				autoJudgeCalibrationMode, AUTO_JUDGE_CALIBRATION_OFF, AUTO_JUDGE_CALIBRATION_LR2);
 		getPlayHotkeys().validate();
 		getCoreVisualSettings().validate();
+		getRandomTrainer().validate();
 		final bms.player.beatoraja.menu.HierarchicalSettingsConfig hs = getHierarchicalSettings();
 		hs.validate();
 		final boolean legacy = hs.getSchemaVersion() == 1;

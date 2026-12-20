@@ -133,6 +133,8 @@ public class BMSPlayer extends MainState {
 	private long startpressedtime;
 	private static final long PREPLAY_RELEASE_US = 1_000_000L;
 	private long hotkeyResumeAt;
+	private int activeTrainingSpeedPercent = RandomTrainerConfig.SPEED_DEFAULT;
+	private int activeTrainingJudgeRank = -1;
 	/** 判定のキー音・ガイド SE の出力先。null なら本体のオーディオ(スキンプレビューのデモ画面では無音のもの) */
 	private AudioDriver keysoundDriver;
 
@@ -175,10 +177,12 @@ public class BMSPlayer extends MainState {
 		KeyModeConvert.Setting convertSetting = KeyModeConvert.Setting.of(config);
 
 		ReplayData HSReplay = null;
+		boolean replayChartRestored = false;
 
 		if(resource.getChartOption() != null) {
 			ReplayData chartOption = resource.getChartOption();
 			restoreReplayChart(chartOption);
+			replayChartRestored = true;
 			// ライバルのオプション再現では変換が記録されていないので、旧 BATTLE 以外はプレイヤー設定のまま
 			convertSetting = KeyModeConvert.Setting.fromReplay(chartOption, convertSetting);
 			Logger.getGlobal().info("譜面再現 : op1 - " + playinfo.randomoption + " seed1 - " + playinfo.randomoptionseed
@@ -237,6 +241,7 @@ public class BMSPlayer extends MainState {
 							restoreReplayChart(replay);
 							convertSetting = KeyModeConvert.Setting.fromReplay(replay, KeyModeConvert.Setting.of(config).withoutConvert());
 							isReplayPatternPlay = true;
+							replayChartRestored = true;
 						} else if(main.getInputProcessor().getKeyState(2)) {
 							//保存された譜面オプションログから譜面オプション再現
 							Logger.getGlobal().info("リプレイ再現モード : オプション");
@@ -245,6 +250,7 @@ public class BMSPlayer extends MainState {
 							playinfo.doubleoption = KeyModeConvert.normalizeDoubleOption(replay.doubleoption);
 							convertSetting = KeyModeConvert.Setting.fromReplay(replay, KeyModeConvert.Setting.of(config).withoutConvert());
 							isReplayPatternPlay = true;
+							replayChartRestored = true;
 						}
 						if(main.getInputProcessor().getKeyState(4)) {
 							//保存されたHSオプションログからHSオプション再現
@@ -263,6 +269,10 @@ public class BMSPlayer extends MainState {
 		}
 
 		boolean score = true;
+		boolean manualFixedApplied = false;
+		boolean constrainedApplied = false;
+		boolean fixedScratchModified = false;
+		boolean courseConstraintViolated = false;
 
 		// RANDOM構文処理
 		if (model.getRandom() != null && model.getRandom().length > 0) {
@@ -270,7 +280,8 @@ public class BMSPlayer extends MainState {
 				if (replay != null) {
 					playinfo.rand = replay.rand;
 				}
-			} else if (resource.getReplayData().randomoptionseed != -1) {
+			} else if (resource.getReplayData().randomoptionseed != -1
+					|| resource.getReplayData().fixedLanePattern != null) {
 				// この処理はMusicResult、QuickRetry時にのみ通る
 				playinfo.rand = resource.getReplayData().rand;
 			}
@@ -321,7 +332,8 @@ public class BMSPlayer extends MainState {
 			if(replay != null) {
 				rd = replay;
 				Logger.getGlobal().info("リプレイデータから譜面再現 : option/seed");
-			} else if(resource.getReplayData().randomoptionseed != -1) {
+			} else if(resource.getReplayData().randomoptionseed != -1
+					|| resource.getReplayData().fixedLanePattern != null) {
 				rd = resource.getReplayData();
 				Logger.getGlobal().info("前回プレイ時の譜面再現");
 			}
@@ -331,6 +343,10 @@ public class BMSPlayer extends MainState {
 				playinfo.randomoption2 = rd.randomoption2;
 				playinfo.randomoption2seed = rd.randomoption2seed;
 				playinfo.doubleoption = KeyModeConvert.normalizeDoubleOption(rd.doubleoption);
+				playinfo.arrangementMode = rd.arrangementMode;
+				playinfo.arrangementModes = ReplayData.copyArrangementModes(rd.arrangementModes);
+				playinfo.fixedLanePattern = ReplayData.copyLanePattern(rd.fixedLanePattern);
+				playinfo.fixedLaneIncludeScratch = rd.fixedLaneIncludeScratch;
 				convertSetting = KeyModeConvert.Setting.fromReplay(rd, KeyModeConvert.Setting.of(config).withoutConvert());
 			}
 
@@ -343,36 +359,149 @@ public class BMSPlayer extends MainState {
 			final Mode randomMode = randomAfterConvert ? targetMode : sourceMode;
 			final ModeModifier convertModifier = keyModeConvertModifier(convert, config, rd != null ? rd : chartReplay);
 
+			boolean courseHasClass = false;
+			boolean courseHasMirror = false;
+			if (resource.getCourseBMSModels() != null && resource.getConstraint() != null) {
+				for (CourseData.CourseDataConstraint c : resource.getConstraint()) {
+					if (c == CourseData.CourseDataConstraint.CLASS) {
+						courseHasClass = true;
+					} else if (c == CourseData.CourseDataConstraint.MIRROR) {
+						courseHasMirror = true;
+					}
+				}
+			}
+			final boolean restrictedCourseArrangement = courseHasClass || courseHasMirror;
+
+			final RandomTrainerConfig rtc = config.getRandomTrainer();
+			final boolean replayHasFixed = playinfo.fixedLanePattern != null;
+			final boolean liveTrainerArrangement = !replayHasFixed && !replayChartRestored && rd == null
+					&& !restrictedCourseArrangement
+					&& autoplay.mode == BMSPlayerMode.Mode.PLAY && rtc.isArrangementActive();
+			final int[][] liveAppliedFixed = liveTrainerArrangement ? new int[randomMode.player][] : null;
+			final String[] liveAppliedModes = liveTrainerArrangement ? new String[randomMode.player] : null;
+			boolean anyLiveFixedApplied = false;
+
 			Array<PatternModifier> mods = new Array<PatternModifier>();
 			if (randomAfterConvert) {
 				mods.add(convertModifier);
 			}
 			// DP譜面オプション
+			FixedLaneShuffleModifier fixed2P = null;
 			if(randomMode.player == 2) {
 				if (playinfo.doubleoption == 1) {
 					mods.add(new PlayerFlipModifier());
 				}
 				Logger.getGlobal().info("譜面オプション(DP) :  " + playinfo.doubleoption);
 
-				PatternModifier pm = PatternModifier.create(playinfo.randomoption2, 1, randomMode, config);
-				if(playinfo.randomoption2seed != -1) {
-					pm.setSeed(playinfo.randomoption2seed);
-				} else {
-					playinfo.randomoption2seed = pm.getSeed();
+				if (replayHasFixed) {
+					final int expected = FixedLaneShuffleModifier.expectedKeyCount(randomMode, 1, playinfo.fixedLaneIncludeScratch);
+					if (playinfo.fixedLanePattern.length > 1
+							&& FixedLaneShuffleModifier.isValidPermutation(playinfo.fixedLanePattern[1], expected)) {
+						fixed2P = new FixedLaneShuffleModifier(1, playinfo.fixedLaneIncludeScratch, playinfo.fixedLanePattern[1]);
+						if (RandomTrainerConfig.ArrangementMode.CONSTRAINED_RANDOM.name().equals(sideArrangementMode(playinfo, 1))) {
+							constrainedApplied = true;
+						} else {
+							manualFixedApplied = true;
+						}
+						if (playinfo.fixedLaneIncludeScratch) fixedScratchModified = true;
+					}
+				} else if (liveTrainerArrangement) {
+					final boolean incScratch = rtc.isIncludeScratch();
+					final int expected = FixedLaneShuffleModifier.expectedKeyCount(randomMode, 1, incScratch);
+					final int[] perm = resolveTrainerPermutation(rtc, randomMode, 1, incScratch, expected, playinfo);
+					if (perm != null) {
+						fixed2P = new FixedLaneShuffleModifier(1, incScratch, perm);
+						liveAppliedFixed[1] = perm.clone();
+						final RandomTrainerConfig.ArrangementMode sideMode = rtc.getArrangementMode(1);
+						liveAppliedModes[1] = sideMode.name();
+						rtc.recordRecentPattern(1, perm);
+						anyLiveFixedApplied = true;
+						if (sideMode == RandomTrainerConfig.ArrangementMode.CONSTRAINED_RANDOM) {
+							constrainedApplied = true;
+						} else {
+							manualFixedApplied = true;
+						}
+						if (incScratch) fixedScratchModified = true;
+					}
 				}
-				mods.add(pm);
-				Logger.getGlobal().info("譜面オプション(2P) :  " + playinfo.randomoption2 + ", Seed : " + playinfo.randomoption2seed);
+				if (fixed2P != null) {
+					mods.add(fixed2P);
+					Logger.getGlobal().info("固定/制約譜面オプション(2P) : " + Arrays.toString(fixed2P.getKeyPermutation()));
+				} else {
+					PatternModifier pm = PatternModifier.create(playinfo.randomoption2, 1, randomMode, config);
+					if(playinfo.randomoption2seed != -1) {
+						pm.setSeed(playinfo.randomoption2seed);
+					} else {
+						playinfo.randomoption2seed = pm.getSeed();
+					}
+					mods.add(pm);
+					Logger.getGlobal().info("譜面オプション(2P) :  " + playinfo.randomoption2 + ", Seed : " + playinfo.randomoption2seed);
+				}
 			}
 
 			// SP譜面オプション
-			PatternModifier pm = PatternModifier.create(playinfo.randomoption, 0, randomMode, config);
-			if(playinfo.randomoptionseed != -1) {
-				pm.setSeed(playinfo.randomoptionseed);
-			} else {
-				playinfo.randomoptionseed = pm.getSeed();
+			FixedLaneShuffleModifier fixed1P = null;
+			if (replayHasFixed) {
+				final int expected = FixedLaneShuffleModifier.expectedKeyCount(randomMode, 0, playinfo.fixedLaneIncludeScratch);
+				if (playinfo.fixedLanePattern.length > 0
+						&& FixedLaneShuffleModifier.isValidPermutation(playinfo.fixedLanePattern[0], expected)) {
+					fixed1P = new FixedLaneShuffleModifier(0, playinfo.fixedLaneIncludeScratch, playinfo.fixedLanePattern[0]);
+					if (RandomTrainerConfig.ArrangementMode.CONSTRAINED_RANDOM.name().equals(sideArrangementMode(playinfo, 0))) {
+						constrainedApplied = true;
+					} else {
+						manualFixedApplied = true;
+					}
+					if (playinfo.fixedLaneIncludeScratch) fixedScratchModified = true;
+				}
+			} else if (liveTrainerArrangement) {
+				final boolean incScratch = rtc.isIncludeScratch();
+				final int expected = FixedLaneShuffleModifier.expectedKeyCount(randomMode, 0, incScratch);
+				final int[] perm = resolveTrainerPermutation(rtc, randomMode, 0, incScratch, expected, playinfo);
+				if (perm != null) {
+					fixed1P = new FixedLaneShuffleModifier(0, incScratch, perm);
+					liveAppliedFixed[0] = perm.clone();
+					final RandomTrainerConfig.ArrangementMode sideMode = rtc.getArrangementMode(0);
+					liveAppliedModes[0] = sideMode.name();
+					rtc.recordRecentPattern(0, perm);
+					anyLiveFixedApplied = true;
+					if (sideMode == RandomTrainerConfig.ArrangementMode.CONSTRAINED_RANDOM) {
+						constrainedApplied = true;
+					} else {
+						manualFixedApplied = true;
+					}
+					if (incScratch) fixedScratchModified = true;
+				}
 			}
-			mods.add(pm);
-			Logger.getGlobal().info("譜面オプション(1P) :  " + playinfo.randomoption + ", Seed : " + playinfo.randomoptionseed);
+			if (fixed1P != null) {
+				mods.add(fixed1P);
+				Logger.getGlobal().info("固定/制約譜面オプション(1P) : " + Arrays.toString(fixed1P.getKeyPermutation()));
+			} else {
+				PatternModifier pm = PatternModifier.create(playinfo.randomoption, 0, randomMode, config);
+				if(playinfo.randomoptionseed != -1) {
+					pm.setSeed(playinfo.randomoptionseed);
+				} else {
+					playinfo.randomoptionseed = pm.getSeed();
+				}
+				mods.add(pm);
+				Logger.getGlobal().info("譜面オプション(1P) :  " + playinfo.randomoption + ", Seed : " + playinfo.randomoptionseed);
+			}
+			if (anyLiveFixedApplied) {
+				playinfo.arrangementModes = liveAppliedModes;
+				playinfo.arrangementMode = constrainedApplied
+						? RandomTrainerConfig.ArrangementMode.CONSTRAINED_RANDOM.name()
+						: RandomTrainerConfig.ArrangementMode.MANUAL_FIXED.name();
+				playinfo.fixedLaneIncludeScratch = rtc.isIncludeScratch();
+				playinfo.fixedLanePattern = liveAppliedFixed;
+			}
+			if (restrictedCourseArrangement
+					&& !isCourseArrangementPermissible(
+							courseHasClass, courseHasMirror, randomMode,
+							fixed1P, playinfo.randomoption, fixed2P, playinfo.randomoption2, playinfo.doubleoption)) {
+				courseConstraintViolated = true;
+				score = false;
+				Logger.getGlobal().warning("Course arrangement constraint violated ("
+						+ (courseHasClass ? "CLASS" : "MIRROR") + "); revoking score/replay/IR eligibility");
+			}
 
 			if (convertModifier != null && !randomAfterConvert) {
 				mods.add(convertModifier);
@@ -400,6 +529,19 @@ public class BMSPlayer extends MainState {
 //			playinfo.pattern = pattern.toArray(new PatternModifyLog[pattern.size()]);
 			playinfo.laneShufflePattern = patternArray;
 
+		}
+
+		if (autoplay.mode == BMSPlayerMode.Mode.PLAY) {
+			final RandomTrainerConfig rtc = config.getRandomTrainer();
+			activeTrainingSpeedPercent = rtc.getTrainingSpeedPercent();
+			activeTrainingJudgeRank = rtc.getTrainingJudgeRank();
+			if (activeTrainingSpeedPercent != RandomTrainerConfig.SPEED_DEFAULT) {
+				BMSModelUtils.changeFrequency(model, activeTrainingSpeedPercent / 100f);
+				playtime = model.getLastNoteTime() + TIME_MARGIN;
+			}
+			if (activeTrainingJudgeRank >= 0) {
+				model.setJudgerank(activeTrainingJudgeRank);
+			}
 		}
 
 		if(HSReplay != null && HSReplay.config != null) {
@@ -435,9 +577,21 @@ public class BMSPlayer extends MainState {
 		score = eligibility.updateScore();
 		Logger.getGlobal().info("アシストレベル : " + assist + " - スコア保存 : " + score);
 
-		if (isReplayRejected()) score = false;
+		if (isReplayRejected() || courseConstraintViolated) score = false;
 		resource.setUpdateScore(score);
 		resource.setUpdateCourseScore(resource.isUpdateCourseScore() && score);
+		final PlayProvenance provenance = courseConstraintViolated
+				? PlayProvenance.courseConstraintViolation(playinfo.fixedLanePattern)
+				: PlayProvenance.resolve(
+						config.getRandomTrainer(),
+						manualFixedApplied,
+						constrainedApplied,
+						fixedScratchModified,
+						assist,
+						activeTrainingSpeedPercent != RandomTrainerConfig.SPEED_DEFAULT,
+						activeTrainingJudgeRank >= 0,
+						playinfo.fixedLanePattern);
+		resource.recordStageProvenance(provenance);
 		final int difficulty = resource.getSongdata() != null ? resource.getSongdata().getDifficulty() : 0;
 		resource.getSongdata().setBMSModel(model);
 		resource.getSongdata().setDifficulty(difficulty);
@@ -503,6 +657,134 @@ public class BMSPlayer extends MainState {
 		return rejectedReplayReason;
 	}
 
+	private static int[] resolveTrainerPermutation(
+			RandomTrainerConfig rtc, Mode randomMode, int side, boolean incScratch, int expected, ReplayData playinfo) {
+		if (rtc == null || expected <= 0) {
+			return null;
+		}
+		final RandomTrainerConfig.ArrangementMode sideMode = rtc.getArrangementMode(side);
+		if (sideMode == RandomTrainerConfig.ArrangementMode.MANUAL_FIXED) {
+			final int[] candidate = rtc.getFixedLanes(side);
+			if (FixedLaneShuffleModifier.isValidPermutation(candidate, expected)) {
+				return candidate;
+			}
+			Logger.getGlobal().warning("Manual fixed lane arrangement invalid for side " + (side + 1)
+					+ "P (expected " + expected + " lanes); falling back to standard option");
+			return null;
+		}
+		if (sideMode == RandomTrainerConfig.ArrangementMode.CONSTRAINED_RANDOM) {
+			long seed = side == 0 ? playinfo.randomoptionseed : playinfo.randomoption2seed;
+			if (seed == -1) {
+				seed = (long) (Math.random() * 65536 * 256);
+				if (side == 0) {
+					playinfo.randomoptionseed = seed;
+				} else {
+					playinfo.randomoption2seed = seed;
+				}
+			}
+			final int[] colorGroups = rtc.isSameColor(side)
+					? RandomTrainerConfig.keyColorGroups(randomMode, side, incScratch)
+					: null;
+			final int[] candidate = RandomTrainerConfig.generateConstrainedPermutation(
+					expected, rtc.getLockedPositions(side), rtc.getMaxOriginalPositions(), colorGroups, seed);
+			if (FixedLaneShuffleModifier.isValidPermutation(candidate, expected)) {
+				return candidate;
+			}
+			Logger.getGlobal().warning("Constrained random arrangement unsatisfiable for side " + (side + 1)
+					+ "P (expected " + expected + " lanes); falling back to standard option");
+			return null;
+		}
+		return null;
+	}
+
+	private static final int LAYOUT_NORMAL = 0;
+	private static final int LAYOUT_MIRROR = 1;
+	private static final int LAYOUT_OTHER = 2;
+
+	static boolean isIdentityPermutation(int[] perm) {
+		if (perm == null || perm.length == 0) {
+			return false;
+		}
+		for (int i = 0; i < perm.length; i++) {
+			if (perm[i] != i) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	static boolean isMirrorPermutation(int[] perm) {
+		if (perm == null || perm.length == 0) {
+			return false;
+		}
+		for (int i = 0; i < perm.length; i++) {
+			if (perm[i] != perm.length - 1 - i) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	private static int classifyEffectiveSideLayout(FixedLaneShuffleModifier fixed, int rawOption, Mode randomMode) {
+		if (fixed == null) {
+			final bms.player.beatoraja.pattern.Random opt = bms.player.beatoraja.pattern.Random.getRandom(rawOption, randomMode);
+			if (opt == bms.player.beatoraja.pattern.Random.IDENTITY) {
+				return LAYOUT_NORMAL;
+			}
+			if (opt == bms.player.beatoraja.pattern.Random.MIRROR) {
+				return LAYOUT_MIRROR;
+			}
+			return LAYOUT_OTHER;
+		}
+		if (fixed.isScratchLaneModify) {
+			return LAYOUT_OTHER;
+		}
+		final int[] perm = fixed.getKeyPermutation();
+		if (isIdentityPermutation(perm)) {
+			return LAYOUT_NORMAL;
+		}
+		if (isMirrorPermutation(perm)) {
+			return LAYOUT_MIRROR;
+		}
+		return LAYOUT_OTHER;
+	}
+
+	static boolean isCourseArrangementPermissible(
+			boolean courseHasClass,
+			boolean courseHasMirror,
+			Mode randomMode,
+			FixedLaneShuffleModifier fixed1P,
+			int randomOption1P,
+			FixedLaneShuffleModifier fixed2P,
+			int randomOption2P,
+			int doubleOption) {
+		if (!courseHasClass && !courseHasMirror) {
+			return true;
+		}
+		final int side0 = classifyEffectiveSideLayout(fixed1P, randomOption1P, randomMode);
+		if (randomMode != null && randomMode.player == 2) {
+			final int side1 = classifyEffectiveSideLayout(fixed2P, randomOption2P, randomMode);
+			if (courseHasClass) {
+				return side0 == LAYOUT_NORMAL && side1 == LAYOUT_NORMAL && doubleOption == 0;
+			}
+			return (side0 == LAYOUT_NORMAL && side1 == LAYOUT_NORMAL && doubleOption == 0)
+					|| (side0 == LAYOUT_MIRROR && side1 == LAYOUT_MIRROR && doubleOption == 1);
+		}
+		if (courseHasClass) {
+			return side0 == LAYOUT_NORMAL;
+		}
+		return side0 == LAYOUT_NORMAL || side0 == LAYOUT_MIRROR;
+	}
+
+	private static String sideArrangementMode(ReplayData rd, int side) {
+		if (rd == null) {
+			return null;
+		}
+		return (rd.arrangementModes != null && side >= 0 && side < rd.arrangementModes.length && rd.arrangementModes[side] != null)
+				? rd.arrangementModes[side]
+				: rd.arrangementMode;
+	}
+
 	/** Replay modifiers are restored without changing the user's current configuration. */
 	private void restoreReplayChart(ReplayData source) {
 		chartReplay = source;
@@ -513,6 +795,10 @@ public class BMSPlayer extends MainState {
 		playinfo.doubleoption = KeyModeConvert.normalizeDoubleOption(source.doubleoption);
 		playinfo.rand = source.rand;
 		playinfo.chartModifiers = source.chartModifiers;
+		playinfo.arrangementMode = source.arrangementMode;
+		playinfo.arrangementModes = ReplayData.copyArrangementModes(source.arrangementModes);
+		playinfo.fixedLanePattern = ReplayData.copyLanePattern(source.fixedLanePattern);
+		playinfo.fixedLaneIncludeScratch = source.fixedLaneIncludeScratch;
 	}
 
 	private void prepareScoringSettings(PlayerConfig config) {
@@ -780,6 +1066,37 @@ public class BMSPlayer extends MainState {
 						}
 					}
 					bga.prepare(this);
+					if (autoplay.mode != BMSPlayerMode.Mode.PRACTICE && main != null && main.getAudioProcessor() != null) {
+						final AudioDriver audio = main.getAudioProcessor();
+						if (activeTrainingSpeedPercent != RandomTrainerConfig.SPEED_DEFAULT) {
+							final float freqRate = activeTrainingSpeedPercent / 100f;
+							final FrequencyType freqOption = main.getConfig() != null && main.getConfig().getAudioConfig() != null
+									? main.getConfig().getAudioConfig().getFreqOption() : FrequencyType.UNPROCESSED;
+							if (freqOption == FrequencyType.SPEED) {
+								audio.setGlobalPitch(1f);
+								audio.setModel(model, freqRate);
+								resource.setTrainingAudioStretched(true);
+							} else if (freqOption == FrequencyType.FREQUENCY) {
+								if (resource.isTrainingAudioStretched()) {
+									audio.setModel(model, 1f);
+									resource.setTrainingAudioStretched(false);
+								}
+								audio.setGlobalPitch(freqRate);
+							} else {
+								audio.setGlobalPitch(1f);
+								if (resource.isTrainingAudioStretched()) {
+									audio.setModel(model, 1f);
+									resource.setTrainingAudioStretched(false);
+								}
+							}
+						} else {
+							audio.setGlobalPitch(1f);
+							if (resource.isTrainingAudioStretched()) {
+								audio.setModel(model, 1f);
+								resource.setTrainingAudioStretched(false);
+							}
+						}
+					}
 					// Keep preload System.gc() enabled by default for new song loads/evictions:
 					// PortAudio/ShortDirectPCM decoding allocates temporary DirectByteBuffers whose
 					// native memory relies on GC Cleaner reclamation. Skip the blocking STW pause on
@@ -802,6 +1119,7 @@ public class BMSPlayer extends MainState {
 						Logger.getGlobal().info("current free memory : " + freeMb + "MB (" + reason + ")");
 					}
 					state = STATE_READY;
+					timer.update();
 					timer.setTimerOn(TIMER_READY);
 					play(PLAY_READY);
 					Logger.getGlobal().info("STATE_READYに移行");
@@ -933,7 +1251,9 @@ public class BMSPlayer extends MainState {
 				final boolean judgementSettlesEnd = judgeEnd != AbstractJudgeManager.PlayEnd.UNSYNCHRONIZED;
 
 				for(PlayerProperty p : players) {
-					rhythm.update(this, deltatime, p.lanerender.getNowBPM(), property.freq);
+					final int rhythmFreq = autoplay.mode == BMSPlayerMode.Mode.PRACTICE
+							? property.freq : activeTrainingSpeedPercent;
+					rhythm.update(this, deltatime, p.lanerender.getNowBPM(), rhythmFreq);
 
 					final boolean gaugeFailed = judgementSettlesEnd ? judgeEnd == AbstractJudgeManager.PlayEnd.FAILED
 							: p.gauge.isFailed();
@@ -984,12 +1304,25 @@ public class BMSPlayer extends MainState {
 				keysound.stopBGPlay();
 				if ((input.startPressed() ^ input.isSelectPressed()) && resource.getCourseBMSModels() == null
 						&& autoplay.mode == BMSPlayerMode.Mode.PLAY) {
+					if (main != null && main.getAudioProcessor() != null) {
+						main.getAudioProcessor().setGlobalPitch(1f);
+					}
 					// BATTLE はスコアを保存しないので、アシスト扱いでも同じ譜面でリプレイできる
-					if (!resource.isUpdateScore() && !isBattle()) {
+					if (!resource.isUpdateScore() && !isBattle() && !resource.getPlayProvenance().isManualMarked()) {
 						resource.getReplayData().randomoptionseed = -1;
+						resource.getReplayData().randomoption2seed = -1;
+						resource.getReplayData().fixedLanePattern = null;
+						resource.getReplayData().arrangementMode = null;
+						resource.getReplayData().arrangementModes = null;
+						resource.getReplayData().fixedLaneIncludeScratch = false;
 						Logger.getGlobal().info("アシストモード時は同じ譜面でリプレイできません");
 					} else if (input.startPressed()) {
 						resource.getReplayData().randomoptionseed = -1;
+						resource.getReplayData().randomoption2seed = -1;
+						resource.getReplayData().fixedLanePattern = null;
+						resource.getReplayData().arrangementMode = null;
+						resource.getReplayData().arrangementModes = null;
+						resource.getReplayData().fixedLaneIncludeScratch = false;
 						Logger.getGlobal().info("オプションを変更せずリプレイ");
 					} else {
 						resource.setScoreData(createScoreData());
@@ -1788,6 +2121,11 @@ public class BMSPlayer extends MainState {
 		}
 		if (resource.getPlayMode().mode == BMSPlayerMode.Mode.PLAY && resource.getReplayData() != null) {
 			resource.getReplayData().randomoptionseed = -1;
+			resource.getReplayData().randomoption2seed = -1;
+			resource.getReplayData().fixedLanePattern = null;
+			resource.getReplayData().arrangementMode = null;
+			resource.getReplayData().arrangementModes = null;
+			resource.getReplayData().fixedLaneIncludeScratch = false;
 		}
 		resource.reloadBMSFile();
 		main.changeState(MainStateType.PLAY);
@@ -2000,6 +2338,10 @@ public class BMSPlayer extends MainState {
 		replay.randomoption2 = playinfo.randomoption2;
 		replay.randomoption2seed = playinfo.randomoption2seed;
 		replay.doubleoption = playinfo.doubleoption;
+		replay.arrangementMode = playinfo.arrangementMode;
+		replay.arrangementModes = ReplayData.copyArrangementModes(playinfo.arrangementModes);
+		replay.fixedLanePattern = ReplayData.copyLanePattern(playinfo.fixedLanePattern);
+		replay.fixedLaneIncludeScratch = playinfo.fixedLaneIncludeScratch;
 		KeyModeConvert.Setting.fromReplay(playinfo, KeyModeConvert.Setting.NONE).writeTo(replay);
 		replay.config = replayConfig;
         replay.config2P = replayConfig2P;
@@ -2026,6 +2368,9 @@ public class BMSPlayer extends MainState {
 		score.setSkin(getSkin().header.getName());
 		if (score.getClear() != ClearType.Failed.id && scoringAssist > 0)
 			score.setClear(scoringAssist == 1 ? ClearType.LightAssistEasy.id : ClearType.AssistEasy.id);
+		final PlayProvenance provenance = resource != null ? resource.getPlayProvenance() : PlayProvenance.standard();
+		score.setArrangementSource(provenance.dbTag());
+		score.setArrangementPattern(playinfo.fixedLanePattern);
 	}
 
 	private volatile boolean judgingFailed;
@@ -2084,7 +2429,9 @@ public class BMSPlayer extends MainState {
 					display.add(new PlayerResource.AlternateResultScore(rule.id(), rule.displayName(),
 							score, previous, secondary.gaugeHistory(), secondary.outcome() == SecondaryJudgingGroup.Outcome.FINISHED));
 				}
-				if (rule != SecondaryScoringRule.BEATORAJA) data.writeRuleAttempt(rule, attempt, eligibility.updateScore());
+				if (rule != SecondaryScoringRule.BEATORAJA && resource.getPlayProvenance().localScoreEligible()) {
+					data.writeRuleAttempt(rule, attempt, eligibility.updateScore());
+				}
 			} catch (RuntimeException e) {
 				// ここで落ちると、主スコアの保存まで届かない。 / Crashing here would lose the primary score too.
 				Logger.getGlobal().warning("Could not save the local " + rule.displayName() + " score: " + e);
@@ -2192,12 +2539,18 @@ public class BMSPlayer extends MainState {
 
 	@Override
 	public void shutdown() {
+		if (main != null && main.getAudioProcessor() != null) {
+			main.getAudioProcessor().setGlobalPitch(1f);
+		}
 		clearPlaySessionOnce();
 		super.shutdown();
 	}
 
 	@Override
 	public void dispose() {
+		if (main != null && main.getAudioProcessor() != null) {
+			main.getAudioProcessor().setGlobalPitch(1f);
+		}
 		clearPlaySessionOnce();
 		if (main != null) {
 			main.closeInGameMenuOnPlayExit();

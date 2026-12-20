@@ -152,6 +152,10 @@ public final class ScoreData implements Validatable {
 	
 	private String skin;
 
+	private String arrangementSource;
+
+	private transient int[][] arrangementPattern;
+
 	public ScoreData() {
 		this(Mode.BEAT_7K);
 	}
@@ -206,6 +210,8 @@ public final class ScoreData implements Validatable {
 		c.judgeAlgorithm = this.judgeAlgorithm;
 		c.rule = this.rule;
 		c.skin = this.skin;
+		c.arrangementSource = this.arrangementSource;
+		c.arrangementPattern = ReplayData.copyLanePattern(this.arrangementPattern);
 		return c;
 	}
 	
@@ -685,6 +691,22 @@ public final class ScoreData implements Validatable {
 
 	public void setPassnotes(int passnotes) {
 		this.passnotes = passnotes;
+	}
+
+	public String getArrangementSource() {
+		return arrangementSource;
+	}
+
+	public void setArrangementSource(String arrangementSource) {
+		this.arrangementSource = arrangementSource;
+	}
+
+	public int[][] getArrangementPattern() {
+		return ReplayData.copyLanePattern(arrangementPattern);
+	}
+
+	public void setArrangementPattern(int[][] arrangementPattern) {
+		this.arrangementPattern = ReplayData.copyLanePattern(arrangementPattern);
 	}
 
 	public enum SongTrophy {

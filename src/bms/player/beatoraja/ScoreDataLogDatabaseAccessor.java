@@ -95,7 +95,13 @@ public class ScoreDataLogDatabaseAccessor extends SQLiteDatabaseAccessor impleme
 			con.setAutoCommit(false);
 			for (ScoreData score : scores) {
 				this.insert(qr, con, TABLE_NAME, score);
+				final long rowId = ScoreProvenanceStore.lastInsertRowId(con);
 				writeMetadata(con, "main", score);
+				if (score.getArrangementSource() != null && !score.getArrangementSource().isBlank()) {
+					ScoreProvenanceStore.writeAttemptProvenance(
+							con, "main", rowId, score.getArrangementSource(),
+							bms.player.beatoraja.play.PlayProvenance.formatPatternTag(score.getArrangementPattern()));
+				}
 			}
 			con.commit();
 		} catch (Exception e) {
@@ -113,13 +119,37 @@ public class ScoreDataLogDatabaseAccessor extends SQLiteDatabaseAccessor impleme
 	void setScoreDataLog(Connection connection, ScoreData score, PlayDataAccessor.ScoreAttempt attempt,
 			boolean eligible) throws SQLException {
 		insert(qr, connection, "history", TABLE_NAME, score);
+		final long rowId = ScoreProvenanceStore.lastInsertRowId(connection);
 		writeMetadata(connection, "history", score);
 		qr.update(connection, """
 				UPDATE history.scoredatalog SET outcome = ?, best_eligible = ?, passed = ?, gauge = ?, gauge_value = ?,
 				native_score = ?, native_max_score = ?
-				WHERE rowid = last_insert_rowid()
+				WHERE rowid = ?
 				""", attempt.outcome().name(), eligible ? 1 : 0, attempt.passed(), attempt.gauge(), attempt.gaugeValue(),
-				attempt.nativeScore(), attempt.nativeMaxScore());
+				attempt.nativeScore(), attempt.nativeMaxScore(), rowId);
+		if (score.getArrangementSource() != null && !score.getArrangementSource().isBlank()) {
+			ScoreProvenanceStore.writeAttemptProvenance(
+					connection, "history", rowId, score.getArrangementSource(),
+					bms.player.beatoraja.play.PlayProvenance.formatPatternTag(score.getArrangementPattern()));
+		}
+	}
+
+	ScoreProvenanceStore.AttemptProvenance readAttemptProvenance(long rowId) {
+		try (Connection con = qr.getDataSource().getConnection()) {
+			return ScoreProvenanceStore.readAttemptProvenanceReadOnly(con, "main", rowId);
+		} catch (Exception e) {
+			Logger.getGlobal().warning("スコアデータログ由来情報の取得失敗:" + e.getMessage());
+			return null;
+		}
+	}
+
+	ScoreProvenanceStore.AttemptProvenance readLatestAttemptProvenance(String sha256, int mode) {
+		try (Connection con = qr.getDataSource().getConnection()) {
+			return ScoreProvenanceStore.readLatestAttemptProvenanceReadOnly(con, "main", sha256, mode);
+		} catch (Exception e) {
+			Logger.getGlobal().warning("最新スコアデータログ由来情報の取得失敗:" + e.getMessage());
+			return null;
+		}
 	}
 
 	private void writeMetadata(Connection connection, String schema, ScoreData score) throws SQLException {

@@ -78,7 +78,8 @@ public class CourseResult extends AbstractResult {
 		updateScoreDatabase();
 
 		// リプレイの自動保存
-		if(getNewScore() != null && resource.getPlayMode().mode == BMSPlayerMode.Mode.PLAY && previousBestKnown){
+		if(getNewScore() != null && resource.getPlayMode().mode == BMSPlayerMode.Mode.PLAY
+				&& previousBestKnown && resource.isCourseAutoReplayEligible()){
 			for(int i=0;i<REPLAY_SIZE;i++){
 				if(MusicResult.ReplayAutoSaveConstraint.get(resource.getPlayerConfig().getAutoSaveReplay()[i]).isQualified(oldscore ,getNewScore())) {
 					saveReplayData(i);
@@ -99,36 +100,41 @@ public class CourseResult extends AbstractResult {
 		ranking = getCourseRankingData();
 		rankingOffset = 0;
 		final IRStatus[] ir = main.getIRStatus();
-		if (newscore != null && ir.length > 0 && resource.getPlayMode().mode == BMSPlayerMode.Mode.PLAY) {
+		final boolean canEnqueueIr = newscore != null && resource.getPlayMode().mode == BMSPlayerMode.Mode.PLAY;
+		if (ir.length > 0 && (canEnqueueIr || !irSendStatus.isEmpty())) {
 			state = STATE_IR_PROCESSING;
 			
 			boolean uln = false;
-			for(BMSModel model : resource.getCourseBMSModels()) {
-				if(model.containsUndefinedLongNote()) {
-					uln = true;
-					break;
+			if (resource.getCourseBMSModels() != null) {
+				for (BMSModel model : resource.getCourseBMSModels()) {
+					if (model.containsUndefinedLongNote()) {
+						uln = true;
+						break;
+					}
 				}
 			}
 			final int lnmode = uln ? config.getLnmode() : 0;
 			
-        	for(IRStatus irc : ir) {
-    			boolean send = resource.isUpdateCourseScore() && resource.getCourseData().isRelease();
-    			switch(irc.config.getIrsend()) {
-	    			case IRConfig.IR_SEND_ALWAYS -> {}
-	    			case IRConfig.IR_SEND_COMPLETE_SONG -> {
-	//    				FloatArray gauge = resource.getGauge()[resource.getGrooveGauge().getType()];
-	//    				send &= gauge.get(gauge.size - 1) > 0.0;
-	    			}
-	    			case IRConfig.IR_SEND_UPDATE_SCORE -> {
-	//    				send &= (newscore.getExscore() > oldscore.getExscore() || newscore.getClear() > oldscore.getClear()
-	//					|| newscore.getCombo() > oldscore.getCombo() || newscore.getMinbp() < oldscore.getMinbp());    				
-	    			}
-    			}
-    			
-    			if(send) {
-    				irSendStatus.add(new IRSendStatus(irc.connection, resource.getCourseData(), lnmode, newscore));
-    			}
-        	}
+			if (canEnqueueIr) {
+				for (IRStatus irc : ir) {
+					boolean send = resource.isUpdateCourseScore() && resource.getCourseData().isRelease()
+							&& resource.isCourseIrUploadEligible();
+					switch (irc.config.getIrsend()) {
+						case IRConfig.IR_SEND_ALWAYS -> {}
+						case IRConfig.IR_SEND_COMPLETE_SONG -> {
+		//    				FloatArray gauge = resource.getGauge()[resource.getGrooveGauge().getType()];
+		//    				send &= gauge.get(gauge.size - 1) > 0.0;
+						}
+						case IRConfig.IR_SEND_UPDATE_SCORE -> {
+		//    				send &= (newscore.getExscore() > oldscore.getExscore() || newscore.getClear() > oldscore.getClear()
+		//					|| newscore.getCombo() > oldscore.getCombo() || newscore.getMinbp() < oldscore.getMinbp());
+						}
+					}
+					if (send) {
+						irSendStatus.add(new IRSendStatus(irc.connection, resource.getCourseData(), lnmode, newscore.copy()));
+					}
+				}
+			}
 
 			Thread irprocess = new Thread(() -> {
 				try {
@@ -291,12 +297,15 @@ public class CourseResult extends AbstractResult {
 			System.arraycopy(distribution, 0, timingDistribution.getTimingDistribution(), 0, distribution.length);
 		}
 		timingDistribution.statisticValueCalcuate();
+		final boolean customCourseArrangement = resource.hasCourseCustomArrangement();
 		int random = 0;
 		if (config.getRandom() > 0
-				|| (dp && (config.getRandom2() > 0 || config.getDoubleoption() > 0))) {
+				|| (dp && (config.getRandom2() > 0 || config.getDoubleoption() > 0))
+				|| customCourseArrangement) {
 			random = 2;
 		}
-		if (config.getRandom() == 1
+		if (!customCourseArrangement
+				&& config.getRandom() == 1
 				&& (!dp || (config.getRandom2() == 1 && config.getDoubleoption() == 1))) {
 			random = 1;
 		}
@@ -308,7 +317,9 @@ public class CourseResult extends AbstractResult {
 		getScoreDataProperty().update(newscore);
 		updateCourseTarget();
 
-		if (!main.getPlayDataAccessor().tryWriteScoreData(newscore, models, config.getLnmode(),
+		if (!resource.isCourseLocalScoreEligible()) {
+			Logger.getGlobal().info("Training mode active; formal course score database update skipped");
+		} else if (!main.getPlayDataAccessor().tryWriteScoreData(newscore, models, config.getLnmode(),
 				random, resource.getConstraint(), resource.isUpdateCourseScore())) {
 			noticeScoreNotSaved();
 		}
@@ -346,7 +357,8 @@ public class CourseResult extends AbstractResult {
 
 	public void saveReplayData(int index) {
 		if (resource.getPlayMode().mode == BMSPlayerMode.Mode.PLAY && resource.getCourseScoreData() != null) {
-			if (saveReplay[index] != ReplayStatus.SAVED && resource.isUpdateCourseScore()) {
+			if (saveReplay[index] != ReplayStatus.SAVED && resource.isUpdateCourseScore()
+					&& resource.isCourseLocalScoreEligible()) {
 				// 保存されているリプレイデータがない場合は、EASY以上で自動保存
 				ReplayData[] rd = resource.getCourseReplay();
 				for(int i = 0; i < rd.length; i++) {

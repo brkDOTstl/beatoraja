@@ -127,6 +127,12 @@ public final class PlayerResource {
 		return value != null ? value : new bms.player.beatoraja.play.ScoringEligibility(updateScore, assist);
 	}
 	private boolean updateCourseScore = true;
+	private bms.player.beatoraja.play.PlayProvenance playProvenance = bms.player.beatoraja.play.PlayProvenance.standard();
+	private boolean courseLocalScoreEligible = true;
+	private boolean courseAutoReplayEligible = true;
+	private boolean courseIrUploadEligible = true;
+	private boolean courseCustomArrangement;
+	private boolean trainingAudioStretched;
 	private AbstractGrooveGauge grooveGauge;
 	/**
 	 * ゲージの遷移ログ
@@ -214,6 +220,11 @@ public final class PlayerResource {
 		requestedReplayRule = null;
 		scoringEligibility = null;
 		scoringTimings = null;
+		playProvenance = bms.player.beatoraja.play.PlayProvenance.standard();
+		courseLocalScoreEligible = true;
+		courseAutoReplayEligible = true;
+		courseIrUploadEligible = true;
+		courseCustomArrangement = false;
 		course = null;
 		courseindex = 0;
 		cscore = null;
@@ -239,6 +250,8 @@ public final class PlayerResource {
 		primaryScoringSelection = null;
 		requestedReplayRule = null;
 		alternateResultScores = List.of();
+		playProvenance = bms.player.beatoraja.play.PlayProvenance.standard();
+		trainingAudioStretched = false;
 		// TODO play mode, リプレイデータでの読み込み分岐をここで行う
 		this.mode = mode;
 		replay = new ReplayData();
@@ -453,6 +466,10 @@ public final class PlayerResource {
 		}
 		course = models.toArray(BMSModel.class);
 		updateCourseScore = true;
+		courseLocalScoreEligible = true;
+		courseAutoReplayEligible = true;
+		courseIrUploadEligible = true;
+		courseCustomArrangement = false;
 		return true;
 	}
 
@@ -463,6 +480,52 @@ public final class PlayerResource {
 		course = models;
 		courseindex = 0;
 		courseTimingDistributions = null;
+		courseLocalScoreEligible = true;
+		courseAutoReplayEligible = true;
+		courseIrUploadEligible = true;
+		courseCustomArrangement = false;
+	}
+
+	public void recordStageProvenance(bms.player.beatoraja.play.PlayProvenance provenance) {
+		final bms.player.beatoraja.play.PlayProvenance effective = provenance != null
+				? provenance : bms.player.beatoraja.play.PlayProvenance.standard();
+		this.playProvenance = effective;
+		if (course != null) {
+			courseLocalScoreEligible &= effective.localScoreEligible();
+			courseAutoReplayEligible &= effective.autoReplayEligible();
+			courseIrUploadEligible &= effective.irUploadEligible();
+			if (effective.isManualMarked()) {
+				courseCustomArrangement = true;
+			}
+		}
+	}
+
+	public boolean hasCourseCustomArrangement() {
+		return courseCustomArrangement;
+	}
+
+	public bms.player.beatoraja.play.PlayProvenance getPlayProvenance() {
+		return playProvenance != null ? playProvenance : bms.player.beatoraja.play.PlayProvenance.standard();
+	}
+
+	public boolean isCourseLocalScoreEligible() {
+		return courseLocalScoreEligible;
+	}
+
+	public boolean isCourseAutoReplayEligible() {
+		return courseAutoReplayEligible;
+	}
+
+	public boolean isCourseIrUploadEligible() {
+		return courseIrUploadEligible;
+	}
+
+	public boolean isTrainingAudioStretched() {
+		return trainingAudioStretched;
+	}
+
+	public void setTrainingAudioStretched(boolean stretched) {
+		this.trainingAudioStretched = stretched;
 	}
 
 	public BMSModel[] getCourseBMSModels() {

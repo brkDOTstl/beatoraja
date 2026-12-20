@@ -114,6 +114,14 @@ public final class ReplayData implements Validatable {
 	 */
 	public PatternModifyLog[] pattern;
 	public int[][] laneShufflePattern;
+	/** Optional arrangement mode recorded by RandomTrainer; null in legacy replays. */
+	public String arrangementMode;
+	/** Optional per-side arrangement modes recorded by RandomTrainer (mixed DP); null in legacy replays. */
+	public String[] arrangementModes;
+	/** Optional per-side fixed lane permutation recorded by RandomTrainer; null in legacy replays. */
+	public int[][] fixedLanePattern;
+	/** Whether scratch lane was included in {@link #fixedLanePattern}; false in legacy replays. */
+	public boolean fixedLaneIncludeScratch;
 	/**
 	 * ランダムシーケンスを含むbmsの場合、選択されたRANDOM番号
 	 */
@@ -184,6 +192,23 @@ public final class ReplayData implements Validatable {
 		}
 	}
 
+	/** Returns a defensive deep clone of a per-side lane pattern matrix, or {@code null} if {@code src} is {@code null}. */
+	public static int[][] copyLanePattern(int[][] src) {
+		if (src == null) {
+			return null;
+		}
+		final int[][] copy = new int[src.length][];
+		for (int i = 0; i < src.length; i++) {
+			copy[i] = src[i] != null ? src[i].clone() : null;
+		}
+		return copy;
+	}
+
+	/** Returns a defensive copy of a per-side arrangement mode array, or {@code null} if {@code src} is {@code null}. */
+	public static String[] copyArrangementModes(String[] src) {
+		return src != null ? src.clone() : null;
+	}
+
 	@Override
 	public boolean validate() {
         if (mouseScratchEventKeys != null && mouseScratchEventKeys.length > 256) return false;
@@ -220,6 +245,49 @@ public final class ReplayData implements Validatable {
 
 		keylog = keylog != null ? Validatable.removeInvalidElements(keylog) : KeyInputLog.EMPTYARRAY;
 		pattern = pattern != null ? Validatable.removeInvalidElements(pattern) : null;
+		if (fixedLanePattern != null) {
+			boolean valid = fixedLanePattern.length > 0 && fixedLanePattern.length <= 2;
+			boolean anyNonNullSide = false;
+			if (valid) {
+				for (int[] side : fixedLanePattern) {
+					if (side == null) {
+						continue;
+					}
+					anyNonNullSide = true;
+					if (side.length == 0 || side.length > 64
+							|| !bms.player.beatoraja.pattern.FixedLaneShuffleModifier.isValidPermutation(side, side.length)) {
+						valid = false;
+						break;
+					}
+				}
+			}
+			if (!valid || !anyNonNullSide) {
+				fixedLanePattern = null;
+				fixedLaneIncludeScratch = false;
+			}
+		}
+		if (arrangementModes != null) {
+			if (fixedLanePattern == null || arrangementModes.length == 0 || arrangementModes.length > 2) {
+				arrangementModes = null;
+			} else {
+				boolean anyNonNullMode = false;
+				for (int i = 0; i < arrangementModes.length; i++) {
+					final String modeName = arrangementModes[i];
+					if ("MANUAL_FIXED".equalsIgnoreCase(modeName)) {
+						arrangementModes[i] = "MANUAL_FIXED";
+						anyNonNullMode = true;
+					} else if ("CONSTRAINED_RANDOM".equalsIgnoreCase(modeName)) {
+						arrangementModes[i] = "CONSTRAINED_RANDOM";
+						anyNonNullMode = true;
+					} else {
+						arrangementModes[i] = null;
+					}
+				}
+				if (!anyNonNullMode) {
+					arrangementModes = null;
+				}
+			}
+		}
 		return keylog.length > 0;
 	}
 }

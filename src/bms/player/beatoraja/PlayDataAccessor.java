@@ -102,18 +102,31 @@ public final class PlayDataAccessor implements AutoCloseable {
 	/** Immutable performance metadata, kept separate from aggregated best judgments. */
 	public record ScoreMetadata(long avgjudge, long totalDuration, long playtime, int option, long seed, int assist,
 			bms.player.beatoraja.input.BMSPlayerInputDevice.Type deviceType,
-			bms.player.beatoraja.play.JudgeAlgorithm judgeAlgorithm, BMSPlayerRule rule, String skin, String ghost, Mode playmode, int[] progressMaxima) {
-		public ScoreMetadata { progressMaxima = progressMaxima != null ? progressMaxima.clone() : null; }
+			bms.player.beatoraja.play.JudgeAlgorithm judgeAlgorithm, BMSPlayerRule rule, String skin, String ghost, Mode playmode, int[] progressMaxima,
+			String arrangementSource, int[][] arrangementPattern) {
+		public ScoreMetadata {
+			progressMaxima = progressMaxima != null ? progressMaxima.clone() : null;
+			arrangementPattern = ReplayData.copyLanePattern(arrangementPattern);
+		}
+		public ScoreMetadata(long avgjudge, long totalDuration, long playtime, int option, long seed, int assist,
+				bms.player.beatoraja.input.BMSPlayerInputDevice.Type deviceType,
+				bms.player.beatoraja.play.JudgeAlgorithm judgeAlgorithm, BMSPlayerRule rule, String skin, String ghost, Mode playmode, int[] progressMaxima) {
+			this(avgjudge, totalDuration, playtime, option, seed, assist, deviceType, judgeAlgorithm, rule, skin, ghost, playmode, progressMaxima, null, null);
+		}
 		@Override public int[] progressMaxima() { return progressMaxima != null ? progressMaxima.clone() : null; }
+		@Override public int[][] arrangementPattern() { return ReplayData.copyLanePattern(arrangementPattern); }
 		public ScoreMetadata(ScoreData score) {
 			this(score.getAvgjudge(), score.getTotalDuration(), score.getPlaytime(), score.getOption(), score.getSeed(),
-					score.getAssist(), score.getDeviceType(), score.getJudgeAlgorithm(), score.getRule(), score.getSkin(), score.getGhost(), score.getPlaymode(), score.getRuleProgressMaxima());
+					score.getAssist(), score.getDeviceType(), score.getJudgeAlgorithm(), score.getRule(), score.getSkin(), score.getGhost(), score.getPlaymode(), score.getRuleProgressMaxima(),
+					score.getArrangementSource(), score.getArrangementPattern());
 		}
 		void apply(ScoreData score) {
 			score.setAvgjudge(avgjudge); score.setTotalDuration(totalDuration); score.setPlaytime(playtime);
 			score.setOption(option); score.setSeed(seed); score.setAssist(assist); score.setDeviceType(deviceType);
 			score.setJudgeAlgorithm(judgeAlgorithm); score.setRule(rule); score.setSkin(skin); score.setGhost(ghost);
 			score.setRuleProgressMaxima(progressMaxima);
+			score.setArrangementSource(arrangementSource);
+			score.setArrangementPattern(arrangementPattern);
 		}
 	}
 
@@ -905,6 +918,38 @@ public final class PlayDataAccessor implements AutoCloseable {
 		return scoredb != null ? scoredb.getLastPlayedLnMode(sha256, fallback) : fallback;
 	}
 
+	public ScoreProvenanceStore.BestMetricSources readBestProvenance(BMSModel model, int lnmode) {
+		if (model == null) {
+			return null;
+		}
+		return readRuleBestProvenance(SecondaryScoringRule.BEATORAJA, model.getSHA256(),
+				model.containsUndefinedLongNote() ? lnmode : 0);
+	}
+
+	public ScoreProvenanceStore.BestMetricSources readRuleBestProvenance(
+			SecondaryScoringRule rule, String sha256, int mode) {
+		if (sha256 == null || sha256.isEmpty()) {
+			return null;
+		}
+		if (rule == null || rule == SecondaryScoringRule.BEATORAJA) {
+			return scoredb != null ? scoredb.readBestProvenance(sha256, mode) : null;
+		}
+		if (playerpath == null || player == null) {
+			return null;
+		}
+		Path scoreDbPath = Path.of(playerpath, player, "score" + rule.databaseSuffix() + ".db");
+		try {
+			return RuleScoreStore.readBestProvenanceReadOnly(scoreDbPath, sha256, mode);
+		} catch (SQLException e) {
+			Logger.getGlobal().log(Level.WARNING, "Could not read local score provenance for " + rule.id(), e);
+			return null;
+		}
+	}
+
+	public ScoreProvenanceStore.AttemptProvenance readLatestAttemptProvenance(String sha256, int mode) {
+		return scoredatalogdb != null ? scoredatalogdb.readLatestAttemptProvenance(sha256, mode) : null;
+	}
+
 	/**
 	 * スコアデータをまとめて読み込み、collectorに渡す
 	 * @param collector スコアデータのcollector
@@ -976,6 +1021,13 @@ public final class PlayDataAccessor implements AutoCloseable {
 				score.setClearcount(score.getClearcount() + 1);
 			}
 
+			final boolean clearImproved = score.getClear() < newscore.getClear();
+			final boolean exImproved = updateScore && (score.getNotes() <= 0
+					|| score.getRuleScore() < newscore.getRuleScore()
+					|| (score.getNativeScore() < 0 && newscore.getNativeScore() >= 0));
+			final boolean minbpImproved = updateScore && score.getMinbp() > newscore.getMinbp();
+			final boolean comboImproved = updateScore && score.getCombo() < newscore.getCombo();
+
 			ScoreLog log = updateScore(score, newscore, hash, updateScore);
 			if (score.getNotes() <= 0) score.setNotes(model.getTotalNotes());
 
@@ -985,7 +1037,11 @@ public final class PlayDataAccessor implements AutoCloseable {
 			score.setPlaycount(score.getPlaycount() + 1);
 			score.setDate(Calendar.getInstance(TimeZone.getDefault()).getTimeInMillis() / 1000L);
 			score.setScorehash(getScoreHash(score));
-			saved[0] = scoredb.trySetScoreData(score);
+			saved[0] = scoredb.trySetScoreDataWithProvenance(score, newscore.getArrangementSource(),
+					clearImproved, exImproved, minbpImproved, comboImproved);
+			if (!saved[0]) {
+				return;
+			}
 			if (log.getSha256() != null && scorelogdb != null) {
 				log.setMode(score.getMode());
 				log.setDate(score.getDate());
@@ -1125,13 +1181,24 @@ public final class PlayDataAccessor implements AutoCloseable {
 				score.setClearcount(score.getClearcount() + 1);
 			}
 
+			final boolean clearImproved = score.getClear() < newscore.getClear();
+			final boolean exImproved = updateScore && (score.getNotes() <= 0
+					|| score.getRuleScore() < newscore.getRuleScore()
+					|| (score.getNativeScore() < 0 && newscore.getNativeScore() >= 0));
+			final boolean minbpImproved = updateScore && score.getMinbp() > newscore.getMinbp();
+			final boolean comboImproved = updateScore && score.getCombo() < newscore.getCombo();
+
 			ScoreLog log = updateScore(score, newscore, hash, updateScore);
 			if (score.getNotes() <= 0) score.setNotes(totalnotes);
 
 			score.setPlaycount(score.getPlaycount() + 1);
 			score.setDate(Calendar.getInstance(TimeZone.getDefault()).getTimeInMillis() / 1000L);
 			score.setScorehash(getScoreHash(score));
-			saved[0] = scoredb.trySetScoreData(score);
+			saved[0] = scoredb.trySetScoreDataWithProvenance(score, newscore.getArrangementSource(),
+					clearImproved, exImproved, minbpImproved, comboImproved);
+			if (!saved[0]) {
+				return;
+			}
 			if (log.getSha256() != null && scorelogdb != null) {
 				log.setMode(score.getMode());
 				log.setDate(score.getDate());

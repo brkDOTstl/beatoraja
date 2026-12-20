@@ -10,6 +10,8 @@ import java.io.OutputStreamWriter;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Locale;
+import java.util.logging.Logger;
 import java.util.zip.GZIPInputStream;
 import java.util.zip.GZIPOutputStream;
 
@@ -98,44 +100,65 @@ public class TableData implements Validatable {
 	}
 	
 	public static TableData read(Path p) {
-		try {
-			InputStream is = null;
-			if (p.toString().endsWith(".bmt")) {
-				is = new GZIPInputStream(Files.newInputStream(p));
-			} else if(p.toString().endsWith(".json")) {
-				is = Files.newInputStream(p);			
-			}
-
-			if(is != null) {
-				Json json = new Json();
-				json.setIgnoreUnknownFields(true);
-				TableData td = json.fromJson(TableData.class, new BufferedInputStream(is));
-				if(td == null || !td.validate()) {
-					td = null;
-				}
-				return td;				
-			}
-		} catch(Throwable e) {
-
+		if (p == null) {
+			return null;
 		}
-		return null;
+		final String lower = p.toString().toLowerCase(Locale.ROOT);
+		final boolean isBmt = lower.endsWith(".bmt");
+		final boolean isJson = lower.endsWith(".json");
+		if (!isBmt && !isJson) {
+			return null;
+		}
+		try (InputStream is = isBmt
+				? new GZIPInputStream(Files.newInputStream(p))
+				: Files.newInputStream(p)) {
+			Json json = new Json();
+			json.setIgnoreUnknownFields(true);
+			TableData td = json.fromJson(TableData.class, new BufferedInputStream(is));
+			if (td == null || !td.validate()) {
+				td = null;
+			}
+			return td;
+		} catch (Throwable e) {
+			return null;
+		}
 	}
-	
+
 	public static void write(Path p, TableData td) {
+		writeWithResult(p, td);
+	}
+
+	/**
+	 * Writes {@code td} to {@code p} ({@code .bmt} or {@code .json}) and returns {@code true} only
+	 * when {@code td} validates and atomic persistence completes cleanly.
+	 */
+	public static boolean writeWithResult(Path p, TableData td) {
+		if (p == null || td == null || !td.validate()) {
+			return false;
+		}
+		final String pathStr = p.toString().toLowerCase(Locale.ROOT);
+		final boolean isBmt = pathStr.endsWith(".bmt");
+		final boolean isJson = pathStr.endsWith(".json");
+		if (!isBmt && !isJson) {
+			Logger.getGlobal().warning("Unsupported table file extension: " + p);
+			return false;
+		}
 		try {
 			td.shrink();
 			byte[] json = toJson(td).getBytes(java.nio.charset.StandardCharsets.UTF_8);
-			if(p.toString().endsWith(".bmt")) {
+			if (isBmt) {
 				var compressed = new java.io.ByteArrayOutputStream();
 				try (var gzip = new GZIPOutputStream(compressed)) {
 					gzip.write(json);
 				}
 				SafeFiles.write(p, compressed.toByteArray());
-			} else if(p.toString().endsWith(".json")) {
+			} else {
 				SafeFiles.write(p, json);
 			}
-		} catch (IOException e) {
-			e.printStackTrace();
+			return true;
+		} catch (IOException | RuntimeException e) {
+			Logger.getGlobal().warning("Failed to write table data to " + p + " : " + e.getMessage());
+			return false;
 		}
 	}
 

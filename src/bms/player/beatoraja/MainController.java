@@ -2165,6 +2165,9 @@ public final class MainController {
 	}
 
 	public void updateTable(TableBar reader) {
+		if (reader == null || reader.getAccessor() == null) {
+			return;
+		}
 		synchronized (dbShutdown.lock) {
 			if (disposing || dbShutdown.isDisposing()) {
 				return;
@@ -2180,6 +2183,59 @@ public final class MainController {
 				}
 			} else {
 				Logger.getGlobal().warning("難易度表更新中のため、更新要求は取り消されました");
+				if (messageRenderer != null) {
+					messageRenderer.addMessage("Table update already in progress", 2000, Color.ORANGE, 1);
+				}
+			}
+		}
+	}
+
+	static boolean executeTableUpdate(DatabaseShutdownCoordinator shutdown, TableBar bar, MessageRenderer renderer) {
+		if (bar == null || bar.getAccessor() == null) {
+			return false;
+		}
+		final String barTitle = bar.getTitle();
+		final String tableName = (barTitle != null && !barTitle.isBlank()) ? barTitle : bar.getAccessor().name;
+		final Message updating = renderer != null
+				? renderer.addMessage("updating table : " + tableName, Color.CYAN, 1)
+				: null;
+		try {
+			final TableData td = bar.getAccessor().read();
+			if (td == null || !td.validate()) {
+				if (renderer != null) {
+					renderer.addMessage("Table update failed : " + tableName, 3000, Color.ORANGE, 1);
+				}
+				return false;
+			}
+			final java.util.concurrent.atomic.AtomicBoolean written = new java.util.concurrent.atomic.AtomicBoolean(false);
+			final boolean applied = applyTableUpdate(shutdown, td, () -> {
+				final TableBar.PreparedTableData prepared = bar.prepareTableData(td);
+				if (bar.getAccessor().writeWithResult(td)) {
+					bar.commitTableData(prepared);
+					written.set(true);
+				}
+			});
+			if (applied && written.get()) {
+				if (renderer != null) {
+					renderer.addMessage("Table updated : " + tableName, 2500, Color.LIME, 1);
+				}
+				return true;
+			}
+			if (shutdown == null || !shutdown.isDisposing()) {
+				if (renderer != null) {
+					renderer.addMessage("Table update failed : " + tableName, 3000, Color.ORANGE, 1);
+				}
+			}
+			return false;
+		} catch (RuntimeException e) {
+			Logger.getGlobal().log(java.util.logging.Level.WARNING, "難易度表更新失敗", e);
+			if (renderer != null) {
+				renderer.addMessage("Table update failed : " + tableName, 3000, Color.ORANGE, 1);
+			}
+			return false;
+		} finally {
+			if (updating != null) {
+				updating.stop();
 			}
 		}
 	}
@@ -2212,17 +2268,8 @@ public final class MainController {
 		}
 
 		public void run() {
-			Message message = messageRenderer.addMessage(this.message, Color.CYAN, 1);
-			try {
-				TableData td = accessor.getAccessor().read();
-				applyTableUpdate(dbShutdown, td, () -> {
-					accessor.getAccessor().write(td);
-					accessor.setTableData(td);
-				});
-			} catch (RuntimeException e) {
-				Logger.getGlobal().log(java.util.logging.Level.WARNING, "難易度表更新失敗", e);
-			} finally {
-				message.stop();
+			if (executeTableUpdate(dbShutdown, accessor, messageRenderer)) {
+				barsOutdated = true;
 			}
 		}
 	}

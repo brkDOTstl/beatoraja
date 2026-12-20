@@ -26,9 +26,9 @@ public final class BarSorterTest {
         missingZ.setRivalScore(null);
         Bar[] bars = { missingZ, second, missingA, first };
         Arrays.sort(bars, sorter.sorter);
-        boolean titleOrder = sorter == BarSorter.TITLE;
-        check(bars[0] == (titleOrder ? second : first)
-                && bars[1] == (titleOrder ? first : second),
+        boolean secondFirst = sorter == BarSorter.TITLE || sorter == BarSorter.RECENT_PLAYED;
+        check(bars[0] == (secondFirst ? second : first)
+                && bars[1] == (secondFirst ? first : second),
                 sorter + " must preserve the selected sort for available charts");
         check(bars[2] == missingA && bars[3] == missingZ,
                 sorter + " must put missing charts last in case-insensitive title order");

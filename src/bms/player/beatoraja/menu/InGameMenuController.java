@@ -20,7 +20,13 @@ import bms.player.beatoraja.play.BMSPlayer;
 import bms.player.beatoraja.preview.PreviewGuard;
 import bms.player.beatoraja.result.CourseResult;
 import bms.player.beatoraja.result.MusicResult;
+import bms.player.beatoraja.select.BarManager;
+import bms.player.beatoraja.select.BarSorter;
+import bms.player.beatoraja.select.MusicSelectCommand;
 import bms.player.beatoraja.select.MusicSelector;
+import bms.player.beatoraja.select.bar.Bar;
+import bms.player.beatoraja.select.bar.SongBar;
+import bms.player.beatoraja.select.bar.TableBar;
 import bms.player.beatoraja.skin.SkinType;
 
 /**
@@ -37,6 +43,7 @@ public final class InGameMenuController {
 	public static final String SUBLAYER_PRESETS = "presets";
 	public static final String SUBLAYER_SYSTEM_SETTINGS = InGameMenuState.SUBLAYER_SYSTEM_SETTINGS;
 	public static final String SUBLAYER_PLAYER_PROFILE = "player-profile";
+	public static final String SUBLAYER_LIBRARY = "library";
 
 	public static final List<Mode> SELECTABLE_MODES = List.of(
 			Mode.BEAT_7K,
@@ -53,7 +60,8 @@ public final class InGameMenuController {
 		SKIN_SETTINGS(SUBLAYER_SKIN_SETTINGS, "皮肤设置"),
 		PRESETS(SUBLAYER_PRESETS, "自定义预设"),
 		SYSTEM_SETTINGS(SUBLAYER_SYSTEM_SETTINGS, "系统设置"),
-		PLAYER_PROFILE(SUBLAYER_PLAYER_PROFILE, "切换玩家");
+		PLAYER_PROFILE(SUBLAYER_PLAYER_PROFILE, "切换玩家"),
+		LIBRARY(SUBLAYER_LIBRARY, "曲库与工具");
 
 		private final String subLayerId;
 		private final String title;
@@ -88,6 +96,7 @@ public final class InGameMenuController {
 		RESUME,
 		RESTART_PLAY,
 		ABORT_PLAY,
+		LIBRARY,
 		PLAY_SETTINGS,
 		SKIN_SETTINGS,
 		PRESETS,
@@ -98,6 +107,17 @@ public final class InGameMenuController {
 	}
 
 	public record RootAction(RootActionId id, String label, boolean enabled, String hint) {
+	}
+
+	public enum LibraryActionId {
+		SORT_RECENT_PLAYED,
+		CYCLE_SORT,
+		LOOKUP_TABLES_AND_COURSES,
+		SCAN_ALL_SONGS,
+		REFRESH_CURRENT_TABLE
+	}
+
+	public record LibraryAction(LibraryActionId id, String label, boolean enabled, String hint) {
 	}
 
 	public enum SettingGroup {
@@ -432,6 +452,7 @@ public final class InGameMenuController {
 			actions.add(new RootAction(RootActionId.PLAYER_PROFILE, "切换玩家", true, pendingHint));
 		} else if (current instanceof MusicSelector) {
 			actions.add(new RootAction(RootActionId.RESUME, "继续选曲", true, "ESC"));
+			actions.add(new RootAction(RootActionId.LIBRARY, "曲库与工具", true, "最近游玩 / 反查 / 扫描 / 刷新表"));
 			actions.add(new RootAction(RootActionId.PLAY_SETTINGS, "游玩设置", true, "4层设置"));
 			actions.add(new RootAction(RootActionId.SKIN_SETTINGS, "皮肤设置", canSkin,
 					canSkin ? "可拖动浮窗" : "当前不可切换"));
@@ -480,6 +501,14 @@ public final class InGameMenuController {
 				}
 				return false;
 			}
+			case LIBRARY -> {
+				if (!(current instanceof MusicSelector)) {
+					setStatus("曲库与工具仅在选曲界面可用", true);
+					return false;
+				}
+				openView(View.LIBRARY);
+				return true;
+			}
 			case PLAY_SETTINGS -> {
 				openView(View.PLAY_SETTINGS);
 				return true;
@@ -511,6 +540,131 @@ public final class InGameMenuController {
 			}
 			case QUIT_GAME -> {
 				main.requestExitFromInGameMenu();
+				return true;
+			}
+		}
+		return false;
+	}
+
+	// ---- LIBRARY (MusicSelect-only Song Library Tools) -----------------------------------------
+
+	public List<LibraryAction> getLibraryActions() {
+		final List<LibraryAction> actions = new ArrayList<>(5);
+		final MainState current = main.getCurrentState();
+		final MusicSelector selector = current instanceof MusicSelector ms ? ms : null;
+		final PlayerConfig player = main.getPlayerConfig();
+		final String currentSortId = player != null && player.getSortid() != null
+				? player.getSortid() : BarSorter.TITLE.name();
+		final boolean recentActive = BarSorter.RECENT_PLAYED.name().equals(currentSortId);
+		final BarManager barManager = selector != null ? selector.getBarManager() : null;
+		final Bar selected = barManager != null ? barManager.getSelected() : null;
+		final boolean hasSelectedSong = selected instanceof SongBar sb && sb.getSongData() != null;
+		final TableBar enclosing = barManager != null ? barManager.findEnclosingTableBar(selected) : null;
+		final boolean localRefresh = enclosing == null && barManager != null && barManager.canHandleLocalTableUpdate(selected);
+		final boolean canRefreshTable = enclosing != null || localRefresh;
+		final String refreshHint = enclosing != null
+				? (enclosing.getTitle() != null && !enclosing.getTitle().isBlank() ? enclosing.getTitle() : "当前难度表")
+				: (localRefresh ? "本地难度表" : "请先进入或选中难度表");
+
+		actions.add(new LibraryAction(
+				LibraryActionId.SORT_RECENT_PLAYED,
+				"最近游玩排序",
+				selector != null && player != null,
+				recentActive ? "当前已启用" : "按最近游玩降序"));
+		actions.add(new LibraryAction(
+				LibraryActionId.CYCLE_SORT,
+				"切换排序方式",
+				selector != null && player != null,
+				currentSortId));
+		actions.add(new LibraryAction(
+				LibraryActionId.LOOKUP_TABLES_AND_COURSES,
+				"难度表 / 段位反查",
+				hasSelectedSong,
+				hasSelectedSong ? "查看所属难度表与段位" : "请先选中谱面"));
+		actions.add(new LibraryAction(
+				LibraryActionId.SCAN_ALL_SONGS,
+				"全根增量扫描曲库",
+				selector != null,
+				"仅更新有变更的曲目"));
+		actions.add(new LibraryAction(
+				LibraryActionId.REFRESH_CURRENT_TABLE,
+				"刷新当前难度表",
+				canRefreshTable,
+				refreshHint));
+		return actions;
+	}
+
+	public boolean executeLibraryAction(LibraryActionId id) {
+		if (id == null) {
+			return false;
+		}
+		if (!(main.getCurrentState() instanceof MusicSelector selector)) {
+			setStatus("曲库与工具仅在选曲界面可用", true);
+			dirty = true;
+			return false;
+		}
+		final PlayerConfig player = main.getPlayerConfig();
+		final BarManager barManager = selector.getBarManager();
+		switch (id) {
+			case SORT_RECENT_PLAYED -> {
+				if (player == null) {
+					return false;
+				}
+				player.setSortid(BarSorter.RECENT_PLAYED.name());
+				final boolean saved = persistPlayerConfig();
+				if (barManager != null) {
+					barManager.updateBar();
+				}
+				setStatus(saved ? "已启用最近游玩排序 (RECENT_PLAYED)" : "已切换为最近游玩排序（保存配置失败）", !saved);
+				dirty = true;
+				return true;
+			}
+			case CYCLE_SORT -> {
+				if (player == null) {
+					return false;
+				}
+				player.cycleBarSorter(1);
+				final String nextSort = player.getSortid() != null ? player.getSortid() : BarSorter.TITLE.name();
+				final boolean saved = persistPlayerConfig();
+				if (barManager != null) {
+					barManager.updateBar();
+				}
+				setStatus(saved ? "当前排序：" + nextSort : "当前排序：" + nextSort + "（保存配置失败）", !saved);
+				dirty = true;
+				return true;
+			}
+			case LOOKUP_TABLES_AND_COURSES -> {
+				final Bar selected = barManager != null ? barManager.getSelected() : null;
+				if (!(selected instanceof SongBar sb) || sb.getSongData() == null) {
+					setStatus("请先选中一首谱面再反查", true);
+					dirty = true;
+					return false;
+				}
+				closeMenu();
+				selector.execute(MusicSelectCommand.SHOW_TABLES_CONTAINING_SONG);
+				return true;
+			}
+			case SCAN_ALL_SONGS -> {
+				closeMenu();
+				main.updateSong(null);
+				return true;
+			}
+			case REFRESH_CURRENT_TABLE -> {
+				final Bar selected = barManager != null ? barManager.getSelected() : null;
+				final TableBar enclosing = barManager != null ? barManager.findEnclosingTableBar(selected) : null;
+				final boolean localRefresh = enclosing == null && barManager != null
+						&& barManager.canHandleLocalTableUpdate(selected);
+				if (enclosing == null && !localRefresh) {
+					setStatus("请先进入或选中难度表", true);
+					dirty = true;
+					return false;
+				}
+				closeMenu();
+				if (enclosing != null) {
+					main.updateTable(enclosing);
+				} else {
+					barManager.handleLocalTableUpdate(selected);
+				}
 				return true;
 			}
 		}
@@ -1160,6 +1314,7 @@ public final class InGameMenuController {
 			case PLAYER_PROFILE -> handlePlayerProfileNav(action);
 			case SYSTEM_SETTINGS -> handleSystemSettingsNav(action);
 			case SKIN_SETTINGS -> handleSkinSettingsNav(action);
+			case LIBRARY -> handleLibraryNav(action);
 		}
 		dirty = true;
 	}
@@ -1183,6 +1338,34 @@ public final class InGameMenuController {
 				final RootAction selected = actions.get(focusedIndex);
 				if (selected.enabled()) {
 					executeRootAction(selected.id());
+				} else {
+					setStatus(selected.hint().isEmpty() ? "当前选项不可用" : selected.hint(), true);
+				}
+			}
+			default -> {
+			}
+		}
+	}
+
+	private void handleLibraryNav(InGameMenuState.PrePlayNavAction action) {
+		final List<LibraryAction> actions = getLibraryActions();
+		if (actions.isEmpty()) {
+			return;
+		}
+		clampFocus(actions.size());
+		switch (action) {
+			case UP -> {
+				focusedIndex = Math.floorMod(focusedIndex - 1, actions.size());
+				focusChanged = true;
+			}
+			case DOWN -> {
+				focusedIndex = Math.floorMod(focusedIndex + 1, actions.size());
+				focusChanged = true;
+			}
+			case CONFIRM -> {
+				final LibraryAction selected = actions.get(focusedIndex);
+				if (selected.enabled()) {
+					executeLibraryAction(selected.id());
 				} else {
 					setStatus(selected.hint().isEmpty() ? "当前选项不可用" : selected.hint(), true);
 				}

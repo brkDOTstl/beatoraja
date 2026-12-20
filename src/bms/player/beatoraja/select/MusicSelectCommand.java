@@ -136,11 +136,15 @@ public enum MusicSelectCommand {
 		final var config = selector.resource.getConfig();
 		List<TableHashIndex.TableEntry> entries = TableHashIndex.lookupAll(
 				config.getTablepath(), config.getTableURL(), song);
-		if (entries.isEmpty()) {
-			selector.main.getMessageRenderer().addMessage("No difficulty tables contain this chart", 2000, Color.LIGHT_GRAY, 0);
+		List<TableHashIndex.CourseEntry> courseEntries = TableHashIndex.lookupCourses(
+				config.getTablepath(), config.getTableURL(), "course", song);
+		if (entries.isEmpty() && courseEntries.isEmpty()) {
+			if (selector.main != null && selector.main.getMessageRenderer() != null) {
+				selector.main.getMessageRenderer().addMessage("No difficulty tables or courses contain this chart", 2000, Color.LIGHT_GRAY, 0);
+			}
 			return;
 		}
-		if (bar.updateBar(new TableLookupBar(selector, song, entries))) {
+		if (bar.updateBar(new TableLookupBar(selector, song, entries, courseEntries))) {
 			selector.play(FOLDER_OPEN);
 		}
 	});

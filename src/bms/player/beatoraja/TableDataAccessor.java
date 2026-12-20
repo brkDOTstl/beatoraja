@@ -92,7 +92,7 @@ public class TableDataAccessor {
 		try (DirectoryStream<Path> paths = Files.newDirectoryStream(Paths.get(tabledir))) {
 			for (Path p : paths) {
 				String fileName = p.getFileName().toString();
-				if (!fileName.endsWith(".bmt")) continue;
+				if (!fileName.toLowerCase(Locale.ROOT).endsWith(".bmt")) continue;
 				TableData td = TableData.read(p);
 				if (td == null) continue;
 				fileNameToTableNameMap.put(fileName, td.getName());
@@ -113,13 +113,33 @@ public class TableDataAccessor {
 	 * @param td 難易度表データ
 	 */
 	public void write(TableData td) {
-		TableData.write(Paths.get(tabledir + "/" + getFileName(td.getUrl()) + ".bmt"), td);
-		TableHashIndex.invalidate(tabledir);
+		writeWithResult(td);
+	}
+
+	public boolean writeWithResult(TableData td) {
+		if (td == null || td.getUrl() == null) {
+			return false;
+		}
+		final String fileName = getFileName(td.getUrl());
+		if (fileName == null) {
+			return false;
+		}
+		return writeWithResult(td, fileName + ".bmt");
 	}
 
 	public void write(TableData td, String filename) {
-		TableData.write(Paths.get(tabledir + "/" + filename), td);
-		TableHashIndex.invalidate(tabledir);
+		writeWithResult(td, filename);
+	}
+
+	public boolean writeWithResult(TableData td, String filename) {
+		if (td == null || tabledir == null || filename == null || filename.isEmpty()) {
+			return false;
+		}
+		final boolean written = TableData.writeWithResult(Paths.get(tabledir, filename), td);
+		if (written) {
+			TableHashIndex.invalidate(tabledir);
+		}
+		return written;
 	}
 
 	/**
@@ -150,7 +170,8 @@ public class TableDataAccessor {
 	public TableData readCache(String url) {
 		TableData td = null;
 		try (Stream<Path> paths = Files.list(Paths.get(tabledir))) {
-			return paths.filter(p -> p.getFileName().toString().equals(getFileName(url) + ".bmt")).findFirst()
+			final String expected = getFileName(url) + ".bmt";
+			return paths.filter(p -> p.getFileName().toString().equalsIgnoreCase(expected)).findFirst()
 					.map(p -> TableData.read(p)).orElse(null);
 		} catch (IOException e) {
 			return null;
@@ -183,6 +204,11 @@ public class TableDataAccessor {
 
 		public abstract TableData read();
 		public abstract void write(TableData td);
+
+		public boolean writeWithResult(TableData td) {
+			write(td);
+			return true;
+		}
 	}
 
 	public static class DifficultyTableAccessor extends TableAccessor {
@@ -256,6 +282,11 @@ public class TableDataAccessor {
 		@Override
 		public void write(TableData td) {
 			new TableDataAccessor(tabledir).write(td);
+		}
+
+		@Override
+		public boolean writeWithResult(TableData td) {
+			return new TableDataAccessor(tabledir).writeWithResult(td);
 		}
 	}
 	

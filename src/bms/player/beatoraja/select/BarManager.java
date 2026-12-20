@@ -270,14 +270,87 @@ public final class BarManager {
 		}
 	}
 
+	private enum EnclosingScopeKind {
+		NONE,
+		LOCAL_TABLE,
+		REMOTE_TABLE
+	}
+
+	private record EnclosingTableScope(EnclosingScopeKind kind, TableBar remoteTable) {
+		static final EnclosingTableScope NONE = new EnclosingTableScope(EnclosingScopeKind.NONE, null);
+		static final EnclosingTableScope LOCAL = new EnclosingTableScope(EnclosingScopeKind.LOCAL_TABLE, null);
+	}
+
+	/**
+	 * Single top-of-stack ownership rule shared by {@link #isBrowsingLocalTable()} and {@link #findEnclosingTableBar(Bar)}.
+	 * Stops at the innermost table/lookup/course/folder boundary so cross-table jumps never fall through to a stale outer table.
+	 */
+	private EnclosingTableScope resolveInnermostTableScope() {
+		for (int i = dir.size - 1; i >= 0; i--) {
+			DirectoryBar d = dir.get(i);
+			if (d instanceof TableLookupBar.CourseEntryBar ceb) {
+				TableHashIndex.CourseSource src = ceb.getEntry().source();
+				if (src == TableHashIndex.CourseSource.LOCAL_TABLE) {
+					return EnclosingTableScope.LOCAL;
+				}
+				if (src == TableHashIndex.CourseSource.TABLE
+						&& ceb.getTableUrl() != null && !ceb.getTableUrl().isEmpty()) {
+					TableBar resolved = findTableBar(ceb.getTableUrl(), null);
+					return resolved != null
+							? new EnclosingTableScope(EnclosingScopeKind.REMOTE_TABLE, resolved)
+							: EnclosingTableScope.NONE;
+				}
+				// LOCAL_COURSE or stale/unloaded remote source: truncate here (never fall through to outer table).
+				return EnclosingTableScope.NONE;
+			}
+			if (d instanceof TableLookupBar.TableEntryFolderBar tefb) {
+				if (tefb.getTableUrl() != null && !tefb.getTableUrl().isEmpty()) {
+					TableBar resolved = findTableBar(tefb.getTableUrl(), null);
+					return resolved != null
+							? new EnclosingTableScope(EnclosingScopeKind.REMOTE_TABLE, resolved)
+							: EnclosingTableScope.NONE;
+				}
+				if (localTable != null && Objects.equals(localTable.getTitle(), tefb.getTableName())) {
+					return EnclosingTableScope.LOCAL;
+				}
+				return EnclosingTableScope.NONE;
+			}
+			if (d instanceof TableLookupBar || d instanceof SameFolderBar || d instanceof FolderBar || d instanceof SearchWordBar) {
+				return EnclosingTableScope.NONE;
+			}
+			if (d instanceof TableBar tb) {
+				if (tb == localTable || tb == openLocalTable) {
+					return EnclosingTableScope.LOCAL;
+				}
+				return tb.getAccessor() != null
+						? new EnclosingTableScope(EnclosingScopeKind.REMOTE_TABLE, tb)
+						: EnclosingTableScope.NONE;
+			}
+		}
+		return EnclosingTableScope.NONE;
+	}
+
+	private boolean isBrowsingLocalTable() {
+		return resolveInnermostTableScope().kind() == EnclosingScopeKind.LOCAL_TABLE;
+	}
+
+	public boolean canHandleLocalTableUpdate(Bar selected) {
+		boolean browsingLocal = isBrowsingLocalTable();
+		boolean firstLoad = localTable == null && dir.size == 0 && selected == courses
+				&& select != null && select.resource != null && select.resource.getConfig() != null
+				&& Files.isRegularFile(Paths.get(select.resource.getConfig().getTablepath(), LocalTableFile.FILE_NAME));
+		return browsingLocal || firstLoad || (localTable != null && selected == localTable);
+	}
+
 	public boolean handleLocalTableUpdate(Bar selected) {
-		boolean browsingLocal = dir.size > 0 && (dir.first() == localTable || dir.first() == openLocalTable);
+		boolean browsingLocal = isBrowsingLocalTable();
 		boolean firstLoad = localTable == null && dir.size == 0 && selected == courses
 				&& Files.isRegularFile(Paths.get(select.resource.getConfig().getTablepath(), LocalTableFile.FILE_NAME));
 		if (!browsingLocal && !firstLoad && (localTable == null || selected != localTable)) return false;
-		var currentRoot = browsingLocal ? dir.first() : null;
+		var currentRoot = (dir.size > 0 && (dir.first() == localTable || dir.first() == openLocalTable))
+				? dir.first() : null;
 		boolean reloaded = reloadLocalTable();
-		if (reloaded) openLocalTable = currentRoot;
+		if (reloaded && currentRoot != null) openLocalTable = currentRoot;
 		select.main.getMessageRenderer().addMessage(
 				reloaded ? (browsingLocal ? "Local table reloaded. Return to the root and reopen it." : "Local table reloaded")
 						: "Local table reload failed. Previous table kept.",
@@ -357,6 +430,151 @@ public final class BarManager {
 		for (HashBar level : levels) {
 			if (level != null && folderName.equals(level.getTitle())) {
 				return level;
+			}
+		}
+		return null;
+	}
+
+	public TableBar findTableBar(String tableUrl, String tableName) {
+		if (tables == null) {
+			return null;
+		}
+		if (tableUrl != null && !tableUrl.isEmpty()) {
+			for (TableBar tb : tables) {
+				if (tb != null && tb != localTable && tb != openLocalTable && tb.getAccessor() != null
+						&& tableUrl.equals(tb.getUrl())) {
+					return tb;
+				}
+			}
+			return null;
+		}
+		// Never match a remote URL-backed TableBar merely by display title when tableUrl is empty.
+		if (tableName != null && !tableName.isEmpty()) {
+			for (TableBar tb : tables) {
+				if (tb != null && tb != localTable && tb != openLocalTable && tb.getAccessor() != null
+						&& (tb.getUrl() == null || tb.getUrl().isEmpty())
+						&& tableName.equals(tb.getTitle())) {
+					return tb;
+				}
+			}
+		}
+		return null;
+	}
+
+	public TableBar findEnclosingTableBar(Bar selected) {
+		if (selected instanceof TableBar tb) {
+			if (tb == localTable || tb == openLocalTable || tb.getAccessor() == null) {
+				return null;
+			}
+			return tb;
+		}
+		EnclosingTableScope scope = resolveInnermostTableScope();
+		return scope.kind() == EnclosingScopeKind.REMOTE_TABLE ? scope.remoteTable() : null;
+	}
+
+	public GradeBar findTableCourse(TableHashIndex.CourseEntry entry) {
+		if (entry == null) {
+			return null;
+		}
+		if (entry.source() == TableHashIndex.CourseSource.TABLE) {
+			String tableUrl = entry.tableUrl();
+			if (tableUrl == null || tableUrl.isEmpty() || tables == null) {
+				return null;
+			}
+			for (TableBar tb : tables) {
+				if (tb != null && tb != localTable && tb != openLocalTable && tableUrl.equals(tb.getUrl())) {
+					GradeBar grade = findCourseInTable(tb, entry);
+					if (grade != null) {
+						return grade;
+					}
+				}
+			}
+			return null;
+		}
+		if (entry.source() == TableHashIndex.CourseSource.LOCAL_TABLE) {
+			if (localTable != null) {
+				GradeBar grade = findCourseInTable(localTable, entry);
+				if (grade != null) {
+					return grade;
+				}
+			}
+			if (tables != null) {
+				for (TableBar tb : tables) {
+					if (tb != null && (tb == localTable || tb == openLocalTable
+							|| ((tb.getUrl() == null || tb.getUrl().isEmpty()) && entry.tableName().equals(tb.getTitle())))) {
+						GradeBar grade = findCourseInTable(tb, entry);
+						if (grade != null) {
+							return grade;
+						}
+					}
+				}
+			}
+			return null;
+		}
+		// LOCAL_COURSE entries resolve from their exact sourceFile JSON (never ambiguous across files).
+		return null;
+	}
+
+	public GradeBar findTableCourse(String tableUrl, String tableName, String courseName) {
+		if (courseName == null) {
+			return null;
+		}
+		if (tableUrl != null && !tableUrl.isEmpty()) {
+			if (tables != null) {
+				for (TableBar tb : tables) {
+					if (tb != null && tableUrl.equals(tb.getUrl())) {
+						GradeBar grade = findCourseInTable(tb, courseName);
+						if (grade != null) {
+							return grade;
+						}
+					}
+				}
+			}
+			return null;
+		}
+		if (tableName != null && !tableName.isEmpty() && tables != null) {
+			for (TableBar tb : tables) {
+				if (tb != null && (tb.getUrl() == null || tb.getUrl().isEmpty())
+						&& tableName.equals(tb.getTitle())) {
+					GradeBar grade = findCourseInTable(tb, courseName);
+					if (grade != null) {
+						return grade;
+					}
+				}
+			}
+		}
+		if (courses != null) {
+			return findCourseInTable(courses, courseName);
+		}
+		return null;
+	}
+
+	private static GradeBar findCourseInTable(TableBar table, TableHashIndex.CourseEntry entry) {
+		GradeBar[] grades = table.getGrades();
+		if (grades == null || grades.length == 0) {
+			return null;
+		}
+		int idx = entry.courseIndex();
+		if (idx >= 0 && idx < grades.length && grades[idx] != null
+				&& entry.matchesSongs(grades[idx].getSongDatas(), grades[idx].getTitle())) {
+			return grades[idx];
+		}
+		for (GradeBar grade : grades) {
+			if (grade != null && entry.matchesSongs(grade.getSongDatas(), grade.getTitle())) {
+				return grade;
+			}
+		}
+		return null;
+	}
+
+	private static GradeBar findCourseInTable(TableBar table, String courseName) {
+		GradeBar[] grades = table.getGrades();
+		if (grades == null) {
+			return null;
+		}
+		for (GradeBar grade : grades) {
+			if (grade != null && courseName.equals(grade.getTitle())) {
+				return grade;
 			}
 		}
 		return null;

@@ -81,6 +81,14 @@ public class CourseDataAccessor {
     }
 
     private CourseData[] read(Path p) {
+        return readFileReadOnly(p);
+    }
+
+    /** Strictly read-only course file parser (array + single-object fallback); never creates directories. */
+    static CourseData[] readFileReadOnly(Path p) {
+        if (p == null || !Files.isRegularFile(p)) {
+            return new CourseData[0];
+        }
         try (InputStream input = new BufferedInputStream(Files.newInputStream(p))) {
             Json json = new Json();
             json.setIgnoreUnknownFields(true);
@@ -118,6 +126,7 @@ public class CourseDataAccessor {
             Json json = new Json();
             json.setOutputType(JsonWriter.OutputType.json);
             SafeFiles.write(Paths.get(coursedir, name + ".json"), json.prettyPrint(cd).getBytes(StandardCharsets.UTF_8));
+            TableHashIndex.invalidateCourses(coursedir);
         } catch (IOException e) {
             e.printStackTrace();
         }

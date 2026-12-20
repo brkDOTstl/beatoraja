@@ -654,19 +654,21 @@ public class EventFactory {
 		 * 楽曲フォルダ/難易度表を更新する
 		 */
 		update_folder(211, state -> {
-			if(state instanceof MusicSelector selector) {
+			if (state instanceof MusicSelector selector) {
 				Bar selected = selector.getBarManager().getSelected();
 				if (selector.getBarManager().handleLocalTableUpdate(selected)) return;
-				if (selected instanceof FolderBar) {
-					selector.main.updateSong(((FolderBar) selected).getFolderData().getPath());
-				} else if (selected instanceof TableBar) {
-					selector.main.updateTable((TableBar) selected);
-				} else if (selected instanceof SongBar) {
-					final String path = ((SongBar) selected).getSongData().getPath();
-					if (path != null) {
-						selector.main.updateSong(Paths.get(path).getParent().toString());
+				if (selected instanceof FolderBar fb) {
+					selector.main.updateSong(fb.getFolderData().getPath());
+				} else if (selected instanceof TableBar tb && tb.getAccessor() != null) {
+					selector.main.updateTable(tb);
+				} else {
+					TableBar enclosing = selector.getBarManager().findEnclosingTableBar(selected);
+					if (enclosing != null) {
+						selector.main.updateTable(enclosing);
+					} else if (selected instanceof SongBar sb && sb.getSongData() != null && sb.getSongData().getPath() != null) {
+						selector.main.updateSong(Paths.get(sb.getSongData().getPath()).getParent().toString());
 					}
-				}				
+				}
 			}
 		}),
 		/**

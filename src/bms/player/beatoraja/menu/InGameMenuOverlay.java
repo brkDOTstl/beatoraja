@@ -351,6 +351,7 @@ public final class InGameMenuOverlay implements Disposable {
 		content.defaults().width(innerW - (root ? 0f : 10f)).spaceBottom(shortScreen ? 4f : 6f);
 		switch (view) {
 			case ROOT, SKIN_SETTINGS -> buildRootBody(content, shortScreen);
+			case LIBRARY -> buildLibraryBody(content, shortScreen);
 			case PLAY_SETTINGS -> buildPlaySettingsBody(content, compact);
 			case PRESETS -> buildPresetsBody(content, innerW < 550);
 			case SYSTEM_SETTINGS -> buildSystemSettingsBody(content, compact);
@@ -513,6 +514,7 @@ public final class InGameMenuOverlay implements Disposable {
 				case RESUME -> Symbol.PLAY;
 				case RESTART_PLAY -> Symbol.RETRY;
 				case ABORT_PLAY -> Symbol.STOP;
+				case LIBRARY -> Symbol.PRESET;
 				case PLAY_SETTINGS -> Symbol.MIXER;
 				case SKIN_SETTINGS -> Symbol.LAYERS;
 				case PRESETS -> Symbol.PRESET;
@@ -552,6 +554,41 @@ public final class InGameMenuOverlay implements Disposable {
 			}
 			boolean separate = symbol == Symbol.MIXER || symbol == Symbol.POWER;
 			content.add(btn).height(tight ? 38f : first ? 54f : 48f).padTop(separate ? (tight ? 4f : 9f) : 0f).row();
+			if (selected) focusedScrollTarget = btn;
+		}
+	}
+
+	private void buildLibraryBody(Table content, boolean tight) {
+		List<InGameMenuController.LibraryAction> actions = controller.getLibraryActions();
+		int focused = controller.getFocusedIndex();
+		for (int i = 0; i < actions.size(); i++) {
+			var a = actions.get(i);
+			boolean selected = i == focused;
+			Symbol symbol = switch (a.id()) {
+				case SORT_RECENT_PLAYED, CYCLE_SORT -> Symbol.MIXER;
+				case LOOKUP_TABLES_AND_COURSES -> Symbol.LAYERS;
+				case SCAN_ALL_SONGS, REFRESH_CURRENT_TABLE -> Symbol.RETRY;
+			};
+			var style = selected ? focusedRow : menuRow;
+			Color iconColor = !a.enabled() ? MUTED : selected ? MINT : SOFT;
+			TextButton btn = button(a.label(), style, () -> controller.executeLibraryAction(a.id()), tight);
+			btn.setName(a.id().name());
+			btn.setDisabled(!a.enabled());
+			Label text = btn.getLabel();
+			text.setAlignment(Align.left);
+			text.setEllipsis(true);
+			btn.clearChildren();
+			btn.pad(0, tight ? 13 : 17, 0, tight ? 12 : 16);
+			btn.add(theme.icon(symbol, iconColor)).size(22f).spaceRight(14f);
+			btn.add(text).growX().minWidth(0).left();
+			if (a.hint() != null && !a.hint().isBlank()) {
+				Label hint = truncate(a.hint(), a.enabled() ? (selected ? theme.accent : theme.secondary) : theme.faint);
+				hint.setAlignment(Align.right);
+				btn.add(hint).maxWidth(tight ? 180f : 260f).padLeft(10f);
+			} else if (!a.enabled()) {
+				btn.add(truncate("暂不可用", theme.faint)).maxWidth(96f).padLeft(10f);
+			}
+			content.add(btn).height(tight ? 40f : 48f).row();
 			if (selected) focusedScrollTarget = btn;
 		}
 	}

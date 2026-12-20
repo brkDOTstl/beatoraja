@@ -3,8 +3,10 @@ package bms.player.beatoraja.select;
 import bms.player.beatoraja.select.bar.Bar;
 import bms.player.beatoraja.select.bar.FolderBar;
 import bms.player.beatoraja.select.bar.SongBar;
+import bms.player.beatoraja.song.SongData;
 
 import java.util.Comparator;
+import java.util.Objects;
 
 /**
  * バーのソートアルゴリズム
@@ -218,6 +220,49 @@ public enum BarSorter {
 		}
 		return Long.compare(o1.getScore().getDate(), o2.getScore().getDate());
 	}),
+	/**
+	 * 最近プレイ日時降順ソート（未プレイ・日時0以下は末尾）
+	 */
+	RECENT_PLAYED((o1, o2) -> {
+		final int type1 = recentPlayedTypeRank(o1);
+		final int type2 = recentPlayedTypeRank(o2);
+		if (type1 != type2) {
+			return Integer.compare(type1, type2);
+		}
+		if (type1 == 0) {
+			final SongBar s1 = (SongBar) o1;
+			final SongBar s2 = (SongBar) o2;
+			final long d1 = s1.getScore() != null ? s1.getScore().getDate() : 0L;
+			final long d2 = s2.getScore() != null ? s2.getScore().getDate() : 0L;
+			final boolean p1 = d1 > 0L;
+			final boolean p2 = d2 > 0L;
+			if (p1 != p2) {
+				return p1 ? -1 : 1;
+			}
+			if (p1) {
+				final int dateCmp = Long.compare(d2, d1);
+				if (dateCmp != 0) {
+					return dateCmp;
+				}
+			}
+			final SongData sd1 = s1.getSongData();
+			final SongData sd2 = s2.getSongData();
+			final String t1 = Objects.toString(sd1 != null ? sd1.getTitle() : null, "");
+			final String t2 = Objects.toString(sd2 != null ? sd2.getTitle() : null, "");
+			final int titleCmp = t1.compareToIgnoreCase(t2);
+			if (titleCmp != 0) {
+				return titleCmp;
+			}
+			final int diffCmp = Integer.compare(sd1 != null ? sd1.getDifficulty() : 0, sd2 != null ? sd2.getDifficulty() : 0);
+			if (diffCmp != 0) {
+				return diffCmp;
+			}
+			return songTieBreakKey(sd1).compareToIgnoreCase(songTieBreakKey(sd2));
+		}
+		final String t1 = Objects.toString(o1 != null ? o1.getTitle() : null, "");
+		final String t2 = Objects.toString(o2 != null ? o2.getTitle() : null, "");
+		return t1.compareToIgnoreCase(t2);
+	}),
 	RIVALCOMPARE_CLEAR((o1, o2) -> {
 		if (!(o1 instanceof SongBar) || !(o2 instanceof SongBar)) {
 			return TITLE.sorter.compare(o1, o2);
@@ -268,8 +313,31 @@ public enum BarSorter {
 	public boolean isScoreDependent() {
 		return switch (this) {
 			case TITLE, ARTIST, BPM, LENGTH, LEVEL -> false;
-			case CLEAR, SCORE, MISSCOUNT, DURATION, LASTUPDATE, RIVALCOMPARE_CLEAR, RIVALCOMPARE_SCORE -> true;
+			case CLEAR, SCORE, MISSCOUNT, DURATION, LASTUPDATE, RECENT_PLAYED, RIVALCOMPARE_CLEAR, RIVALCOMPARE_SCORE -> true;
 		};
+	}
+
+	private static int recentPlayedTypeRank(Bar bar) {
+		if (bar instanceof SongBar) {
+			return 0;
+		}
+		if (bar instanceof FolderBar) {
+			return 1;
+		}
+		return 2;
+	}
+
+	private static String songTieBreakKey(SongData sd) {
+		if (sd == null) {
+			return "";
+		}
+		if (sd.getSha256() != null && !sd.getSha256().isEmpty()) {
+			return sd.getSha256();
+		}
+		if (sd.getMd5() != null && !sd.getMd5().isEmpty()) {
+			return sd.getMd5();
+		}
+		return Objects.toString(sd.getPath(), "");
 	}
 
 	/**
@@ -282,7 +350,7 @@ public enum BarSorter {
 			boolean firstMissing = first instanceof SongBar song && !song.existsSong();
 			boolean secondMissing = second instanceof SongBar song && !song.existsSong();
 			if (firstMissing && secondMissing) {
-				return first.getTitle().compareToIgnoreCase(second.getTitle());
+				return Objects.toString(first.getTitle(), "").compareToIgnoreCase(Objects.toString(second.getTitle(), ""));
 			}
 			if (firstMissing != secondMissing) {
 				return firstMissing ? 1 : -1;

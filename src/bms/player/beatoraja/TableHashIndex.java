@@ -7,8 +7,11 @@ import java.nio.file.Paths;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.HashMap;
+import java.util.IdentityHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
@@ -35,20 +38,100 @@ public final class TableHashIndex {
 	public record TableEntry(int order, String tableUrl, String tableName, String folderName) {
 	}
 
+	public enum CourseSource {
+		TABLE,
+		LOCAL_TABLE,
+		LOCAL_COURSE
+	}
+
+	/**
+	 * 1-based stage membership ({@code stageIndex} in {@code 1..totalStages}) for pure-hash course lookup.
+	 * Retains exact provenance ({@code source}, {@code sourceFile}, {@code courseIndex}, and target slot hashes)
+	 * so duplicate course names across tables, same-table courses, or standalone JSON files always resolve accurately.
+	 */
+	public record CourseEntry(
+			int order,
+			CourseSource source,
+			String tableUrl,
+			String tableName,
+			String sourceFile,
+			int courseIndex,
+			String courseName,
+			int stageIndex,
+			int totalStages,
+			String slotMd5,
+			String slotSha256) {
+
+		public CourseEntry(int order, String tableUrl, String tableName, String courseName, int stageIndex, int totalStages) {
+			this(order,
+					(tableUrl != null && !tableUrl.isEmpty()) ? CourseSource.TABLE : CourseSource.LOCAL_COURSE,
+					tableUrl != null ? tableUrl : "",
+					tableName != null ? tableName : "",
+					"",
+					-1,
+					courseName != null ? courseName : "",
+					stageIndex,
+					totalStages,
+					"",
+					"");
+		}
+
+		public boolean matchesCourse(CourseData cd) {
+			if (cd == null) {
+				return false;
+			}
+			return matchesSongs(cd.getSong(), cd.getName());
+		}
+
+		public boolean matchesSongs(SongData[] songs, String candidateName) {
+			String normalizedCandidate = candidateName != null ? candidateName : "";
+			String expectedName = courseName != null ? courseName : "";
+			if (!expectedName.equals(normalizedCandidate)) {
+				return false;
+			}
+			if (songs == null || songs.length != totalStages) {
+				return false;
+			}
+			int idx = stageIndex - 1;
+			if (idx < 0 || idx >= songs.length || songs[idx] == null) {
+				return false;
+			}
+			boolean hasMd5 = slotMd5 != null && !slotMd5.isEmpty();
+			boolean hasSha = slotSha256 != null && !slotSha256.isEmpty();
+			if (!hasMd5 && !hasSha) {
+				return true;
+			}
+			String candMd5 = normalizeHash(songs[idx].getMd5());
+			String candSha = normalizeHash(songs[idx].getSha256());
+			if (hasMd5 && slotMd5.equals(candMd5)) {
+				return true;
+			}
+			if (hasSha && slotSha256.equals(candSha)) {
+				return true;
+			}
+			return false;
+		}
+	}
+
 	private record FileStamp(String name, long size, long mtimeNanos, boolean directory) {
 	}
 
 	private record CacheKey(String normalizedDir, List<String> urls, long generation, List<FileStamp> files) {
 	}
 
+	private record CourseDirCacheKey(String normalizedDir, long generation, List<FileStamp> files) {
+	}
+
 	private record CachedEntry(
 			CacheKey key,
 			Map<String, List<TableEntry>> md5Index,
-			Map<String, List<TableEntry>> sha256Index) {
+			Map<String, List<TableEntry>> sha256Index,
+			Map<String, List<CourseEntry>> courseMd5Index,
+			Map<String, List<CourseEntry>> courseSha256Index) {
 
 		TableMatch find(String md5, String sha256) {
-			List<TableEntry> md5List = isNonEmpty(md5) ? md5Index.get(md5) : null;
-			List<TableEntry> shaList = isNonEmpty(sha256) ? sha256Index.get(sha256) : null;
+			List<TableEntry> md5List = md5 != null ? md5Index.get(md5) : null;
+			List<TableEntry> shaList = sha256 != null ? sha256Index.get(sha256) : null;
 			TableEntry md5Hit = (md5List != null && !md5List.isEmpty()) ? md5List.get(0) : null;
 			TableEntry shaHit = (shaList != null && !shaList.isEmpty()) ? shaList.get(0) : null;
 			TableEntry best;
@@ -63,8 +146,8 @@ public final class TableHashIndex {
 		}
 
 		List<TableEntry> findAll(String md5, String sha256) {
-			List<TableEntry> md5List = isNonEmpty(md5) ? md5Index.get(md5) : null;
-			List<TableEntry> shaList = isNonEmpty(sha256) ? sha256Index.get(sha256) : null;
+			List<TableEntry> md5List = md5 != null ? md5Index.get(md5) : null;
+			List<TableEntry> shaList = sha256 != null ? sha256Index.get(sha256) : null;
 			if ((md5List == null || md5List.isEmpty()) && (shaList == null || shaList.isEmpty())) {
 				return List.of();
 			}
@@ -94,11 +177,33 @@ public final class TableHashIndex {
 			}
 			return Collections.unmodifiableList(merged);
 		}
+
+		List<CourseEntry> findCourses(String md5, String sha256) {
+			return mergeCourseHits(
+					md5 != null ? courseMd5Index.get(md5) : null,
+					sha256 != null ? courseSha256Index.get(sha256) : null);
+		}
 	}
 
+	private record CachedCourseDir(
+			CourseDirCacheKey key,
+			Map<String, List<CourseEntry>> courseMd5Index,
+			Map<String, List<CourseEntry>> courseSha256Index) {
+
+		List<CourseEntry> findCourses(String md5, String sha256) {
+			return mergeCourseHits(
+					md5 != null ? courseMd5Index.get(md5) : null,
+					sha256 != null ? courseSha256Index.get(sha256) : null);
+		}
+	}
+
+	private static final String[] EMPTY_URLS = new String[0];
 	private static final ConcurrentHashMap<String, AtomicLong> generations = new ConcurrentHashMap<>();
 	private static final Object cacheLock = new Object();
 	private static CachedEntry cached;
+	private static final ConcurrentHashMap<String, AtomicLong> courseGenerations = new ConcurrentHashMap<>();
+	private static final Object courseCacheLock = new Object();
+	private static CachedCourseDir cachedCourseDir;
 	private static final AtomicLong buildCount = new AtomicLong();
 
 	private TableHashIndex() {
@@ -117,11 +222,28 @@ public final class TableHashIndex {
 		}
 	}
 
+	public static void invalidateCourses(String coursedir) {
+		if (coursedir == null) {
+			return;
+		}
+		String norm = normalizeDir(coursedir);
+		courseGenerations.computeIfAbsent(norm, k -> new AtomicLong()).incrementAndGet();
+		synchronized (courseCacheLock) {
+			if (cachedCourseDir != null && cachedCourseDir.key().normalizedDir().equals(norm)) {
+				cachedCourseDir = null;
+			}
+		}
+	}
+
 	public static void clearCacheForTest() {
 		generations.clear();
+		courseGenerations.clear();
 		buildCount.set(0);
 		synchronized (cacheLock) {
 			cached = null;
+		}
+		synchronized (courseCacheLock) {
+			cachedCourseDir = null;
 		}
 	}
 
@@ -133,9 +255,9 @@ public final class TableHashIndex {
 		if (tabledir == null || urls == null || urls.length == 0 || song == null) {
 			return null;
 		}
-		final String md5 = song.getMd5();
-		final String sha256 = song.getSha256();
-		if (!isNonEmpty(md5) && !isNonEmpty(sha256)) {
+		final String md5 = normalizeHash(song.getMd5());
+		final String sha256 = normalizeHash(song.getSha256());
+		if (md5 == null && sha256 == null) {
 			return null;
 		}
 		CachedEntry entry = getOrBuildIndex(tabledir, urls);
@@ -151,13 +273,98 @@ public final class TableHashIndex {
 		if (tabledir == null || urls == null || urls.length == 0 || song == null) {
 			return List.of();
 		}
-		final String md5 = song.getMd5();
-		final String sha256 = song.getSha256();
-		if (!isNonEmpty(md5) && !isNonEmpty(sha256)) {
+		final String md5 = normalizeHash(song.getMd5());
+		final String sha256 = normalizeHash(song.getSha256());
+		if (md5 == null && sha256 == null) {
 			return List.of();
 		}
 		CachedEntry entry = getOrBuildIndex(tabledir, urls);
 		return entry != null ? entry.findAll(md5, sha256) : List.of();
+	}
+
+	public static List<CourseEntry> lookupCourses(String tabledir, String[] urls, SongData song) {
+		return lookupCourses(tabledir, urls, null, song);
+	}
+
+	/**
+	 * Pure-hash reverse lookup for course stages matching {@code song} across configured table URLs,
+	 * {@link LocalTableFile#FILE_NAME} in {@code tabledir}, and standalone JSON courses in {@code coursedir}.
+	 * Strictly read-only: never creates directories and never falls back to title matching.
+	 * Preserves all duplicate stage appearances while deduplicating exact dual MD5+SHA-256 hits on the same stage slot.
+	 */
+	public static List<CourseEntry> lookupCourses(String tabledir, String[] urls, String coursedir, SongData song) {
+		if (song == null) {
+			return List.of();
+		}
+		final String md5 = normalizeHash(song.getMd5());
+		final String sha256 = normalizeHash(song.getSha256());
+		if (md5 == null && sha256 == null) {
+			return List.of();
+		}
+		List<CourseEntry> tableHits = List.of();
+		if (tabledir != null && !tabledir.isEmpty()) {
+			CachedEntry entry = getOrBuildIndex(tabledir, urls != null ? urls : EMPTY_URLS);
+			if (entry != null) {
+				tableHits = entry.findCourses(md5, sha256);
+			}
+		}
+		List<CourseEntry> dirHits = List.of();
+		if (coursedir != null && !coursedir.isEmpty()) {
+			CachedCourseDir courseDir = getOrBuildCourseDirIndex(coursedir);
+			if (courseDir != null) {
+				dirHits = courseDir.findCourses(md5, sha256);
+			}
+		}
+		if (dirHits.isEmpty()) {
+			return tableHits;
+		}
+		if (tableHits.isEmpty()) {
+			return dirHits;
+		}
+		List<CourseEntry> combined = new ArrayList<>(tableHits.size() + dirHits.size());
+		combined.addAll(tableHits);
+		int baseOrder = tableHits.get(tableHits.size() - 1).order() + 1;
+		for (CourseEntry hit : dirHits) {
+			combined.add(new CourseEntry(
+					baseOrder + hit.order(),
+					hit.source(),
+					hit.tableUrl(),
+					hit.tableName(),
+					hit.sourceFile(),
+					hit.courseIndex(),
+					hit.courseName(),
+					hit.stageIndex(),
+					hit.totalStages(),
+					hit.slotMd5(),
+					hit.slotSha256()));
+		}
+		return Collections.unmodifiableList(combined);
+	}
+
+	private static List<CourseEntry> mergeCourseHits(List<CourseEntry> md5List, List<CourseEntry> shaList) {
+		if ((md5List == null || md5List.isEmpty()) && (shaList == null || shaList.isEmpty())) {
+			return List.of();
+		}
+		int mLen = md5List != null ? md5List.size() : 0;
+		int sLen = shaList != null ? shaList.size() : 0;
+		List<CourseEntry> merged = new ArrayList<>(mLen + sLen);
+		int i = 0;
+		int j = 0;
+		int lastOrder = -1;
+		while (i < mLen || j < sLen) {
+			CourseEntry next;
+			if (j >= sLen || (i < mLen && md5List.get(i).order() <= shaList.get(j).order())) {
+				next = md5List.get(i++);
+			} else {
+				next = shaList.get(j++);
+			}
+			if (next.order() == lastOrder) {
+				continue;
+			}
+			lastOrder = next.order();
+			merged.add(next);
+		}
+		return Collections.unmodifiableList(merged);
 	}
 
 	private static CachedEntry getOrBuildIndex(String tabledir, String[] urls) {
@@ -179,13 +386,22 @@ public final class TableHashIndex {
 
 		// Parse all entries in tabledir (matching TableDataAccessor.readAllExcept(null) scope).
 		List<TableData> parsedTables = new ArrayList<>(listedPaths.size());
+		List<String> parsedTableFiles = new ArrayList<>(listedPaths.size());
+		TableData localTableData = null;
+		String localTableFile = "";
 		boolean cacheable = true;
 		for (Path path : listedPaths) {
 			TableData td = TableData.read(path);
 			if (td != null) {
+				String normalizedPath = path.toAbsolutePath().normalize().toString();
 				parsedTables.add(td);
+				parsedTableFiles.add(normalizedPath);
+				if (localTableData == null && path.getFileName().toString().equalsIgnoreCase(LocalTableFile.FILE_NAME)) {
+					localTableData = td;
+					localTableFile = normalizedPath;
+				}
 			} else if (!Files.isDirectory(path)) {
-				String fname = path.getFileName().toString().toLowerCase();
+				String fname = path.getFileName().toString().toLowerCase(Locale.ROOT);
 				if (fname.endsWith(".bmt") || fname.endsWith(".json")) {
 					// A table file failed to parse (e.g. concurrent write in progress); return best-effort
 					// without poisoning the cache.
@@ -196,47 +412,77 @@ public final class TableHashIndex {
 
 		Map<String, List<TableEntry>> md5Index = new HashMap<>();
 		Map<String, List<TableEntry>> sha256Index = new HashMap<>();
+		Map<String, List<CourseEntry>> courseMd5Index = new HashMap<>();
+		Map<String, List<CourseEntry>> courseSha256Index = new HashMap<>();
+		IdentityHashMap<TableData, Boolean> courseIndexed = new IdentityHashMap<>();
 		int nextOrder = 0;
+		int[] nextCourseOrder = { 0 };
 		for (String url : urlList) {
 			if (url == null) {
 				continue;
 			}
-			for (TableData td : parsedTables) {
+			for (int t = 0; t < parsedTables.size(); t++) {
+				TableData td = parsedTables.get(t);
+				String tableFile = parsedTableFiles.get(t);
 				if (url.equals(td.getUrl())) {
-					TableFolder[] folders = td.getFolder();
-					if (folders == null) {
-						continue;
-					}
 					String tableName = td.getName() != null ? td.getName() : "";
-					for (TableFolder tf : folders) {
-						if (tf == null) {
-							continue;
-						}
-						SongData[] songs = tf.getSong();
-						if (songs == null) {
-							continue;
-						}
-						String folderName = tf.getName() != null ? tf.getName() : "";
-						for (SongData ts : songs) {
-							if (ts == null) {
+					TableFolder[] folders = td.getFolder();
+					if (folders != null) {
+						for (TableFolder tf : folders) {
+							if (tf == null) {
 								continue;
 							}
-							int order = nextOrder++;
-							TableEntry match = new TableEntry(order, url, tableName, folderName);
-							if (isNonEmpty(ts.getMd5())) {
-								md5Index.computeIfAbsent(ts.getMd5(), k -> new ArrayList<>(1)).add(match);
+							SongData[] songs = tf.getSong();
+							if (songs == null) {
+								continue;
 							}
-							if (isNonEmpty(ts.getSha256())) {
-								sha256Index.computeIfAbsent(ts.getSha256(), k -> new ArrayList<>(1)).add(match);
+							String folderName = tf.getName() != null ? tf.getName() : "";
+							for (SongData ts : songs) {
+								if (ts == null) {
+									continue;
+								}
+								int order = nextOrder++;
+								TableEntry match = new TableEntry(order, url, tableName, folderName);
+								String md5 = normalizeHash(ts.getMd5());
+								String sha256 = normalizeHash(ts.getSha256());
+								if (md5 != null) {
+									md5Index.computeIfAbsent(md5, k -> new ArrayList<>(1)).add(match);
+								}
+								if (sha256 != null) {
+									sha256Index.computeIfAbsent(sha256, k -> new ArrayList<>(1)).add(match);
+								}
 							}
 						}
 					}
+					indexTableCourses(
+							td.getCourse(),
+							CourseSource.TABLE,
+							url,
+							tableName,
+							tableFile,
+							nextCourseOrder,
+							courseMd5Index,
+							courseSha256Index);
+					courseIndexed.put(td, Boolean.TRUE);
 				}
 			}
 		}
+		if (localTableData != null && !courseIndexed.containsKey(localTableData)) {
+			String localUrl = localTableData.getUrl() != null ? localTableData.getUrl() : "";
+			String localName = localTableData.getName() != null ? localTableData.getName() : "";
+			indexTableCourses(
+					localTableData.getCourse(),
+					CourseSource.LOCAL_TABLE,
+					localUrl,
+					localName,
+					localTableFile,
+					nextCourseOrder,
+					courseMd5Index,
+					courseSha256Index);
+		}
 
 		buildCount.incrementAndGet();
-		CachedEntry built = new CachedEntry(key, md5Index, sha256Index);
+		CachedEntry built = new CachedEntry(key, md5Index, sha256Index, courseMd5Index, courseSha256Index);
 		if (cacheable && generationOf(normDir) == genBefore) {
 			synchronized (cacheLock) {
 				if (generationOf(normDir) == genBefore) {
@@ -245,6 +491,123 @@ public final class TableHashIndex {
 			}
 		}
 		return built;
+	}
+
+	private static CachedCourseDir getOrBuildCourseDirIndex(String coursedir) {
+		final Path dir = Paths.get(coursedir);
+		if (!Files.isDirectory(dir)) {
+			return null;
+		}
+		final String normDir = normalizeDir(coursedir);
+		final long genBefore = courseGenerationOf(normDir);
+		final List<Path> listedPaths = new ArrayList<>();
+		final List<FileStamp> stamps = fingerprintDirectory(dir, listedPaths);
+		if (stamps == null) {
+			return null;
+		}
+
+		final CourseDirCacheKey key = new CourseDirCacheKey(normDir, genBefore, stamps);
+		synchronized (courseCacheLock) {
+			if (cachedCourseDir != null && cachedCourseDir.key().equals(key)) {
+				return cachedCourseDir;
+			}
+		}
+
+		List<Path> jsonFiles = new ArrayList<>();
+		for (Path p : listedPaths) {
+			String name = p.getFileName().toString();
+			if (Files.isRegularFile(p) && name.length() > 5 && name.toLowerCase(Locale.ROOT).endsWith(".json")) {
+				jsonFiles.add(p);
+			}
+		}
+		jsonFiles.sort(Comparator.comparing((Path p) -> p.getFileName().toString().toLowerCase(Locale.ROOT))
+				.thenComparing(p -> p.getFileName().toString()));
+
+		Map<String, List<CourseEntry>> courseMd5Index = new HashMap<>();
+		Map<String, List<CourseEntry>> courseSha256Index = new HashMap<>();
+		int[] nextCourseOrder = { 0 };
+		for (Path p : jsonFiles) {
+			String fileName = p.getFileName().toString();
+			String stem = fileName.substring(0, fileName.length() - 5);
+			CourseData[] courses = CourseDataAccessor.readFileReadOnly(p);
+			indexTableCourses(
+					courses,
+					CourseSource.LOCAL_COURSE,
+					"",
+					"COURSE / " + stem,
+					p.toAbsolutePath().normalize().toString(),
+					nextCourseOrder,
+					courseMd5Index,
+					courseSha256Index);
+		}
+
+		CachedCourseDir built = new CachedCourseDir(key, courseMd5Index, courseSha256Index);
+		if (courseGenerationOf(normDir) == genBefore) {
+			synchronized (courseCacheLock) {
+				if (courseGenerationOf(normDir) == genBefore) {
+					cachedCourseDir = built;
+				}
+			}
+		}
+		return built;
+	}
+
+	private static void indexTableCourses(
+			CourseData[] courses,
+			CourseSource source,
+			String tableUrl,
+			String tableName,
+			String sourceFile,
+			int[] nextCourseOrder,
+			Map<String, List<CourseEntry>> courseMd5Index,
+			Map<String, List<CourseEntry>> courseSha256Index) {
+		if (courses == null || courses.length == 0) {
+			return;
+		}
+		final String safeUrl = tableUrl != null ? tableUrl : "";
+		final String safeTableName = tableName != null ? tableName : "";
+		final String safeSourceFile = sourceFile != null ? sourceFile : "";
+		for (int courseIdx = 0; courseIdx < courses.length; courseIdx++) {
+			CourseData cd = courses[courseIdx];
+			if (cd == null) {
+				continue;
+			}
+			SongData[] songs = cd.getSong();
+			if (songs == null || songs.length == 0) {
+				continue;
+			}
+			String courseName = cd.getName() != null ? cd.getName() : "";
+			for (int stage = 0; stage < songs.length; stage++) {
+				SongData cs = songs[stage];
+				if (cs == null) {
+					continue;
+				}
+				String md5 = normalizeHash(cs.getMd5());
+				String sha256 = normalizeHash(cs.getSha256());
+				if (md5 == null && sha256 == null) {
+					continue;
+				}
+				int order = nextCourseOrder[0]++;
+				CourseEntry entry = new CourseEntry(
+						order,
+						source,
+						safeUrl,
+						safeTableName,
+						safeSourceFile,
+						courseIdx,
+						courseName,
+						stage + 1,
+						songs.length,
+						md5 != null ? md5 : "",
+						sha256 != null ? sha256 : "");
+				if (md5 != null) {
+					courseMd5Index.computeIfAbsent(md5, k -> new ArrayList<>(1)).add(entry);
+				}
+				if (sha256 != null) {
+					courseSha256Index.computeIfAbsent(sha256, k -> new ArrayList<>(1)).add(entry);
+				}
+			}
+		}
 	}
 
 	private static List<FileStamp> fingerprintDirectory(Path dir, List<Path> listedOut) {
@@ -288,6 +651,11 @@ public final class TableHashIndex {
 		return counter != null ? counter.get() : 0L;
 	}
 
+	private static long courseGenerationOf(String normDir) {
+		AtomicLong counter = courseGenerations.get(normDir);
+		return counter != null ? counter.get() : 0L;
+	}
+
 	private static String normalizeDir(String tabledir) {
 		try {
 			return Paths.get(tabledir).toAbsolutePath().normalize().toString();
@@ -296,7 +664,11 @@ public final class TableHashIndex {
 		}
 	}
 
-	private static boolean isNonEmpty(String s) {
-		return s != null && !s.isEmpty();
+	private static String normalizeHash(String s) {
+		if (s == null) {
+			return null;
+		}
+		final String trimmed = s.trim();
+		return trimmed.isEmpty() ? null : trimmed.toLowerCase(Locale.ROOT);
 	}
 }

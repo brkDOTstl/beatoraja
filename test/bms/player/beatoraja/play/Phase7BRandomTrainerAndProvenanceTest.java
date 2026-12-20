@@ -83,6 +83,8 @@ import bms.player.beatoraja.song.SongData;
  *   <li>Section 3: Sidecar DB provenance, per-metric splits, delete sync, rollback triggers, &amp; read-only guard</li>
  *   <li>Section 4: {@link ReplayData}, training speed/judge isolation, {@code #RANDOM}/retry parity, &amp; IR gates</li>
  *   <li>Section 5: Dan/Course constraint integrity ({@code CLASS}/{@code MIRROR} rules, slot isolation, &amp; config preservation)</li>
+ *   <li>Section 6: Toolbox {@code 鎖}/{@code 組} {@link BMSPlayer} lifecycle ({@code #774}/{@code #776}), {@code manualOnceVersion},
+ *       {@code generateGroupPermutation}, {@code mirrorLocks}, {@code moveLaneSkipLocked}, &amp; all 8 keymodes</li>
  * </ul>
  */
 public final class Phase7BRandomTrainerAndProvenanceTest {
@@ -95,11 +97,13 @@ public final class Phase7BRandomTrainerAndProvenanceTest {
 		testSection3SidecarDbProvenanceAndTransactionAtomicity();
 		testSection4ReplayDataTrainingSpeedJudgeAndIrGates();
 		testSection5DanCourseConstraintIntegrity();
+		testSection6ToolboxLifecycleGroupMirrorMoveAndAllKeymodes();
 		System.out.println("Phase7BRandomTrainerAndProvenanceTest PASSED (" + passedSections
-				+ "/5 sections: FixedLaneShuffleModifier & RandomTrainerConfig presets/constraints, "
+				+ "/6 sections: FixedLaneShuffleModifier & RandomTrainerConfig presets/constraints, "
 				+ "PlayProvenance/mixed-DP/course/S-RAN parity, sidecar DB provenance & atomic rollback, "
 				+ "ReplayData/training-speed-judge/IR gate & retry isolation, "
-				+ "Dan/Course CLASS/MIRROR constraint integrity & option-slot isolation)");
+				+ "Dan/Course CLASS/MIRROR constraint integrity & option-slot isolation, "
+				+ "Toolbox #774/#776 lifecycle, group/mirror/skip-locked & all 8 keymodes)");
 	}
 
 	// ============================================================================================
@@ -1386,6 +1390,261 @@ public final class Phase7BRandomTrainerAndProvenanceTest {
 	}
 
 	// ============================================================================================
+	// Section 6: Toolbox #774/#776 BMSPlayer Lifecycle, Group/Mirror/Move & All 8 Keymodes
+	// ============================================================================================
+
+	private static void testSection6ToolboxLifecycleGroupMirrorMoveAndAllKeymodes() throws Exception {
+		// 6A. resolveTrainerPermutationDetailed pure/non-consuming for 鎖/組 with RANDOM vs non-RANDOM
+		final int[] base3617425 = new int[] { 2, 5, 0, 6, 3, 1, 4 }; // 1-based "3617425"
+		final int[] lockSlot1Key6 = new int[] { -1, 5, -1, -1, -1, -1, -1 }; // slot 1 -> key 5 (display "6")
+
+		RandomTrainerConfig rtc = new RandomTrainerConfig();
+		rtc.setArrangementMode(0, ArrangementMode.CONSTRAINED_RANDOM);
+		rtc.setFixedLanes(0, base3617425);
+		rtc.setLockedPositions(0, lockSlot1Key6);
+		rtc.setLockRandom(0, true);
+		rtc.setPendingManualOnce(0, true);
+		final long armedVersion = rtc.getManualOnceVersion(0);
+		check(armedVersion > 0L, "arming pendingManualOnce increments manualOnceVersion");
+
+		// Non-RANDOM (IDENTITY=0, MIRROR=1, S-RAN=4) -> returns null AND preserves pendingManualOnce!
+		for (int nonRandomOpt : new int[] { 0, 1, 4 }) {
+			ReplayData rdNonRandom = new ReplayData();
+			rdNonRandom.randomoption = nonRandomOpt;
+			rdNonRandom.randomoptionseed = 1001L;
+			BMSPlayer.TrainerPermutationResolution resNon = BMSPlayer.resolveTrainerPermutationDetailed(
+					rtc, Mode.BEAT_7K, 0, false, 7, rdNonRandom);
+			check(resNon == null, "toolbox 鎖 with non-RANDOM option " + nonRandomOpt + " returns null");
+			check(rtc.isPendingManualOnce(0),
+					"non-RANDOM option " + nonRandomOpt + " preserves pendingManualOnce");
+		}
+
+		// 組 alone with non-RANDOM also returns null; with RANDOM returns valid group permutation!
+		RandomTrainerConfig groupOnlyRtc = new RandomTrainerConfig();
+		groupOnlyRtc.setArrangementMode(0, ArrangementMode.CONSTRAINED_RANDOM);
+		groupOnlyRtc.setFixedLanes(0, base3617425);
+		groupOnlyRtc.setGroupColor(0, true);
+		ReplayData rdId = new ReplayData();
+		rdId.randomoption = 0;
+		check(BMSPlayer.resolveTrainerPermutationDetailed(groupOnlyRtc, Mode.BEAT_7K, 0, false, 7, rdId) == null,
+				"toolbox 組 with IDENTITY returns null");
+		ReplayData rdSRan = new ReplayData();
+		rdSRan.randomoption = 4;
+		check(BMSPlayer.resolveTrainerPermutationDetailed(groupOnlyRtc, Mode.BEAT_7K, 0, false, 7, rdSRan) == null,
+				"toolbox 組 with S-RAN returns null");
+		ReplayData rdRan = new ReplayData();
+		rdRan.randomoption = 2;
+		rdRan.randomoptionseed = 7777L;
+		BMSPlayer.TrainerPermutationResolution groupRes = BMSPlayer.resolveTrainerPermutationDetailed(
+				groupOnlyRtc, Mode.BEAT_7K, 0, false, 7, rdRan);
+		check(groupRes != null && !groupRes.usesPendingManualOnce() && groupRes.permutation() != null,
+				"toolbox 組 with RANDOM returns non-null group permutation");
+
+		// 鎖 with RANDOM: pure/non-consuming across repeated calls!
+		ReplayData rdRandom = new ReplayData();
+		rdRandom.randomoption = 2;
+		rdRandom.randomoptionseed = 2026L;
+		BMSPlayer.TrainerPermutationResolution planned1 = BMSPlayer.resolveTrainerPermutationDetailed(
+				rtc, Mode.BEAT_7K, 0, false, 7, rdRandom);
+		BMSPlayer.TrainerPermutationResolution planned2 = BMSPlayer.resolveTrainerPermutationDetailed(
+				rtc, Mode.BEAT_7K, 0, false, 7, rdRandom);
+		check(planned1 != null && planned1.usesPendingManualOnce(), "鎖+RANDOM plans pendingManualOnce");
+		checkArrayEq(base3617425, planned1.permutation(), "鎖+RANDOM returns planned 3617425");
+		checkEq(armedVersion, planned1.manualOnceVersion(), "planned resolution captures exact manualOnceVersion");
+		check(planned2 != null && planned2.usesPendingManualOnce()
+				&& Arrays.equals(base3617425, planned2.permutation()),
+				"resolveTrainerPermutationDetailed is pure & repeatable");
+		check(rtc.isPendingManualOnce(0), "resolveTrainerPermutationDetailed NEVER consumes pendingManualOnce");
+
+		// 6B. 5K/7K lane-count mismatch preserves pendingManualOnce
+		ReplayData rd5k = new ReplayData();
+		rd5k.randomoption = 2;
+		rd5k.randomoptionseed = 5050L;
+		BMSPlayer.TrainerPermutationResolution mismatch5k = BMSPlayer.resolveTrainerPermutationDetailed(
+				rtc, Mode.BEAT_5K, 0, false, 5, rd5k);
+		check(mismatch5k == null || !mismatch5k.usesPendingManualOnce(),
+				"5K chart with 7K stored fixedLanes does not use 7K pendingManualOnce");
+		check(rtc.isPendingManualOnce(0), "5K/7K lane-count mismatch preserves pendingManualOnce");
+
+		// 6C. Cancel before STATE_PLAY preserves pendingManualOnce; BMSPlayer.consumePlannedManualOnce consumes once
+		BMSPlayer abortedPlayer = allocate(BMSPlayer.class);
+		PlayerResource abortedRes = allocate(PlayerResource.class);
+		PlayerConfig abortedPc = new PlayerConfig();
+		abortedPc.setRandomTrainer(rtc);
+		set(abortedRes, PlayerResource.class, "pconfig", abortedPc);
+		set(abortedPlayer, MainState.class, "resource", abortedRes);
+		set(abortedPlayer, BMSPlayer.class, "plannedManualOncePattern", new int[][] { base3617425.clone(), null });
+		set(abortedPlayer, BMSPlayer.class, "plannedManualOnceVersion", new long[] { armedVersion, 0L });
+		set(abortedPlayer, BMSPlayer.class, "manualOnceConsumed", false);
+		check(abortedPlayer.hasPlannedManualOnce(0) && !abortedPlayer.hasPlannedManualOnce(1),
+				"plannedManualOnce recorded for 1P only");
+		// Cancel in STATE_PRELOAD/STATE_READY (never enters STATE_PLAY -> consumePlannedManualOnce not called)
+		check(rtc.isPendingManualOnce(0), "cancel before STATE_PLAY preserves pendingManualOnce == true");
+
+		// 6D. consumePlannedManualOnceForSide: once, idempotent, side-isolated (1P vs 2P), version-guarded re-arm
+		RandomTrainerConfig dpRtc = new RandomTrainerConfig();
+		dpRtc.setArrangementMode(0, ArrangementMode.CONSTRAINED_RANDOM);
+		dpRtc.setArrangementMode(1, ArrangementMode.CONSTRAINED_RANDOM);
+		dpRtc.setFixedLanes(0, base3617425);
+		dpRtc.setFixedLanes(1, new int[] { 6, 5, 4, 3, 2, 1, 0 });
+		dpRtc.setLockedPositions(0, lockSlot1Key6);
+		dpRtc.setLockedPositions(1, new int[] { 6, -1, -1, -1, -1, -1, -1 });
+		dpRtc.setLockRandom(0, true);
+		dpRtc.setLockRandom(1, true);
+		dpRtc.setPendingManualOnce(0, true);
+		dpRtc.setPendingManualOnce(1, true);
+		final long v1p = dpRtc.getManualOnceVersion(0);
+		final long v2p = dpRtc.getManualOnceVersion(1);
+
+		check(BMSPlayer.consumePlannedManualOnceForSide(dpRtc, 0, base3617425, v1p),
+				"consumePlannedManualOnceForSide consumes 1P once (true)");
+		check(!dpRtc.isPendingManualOnce(0), "1P pendingManualOnce is now false");
+		check(dpRtc.isPendingManualOnce(1), "1P consumption is side-isolated (2P stays true)");
+		check(!BMSPlayer.consumePlannedManualOnceForSide(dpRtc, 0, base3617425, v1p),
+				"consumePlannedManualOnceForSide is idempotent on 2nd call");
+
+		// Same-valued newer edit / re-arm on 2P (same array content, bumped manualOnceVersion!)
+		final int[] pattern2P = dpRtc.getFixedLanes(1);
+		dpRtc.setPendingManualOnce(1, false);
+		dpRtc.setFixedLanes(1, pattern2P);
+		dpRtc.setPendingManualOnce(1, true);
+		final long v2pNewer = dpRtc.getManualOnceVersion(1);
+		check(v2pNewer != v2p, "re-arming same pattern increments manualOnceVersion");
+		check(!BMSPlayer.consumePlannedManualOnceForSide(dpRtc, 1, pattern2P, v2p),
+				"old STATE_PLAY with stale manualOnceVersion cannot consume newer same-valued re-arm");
+		check(dpRtc.isPendingManualOnce(1), "newer same-valued re-arm survives old STATE_PLAY");
+		check(BMSPlayer.consumePlannedManualOnceForSide(dpRtc, 1, pattern2P, v2pNewer),
+				"matching newer manualOnceVersion consumes 2P cleanly");
+		check(!dpRtc.isPendingManualOnce(1), "2P pendingManualOnce now false");
+
+		// Also verify instance BMSPlayer.consumePlannedManualOnce() once + idempotent on abortedPlayer -> STATE_PLAY
+		check(abortedPlayer.consumePlannedManualOnce(), "BMSPlayer.consumePlannedManualOnce() consumes once");
+		check(!rtc.isPendingManualOnce(0), "rtc pendingManualOnce cleared after STATE_PLAY entry");
+		check(!abortedPlayer.consumePlannedManualOnce(), "BMSPlayer.consumePlannedManualOnce() is idempotent");
+
+		// 6E. Following play redraws unlocked keys preserving locked slot 1 = key 5 ("6") across multiple seeds
+		Set<String> observedDraws = new HashSet<>();
+		for (long seed = 1L; seed <= 64L; seed++) {
+			ReplayData rdNext = new ReplayData();
+			rdNext.randomoption = 2;
+			rdNext.randomoptionseed = seed * 997L + 13L;
+			BMSPlayer.TrainerPermutationResolution draw = BMSPlayer.resolveTrainerPermutationDetailed(
+					rtc, Mode.BEAT_7K, 0, false, 7, rdNext);
+			check(draw != null && !draw.usesPendingManualOnce(), "following play draws constrained random (not manual-once)");
+			int[] perm = draw.permutation();
+			check(FixedLaneShuffleModifier.isValidPermutation(perm, 7), "following draw is valid 7K bijection");
+			checkEq(5, perm[1], "following draw preserves locked slot 1 == key 5 (display '6') for seed " + seed);
+			observedDraws.add(RandomTrainerConfig.formatLaneDigits(perm));
+		}
+		check(observedDraws.size() > 1,
+				"following plays redraw unlocked keys across seeds (observed " + observedDraws.size() + " distinct patterns)");
+
+		// 6F. RandomTrainerConfig helpers: generateGroupPermutation (WBWWBBW), mirrorLocks, moveLaneSkipLocked, transient version
+		int[] cg7 = RandomTrainerConfig.keyColorGroups(Mode.BEAT_7K, 0, false); // {0,1,0,1,0,1,0}
+		int[] expectedSig = new int[] { 0, 1, 0, 0, 1, 1, 0 }; // 3617425 -> W B W W B B W
+		for (int i = 0; i < 7; i++) {
+			checkEq(expectedSig[i], cg7[base3617425[i]], "3617425 screen color signature WBWWBBW at slot " + i);
+		}
+		Set<String> groupLockDraws = new HashSet<>();
+		for (long seed = 1L; seed <= 64L; seed++) {
+			int[] gp = RandomTrainerConfig.generateGroupPermutation(base3617425, lockSlot1Key6, cg7, seed * 313L);
+			check(gp != null && FixedLaneShuffleModifier.isValidPermutation(gp, 7),
+					"generateGroupPermutation valid bijection for seed " + seed);
+			checkEq(5, gp[1], "generateGroupPermutation preserves locked slot 1 == 5 ('6')");
+			for (int i = 0; i < 7; i++) {
+				checkEq(expectedSig[i], cg7[gp[i]],
+						"generateGroupPermutation preserves screen WBWWBBW at slot " + i + " seed " + seed);
+			}
+			groupLockDraws.add(RandomTrainerConfig.formatLaneDigits(gp));
+		}
+		check(groupLockDraws.size() > 1, "組+鎖 produces multiple distinct valid draws across seeds");
+
+		// mirrorLocks involution
+		int[] locksMulti = new int[] { 2, -1, 5, -1, -1, 0, -1 };
+		int[] mirrored = RandomTrainerConfig.mirrorLocks(locksMulti, 7);
+		checkArrayEq(new int[] { -1, 0, -1, -1, 5, -1, 2 }, mirrored, "mirrorLocks reverses lock slots");
+		checkArrayEq(locksMulti, RandomTrainerConfig.mirrorLocks(mirrored, 7), "mirrorLocks is involutive");
+		check(RandomTrainerConfig.mirrorLocks(new int[] { -1, -1, -1, -1, -1, -1, -1 }, 7) == null,
+				"mirrorLocks of all-unlocked returns null");
+
+		// moveLaneSkipLocked skips locked 6 (slot 1) and rejects dragging locked slot 1
+		int[] movedSkip = RandomTrainerConfig.moveLaneSkipLocked(base3617425, lockSlot1Key6, 0, 3);
+		checkArrayEq(new int[] { 0, 5, 6, 2, 3, 1, 4 }, movedSkip,
+				"moveLaneSkipLocked(3617425, lock[1]=6, 0->3) => 1673425");
+		check(RandomTrainerConfig.moveLaneSkipLocked(base3617425, lockSlot1Key6, 1, 3) == null,
+				"moveLaneSkipLocked rejects dragging locked slot 1");
+
+		// manualOnceVersion is transient (omitted from JSON, resets on deserialize, preserved in copy())
+		RandomTrainerConfig verCfg = new RandomTrainerConfig();
+		verCfg.setLockRandom(0, true);
+		verCfg.setLockRandom(1, true);
+		verCfg.setPendingManualOnce(0, true);
+		verCfg.setPendingManualOnce(0, false);
+		verCfg.setPendingManualOnce(0, true);
+		verCfg.setPendingManualOnce(1, true);
+		check(verCfg.getManualOnceVersion(0) >= 2L && verCfg.getManualOnceVersion(1) >= 1L,
+				"manualOnceVersion increments per side");
+		RandomTrainerConfig verCopy = verCfg.copy();
+		checkEq(verCfg.getManualOnceVersion(0), verCopy.getManualOnceVersion(0), "copy() preserves manualOnceVersion1P");
+		checkEq(verCfg.getManualOnceVersion(1), verCopy.getManualOnceVersion(1), "copy() preserves manualOnceVersion2P");
+		Json json = new Json();
+		String serialized = json.toJson(verCfg);
+		check(!serialized.contains("manualOnceVersion"),
+				"manualOnceVersion is transient and omitted from JSON: " + serialized);
+		RandomTrainerConfig deserialized = json.fromJson(RandomTrainerConfig.class, serialized);
+		checkEq(0L, deserialized.getManualOnceVersion(0), "JSON roundtrip resets transient manualOnceVersion1P to 0");
+		checkEq(0L, deserialized.getManualOnceVersion(1), "JSON roundtrip resets transient manualOnceVersion2P to 0");
+
+		// 6G. All 8 keymodes (BEAT_5K, BEAT_7K, BEAT_10K, BEAT_14K, POPN_5K, POPN_9K, KEYBOARD_24K, KEYBOARD_24K_DOUBLE incl. SC & WU/WD)
+		Mode[] allModes = {
+				Mode.BEAT_5K, Mode.BEAT_7K, Mode.BEAT_10K, Mode.BEAT_14K,
+				Mode.POPN_5K, Mode.POPN_9K, Mode.KEYBOARD_24K, Mode.KEYBOARD_24K_DOUBLE
+		};
+		for (Mode mode : allModes) {
+			boolean hasScratch = mode.scratchKey != null && mode.scratchKey.length > 0;
+			boolean[] scratchOpts = hasScratch ? new boolean[] { false, true } : new boolean[] { false };
+			for (boolean incScratch : scratchOpts) {
+				for (int side = 0; side < mode.player; side++) {
+					int n = FixedLaneShuffleModifier.expectedKeyCount(mode, side, incScratch);
+					check(n > 0, "expectedKeyCount > 0 for " + mode + " side=" + side + " scr=" + incScratch);
+					int[] colors = RandomTrainerConfig.keyColorGroups(mode, side, incScratch);
+					checkEq(n, colors.length, "keyColorGroups length for " + mode + " side=" + side + " scr=" + incScratch);
+					if (incScratch) {
+						checkEq(2, colors[n - 1], "last key color group is 2 (SC/WD) for " + mode + " side=" + side);
+						if (mode == Mode.KEYBOARD_24K || mode == Mode.KEYBOARD_24K_DOUBLE) {
+							checkEq(26, n, mode + " + wheel has 26 keys");
+							checkEq(2, colors[24], mode + " WU color group == 2");
+							checkEq(2, colors[25], mode + " WD color group == 2");
+						}
+					}
+					int[] base = RandomTrainerConfig.shiftPermutation(n, 1);
+					int[] lock = new int[n];
+					Arrays.fill(lock, -1);
+					lock[1] = base[1];
+					int[] grpPerm = RandomTrainerConfig.generateGroupPermutation(base, lock, colors, 4242L + n + side);
+					check(grpPerm != null && FixedLaneShuffleModifier.isValidPermutation(grpPerm, n),
+							"generateGroupPermutation valid for " + mode + " side=" + side + " scr=" + incScratch);
+					checkEq(base[1], grpPerm[1], "locked slot 1 preserved for " + mode + " side=" + side);
+					for (int i = 0; i < n; i++) {
+						checkEq(colors[base[i]], colors[grpPerm[i]],
+								"screen color preserved at slot " + i + " for " + mode + " side=" + side);
+					}
+					checkArrayEq(lock, RandomTrainerConfig.mirrorLocks(RandomTrainerConfig.mirrorLocks(lock, n), n),
+							"mirrorLocks involutive for " + mode + " side=" + side);
+					int[] moved = RandomTrainerConfig.moveLaneSkipLocked(base, lock, 0, Math.min(3, n - 1));
+					check(moved != null && FixedLaneShuffleModifier.isValidPermutation(moved, n) && moved[1] == base[1],
+							"moveLaneSkipLocked preserves lock for " + mode + " side=" + side);
+					check(RandomTrainerConfig.moveLaneSkipLocked(base, lock, 1, 0) == null,
+							"moveLaneSkipLocked rejects locked slot for " + mode + " side=" + side);
+					verifyModePermutation(mode, side, incScratch, grpPerm);
+				}
+			}
+		}
+
+		passedSections++;
+	}
+
+	// ============================================================================================
 	// Helpers
 	// ============================================================================================
 
@@ -1410,10 +1669,15 @@ public final class Phase7BRandomTrainerAndProvenanceTest {
 		}
 
 		// Verify getRandomPattern(mode) matches expected mapping on target player side
+		// (Upstream LaneShuffleModifier.getRandomPattern writes scratchKey[player] to repr[keys-1] when !includeScratch,
+		// which differs on 24K/48K where each side has 2 wheel keys {24,25}; the actual chart note check below covers all lanes!)
 		int[] repr = mod.getRandomPattern(mode);
 		int keysPerSide = mode.key / mode.player;
 		checkEq(keysPerSide, repr.length, "getRandomPattern length for " + mode);
 		for (int j = 0; j < keysPerSide; j++) {
+			if (!includeScratch && mode.scratchKey.length > mode.player && j == keysPerSide - 1) {
+				continue;
+			}
 			checkEq(expectedSource[keysPerSide * player + j], repr[j],
 					"getRandomPattern[" + j + "] matches for " + mode + " p=" + player);
 		}

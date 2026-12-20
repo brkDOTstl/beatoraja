@@ -31,6 +31,7 @@ import bms.player.beatoraja.MainController;
 import bms.player.beatoraja.MainState;
 import bms.player.beatoraja.PlayDataAccessor;
 import bms.player.beatoraja.PlayModeConfig;
+import bms.player.beatoraja.PlaySide;
 import bms.player.beatoraja.PlayerConfig;
 import bms.player.beatoraja.PlayerResource;
 import bms.player.beatoraja.ReplayData;
@@ -80,6 +81,8 @@ import bms.player.beatoraja.song.SongData;
  *   <li>Training isolation, live {@link PlayProvenance}, restricted course context, &amp; persistence/rollback</li>
  *   <li>Strict {@link PreviewGuard} isolation with zero memory/disk mutations</li>
  *   <li>Unified ESC menu integration, single-layer BACK peel, {@code MODAL} nav, &amp; {@code LIVE_PLAY_MENU} 0-LN-drop</li>
+ *   <li>Phase 7F v2 Toolbox 5-button/{@code 鎖}/{@code 組+鎖}/{@code ⇄}, {@code #779} {@code previewProvenance},
+ *       {@code #788} SP physical {@link PlaySide}, &amp; {@code #798} physical-order scratch flip/drag</li>
  * </ol>
  */
 public final class RandomTrainerMenuControllerTest {
@@ -94,11 +97,13 @@ public final class RandomTrainerMenuControllerTest {
 		testSection5TrainingIsolationProvenanceAndPersistenceRollback();
 		testSection6PreviewGuardStrictIsolation();
 		testSection7EscMenuIntegrationBackPeelModalNavAndLivePlayZeroLnDrop();
+		testSection8Toolbox5ButtonProvenancePhysicalSideAndScratchFlipDrag();
 		System.out.println("RandomTrainerMenuControllerTest PASSED (" + passedSections
-				+ "/7 sections: 1P/2P independence & cross-1 preservation, click-to-swap/presets/scratch/recent-10, "
+				+ "/8 sections: 1P/2P independence & cross-1 preservation, click-to-swap/presets/scratch/recent-10, "
 				+ "selected-1 replay extraction safety, unsat-1 constrained feasibility guard, "
 				+ "training/provenance/persistence rollback, PreviewGuard strict isolation, "
-				+ "ESC menu integration + MODAL nav + LIVE_PLAY_MENU 0-LN-drop)");
+				+ "ESC menu integration + MODAL nav + LIVE_PLAY_MENU 0-LN-drop, "
+				+ "7F v2 Toolbox 5-button/#779 provenance/#788 physical PlaySide/#798 scratch flip+drag)");
 	}
 
 	// ============================================================================================
@@ -926,6 +931,320 @@ public final class RandomTrainerMenuControllerTest {
 			Gdx.input = previousGdxInput;
 			TestFiles.deleteTree(tempDir);
 		}
+	}
+
+	// ============================================================================================
+	// Section 8: Phase 7F v2 Toolbox 5-Button, #779 previewProvenance, #788 Physical PlaySide, #798 Scratch Flip/Drag
+	// ============================================================================================
+
+	private static void testSection8Toolbox5ButtonProvenancePhysicalSideAndScratchFlipDrag() throws Exception {
+		Path tempDir = Files.createTempDirectory("phase7f-rt-sec8-");
+		try (Fixture fx = new Fixture(tempDir, "Sec8User")) {
+			RandomTrainerMenuController rt = fx.rt;
+			RandomTrainerConfig rtc = fx.playerConfig.getRandomTrainer();
+
+			// 8A. Toolbox 5-button + 鎖 + 組+鎖 + ⇄ (3617425)
+			fx.selectSongMode(Mode.BEAT_7K, "tb-7k");
+			check(rt.applyLaneDigits(0, "3617425"), "seed 3617425");
+			check(rt.dragMoveLaneSlot(0, 0, 3), "drag 0->3 on 3617425");
+			checkEq("6173425", RandomTrainerConfig.formatLaneDigits(rt.getEffectiveFixedLanes(0)),
+					"3617425 drag 0->3 => 6173425");
+
+			// Reset to 3617425, enable 鎖, pin slot 1 -> displayed[1] == key 5 ("6"), NOT original slot 1!
+			check(rt.applyLaneDigits(0, "3617425"), "restore 3617425");
+			check(rt.toggleToolboxLockRandom(0), "enable 鎖");
+			check(rt.isToolboxLockRandomActive(0), "鎖 active");
+			check(rt.clickLaneSlot(1), "鎖 click slot 1 pins displayed[1]='6'");
+			int[] locks1 = rt.getEffectiveLockedPositions(0);
+			checkEq(5, locks1[1], "slot 1 pinned to key 5 (displayed '6'), NOT original slot 1");
+
+			// Drag 0->3 across locked 6 => 1673425 and arms pendingManualOnce; dragging locked slot 1 returns false!
+			check(rt.dragMoveLaneSlot(0, 0, 3), "drag 0->3 across locked slot 1 succeeds");
+			checkEq("1673425", RandomTrainerConfig.formatLaneDigits(rt.getEffectiveFixedLanes(0)),
+					"drag 0->3 across locked '6' => 1673425");
+			check(rtc.isPendingManualOnce(0), "drag under 鎖 arms pendingManualOnce");
+			check(!rt.dragMoveLaneSlot(0, 1, 4), "dragging locked slot 1 ('6') returns false");
+			checkEq("1673425", RandomTrainerConfig.formatLaneDigits(rt.getEffectiveFixedLanes(0)),
+					"rejected drag of locked slot leaves arrangement unchanged");
+
+			// Locking 0, 1, 6, and all 7 keys are all legal under 鎖
+			check(rt.clearLockedPositions(0), "0 locks legal");
+			checkEq(0, countLocked(rt.getEffectiveLockedPositions(0)), "0 keys locked");
+			check(rt.toggleLockAtSlot(0, 1), "1 lock legal");
+			checkEq(1, countLocked(rt.getEffectiveLockedPositions(0)), "1 key locked");
+			for (int s = 0; s < 6; s++) {
+				if (rt.getEffectiveLockedPositions(0)[s] < 0) {
+					check(rt.toggleLockAtSlot(0, s), "lock slot " + s);
+				}
+			}
+			checkEq(6, countLocked(rt.getEffectiveLockedPositions(0)), "6 keys locked legal");
+			check(rt.toggleLockAtSlot(0, 6), "7th lock legal");
+			checkEq(7, countLocked(rt.getEffectiveLockedPositions(0)), "7/7 keys locked legal");
+			check(rt.clearLockedPositions(0), "clear 7/7 locks before 組+鎖 test");
+
+			// 組+鎖 dual-active on 3617425 with slot 1='6' pinned -> WBWWBBW across 128+ seeds
+			check(rt.applyLaneDigits(0, "3617425"), "restore 3617425 for 組+鎖");
+			check(rt.toggleToolboxLockRandom(0), "enable 鎖");
+			check(rt.toggleLockAtSlot(0, 1), "pin slot 1='6'");
+			check(rt.toggleToolboxGroup(0), "enable 組 alongside 鎖");
+			check(rt.isToolboxLockRandomActive(0) && rt.isToolboxGroupActive(0), "組+鎖 dual-active");
+			int[] cg7 = RandomTrainerConfig.keyColorGroups(Mode.BEAT_7K, 0, false);
+			int[] expectedSig = new int[] { 0, 1, 0, 0, 1, 1, 0 }; // WBWWBBW
+			for (int i = 0; i < 128; i++) {
+				rt.rerollConstrainedPreview();
+				int[] preview = rt.previewConstrainedPermutation(0);
+				check(preview != null && FixedLaneShuffleModifier.isValidPermutation(preview, 7),
+						"組+鎖 preview valid on seed #" + i);
+				checkEq(5, preview[1], "組+鎖 slot 1='6' pinned on seed #" + i);
+				for (int slot = 0; slot < 7; slot++) {
+					checkEq(expectedSig[slot], cg7[preview[slot]],
+							"組+鎖 preserves WBWWBBW at slot " + slot + " seed #" + i);
+				}
+			}
+
+			// ⇄ Flip reverses order AND mirrors locks (3617425 slot 0='3' -> 5247163 slot 6='3', double-flip restores both)
+			check(rt.applyLaneDigits(0, "3617425"), "restore 3617425 for flip");
+			check(rt.toggleToolboxLockRandom(0), "enable 鎖 for flip");
+			check(rt.toggleLockAtSlot(0, 0), "pin slot 0='3' (key 2)");
+			checkEq(2, rt.getEffectiveLockedPositions(0)[0], "slot 0 locked to key 2 ('3')");
+			check(rt.flipCurrentArrangement(0), "flip #1");
+			checkEq("5247163", RandomTrainerConfig.formatLaneDigits(rt.getEffectiveFixedLanes(0)),
+					"flip 3617425 => 5247163");
+			checkEq(-1, rt.getEffectiveLockedPositions(0)[0], "flip #1 clears old slot 0 lock");
+			checkEq(2, rt.getEffectiveLockedPositions(0)[6], "flip #1 mirrors lock to slot 6='3'");
+			check(rtc.isPendingManualOnce(0), "flip under 鎖 arms pendingManualOnce");
+			check(rt.flipCurrentArrangement(0), "flip #2 restores both");
+			checkEq("3617425", RandomTrainerConfig.formatLaneDigits(rt.getEffectiveFixedLanes(0)),
+					"double-flip restores 3617425");
+			checkEq(2, rt.getEffectiveLockedPositions(0)[0], "double-flip restores slot 0='3'");
+			checkEq(-1, rt.getEffectiveLockedPositions(0)[6], "double-flip clears slot 6 lock");
+
+			// 正 / 鏡 / 乱 mutually exclusive with 鎖 and disarm groupColor / lockRandom / pendingManualOnce
+			check(rt.clearLockedPositions(0), "clear flip locks before 正/鏡/乱 test");
+			for (int action = 0; action < 3; action++) {
+				check(rt.applyLaneDigits(0, "3617425"), "arm 3617425");
+				check(rt.toggleToolboxLockRandom(0), "enable 鎖");
+				check(rt.toggleToolboxGroup(0), "enable 組");
+				check(rt.toggleLockAtSlot(0, 1), "lock slot 1");
+				check(rt.dragMoveLaneSlot(0, 0, 3), "arm pendingManualOnce");
+				check(rtc.isLockRandom(0) && rtc.isGroupColor(0) && rtc.isPendingManualOnce(0),
+						"precondition: 鎖+組+pendingManualOnce active");
+				if (action == 0) {
+					check(rt.applyToolboxNormal(0), "apply 正");
+					check(rt.isToolboxNormalActive(0), "正 active");
+				} else if (action == 1) {
+					check(rt.applyToolboxMirror(0), "apply 鏡");
+					check(rt.isToolboxMirrorActive(0), "鏡 active");
+				} else {
+					check(rt.applyToolboxRandom(0), "apply 乱");
+					check(rt.isToolboxRandomActive(0), "乱 active");
+				}
+				check(!rtc.isLockRandom(0) && !rtc.isGroupColor(0) && !rtc.isPendingManualOnce(0),
+						"正/鏡/乱 action " + action + " disarms lockRandom, groupColor, and pendingManualOnce");
+				checkEq(0, countLocked(rt.getEffectiveLockedPositions(0)),
+						"正/鏡/乱 action " + action + " clears locks");
+			}
+
+			// 8B. #779 previewProvenance() alignment
+			check(rt.resetAll(), "clean reset before #779");
+			fx.selectSongMode(Mode.BEAT_7K, "prov-7k");
+			check(rt.applyLaneDigits(0, "3617425"), "set 3617425");
+			check(rt.toggleToolboxLockRandom(0), "enable 鎖");
+			check(rt.toggleToolboxGroup(0), "enable 組");
+			check(rt.toggleConstrainedAsTraining(), "enable constrainedAsTraining=true");
+			// 1P = IDENTITY (0) -> toolbox policy dormant -> localScoreEligible && irUploadEligible!
+			fx.playerConfig.setRandom(0);
+			PlayProvenance p7Id = rt.previewProvenance();
+			check(p7Id.localScoreEligible() && p7Id.irUploadEligible(),
+					"#779: 7K 鎖+組 + constrainedAsTraining with 1P=IDENTITY stays local+IR eligible");
+			// 1P = RANDOM (2) -> toolbox active -> !localScoreEligible (TRAINING)!
+			fx.playerConfig.setRandom(2);
+			PlayProvenance p7Ran = rt.previewProvenance();
+			check(!p7Ran.localScoreEligible() && p7Ran.source() == Source.TRAINING,
+					"#779: 7K 鎖+組 + constrainedAsTraining with 1P=RANDOM escalates to TRAINING");
+
+			// Legacy non-toolbox CONSTRAINED_RANDOM untouched (still TRAINING even with 1P=IDENTITY)
+			check(rt.resetAll(), "reset before legacy constrained");
+			check(rt.setArrangementMode(0, ArrangementMode.CONSTRAINED_RANDOM), "legacy CONSTRAINED_RANDOM");
+			check(rt.toggleConstrainedAsTraining(), "constrainedAsTraining=true");
+			fx.playerConfig.setRandom(0);
+			PlayProvenance pLegacy = rt.previewProvenance();
+			check(!pLegacy.localScoreEligible() && pLegacy.source() == Source.TRAINING,
+					"#779: legacy non-toolbox CONSTRAINED_RANDOM untouched when 1P=IDENTITY");
+
+			// DP 1P=IDENTITY / 2P=RANDOM alignment
+			check(rt.resetAll(), "reset before DP #779");
+			fx.selectSongMode(Mode.BEAT_14K, "prov-14k");
+			check(rt.applyLaneDigits(0, "1234567"), "init 1P");
+			check(rt.toggleToolboxLockRandom(0), "1P 鎖");
+			check(rt.toggleToolboxGroup(0), "1P 組");
+			check(rt.applyLaneDigits(1, "1234567"), "init 2P");
+			check(rt.toggleToolboxLockRandom(1), "2P 鎖");
+			check(rt.toggleToolboxGroup(1), "2P 組");
+			check(rt.toggleConstrainedAsTraining(), "DP constrainedAsTraining=true");
+			fx.playerConfig.setRandom(0);  // 1P = IDENTITY
+			fx.playerConfig.setRandom2(0); // 2P = IDENTITY
+			PlayProvenance dpIdId = rt.previewProvenance();
+			check(dpIdId.localScoreEligible() && dpIdId.irUploadEligible(),
+					"#779 DP: 1P=IDENTITY / 2P=IDENTITY stays local+IR eligible");
+			fx.playerConfig.setRandom2(2); // 2P = RANDOM
+			PlayProvenance dpIdRan = rt.previewProvenance();
+			check(!dpIdRan.localScoreEligible() && dpIdRan.source() == Source.TRAINING,
+					"#779 DP: 1P=IDENTITY / 2P=RANDOM escalates to TRAINING");
+
+			// 8C. #788 SP Physical PlaySide across BEAT_5K, BEAT_7K, KEYBOARD_24K
+			check(rt.resetAll(), "reset before #788");
+			fx.playerConfig.setIndependentPlaySides(true);
+			int[] sentinel2P = new int[] { 6, 5, 4, 3, 2, 1, 0 };
+			rtc.setFixedLanes2P(sentinel2P);
+			for (Mode spMode : new Mode[] { Mode.BEAT_5K, Mode.BEAT_7K, Mode.KEYBOARD_24K }) {
+				// Via MusicSelector with independentPlaySides=true
+				fx.selectSongMode(spMode, "phys-" + spMode.name());
+				set(fx.selector, MusicSelector.class, "selectedPlaySide", PlaySide.P2);
+				checkEq(PlaySide.P2, rt.getActivePhysicalSide(), "#788 MusicSelector P2 for " + spMode);
+				checkEq(1, rt.getVisualDeckSide(), "#788 visualDeckSide==1 on MusicSelector P2 for " + spMode);
+				checkEq("2P", rt.getVisualSideLabel(), "#788 visualSideLabel=='2P' on MusicSelector P2 for " + spMode);
+				checkEq(0, rt.getActiveSide(), "#788 logical getActiveSide()==0 in SP " + spMode);
+
+				// Via PlayerResource.setPlaySide(PlaySide.P2) under BMSPlayer
+				BMSModel spModel = makeLookupModel("res-" + spMode.name(), spMode);
+				set(fx.resource, PlayerResource.class, "model", spModel);
+				set(fx.resource, PlayerResource.class, "mode", BMSPlayerMode.PLAY);
+				fx.resource.setPlaySide(PlaySide.P2);
+				set(fx.player, BMSPlayer.class, "model", spModel);
+				set(fx.main, MainController.class, "current", fx.player);
+				checkEq(PlaySide.P2, rt.getActivePhysicalSide(), "#788 resource P2 for " + spMode);
+				checkEq(1, rt.getVisualDeckSide(), "#788 visualDeckSide==1 on resource P2 for " + spMode);
+				checkEq("2P", rt.getVisualSideLabel(), "#788 visualSideLabel=='2P' on resource P2 for " + spMode);
+
+				// Editing key order in SP P2 writes strictly to logical fixedLanes1P (side=0), NEVER fixedLanes2P!
+				int n = rt.getLaneCount(0);
+				check(rt.applyToolboxNormal(0), "init identity for " + spMode);
+				check(rt.dragMoveLaneSlot(0, 0, 2), "edit SP P2 key order for " + spMode);
+				checkEq(n, rtc.getFixedLanes1P().length, "SP P2 edit wrote logical fixedLanes1P for " + spMode);
+				checkArrayEq(sentinel2P, rtc.getFixedLanes2P(),
+						"#788: SP P2 edit NEVER mutates fixedLanes2P for " + spMode);
+			}
+
+			// 8D. #798 Physical-Slot-Order Single-Flip (with Lock Mirror) & Drag for includeScratch=true (P1 & P2)
+			set(fx.main, MainController.class, "current", fx.selector);
+			fx.playerConfig.setIndependentPlaySides(true);
+
+			// 8D-1: BEAT_5K P1 (SC on LEFT: SC,1,2,3,4,5)
+			check(rt.resetAll(), "reset for #798 5K P1");
+			fx.selectSongMode(Mode.BEAT_5K, "s798-5k-p1");
+			set(fx.selector, MusicSelector.class, "selectedPlaySide", PlaySide.P1);
+			check(rt.setIncludeScratch(true), "5K includeScratch=true");
+			check(rt.applyToolboxNormal(0), "5K P1 identity");
+			checkEq("SC,1,2,3,4,5", physicalCode(rt, Mode.BEAT_5K, 0, 0, true), "5K P1 initial screen code");
+			// Lock physical slot 1 (logical slot 0 = key '1'), single-flip -> 5,4,3,2,1,SC with lock mirrored to phys 4 (log 3)!
+			check(rt.toggleToolboxLockRandom(0), "5K P1 鎖");
+			check(rt.toggleLockAtSlot(0, 0), "5K P1 lock logical 0 ('1', phys 1)");
+			check(rt.flipCurrentArrangement(0), "5K P1 single-flip");
+			checkEq("5,4,3,2,1,SC", physicalCode(rt, Mode.BEAT_5K, 0, 0, true),
+					"#798 5K P1 single-flip SC,1,2,3,4,5 -> 5,4,3,2,1,SC");
+			int[] locks5kFlipped = rt.getEffectiveLockedPositions(0);
+			int[] ord5kP1 = RandomTrainerMenuController.buildPhysicalSlotOrder(Mode.BEAT_5K, 0, true, 6);
+			checkEq(-1, locks5kFlipped[ord5kP1[1]], "#798 5K P1 old phys slot 1 unlocked");
+			checkEq(0, locks5kFlipped[ord5kP1[4]], "#798 5K P1 lock mirrored to phys slot 4 (key '1')");
+			check(rt.flipCurrentArrangement(0), "5K P1 double-flip");
+			checkEq("SC,1,2,3,4,5", physicalCode(rt, Mode.BEAT_5K, 0, 0, true), "5K P1 double-flip restores order");
+			checkEq(0, rt.getEffectiveLockedPositions(0)[ord5kP1[1]], "5K P1 double-flip restores phys slot 1 lock");
+			// Drag SC (phys 0 / log 5) to '1' (phys 1 / log 0) -> 1,SC,2,3,4,5
+			check(rt.clearLockedPositions(0), "clear locks for 5K P1 drag");
+			check(rt.dragMoveLaneSlot(0, 5, 0), "#798 5K P1 drag SC(log 5) -> 1(log 0)");
+			checkEq("1,SC,2,3,4,5", physicalCode(rt, Mode.BEAT_5K, 0, 0, true),
+					"#798 5K P1 drag SC -> 1 yields 1,SC,2,3,4,5");
+
+			// 8D-2: BEAT_7K P1 (SC on LEFT: SC,1..7 -> 7..1,SC with lock mirror)
+			check(rt.resetAll(), "reset for #798 7K P1");
+			fx.selectSongMode(Mode.BEAT_7K, "s798-7k-p1");
+			set(fx.selector, MusicSelector.class, "selectedPlaySide", PlaySide.P1);
+			check(rt.setIncludeScratch(true), "7K includeScratch=true");
+			check(rt.applyToolboxNormal(0), "7K P1 identity");
+			checkEq("SC,1,2,3,4,5,6,7", physicalCode(rt, Mode.BEAT_7K, 0, 0, true), "7K P1 initial screen code");
+			check(rt.toggleToolboxLockRandom(0), "7K P1 鎖");
+			check(rt.toggleLockAtSlot(0, 7), "7K P1 lock SC (log 7, phys 0)");
+			check(rt.flipCurrentArrangement(0), "7K P1 single-flip");
+			checkEq("7,6,5,4,3,2,1,SC", physicalCode(rt, Mode.BEAT_7K, 0, 0, true),
+					"#798 7K P1 single-flip SC,1..7 -> 7..1,SC");
+			int[] ord7kP1 = RandomTrainerMenuController.buildPhysicalSlotOrder(Mode.BEAT_7K, 0, true, 8);
+			checkEq(7, rt.getEffectiveLockedPositions(0)[ord7kP1[7]],
+					"#798 7K P1 SC lock mirrored from phys 0 to phys 7");
+
+			// 8D-3: KEYBOARD_24K P1 (WU,WD,1..24 -> 24..1,WD,WU with lock mirror)
+			check(rt.resetAll(), "reset for #798 24K P1");
+			fx.selectSongMode(Mode.KEYBOARD_24K, "s798-24k-p1");
+			set(fx.selector, MusicSelector.class, "selectedPlaySide", PlaySide.P1);
+			check(rt.setIncludeScratch(true), "24K includeScratch=true");
+			check(rt.applyToolboxNormal(0), "24K P1 identity");
+			String code24P1Before = physicalCode(rt, Mode.KEYBOARD_24K, 0, 0, true);
+			check(code24P1Before.startsWith("WU,WD,1,2,") && code24P1Before.endsWith(",23,24"),
+					"24K P1 initial code WU,WD,1..24: " + code24P1Before);
+			check(rt.toggleToolboxLockRandom(0), "24K P1 鎖");
+			check(rt.toggleLockAtSlot(0, 24), "24K P1 lock WU (log 24, phys 0)");
+			check(rt.flipCurrentArrangement(0), "24K P1 single-flip");
+			String code24P1After = physicalCode(rt, Mode.KEYBOARD_24K, 0, 0, true);
+			check(code24P1After.startsWith("24,23,") && code24P1After.endsWith(",2,1,WD,WU"),
+					"#798 24K P1 single-flip WU,WD,1..24 -> 24..1,WD,WU: " + code24P1After);
+			int[] ord24P1 = RandomTrainerMenuController.buildPhysicalSlotOrder(Mode.KEYBOARD_24K, 0, true, 26);
+			checkEq(24, rt.getEffectiveLockedPositions(0)[ord24P1[25]],
+					"#798 24K P1 WU lock mirrored from phys 0 to phys 25");
+
+			// 8D-4: P2 unchanged across BEAT_5K, BEAT_7K, KEYBOARD_24K (SC/WU·WD on RIGHT!)
+			set(fx.selector, MusicSelector.class, "selectedPlaySide", PlaySide.P2);
+			check(rt.resetAll(), "reset for #798 P2");
+			fx.selectSongMode(Mode.BEAT_5K, "s798-5k-p2");
+			check(rt.setIncludeScratch(true), "5K P2 scratch");
+			check(rt.applyToolboxNormal(0), "5K P2 identity");
+			checkEq("1,2,3,4,5,SC", physicalCode(rt, Mode.BEAT_5K, 0, 1, true), "5K P2 initial 1..5,SC");
+			check(rt.flipCurrentArrangement(0), "5K P2 single-flip");
+			checkEq("SC,5,4,3,2,1", physicalCode(rt, Mode.BEAT_5K, 0, 1, true), "5K P2 flip -> SC,5..1");
+			check(rt.applyToolboxNormal(0), "5K P2 restore");
+			check(rt.dragMoveLaneSlot(0, 5, 0), "5K P2 drag SC(5)->0");
+			checkEq("SC,1,2,3,4,5", physicalCode(rt, Mode.BEAT_5K, 0, 1, true), "5K P2 drag SC->0 -> SC,1..5");
+
+			fx.selectSongMode(Mode.BEAT_7K, "s798-7k-p2");
+			check(rt.applyToolboxNormal(0), "7K P2 identity");
+			checkEq("1,2,3,4,5,6,7,SC", physicalCode(rt, Mode.BEAT_7K, 0, 1, true), "7K P2 initial 1..7,SC");
+			check(rt.flipCurrentArrangement(0), "7K P2 single-flip");
+			checkEq("SC,7,6,5,4,3,2,1", physicalCode(rt, Mode.BEAT_7K, 0, 1, true), "7K P2 flip -> SC,7..1");
+
+			fx.selectSongMode(Mode.KEYBOARD_24K, "s798-24k-p2");
+			check(rt.applyToolboxNormal(0), "24K P2 identity");
+			String code24P2Before = physicalCode(rt, Mode.KEYBOARD_24K, 0, 1, true);
+			check(code24P2Before.startsWith("1,2,") && code24P2Before.endsWith(",24,WU,WD"),
+					"24K P2 initial 1..24,WU,WD: " + code24P2Before);
+			check(rt.flipCurrentArrangement(0), "24K P2 single-flip");
+			String code24P2After = physicalCode(rt, Mode.KEYBOARD_24K, 0, 1, true);
+			check(code24P2After.startsWith("WD,WU,24,23,") && code24P2After.endsWith(",2,1"),
+					"24K P2 flip -> WD,WU,24..1: " + code24P2After);
+
+			passedSections++;
+		} finally {
+			TestFiles.deleteTree(tempDir);
+		}
+	}
+
+	private static int countLocked(int[] locks) {
+		int n = 0;
+		if (locks != null) {
+			for (int v : locks) {
+				if (v >= 0) n++;
+			}
+		}
+		return n;
+	}
+
+	private static String physicalCode(RandomTrainerMenuController rt, Mode mode, int logicalSide, int visualSide, boolean incScratch) {
+		int[] lanes = rt.getEffectiveFixedLanes(logicalSide);
+		int[] order = RandomTrainerMenuController.buildPhysicalSlotOrder(mode, visualSide, incScratch, lanes.length);
+		StringBuilder sb = new StringBuilder();
+		for (int v = 0; v < order.length; v++) {
+			if (v > 0) sb.append(',');
+			sb.append(rt.getLaneLabel(logicalSide, lanes[order[v]]));
+		}
+		return sb.toString();
 	}
 
 	// ============================================================================================

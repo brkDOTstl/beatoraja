@@ -11,7 +11,10 @@ import java.nio.file.Path;
 import java.nio.file.SimpleFileVisitor;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import com.badlogic.gdx.ApplicationAdapter;
 import com.badlogic.gdx.Gdx;
@@ -46,6 +49,7 @@ import com.badlogic.gdx.scenes.scene2d.ui.TextButton;
 import bms.player.beatoraja.Config;
 import bms.player.beatoraja.MainController;
 import bms.player.beatoraja.MainState;
+import bms.player.beatoraja.PlaySide;
 import bms.player.beatoraja.PlayerConfig;
 import bms.player.beatoraja.PlayerResource;
 import bms.player.beatoraja.Resolution;
@@ -124,9 +128,12 @@ public final class InGameMenuStageTest extends ApplicationAdapter {
 			MusicSelector select = allocate(MusicSelector.class);
 			set(select, MainState.class, "main", main);
 			set(select, MainState.class, "skin", new MusicSelectSkin(header));
+			set(select, MusicSelector.class, "config", player);
+			set(select, MusicSelector.class, "selectedPlaySide", PlaySide.P1);
 			set(main, MainController.class, "current", select);
 			SkinSettingsController skins = new SkinSettingsController(main, () -> List.of(header), i -> null);
 			controller = new InGameMenuController(main, skins);
+			registerStageDemoMod(controller.getModMenuRegistry());
 			state.setModeChangeListener(controller::onMenuModeChanged);
 			overlay = new InGameMenuOverlay(main, controller);
 			stage = overlay.stage();
@@ -135,10 +142,10 @@ public final class InGameMenuStageTest extends ApplicationAdapter {
 			overlay.draw();
 			check(count("游玩设置") == 1 && count("随机与训练") == 1 && count("皮肤设置") == 1 && count("系统设置") == 1,
 					"duplicate or missing menu entries");
-			captureScreenshot("01-root-dashboard.png");
+			captureScreenshot("dark-01-root-dashboard.png");
 			click("游玩设置");
 			check(controller.getCurrentView() == InGameMenuController.View.PLAY_SETTINGS, "settings click");
-			captureScreenshot("02-play-settings.png");
+			captureScreenshot("dark-02-play-settings.png");
 
 			// Phase 7F: SmoothSlider continuous drag on PLAY_SLIDER_HISPEED (instance survives drag without rebuild!)
 			checkPlayHispeedSliderDrag(main);
@@ -183,12 +190,15 @@ public final class InGameMenuStageTest extends ApplicationAdapter {
 			// Wave 4: View.SYSTEM_SETTINGS across all 4 tabs + pending-restart banner (0 clipped buttons, 0 missing CJK glyphs)
 			checkSystemSettingsStage(main, state);
 
-			// Phase 7B-2 + 7F: View.RANDOM_TRAINER across SP/DP/POPN_9K/24K, zero-jump speed down (#690), slider drag, screenshots
-			checkRandomTrainerStage(main, state, stageModel);
+			// Phase 7B-2 + 7F v2: View.RANDOM_TRAINER (#690, #780, #792, #793, #701/#703/#716 24K piano, SC/RANDOM+, Dark PNGs)
+			checkRandomTrainerStage(main, state, stageModel, select);
+
+			// Phase 7F v2: View.MODS list/detail + 1-layer ESC + Dual Theme (E Light) scroll preservation & Light PNGs!
+			checkModsAndLightThemeStage(main, state, stageModel, skins);
 
 			click("皮肤设置");
 			check(state.isDraggablePanelActive(), "missing floating skin panel");
-			captureScreenshot("08-skin-settings-floating.png");
+			captureScreenshot("dark-10-skin-settings-floating.png");
 			float oldX = skins.getPanelX(), oldY = skins.getPanelY();
 			Vector2 from = stage.stageToScreenCoordinates(new Vector2(oldX + 72, oldY + skins.getPanelHeight() - 24));
 			check(stage.touchDown((int)from.x, (int)from.y, 0, 0), "title not draggable");
@@ -198,6 +208,23 @@ public final class InGameMenuStageTest extends ApplicationAdapter {
 			click("返回菜单");
 			check(controller.getCurrentView() == InGameMenuController.View.ROOT && state.isOpen(), "bad return");
 			state.close();
+
+			// LIVE_PLAY_MENU real-Stage check: open -> draw -> 0 clipped -> 1-layer ESC peel -> close
+			state.openLivePlayMenu(false);
+			overlay.draw();
+			check(state.isLivePlayMenu(), "LIVE_PLAY_MENU open on Stage");
+			checkNoClippedButtonsOrMissingGlyphs("LIVE_PLAY_MENU:ROOT");
+			click("随机与训练");
+			check(controller.getCurrentView() == InGameMenuController.View.RANDOM_TRAINER, "LIVE_PLAY_MENU -> RANDOM_TRAINER");
+			checkNoClippedButtonsOrMissingGlyphs("LIVE_PLAY_MENU:RANDOM_TRAINER");
+			main.toggleInGameMenu();
+			overlay.draw();
+			check(controller.getCurrentView() == InGameMenuController.View.ROOT && state.isLivePlayMenu(),
+					"LIVE_PLAY_MENU ESC #1 returns to ROOT");
+			main.toggleInGameMenu();
+			overlay.draw();
+			check(!state.isOpen(), "LIVE_PLAY_MENU ESC #2 closes cleanly");
+
 			overlay.drawEscAbortProgress(.55f, 1000);
 			checkDarkLayers();
 			checkScreenView();
@@ -238,25 +265,42 @@ public final class InGameMenuStageTest extends ApplicationAdapter {
 		clickByName("SYSTEM_TAB_AUDIO");
 		check(sys.getActiveTab() == SystemSettingsController.Tab.AUDIO, "switched to AUDIO tab for screenshot");
 		checkNoClippedButtonsOrMissingGlyphs("SYSTEM_SETTINGS:AUDIO_CLEAN");
-		captureScreenshot("07-system-settings-audio.png");
+		captureScreenshot("dark-09-system-settings.png");
 
 		clickByName("返回菜单");
 		check(controller.getCurrentView() == InGameMenuController.View.ROOT && state.isOpen(),
 				"header back button returns from SYSTEM_SETTINGS to ROOT");
 	}
 
-	private void checkRandomTrainerStage(MainController main, InGameMenuState state, BMSModel stageModel) {
+	private void checkRandomTrainerStage(MainController main, InGameMenuState state, BMSModel stageModel, MusicSelector select) throws Exception {
 		click("随机与训练");
 		check(controller.getCurrentView() == InGameMenuController.View.RANDOM_TRAINER, "random trainer click");
 		check(!state.isDraggablePanelActive(), "random trainer must remain centered");
 		checkNoClippedButtonsOrMissingGlyphs("RANDOM_TRAINER:initial");
 
+		// Explicitly verify all 5 Toolbox CJK glyphs (正 鏡 乱 組 鎖) are rendered with real font glyphs!
+		for (String[] tbBtn : new String[][] {
+				{ "RT_PRESET_IDENTITY", "正" },
+				{ "RT_PRESET_MIRROR", "鏡" },
+				{ "RT_MODE_OFF", "乱" },
+				{ "RT_TB_GROUP", "組" },
+				{ "RT_TB_LOCK", "鎖" }
+		}) {
+			Actor a = findVisibleByName(tbBtn[0]);
+			check(a instanceof TextButton, "missing toolbox button " + tbBtn[0]);
+			TextButton b = (TextButton) a;
+			check(b.getText().toString().contains(tbBtn[1]),
+					tbBtn[0] + " expected glyph '" + tbBtn[1] + "' got '" + b.getText() + "'");
+			checkFontGlyphs(b.getLabel().getStyle().font, tbBtn[1], "toolbox " + tbBtn[0]);
+		}
+
 		RandomTrainerMenuController rt = controller.getRandomTrainerMenuController();
 
-		// 1) SP MANUAL_FIXED: physical ESC cancels lane swap selection without leaving RANDOM_TRAINER (#514),
-		//    then swap lane 0 <-> 2 (3214567) and MIRROR preset (7654321)
+		// 1) SP MANUAL_FIXED + #792 KeyDeckCanvas.isTransform() & pads inside keyWell + 3617425 Dark PNG
 		clickByNameScrolled("RT_MODE_MANUAL_FIXED");
 		checkNoClippedButtonsOrMissingGlyphs("RANDOM_TRAINER:SP_MANUAL");
+		verifyKeyDeckTransformAndKeyWellAlignment("SP_7K_MANUAL");
+
 		clickByNameScrolled("RT_LANE_0");
 		check(rt.getSelectedSwapSlot() == 0, "clicking RT_LANE_0 arms swap slot 0");
 		main.toggleInGameMenu();
@@ -269,12 +313,125 @@ public final class InGameMenuStageTest extends ApplicationAdapter {
 		clickByNameScrolled("RT_LANE_2");
 		check("3214567".equals(RandomTrainerConfig.formatLaneDigits(rt.getEffectiveFixedLanes(0))),
 				"stage swap persisted 3214567, got " + RandomTrainerConfig.formatLaneDigits(rt.getEffectiveFixedLanes(0)));
-		// Capture 03-random-trainer-sp-fixed.png with includeScratch ON (ivory white + cobalt blue + coral scratch disc!)
+
+		// Seed 3617425 for Dark screenshot & #780 locked-key drag verification
+		check(rt.applyLaneDigits(0, "3617425"), "seed 3617425");
+		overlay.draw();
+		settleActiveKeyDeck();
+		verifyKeyDeckVisualOrderMatches("DARK_7K_3617425", new int[] { 2, 5, 0, 6, 3, 1, 4 });
+		scrollToTop();
+		checkNoClippedButtonsOrMissingGlyphs("RANDOM_TRAINER:7K_3617425");
+		captureScreenshot("dark-03-rt-7k-3617425.png");
+
+		// D2 #780: Locked-key drag on real Stage (pin slot 1='6', drag slot 1->5 keeps lock; clean tap toggles once; cancelTouchFocus fires no click!)
+		int prevRandomOpt = main.getPlayerConfig().getRandom();
+		main.getPlayerConfig().setRandom(2); // RANDOM active so 鎖 / 組+鎖 show active state cleanly (#805)
+		clickByNameScrolled("RT_TB_LOCK");
+		check(rt.isToolboxLockRandomActive(0), "#780 鎖 active");
+		// Verify frame-1 immediately after RT_TB_LOCK rebuild does NOT stack all 7 keys at x=0 (#588/#805)!
+		verifyKeyDeckVisualOrderMatches("FRAME1_AFTER_RT_TB_LOCK", new int[] { 2, 5, 0, 6, 3, 1, 4 });
+		clickByNameScrolled("RT_LANE_1");
+		check(rt.getEffectiveLockedPositions(0)[1] == 5, "#780 slot 1 pinned to key 5 ('6')");
+
+		Actor lockedPad1 = scrollIntoView("RT_LANE_1");
+		Actor targetPad5 = findVisibleByName("RT_LANE_5");
+		check(targetPad5 != null, "#780 RT_LANE_5 visible");
+		Vector2 p1Scr = lockedPad1.localToScreenCoordinates(new Vector2(lockedPad1.getWidth() / 2f, lockedPad1.getHeight() / 2f));
+		Vector2 p5Scr = targetPad5.localToScreenCoordinates(new Vector2(targetPad5.getWidth() / 2f, targetPad5.getHeight() / 2f));
+		check(stage.touchDown((int) p1Scr.x, (int) p1Scr.y, 0, 0), "#780 down on locked slot 1");
+		stage.touchDragged((int) ((p1Scr.x + p5Scr.x) * 0.5f), (int) p1Scr.y, 0);
+		stage.touchDragged((int) p5Scr.x, (int) p5Scr.y, 0);
+		stage.touchUp((int) p5Scr.x, (int) p5Scr.y, 0, 0);
+		overlay.draw();
+		check(rt.getEffectiveLockedPositions(0)[1] == 5,
+				"#780: dragging locked slot 1 to slot 5 MUST keep lock active (onPadClick NOT fired)");
+
+		// Clean tap toggles lock OFF once, then tap again pins back ON
+		Vector2 tap1 = findVisibleByName("RT_LANE_1").localToScreenCoordinates(
+				new Vector2(lockedPad1.getWidth() / 2f, lockedPad1.getHeight() / 2f));
+		check(stage.touchDown((int) tap1.x, (int) tap1.y, 0, 0), "#780 clean tap down");
+		check(stage.touchUp((int) tap1.x, (int) tap1.y, 0, 0), "#780 clean tap up");
+		overlay.draw();
+		check(rt.getEffectiveLockedPositions(0)[1] == -1, "#780 clean tap toggled lock OFF once");
+		clickByNameScrolled("RT_LANE_1");
+		check(rt.getEffectiveLockedPositions(0)[1] == 5, "#780 re-pinned slot 1='6'");
+
+		// cancelTouchFocus fires no click
+		Actor pad1ForCancel = scrollIntoView("RT_LANE_1");
+		Vector2 cancelPt = pad1ForCancel.localToScreenCoordinates(
+				new Vector2(pad1ForCancel.getWidth() / 2f, pad1ForCancel.getHeight() / 2f));
+		check(stage.touchDown((int) cancelPt.x, (int) cancelPt.y, 0, 0), "#780 down before cancelTouchFocus");
+		stage.cancelTouchFocus();
+		stage.touchUp((int) cancelPt.x, (int) cancelPt.y, 0, 0);
+		overlay.draw();
+		check(rt.getEffectiveLockedPositions(0)[1] == 5, "#780 cancelTouchFocus fired no click (lock stayed active)");
+
+		// Enable 組 alongside 鎖 for Dark 鎖+組 screenshot
+		clickByNameScrolled("RT_TB_GROUP");
+		check(rt.isToolboxGroupActive(0) && rt.isToolboxLockRandomActive(0), "鎖+組 dual active on Stage");
+		// Verify frame-1 immediately after RT_TB_GROUP rebuild does NOT stack keys at x=0 (#588/#805)!
+		verifyKeyDeckVisualOrderMatches("FRAME1_AFTER_RT_TB_GROUP", new int[] { 2, 5, 0, 6, 3, 1, 4 });
+		scrollToTop();
+		checkNoClippedButtonsOrMissingGlyphs("RANDOM_TRAINER:7K_LOCK_GROUP");
+		captureScreenshot("dark-04-rt-7k-lock-group.png");
+		main.getPlayerConfig().setRandom(prevRandomOpt);
+
+		// SC / RANDOM+ (#693/#700/#712/#713) verification on BEAT_7K (P1 & P2), BEAT_5K (P1), and ASSIST_MODIFIER badge!
+		clickByNameScrolled("RT_PRESET_IDENTITY");
+		check(findVisibleByName("RT_LANE_7") == null, "includeScratch=false omits SC pad RT_LANE_7");
+		Label codeBoxOff = (Label) findVisibleByName("RT_CODE_BOX");
+		check(codeBoxOff != null && !codeBoxOff.getText().toString().contains("SC"),
+				"includeScratch=false RT_CODE_BOX omits SC");
+
 		clickByNameScrolled("RT_INCLUDE_SCRATCH");
 		check(main.getPlayerConfig().getRandomTrainer().isIncludeScratch(), "includeScratch toggled ON");
 		scrollToTop();
-		checkNoClippedButtonsOrMissingGlyphs("RANDOM_TRAINER:SP_FIXED_SCRATCH");
-		captureScreenshot("03-random-trainer-sp-fixed.png");
+		Actor scPad1P = findVisibleByName("RT_LANE_7");
+		Actor key1Pad1P = findVisibleByName("RT_LANE_0");
+		check(scPad1P != null && key1Pad1P != null, "1P SC and key 1 pads visible");
+		float scX1P = scPad1P.localToStageCoordinates(new Vector2(0f, 0f)).x;
+		float key1X1P = key1Pad1P.localToStageCoordinates(new Vector2(0f, 0f)).x;
+		check(scX1P < key1X1P, "1P SC must be strictly LEFT of key 1 (scX=" + scX1P + ", key1X=" + key1X1P + ")");
+		Label codeBox7kP1 = (Label) findVisibleByName("RT_CODE_BOX");
+		check("SC,1,2,3,4,5,6,7".equals(codeBox7kP1.getText().toString().trim()),
+				"7K P1 RT_CODE_BOX expected SC,1,2,3,4,5,6,7 got " + codeBox7kP1.getText());
+		// Verify ASSIST_MODIFIER provenance badge displays "辅助 (RANDOM+)" & "仅亮辅助灯" (NOT "正常计分")!
+		Label provBadge = findVisibleLabelContaining("辅助 (RANDOM+)");
+		check(provBadge != null, "ASSIST_MODIFIER provenance badge must show '辅助 (RANDOM+)'");
+		String provText = provBadge.getText().toString();
+		check(provText.contains("仅亮辅助灯") && !provText.contains("正常计分"),
+				"ASSIST_MODIFIER badge must show '仅亮辅助灯' and NOT '正常计分' (got: " + provText + ")");
+		checkNoClippedButtonsOrMissingGlyphs("RANDOM_TRAINER:7K_SC_P1");
+		captureScreenshot("dark-05-rt-7k-sc.png");
+
+		// 5K P1 RT_CODE_BOX -> SC,1,2,3,4,5
+		stageModel.setMode(Mode.BEAT_5K);
+		overlay.draw();
+		clickByNameScrolled("RT_PRESET_IDENTITY");
+		Label codeBox5kP1 = (Label) findVisibleByName("RT_CODE_BOX");
+		check("SC,1,2,3,4,5".equals(codeBox5kP1.getText().toString().trim()),
+				"5K P1 RT_CODE_BOX expected SC,1,2,3,4,5 got " + codeBox5kP1.getText());
+
+		// 7K P2 (physical PlaySide.P2) -> SC strictly RIGHT of key 7, RT_CODE_BOX == 1,2,3,4,5,6,7,SC
+		stageModel.setMode(Mode.BEAT_7K);
+		main.getPlayerConfig().setIndependentPlaySides(true);
+		set(select, MusicSelector.class, "selectedPlaySide", PlaySide.P2);
+		overlay.draw();
+		clickByNameScrolled("RT_PRESET_IDENTITY");
+		Actor scPad2P = findVisibleByName("RT_LANE_7");
+		Actor key7Pad2P = findVisibleByName("RT_LANE_6");
+		check(scPad2P != null && key7Pad2P != null, "2P SC and key 7 pads visible");
+		float scX2P = scPad2P.localToStageCoordinates(new Vector2(0f, 0f)).x;
+		float key7X2P = key7Pad2P.localToStageCoordinates(new Vector2(0f, 0f)).x;
+		check(scX2P > key7X2P, "2P SC must be strictly RIGHT of key 7 (scX=" + scX2P + ", key7X=" + key7X2P + ")");
+		Label codeBox7kP2 = (Label) findVisibleByName("RT_CODE_BOX");
+		check("1,2,3,4,5,6,7,SC".equals(codeBox7kP2.getText().toString().trim()),
+				"7K P2 RT_CODE_BOX expected 1,2,3,4,5,6,7,SC got " + codeBox7kP2.getText());
+
+		// Restore P1 + includeScratch OFF
+		set(select, MusicSelector.class, "selectedPlaySide", PlaySide.P1);
+		main.getPlayerConfig().setIndependentPlaySides(false);
+		overlay.draw();
 		clickByNameScrolled("RT_INCLUDE_SCRATCH");
 		check(!main.getPlayerConfig().getRandomTrainer().isIncludeScratch(), "includeScratch restored OFF");
 
@@ -283,24 +440,22 @@ public final class InGameMenuStageTest extends ApplicationAdapter {
 				"stage mirror preset persisted 7654321");
 		checkNoClippedButtonsOrMissingGlyphs("RANDOM_TRAINER:SP_MIRROR");
 
-		// 2) CONSTRAINED_RANDOM: sameColor, lock slot 0, reroll preview
+		// 2) Legacy CONSTRAINED_RANDOM: sameColor, lock slot 0, reroll preview
 		clickByNameScrolled("RT_MODE_CONSTRAINED_RANDOM");
 		clickByNameScrolled("RT_SAME_COLOR");
 		clickByNameScrolled("RT_LOCK_0");
 		clickByNameScrolled("RT_REROLL_PREVIEW");
 		checkNoClippedButtonsOrMissingGlyphs("RANDOM_TRAINER:SP_CONSTRAINED");
 
-		// 3) Training isolation banner & recovery: speed 95% -> banner visible -> capture 04 -> reset -> dismissed
+		// 3) Training isolation banner & recovery + RT_SPEED_TRACK continuous drag
 		clickByNameScrolled("RT_SPEED_MINUS");
 		check(main.getPlayerConfig().getRandomTrainer().getTrainingSpeedPercent() == 95, "stage speed stepped to 95%");
 		check(count("恢复默认训练") == 1, "training banner visible at 95% speed");
 		checkNoClippedButtonsOrMissingGlyphs("RANDOM_TRAINER:TRAINING_SPEED_BANNER");
-		captureScreenshot("04-random-trainer-training-banner.png");
 		clickByNameScrolled("RT_BANNER_RESET_TRAINING");
 		check(count("恢复默认训练") == 0, "training banner dismissed after RT_BANNER_RESET_TRAINING");
 		check(main.getPlayerConfig().getRandomTrainer().getTrainingSpeedPercent() == 100, "speed restored to 100%");
 
-		// Continuous slider drag on RT_SPEED_TRACK: value changes smoothly & actor instance survives without rebuild!
 		Actor speedTrackBefore = scrollIntoView("RT_SPEED_TRACK");
 		int speedBeforeDrag = main.getPlayerConfig().getRandomTrainer().getTrainingSpeedPercent();
 		dragSliderTrack(speedTrackBefore, 0.20f, 0.50f, 0.80f);
@@ -312,25 +467,35 @@ public final class InGameMenuStageTest extends ApplicationAdapter {
 		check(main.getPlayerConfig().getRandomTrainer().getTrainingSpeedPercent() == 100,
 				"speed restored to 100% after slider drag");
 
-		// Also CONSTRAINED_RANDOM + constrainedAsTraining -> banner visible -> banner reset dismisses it!
 		clickByNameScrolled("RT_CONSTRAINED_TRAINING");
 		check(count("恢复默认训练") == 1, "training banner visible for constrainedAsTraining");
 		checkNoClippedButtonsOrMissingGlyphs("RANDOM_TRAINER:CONSTRAINED_TRAINING_BANNER");
 		clickByNameScrolled("RT_BANNER_RESET_TRAINING");
 		check(count("恢复默认训练") == 0, "training banner dismissed after clearing constrainedAsTraining");
 
-		// 4) DP (BEAT_14K) 2P CONSTRAINED_RANDOM + D2 #690 zero-jump consecutive speed-down assertion!
+		// 4) DP (BEAT_14K) 2P + #792 compact non-overlapping DP sideBar + D2 #690 zero-jump consecutive speed-down!
 		stageModel.setMode(Mode.BEAT_14K);
 		overlay.draw();
-		check(findVisibleByName("RT_SIDE_1P") != null && findVisibleByName("RT_SIDE_2P") != null,
-				"DP 1P/2P side tabs visible after mode switch");
+		TextButton side1PBtn = (TextButton) findVisibleByName("RT_SIDE_1P");
+		TextButton side2PBtn = (TextButton) findVisibleByName("RT_SIDE_2P");
+		check(side1PBtn != null && side2PBtn != null, "DP 1P/2P side tabs visible after mode switch");
 		clickByNameScrolled("RT_SIDE_2P");
 		check(rt.getActiveSide() == 1, "switched to 2P tab");
-		clickByNameScrolled("RT_MODE_CONSTRAINED_RANDOM");
-		clickByNameScrolled("RT_LOCK_0");
+		clickByNameScrolled("RT_TB_LOCK");
+		clickByNameScrolled("RT_TB_GROUP");
+		clickByNameScrolled("RT_LANE_0");
 		scrollToTop();
+		// Verify #792 DP sideBar labels are compact & strictly non-overlapping (no sibling bounding-box collision!)
+		side1PBtn = (TextButton) findVisibleByName("RT_SIDE_1P");
+		side2PBtn = (TextButton) findVisibleByName("RT_SIDE_2P");
+		float right1P = side1PBtn.localToStageCoordinates(new Vector2(side1PBtn.getWidth(), 0f)).x;
+		float left2P = side2PBtn.localToStageCoordinates(new Vector2(0f, 0f)).x;
+		check(right1P <= left2P + 1f,
+				"#792 DP sideBar 1P and 2P buttons must not overlap (right1P=" + right1P + ", left2P=" + left2P + ")");
+		check(side1PBtn.getText().length() <= 18 && side2PBtn.getText().length() <= 18,
+				"#792 DP sideBar labels must stay compact: '" + side1PBtn.getText() + "' | '" + side2PBtn.getText() + "'");
+		check(side1PBtn.getClip() && side2PBtn.getClip(), "#792 SegmentedBar buttons clip text cleanly");
 		checkNoClippedButtonsOrMissingGlyphs("RANDOM_TRAINER:DP_2P_CONSTRAINED");
-		captureScreenshot("05-random-trainer-dp-constrained.png");
 
 		// D2 #690: scroll RT_SPEED_MINUS into view ONCE, then click TWICE at the EXACT SAME screen coordinates!
 		Actor speedMinusBefore = scrollIntoView("RT_SPEED_MINUS");
@@ -342,7 +507,6 @@ public final class InGameMenuStageTest extends ApplicationAdapter {
 		float stageYBefore = speedMinusBefore.localToStageCoordinates(
 				new Vector2(speedMinusBefore.getWidth() / 2f, speedMinusBefore.getHeight() / 2f)).y;
 
-		// Click #1 at fixed screen coordinates: 100% -> 95%
 		check(stage.touchDown((int) screenCenter.x, (int) screenCenter.y, 0, 0), "#690 click 1 down");
 		check(stage.touchUp((int) screenCenter.x, (int) screenCenter.y, 0, 0), "#690 click 1 up");
 		overlay.draw();
@@ -358,7 +522,6 @@ public final class InGameMenuStageTest extends ApplicationAdapter {
 		check(findVisibleByName("RT_SPEED_MINUS") == speedMinusBefore,
 				"#690 click 1 kept exact same RT_SPEED_MINUS actor instance (in-place update)");
 
-		// Click #2 at EXACT SAME screen coordinates without re-scrolling: 95% -> 90%
 		check(stage.touchDown((int) screenCenter.x, (int) screenCenter.y, 0, 0), "#690 click 2 down");
 		check(stage.touchUp((int) screenCenter.x, (int) screenCenter.y, 0, 0), "#690 click 2 up");
 		overlay.draw();
@@ -373,18 +536,30 @@ public final class InGameMenuStageTest extends ApplicationAdapter {
 		clickByNameScrolled("RT_MODE_MANUAL_FIXED");
 		checkNoClippedButtonsOrMissingGlyphs("RANDOM_TRAINER:DP_2P_MANUAL");
 
-		// 5) POPN_9K staggered 9-color deck screenshot + 24K wrapping grid check
+		// 5) POPN_9K check
 		stageModel.setMode(Mode.POPN_9K);
 		overlay.draw();
 		clickByNameScrolled("RT_MODE_MANUAL_FIXED");
 		scrollToTop();
 		checkNoClippedButtonsOrMissingGlyphs("RANDOM_TRAINER:POPN_9K_MANUAL");
-		captureScreenshot("06-random-trainer-popn9k.png");
 
+		// 6) KEYBOARD_24K: Buranka #701/#703/#716 Piano Layout & Morphing Drag + D2 #793 Vertical Drag inside ScrollPane + WU/WD code!
 		stageModel.setMode(Mode.KEYBOARD_24K);
 		overlay.draw();
-		clickByNameScrolled("RT_MODE_MANUAL_FIXED");
-		checkNoClippedButtonsOrMissingGlyphs("RANDOM_TRAINER:24K_MANUAL");
+		clickByNameScrolled("RT_PRESET_IDENTITY");
+		scrollToTop();
+		checkNoClippedButtonsOrMissingGlyphs("RANDOM_TRAINER:24K_PIANO");
+		verify24kPianoLayoutMorphingAndVerticalDrag(rt);
+		captureScreenshot("dark-06-rt-24k-piano.png");
+
+		// 24K + includeScratch=true -> RT_CODE_BOX starts with WU,WD,
+		clickByNameScrolled("RT_INCLUDE_SCRATCH");
+		scrollToTop();
+		Label codeBox24Sc = (Label) findVisibleByName("RT_CODE_BOX");
+		check(codeBox24Sc != null && codeBox24Sc.getText().toString().trim().startsWith("WU,WD,"),
+				"24K P1 + wheel RT_CODE_BOX expected WU,WD,... got " + (codeBox24Sc != null ? codeBox24Sc.getText() : "null"));
+		checkNoClippedButtonsOrMissingGlyphs("RANDOM_TRAINER:24K_PIANO_WHEEL");
+		clickByNameScrolled("RT_INCLUDE_SCRATCH");
 
 		// Restore BEAT_7K & reset all defaults
 		stageModel.setMode(Mode.BEAT_7K);
@@ -396,6 +571,327 @@ public final class InGameMenuStageTest extends ApplicationAdapter {
 		clickByName("返回菜单");
 		check(controller.getCurrentView() == InGameMenuController.View.ROOT && state.isOpen(),
 				"header back button returns from RANDOM_TRAINER to ROOT");
+	}
+
+	private void verifyKeyDeckTransformAndKeyWellAlignment(String ctx) {
+		MenuWidgets.KeyDeckWidget deck = overlay.activeKeyDeck();
+		check(deck != null, ctx + ": activeKeyDeck must be non-null");
+		Group canvasGroup = null;
+		for (Actor child : deck.getChildren()) {
+			if (child instanceof Group g && g.getClass().getSimpleName().contains("KeyDeckCanvas")) {
+				canvasGroup = g;
+				break;
+			}
+		}
+		check(canvasGroup != null && canvasGroup.isTransform(),
+				ctx + " (#792): KeyDeckCanvas must have isTransform() == true");
+		Actor keyWell = deck.getParent();
+		check(keyWell != null, ctx + " (#792): KeyDeckWidget parent keyWell must exist");
+		Vector2 wellBL = keyWell.localToStageCoordinates(new Vector2(0f, 0f));
+		Vector2 wellTR = keyWell.localToStageCoordinates(new Vector2(keyWell.getWidth(), keyWell.getHeight()));
+		for (int i = 0; i < deck.getPadCount(); i++) {
+			Actor pad = deck.getPad(i);
+			Vector2 pBL = pad.localToStageCoordinates(new Vector2(0f, 0f));
+			Vector2 pTR = pad.localToStageCoordinates(new Vector2(pad.getWidth(), pad.getHeight()));
+			check(pBL.x >= wellBL.x - 1.5f && pTR.x <= wellTR.x + 1.5f
+					&& pBL.y >= wellBL.y - 1.5f && pTR.y <= wellTR.y + 1.5f,
+					ctx + " (#792): pad " + i + " outside keyWell bounds");
+		}
+	}
+
+	private void verify24kPianoLayoutMorphingAndVerticalDrag(RandomTrainerMenuController rt) {
+		MenuWidgets.KeyDeckWidget deck = overlay.activeKeyDeck();
+		check(deck != null && deck.getPadCount() == 24, "24K piano must have 24 pads");
+		verifyKeyDeckTransformAndKeyWellAlignment("24K_PIANO");
+
+		// Verify 14 white slots (taller) + 10 black slots (shorter, overlaid in 2+3 pattern per octave)
+		int[] colors = RandomTrainerConfig.keyColorGroups(Mode.KEYBOARD_24K, 0, false);
+		int whiteCount = 0;
+		int blackCount = 0;
+		float whiteH = deck.getSlotNominalH(0);
+		float blackH = deck.getSlotNominalH(1);
+		check(blackH < whiteH - 10f, "24K black slots must be strictly shorter than white slots (" + blackH + " vs " + whiteH + ")");
+		for (int s = 0; s < 24; s++) {
+			if (colors[s] == 0) {
+				whiteCount++;
+				check(Math.abs(deck.getSlotNominalH(s) - whiteH) < 0.5f, "white slot " + s + " height matches whiteH");
+			} else {
+				blackCount++;
+				check(Math.abs(deck.getSlotNominalH(s) - blackH) < 0.5f, "black slot " + s + " height matches blackH");
+				check(deck.getSlotNominalY(s) > 10f, "black slot " + s + " overlaid at upper portion of white keys");
+			}
+		}
+		check(whiteCount == 14 && blackCount == 10, "24K piano has 14 white + 10 black slots");
+
+		// Black key wins stage hit-test over overlapping white key!
+		Actor blackPad1 = scrollIntoView("RT_LANE_1");
+		Vector2 blackCenterStage = blackPad1.localToStageCoordinates(
+				new Vector2(blackPad1.getWidth() / 2f, blackPad1.getHeight() / 2f));
+		Actor hitActor = stage.hit(blackCenterStage.x, blackCenterStage.y, true);
+		check(hitActor != null && (hitActor == blackPad1 || hitActor.isDescendantOf(blackPad1)),
+				"#701: overlaid black key slot 1 must win hit-test over white keys (hit=" + hitActor + ")");
+
+		// D2 #793 + Buranka #703/#716: vertical drag white key '5' (slot 4) UP onto short black key '4' (slot 3) inside ScrollPane!
+		Actor pad4 = scrollIntoView("RT_LANE_4"); // white key 5 (0-based key 4)
+		Actor pad3 = findVisibleByName("RT_LANE_3"); // black key 4 (0-based key 3)
+		ScrollPane sp = findEnclosingScrollPane(pad4);
+		check(sp != null && pad3 != null, "#793 24K pads inside ScrollPane");
+		// Nudge scroll slightly if scrollable so non-zero scrollY is explicitly tested!
+		if (sp.getMaxY() > 20f && sp.getScrollY() < 5f) {
+			sp.setScrollY(Math.min(18f, sp.getMaxY()));
+			sp.updateVisualScroll();
+			sp.layout();
+			stage.act(0f);
+		}
+		float scrollBefore = sp.getScrollY();
+		boolean flickBefore = isFlickScroll(sp);
+
+		Vector2 startScr = pad4.localToScreenCoordinates(new Vector2(pad4.getWidth() / 2f, pad4.getHeight() * 0.25f));
+		Vector2 liftOutScr = new Vector2(startScr.x, Math.max(4f, startScr.y - 120f)); // lifted well outside piano slots!
+		Vector2 target3Scr = pad3.localToScreenCoordinates(new Vector2(pad3.getWidth() / 2f, pad3.getHeight() / 2f));
+
+		check(stage.touchDown((int) startScr.x, (int) startScr.y, 0, 0), "#793 down on white key 5 (slot 4)");
+		// 1) Drag UP & OUT outside slots -> morphs toward compact square (36 or 28) AND ScrollPane scrollY preserved!
+		stage.touchDragged((int) liftOutScr.x, (int) liftOutScr.y, 0);
+		for (int i = 0; i < 30; i++) {
+			deck.stepAnimation(0.016f);
+		}
+		float visWOut = deck.getKeyVisualW(4);
+		float visHOut = deck.getKeyVisualH(4);
+		check(Math.abs(visWOut - visHOut) < 2.5f && visWOut >= 26f && visWOut <= 38f,
+				"#703 dragged-out key 5 must morph toward compact square 28/36 (got " + visWOut + "x" + visHOut + ")");
+		check(Math.abs(sp.getScrollY() - scrollBefore) < 0.5f,
+				"#793 vertical lift inside ScrollPane must preserve scrollY (before=" + scrollBefore + ", now=" + sp.getScrollY() + ")");
+
+		// 2) Hover directly over target black slot 3 -> morphs toward slot 3's (getSlotNominalW(3), getSlotNominalH(3))!
+		stage.touchDragged((int) target3Scr.x, (int) target3Scr.y, 0);
+		for (int i = 0; i < 30; i++) {
+			deck.stepAnimation(0.016f);
+		}
+		float visWOver = deck.getKeyVisualW(4);
+		float visHOver = deck.getKeyVisualH(4);
+		check(Math.abs(visWOver - deck.getSlotNominalW(3)) < 2.5f
+				&& Math.abs(visHOver - deck.getSlotNominalH(3)) < 2.5f,
+				"#703 hovering slot 3 must morph toward nominal (" + deck.getSlotNominalW(3) + "x"
+						+ deck.getSlotNominalH(3) + "), got " + visWOver + "x" + visHOver);
+
+		// 3) Drop on slot 3 -> reorder succeeds ('5' stays white short at slot 3, '4' stays black long at slot 4), scrollY & flickScroll restored!
+		stage.touchUp((int) target3Scr.x, (int) target3Scr.y, 0, 0);
+		overlay.draw();
+		int[] afterLanes = rt.getEffectiveFixedLanes(0);
+		check(afterLanes[3] == 4 && afterLanes[4] == 3,
+				"#793/#716 drop white 5 onto black 4: expected slot3=4('5'), slot4=3('4'), got slot3="
+						+ afterLanes[3] + ", slot4=" + afterLanes[4]);
+		check(colors[afterLanes[3]] == 0 && deck.getSlotNominalH(3) == blackH,
+				"#716 key '5' stays WHITE (color 0) in SHORT black slot 3");
+		check(colors[afterLanes[4]] == 1 && deck.getSlotNominalH(4) == whiteH,
+				"#716 key '4' stays BLACK (color 1) in LONG white slot 4");
+		check(Math.abs(sp.getScrollY() - scrollBefore) < 0.5f,
+				"#793 scrollY preserved after drop (before=" + scrollBefore + ", after=" + sp.getScrollY() + ")");
+		check(isFlickScroll(sp) == flickBefore, "#793 ScrollPane.flickScroll restored after drop");
+
+		// 4) Verify ScrollPane.flickScroll also restored on cancelTouchFocus AND resetKeyDrags()!
+		Actor pad4Again = scrollIntoView("RT_LANE_4");
+		Vector2 againScr = pad4Again.localToScreenCoordinates(new Vector2(pad4Again.getWidth() / 2f, pad4Again.getHeight() * 0.25f));
+		check(stage.touchDown((int) againScr.x, (int) againScr.y, 0, 0), "#793 down for cancel test");
+		stage.cancelTouchFocus();
+		stage.touchUp((int) againScr.x, (int) againScr.y, 0, 0);
+		check(isFlickScroll(sp) == flickBefore, "#793 ScrollPane.flickScroll restored after cancelTouchFocus");
+
+		check(stage.touchDown((int) againScr.x, (int) againScr.y, 0, 0), "#793 down for resetKeyDrags test");
+		MenuWidgets.resetKeyDrags();
+		stage.cancelTouchFocus();
+		check(isFlickScroll(sp) == flickBefore, "#793 ScrollPane.flickScroll restored after resetKeyDrags()");
+
+		// Restore clean identity 24K and settle animation before screenshot
+		clickByNameScrolled("RT_PRESET_IDENTITY");
+		settleActiveKeyDeck();
+		scrollToTop();
+	}
+
+	private void checkModsAndLightThemeStage(
+			MainController main, InGameMenuState state, BMSModel stageModel, SkinSettingsController skins) {
+		// 1) View.MODS list -> open detail -> capture Dark PNGs -> 1-layer ESC peel (detail -> MODS -> ROOT)
+		click("MOD / 插件");
+		check(controller.getCurrentView() == InGameMenuController.View.MODS, "clicked View.MODS");
+		checkNoClippedButtonsOrMissingGlyphs("MODS:DARK_LIST");
+		captureScreenshot("dark-07-mods-list.png");
+
+		clickByNameScrolled("MOD_OPEN_stage.demo");
+		check("stage.demo".equals(controller.getSelectedModId()), "opened stage.demo detail");
+		checkNoClippedButtonsOrMissingGlyphs("MODS:DARK_DETAIL");
+		captureScreenshot("dark-08-mods-detail.png");
+
+		// 1-layer ESC peel: detail -> MODS list -> ROOT
+		main.toggleInGameMenu();
+		overlay.draw();
+		check(controller.getCurrentView() == InGameMenuController.View.MODS && controller.getSelectedModId() == null,
+				"ESC #1 from MOD detail returns to View.MODS list");
+
+		// 2) Toggle Dark (F) -> Light (E) via MENU_THEME_TOGGLE and verify scrollY preservation + capture ALL 10 Light PNGs!
+		click("游玩设置");
+		for (int i = 0; i < 8; i++) {
+			controller.handleNavAction(InGameMenuState.PrePlayNavAction.DOWN);
+			overlay.draw();
+		}
+		ScrollPane playScroll = (ScrollPane) stage.getScrollFocus();
+		float scrollBeforeTheme = playScroll.getScrollY();
+		check(scrollBeforeTheme > 0f, "PLAY_SETTINGS scrolled before theme toggle");
+		clickByName("MENU_THEME_TOGGLE");
+		check(controller.isLightMenuTheme(), "MENU_THEME_TOGGLE switched to E Light theme");
+		ScrollPane playScrollAfter = (ScrollPane) stage.getScrollFocus();
+		check(Math.abs(playScrollAfter.getScrollY() - scrollBeforeTheme) < 1.5f,
+				"theme toggle preserved PLAY_SETTINGS scrollY (before=" + scrollBeforeTheme
+						+ ", after=" + playScrollAfter.getScrollY() + ")");
+		scrollToTop();
+		checkNoClippedButtonsOrMissingGlyphs("LIGHT:PLAY_SETTINGS");
+		captureScreenshot("light-02-play-settings.png");
+
+		// Light Root
+		clickByName("返回菜单");
+		check(controller.getCurrentView() == InGameMenuController.View.ROOT, "returned to Light ROOT");
+		checkNoClippedButtonsOrMissingGlyphs("LIGHT:ROOT");
+		captureScreenshot("light-01-root-dashboard.png");
+
+		// Light Random Trainer: 7K 3617425, 7K 鎖+組, 7K+SC, 24K Piano
+		click("随机与训练");
+		RandomTrainerMenuController rt = controller.getRandomTrainerMenuController();
+		stageModel.setMode(Mode.BEAT_7K);
+		overlay.draw();
+		check(rt.applyLaneDigits(0, "3617425"), "light 7K 3617425");
+		overlay.draw();
+		settleActiveKeyDeck();
+		verifyKeyDeckVisualOrderMatches("LIGHT_FRAME1_7K_3617425", new int[] { 2, 5, 0, 6, 3, 1, 4 });
+		scrollToTop();
+		checkNoClippedButtonsOrMissingGlyphs("LIGHT:RT_7K_3617425");
+		captureScreenshot("light-03-rt-7k-3617425.png");
+
+		int prevLightRandom = main.getPlayerConfig().getRandom();
+		main.getPlayerConfig().setRandom(2); // RANDOM active for clean active 組+鎖 screenshot (#805)
+		clickByNameScrolled("RT_TB_LOCK");
+		clickByNameScrolled("RT_LANE_1");
+		clickByNameScrolled("RT_TB_GROUP");
+		verifyKeyDeckVisualOrderMatches("LIGHT_FRAME1_7K_LOCK_GROUP", new int[] { 2, 5, 0, 6, 3, 1, 4 });
+		scrollToTop();
+		checkNoClippedButtonsOrMissingGlyphs("LIGHT:RT_7K_LOCK_GROUP");
+		captureScreenshot("light-04-rt-7k-lock-group.png");
+		main.getPlayerConfig().setRandom(prevLightRandom);
+
+		clickByNameScrolled("RT_PRESET_IDENTITY");
+		clickByNameScrolled("RT_INCLUDE_SCRATCH");
+		settleActiveKeyDeck();
+		scrollToTop();
+		checkNoClippedButtonsOrMissingGlyphs("LIGHT:RT_7K_SC");
+		captureScreenshot("light-05-rt-7k-sc.png");
+		clickByNameScrolled("RT_INCLUDE_SCRATCH");
+
+		stageModel.setMode(Mode.KEYBOARD_24K);
+		overlay.draw();
+		clickByNameScrolled("RT_PRESET_IDENTITY");
+		settleActiveKeyDeck();
+		scrollToTop();
+		checkNoClippedButtonsOrMissingGlyphs("LIGHT:RT_24K_PIANO");
+		captureScreenshot("light-06-rt-24k-piano.png");
+
+		stageModel.setMode(Mode.BEAT_7K);
+		overlay.draw();
+		clickByNameScrolled("RT_RESET_ALL");
+
+		// Light MODS list + detail
+		click("MOD / 插件");
+		checkNoClippedButtonsOrMissingGlyphs("LIGHT:MODS_LIST");
+		captureScreenshot("light-07-mods-list.png");
+		clickByNameScrolled("MOD_OPEN_stage.demo");
+		checkNoClippedButtonsOrMissingGlyphs("LIGHT:MODS_DETAIL");
+		captureScreenshot("light-08-mods-detail.png");
+
+		// Light System Settings
+		click("系统设置");
+		clickByName("SYSTEM_TAB_AUDIO");
+		checkNoClippedButtonsOrMissingGlyphs("LIGHT:SYSTEM_SETTINGS");
+		captureScreenshot("light-09-system-settings.png");
+
+		// Light Floating Skin Panel
+		clickByName("返回菜单");
+		click("皮肤设置");
+		check(state.isDraggablePanelActive(), "light floating skin panel active");
+		captureScreenshot("light-10-skin-settings-floating.png");
+		click("返回菜单");
+		check(controller.getCurrentView() == InGameMenuController.View.ROOT, "returned from light skin panel to ROOT");
+
+		// Switch back to F Dark before remaining stage checks
+		clickByName("MENU_THEME_TOGGLE");
+		check(!controller.isLightMenuTheme(), "restored F Dark theme");
+	}
+
+	private void settleActiveKeyDeck() {
+		MenuWidgets.KeyDeckWidget deck = overlay.activeKeyDeck();
+		if (deck == null) return;
+		for (int i = 0; i < 60 && deck.isAnimating(); i++) {
+			deck.stepAnimation(0.016f);
+		}
+		overlay.draw();
+	}
+
+	private void verifyKeyDeckVisualOrderMatches(String ctx, int[] expectedLanes) {
+		MenuWidgets.KeyDeckWidget deck = overlay.activeKeyDeck();
+		check(deck != null && deck.getPadCount() == expectedLanes.length,
+				ctx + ": activeKeyDeck padCount mismatch");
+		float prevX = Float.NEGATIVE_INFINITY;
+		for (int slot = 0; slot < expectedLanes.length; slot++) {
+			int keyId = expectedLanes[slot];
+			Actor pad = deck.getPad(slot);
+			float visX = deck.getKeyVisualX(keyId);
+			float slotX = pad.getX();
+			check(Math.abs(visX - slotX) <= 1.5f,
+					ctx + " (#588/#805): slot " + slot + " keyId " + keyId
+							+ " visualX=" + visX + " diverged from slotX=" + slotX + " (stacked at x=0?)");
+			check(visX > prevX + 10f,
+					ctx + " (#588/#805): slot " + slot + " overlaps previous key (visX=" + visX + ", prevX=" + prevX + ")");
+			prevX = visX;
+		}
+	}
+
+	private Label findVisibleLabelContaining(String needle) {
+		for (Actor a : visible()) {
+			if (a instanceof Label l && l.getText() != null && l.getText().toString().contains(needle)) {
+				return l;
+			}
+		}
+		return null;
+	}
+
+	private static void registerStageDemoMod(ModMenuRegistry registry) {
+		final Map<String, Object> vals = new LinkedHashMap<>();
+		vals.put("overlay", Boolean.TRUE);
+		vals.put("opacity", 0.85d);
+		vals.put("preset", "clean");
+		final Map<String, ModMenuRegistry.StatusValue> stats = new LinkedHashMap<>();
+		stats.put("state", new ModMenuRegistry.StatusValue("就绪", ModMenuRegistry.StatusTone.ACCENT));
+		final AtomicInteger rev = new AtomicInteger(1);
+		ModMenuRegistry.ModBackend backend = new ModMenuRegistry.ModBackend() {
+			@Override public ModMenuRegistry.ModStateSnapshot readState() {
+				return new ModMenuRegistry.ModStateSnapshot("r" + rev.get(), vals, stats, null);
+			}
+			@Override public ModMenuRegistry.ModActionResult applyValue(String k, Object v, String r) {
+				vals.put(k, v);
+				return new ModMenuRegistry.ModActionResult(true, "r" + rev.incrementAndGet(), vals, stats, "ok");
+			}
+			@Override public ModMenuRegistry.ModActionResult triggerAction(String k, String r) {
+				return new ModMenuRegistry.ModActionResult(true, "r" + rev.incrementAndGet(), vals, stats, "ok");
+			}
+		};
+		List<ModMenuRegistry.ModItem> items = List.of(
+				new ModMenuRegistry.ModItem("overlay", ModMenuRegistry.ItemType.TOGGLE, "启用显示", "", 0, 1, 1, "", List.of(), false, false, "IMMEDIATE"),
+				new ModMenuRegistry.ModItem("opacity", ModMenuRegistry.ItemType.SLIDER, "透明度", "", 0.0, 1.0, 0.05, "", List.of(), false, false, "IMMEDIATE"),
+				new ModMenuRegistry.ModItem("preset", ModMenuRegistry.ItemType.SELECT, "外观方案", "", 0, 0, 0, "",
+						List.of(new ModMenuRegistry.SelectOption("clean", "简洁"), new ModMenuRegistry.SelectOption("full", "完整")),
+						false, false, "NEXT_PLAY"),
+				new ModMenuRegistry.ModItem("state", ModMenuRegistry.ItemType.STATUS, "运行状态", "", 0, 0, 0, "", List.of(), true, false, ""),
+				new ModMenuRegistry.ModItem("reload", ModMenuRegistry.ItemType.ACTION, "重载配置", "", 0, 0, 0, "", List.of(), false, false, "IMMEDIATE"));
+		registry.register(new ModMenuRegistry.RegisteredMod(
+				"stage.demo", "Demo HUD 插件", "1.2.0", "独立面板",
+				List.of(new ModMenuRegistry.ModGroup("g1", "核心设置", items)), backend, null));
 	}
 
 	private void checkPlayHispeedSliderDrag(MainController main) {
@@ -467,7 +963,11 @@ public final class InGameMenuStageTest extends ApplicationAdapter {
 		}
 		try {
 			Files.createDirectories(screenshotDir);
-			Gdx.gl.glClearColor(0.04f, 0.06f, 0.10f, 1f);
+			if (controller.isLightMenuTheme()) {
+				Gdx.gl.glClearColor(0.88f, 0.91f, 0.95f, 1f);
+			} else {
+				Gdx.gl.glClearColor(0.04f, 0.06f, 0.10f, 1f);
+			}
 			Gdx.gl.glClear(GL20.GL_COLOR_BUFFER_BIT);
 			overlay.draw();
 			int w = Gdx.graphics.getBackBufferWidth();
@@ -825,6 +1325,16 @@ public final class InGameMenuStageTest extends ApplicationAdapter {
 		check(stage.touchDown((int)at.x, (int)at.y, 0, 0), "down " + text);
 		check(stage.touchUp((int)at.x, (int)at.y, 0, 0), "up " + text);
 		overlay.draw();
+	}
+
+	private static boolean isFlickScroll(ScrollPane sp) {
+		try {
+			var f = ScrollPane.class.getDeclaredField("flickScroll");
+			f.setAccessible(true);
+			return f.getBoolean(sp);
+		} catch (Exception e) {
+			throw new AssertionError("Cannot read ScrollPane.flickScroll", e);
+		}
 	}
 
 	private static void check(boolean condition, String message) {

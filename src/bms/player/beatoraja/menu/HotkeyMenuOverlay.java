@@ -46,11 +46,11 @@ import bms.player.beatoraja.skin.SystemFontFactory;
  */
 public final class HotkeyMenuOverlay implements Disposable {
 
-	private static final Color COLOR_BORDER = Color.valueOf("263549ff");
-	private static final Color COLOR_BG = Color.valueOf("0f141ef2");
-	private static final Color COLOR_TITLE_BG = Color.valueOf("141c28f7");
-	private static final Color COLOR_SECTION_BG = Color.valueOf("141c28f0");
-	private static final Color COLOR_ROW_BG = Color.valueOf("192232e6");
+	private static final Color COLOR_BORDER = Color.valueOf("26364cff");
+	private static final Color COLOR_BG = Color.valueOf("101722f2");
+	private static final Color COLOR_TITLE_BG = Color.valueOf("141c27f7");
+	private static final Color COLOR_SECTION_BG = Color.valueOf("1b2534f0");
+	private static final Color COLOR_ROW_BG = Color.valueOf("1d293ae6");
 
 	private final MainController main;
 	private final HotkeyMenuController controller;
@@ -108,20 +108,20 @@ public final class HotkeyMenuOverlay implements Disposable {
 		}
 		this.whiteDrawable = new TextureRegionDrawable(new TextureRegion(pixel));
 
-		this.titleStyle = new Label.LabelStyle(font, Color.valueOf("f3f7fd"));
-		this.bodyStyle = new Label.LabelStyle(font, Color.valueOf("f3f7fd"));
-		this.mutedStyle = new Label.LabelStyle(font, Color.valueOf("7f91ab"));
-		this.accentStyle = new Label.LabelStyle(font, Color.valueOf("32e8d8"));
-		this.successStyle = new Label.LabelStyle(font, Color.valueOf("32e8d8"));
-		this.warnStyle = new Label.LabelStyle(font, Color.valueOf("ffbe55"));
-		this.errorStyle = new Label.LabelStyle(font, Color.valueOf("ff5d78"));
+		this.titleStyle = new Label.LabelStyle(font, Color.valueOf("f1f5f9"));
+		this.bodyStyle = new Label.LabelStyle(font, Color.valueOf("f1f5f9"));
+		this.mutedStyle = new Label.LabelStyle(font, Color.valueOf("72859e"));
+		this.accentStyle = new Label.LabelStyle(font, Color.valueOf("38bdf8"));
+		this.successStyle = new Label.LabelStyle(font, Color.valueOf("38bdf8"));
+		this.warnStyle = new Label.LabelStyle(font, Color.valueOf("facc15"));
+		this.errorStyle = new Label.LabelStyle(font, Color.valueOf("f87171"));
 
-		this.buttonStyle = makeButtonStyle("202c3d", "2d3d54", "17202e", "1a2330", Color.valueOf("f3f7fd"), Color.valueOf("61728a"));
-		this.primaryButtonStyle = makeButtonStyle("173e48", "1f505d", "123139", "1a2330", Color.valueOf("32e8d8"), Color.valueOf("61728a"));
-		this.compactButtonStyle = makeButtonStyle("1d2838", "2b3b52", "16202d", "1a2330", Color.valueOf("b8c6da"), Color.valueOf("61728a"));
+		this.buttonStyle = makeButtonStyle("243246", "2f415b", "1a2434", "182230", Color.valueOf("f1f5f9"), Color.valueOf("64748b"));
+		this.primaryButtonStyle = makeButtonStyle("38bdf8", "56c8fa", "0ea5e9", "182230", Color.valueOf("0b1220"), Color.valueOf("64748b"));
+		this.compactButtonStyle = makeButtonStyle("1f2c3f", "2f415b", "182230", "182230", Color.valueOf("a8b9ce"), Color.valueOf("64748b"));
 
-		final Drawable track = whiteDrawable.tint(Color.valueOf("151e2c"));
-		final Drawable knob = whiteDrawable.tint(Color.valueOf("3d506b"));
+		final Drawable track = whiteDrawable.tint(Color.valueOf("141c27"));
+		final Drawable knob = whiteDrawable.tint(Color.valueOf("3b516e"));
 		track.setMinWidth(7f);
 		knob.setMinWidth(7f);
 		knob.setMinHeight(20f);
@@ -130,7 +130,7 @@ public final class HotkeyMenuOverlay implements Disposable {
 		this.root = new Table();
 		this.root.setFillParent(false);
 		this.root.setBackground(whiteDrawable.tint(COLOR_BORDER));
-		this.root.pad(1.5f);
+		this.root.pad(1f);
 
 		this.contentFrame = new Table();
 		this.contentFrame.setBackground(whiteDrawable.tint(COLOR_BG));

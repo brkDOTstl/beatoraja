@@ -15,6 +15,7 @@ import bms.player.beatoraja.CourseData.CourseDataConstraint;
 import bms.player.beatoraja.MainController;
 import bms.player.beatoraja.MainState;
 import bms.player.beatoraja.PlayDataAccessor;
+import bms.player.beatoraja.PlaySide;
 import bms.player.beatoraja.PlayerConfig;
 import bms.player.beatoraja.PlayerResource;
 import bms.player.beatoraja.ReplayData;
@@ -280,6 +281,81 @@ public final class RandomTrainerMenuController {
 		return isDoublePlayMode() ? (activeSide == 1 ? 1 : 0) : 0;
 	}
 
+	public PlaySide getActivePhysicalSide() {
+		final Mode mode = getActiveMode();
+		if (!PlaySide.supports(mode)) {
+			return getActiveSide() == 1 ? PlaySide.P2 : PlaySide.P1;
+		}
+		if (main.getCurrentState() instanceof MusicSelector selector) {
+			final PlaySide selected = selector.getSelectedPlaySide();
+			return selected != null ? selected : PlaySide.P1;
+		}
+		final PlayerResource resource = main.getPlayerResource();
+		if (resource != null && resource.getPlaySide() != null) {
+			return resource.getPlaySide();
+		}
+		return PlaySide.P1;
+	}
+
+	public int getVisualDeckSide() {
+		if (isDoublePlayMode()) {
+			return getActiveSide();
+		}
+		return getActivePhysicalSide() == PlaySide.P2 ? 1 : 0;
+	}
+
+	private int visualDeckSideForLogicalSide(int logicalSide) {
+		return isDoublePlayMode() ? logicalSide : (getActivePhysicalSide() == PlaySide.P2 ? 1 : 0);
+	}
+
+	static int[] buildPhysicalSlotOrder(Mode mode, int visualSide, boolean includeScratch, int laneCount) {
+		if (laneCount <= 0) {
+			return new int[0];
+		}
+		final int[] order = new int[laneCount];
+		if (includeScratch && visualSide == 0) {
+			if (mode == Mode.BEAT_5K || mode == Mode.BEAT_7K
+					|| mode == Mode.BEAT_10K || mode == Mode.BEAT_14K) {
+				final int playable = (mode == Mode.BEAT_5K || mode == Mode.BEAT_10K) ? 5 : 7;
+				if (laneCount > playable) {
+					order[0] = playable;
+					for (int i = 0; i < playable; i++) {
+						order[i + 1] = i;
+					}
+					for (int i = playable + 1; i < laneCount; i++) {
+						order[i] = i;
+					}
+					return order;
+				}
+			} else if ((mode == Mode.KEYBOARD_24K || mode == Mode.KEYBOARD_24K_DOUBLE)
+					&& laneCount >= 26) {
+				order[0] = 24;
+				order[1] = 25;
+				for (int i = 0; i < 24; i++) {
+					order[i + 2] = i;
+				}
+				for (int i = 26; i < laneCount; i++) {
+					order[i] = i;
+				}
+				return order;
+			}
+		}
+		for (int i = 0; i < laneCount; i++) {
+			order[i] = i;
+		}
+		return order;
+	}
+
+	public String getVisualSideLabel() {
+		if (isDoublePlayMode()) {
+			return sideLabel(getActiveSide());
+		}
+		if (PlaySide.supports(getActiveMode())) {
+			return getActivePhysicalSide().label();
+		}
+		return "1P";
+	}
+
 	public void setActiveSide(int side) {
 		if (!isDoublePlayMode()) {
 			activeSide = 0;
@@ -364,6 +440,11 @@ public final class RandomTrainerMenuController {
 		return mutateAndPersist(rtc -> {
 			ensureExplicitSideModes(rtc);
 			rtc.setArrangementMode(s, target);
+			if (target != ArrangementMode.CONSTRAINED_RANDOM) {
+				rtc.setGroupColor(s, false);
+				rtc.setLockRandom(s, false);
+				rtc.setPendingManualOnce(s, false);
+			}
 			if (target == ArrangementMode.MANUAL_FIXED && expectedLen > 0) {
 				final int[] existing = rtc.getFixedLanes(s);
 				if (!FixedLaneShuffleModifier.isValidPermutation(existing, expectedLen)) {
@@ -389,6 +470,9 @@ public final class RandomTrainerMenuController {
 			rtc.setArrangementMode(s, ArrangementMode.OFF);
 			rtc.setFixedLanes(s, null);
 			rtc.setSameColor(s, false);
+			rtc.setGroupColor(s, false);
+			rtc.setLockRandom(s, false);
+			rtc.setPendingManualOnce(s, false);
 			rtc.setLockedPositions(s, null);
 		}, "已重置 " + sideLabel(s) + " 排列设置");
 	}
@@ -412,6 +496,12 @@ public final class RandomTrainerMenuController {
 			rtc.setIncludeScratch(false);
 			rtc.setSameColor1P(false);
 			rtc.setSameColor2P(false);
+			rtc.setGroupColor1P(false);
+			rtc.setGroupColor2P(false);
+			rtc.setLockRandom1P(false);
+			rtc.setLockRandom2P(false);
+			rtc.setPendingManualOnce1P(false);
+			rtc.setPendingManualOnce2P(false);
 			rtc.setLockedPositions1P(null);
 			rtc.setLockedPositions2P(null);
 			rtc.setMaxOriginalPositions(-1);
@@ -421,6 +511,331 @@ public final class RandomTrainerMenuController {
 			rtc.setConstrainedIrPolicy(null);
 			rtc.setConstrainedAsTraining(null);
 		}, "已恢复随机与训练全部默认设置");
+	}
+
+	// ---- Toolbox 5-Button Mode, Lock, Drag & Flip ----------------------------------------------
+
+	public boolean isToolboxNormalActive(int side) {
+		final int s = normalizeSide(side);
+		final RandomTrainerConfig rtc = getConfig();
+		final int laneCount = getLaneCount(s);
+		return laneCount > 0
+				&& rtc.getArrangementMode(s) == ArrangementMode.MANUAL_FIXED
+				&& !rtc.isLockRandom(s)
+				&& !rtc.isGroupColor(s)
+				&& isIdentity(getEffectiveFixedLanes(s));
+	}
+
+	public boolean applyToolboxNormal(int side) {
+		final int s = normalizeSide(side);
+		final int laneCount = getLaneCount(s);
+		if (laneCount <= 0) {
+			return false;
+		}
+		final int[] identity = identityPermutation(laneCount);
+		clearSwapSelectionInternal();
+		return mutateAndPersist(rtc -> {
+			ensureExplicitSideModes(rtc);
+			rtc.setLockRandom(s, false);
+			rtc.setGroupColor(s, false);
+			rtc.setPendingManualOnce(s, false);
+			rtc.setLockedPositions(s, null);
+			rtc.setArrangementMode(s, ArrangementMode.MANUAL_FIXED);
+			rtc.setFixedLanes(s, identity);
+		}, sideLabel(s) + " 正规固定: " + RandomTrainerConfig.formatLaneDigits(identity));
+	}
+
+	public boolean isToolboxMirrorActive(int side) {
+		final int s = normalizeSide(side);
+		final RandomTrainerConfig rtc = getConfig();
+		final int laneCount = getLaneCount(s);
+		if (laneCount <= 1
+				|| rtc.getArrangementMode(s) != ArrangementMode.MANUAL_FIXED
+				|| rtc.isLockRandom(s)
+				|| rtc.isGroupColor(s)) {
+			return false;
+		}
+		return Arrays.equals(getEffectiveFixedLanes(s), RandomTrainerConfig.mirrorPermutation(laneCount));
+	}
+
+	public boolean applyToolboxMirror(int side) {
+		final int s = normalizeSide(side);
+		final int laneCount = getLaneCount(s);
+		final int[] mirror = RandomTrainerConfig.mirrorPermutation(laneCount);
+		if (mirror == null) {
+			return false;
+		}
+		clearSwapSelectionInternal();
+		return mutateAndPersist(rtc -> {
+			ensureExplicitSideModes(rtc);
+			rtc.setLockRandom(s, false);
+			rtc.setGroupColor(s, false);
+			rtc.setPendingManualOnce(s, false);
+			rtc.setLockedPositions(s, null);
+			rtc.setArrangementMode(s, ArrangementMode.MANUAL_FIXED);
+			rtc.setFixedLanes(s, mirror);
+		}, sideLabel(s) + " 镜像固定: " + RandomTrainerConfig.formatLaneDigits(mirror));
+	}
+
+	public boolean isToolboxRandomActive(int side) {
+		final int s = normalizeSide(side);
+		final RandomTrainerConfig rtc = getConfig();
+		return rtc.getArrangementMode(s) == ArrangementMode.OFF
+				&& !rtc.isLockRandom(s)
+				&& !rtc.isGroupColor(s);
+	}
+
+	public boolean applyToolboxRandom(int side) {
+		final int s = normalizeSide(side);
+		final int laneCount = getLaneCount(s);
+		final boolean turningOffToManual = isToolboxRandomActive(s);
+		clearSwapSelectionInternal();
+		return mutateAndPersist(rtc -> {
+			ensureExplicitSideModes(rtc);
+			rtc.setLockRandom(s, false);
+			rtc.setGroupColor(s, false);
+			rtc.setPendingManualOnce(s, false);
+			rtc.setLockedPositions(s, null);
+			if (turningOffToManual && laneCount > 0) {
+				rtc.setArrangementMode(s, ArrangementMode.MANUAL_FIXED);
+				final int[] existing = rtc.getFixedLanes(s);
+				if (!FixedLaneShuffleModifier.isValidPermutation(existing, laneCount)) {
+					rtc.setFixedLanes(s, identityPermutation(laneCount));
+				}
+			} else {
+				rtc.setArrangementMode(s, ArrangementMode.OFF);
+			}
+		}, turningOffToManual
+				? sideLabel(s) + " 已切换为手动固定排列"
+				: sideLabel(s) + " 已恢复普通随机 (关闭自定义排键)");
+	}
+
+	public boolean isToolboxGroupActive(int side) {
+		final int s = normalizeSide(side);
+		final RandomTrainerConfig rtc = getConfig();
+		return rtc.getArrangementMode(s) == ArrangementMode.CONSTRAINED_RANDOM && rtc.isGroupColor(s);
+	}
+
+	public boolean toggleToolboxGroup(int side) {
+		final int s = normalizeSide(side);
+		final int laneCount = getLaneCount(s);
+		if (laneCount <= 0) {
+			return false;
+		}
+		final boolean nextGroup = !getConfig().isGroupColor(s);
+		clearSwapSelectionInternal();
+		return mutateAndPersist(rtc -> {
+			ensureExplicitSideModes(rtc);
+			final int[] existing = rtc.getFixedLanes(s);
+			if (!FixedLaneShuffleModifier.isValidPermutation(existing, laneCount)) {
+				rtc.setFixedLanes(s, identityPermutation(laneCount));
+			}
+			rtc.setGroupColor(s, nextGroup);
+			if (nextGroup) {
+				rtc.setSameColor(s, false);
+				rtc.setArrangementMode(s, ArrangementMode.CONSTRAINED_RANDOM);
+			} else {
+				rtc.setArrangementMode(s, rtc.isLockRandom(s)
+						? ArrangementMode.CONSTRAINED_RANDOM
+						: ArrangementMode.MANUAL_FIXED);
+			}
+		}, sideLabel(s) + (nextGroup ? " 已开启分组同色随机 (組)" : " 已关闭分组同色随机 (組)"));
+	}
+
+	public boolean isToolboxLockRandomActive(int side) {
+		final int s = normalizeSide(side);
+		final RandomTrainerConfig rtc = getConfig();
+		return rtc.getArrangementMode(s) == ArrangementMode.CONSTRAINED_RANDOM && rtc.isLockRandom(s);
+	}
+
+	public boolean isSideOptionRandom(int side) {
+		final PlayerConfig player = main.getPlayerConfig();
+		if (player == null) {
+			return false;
+		}
+		final Mode mode = getActiveMode();
+		final int rawOption = normalizeSide(side) == 1 ? player.getRandom2() : player.getRandom();
+		return bms.player.beatoraja.pattern.Random.getRandom(rawOption, mode)
+				== bms.player.beatoraja.pattern.Random.RANDOM;
+	}
+
+	public boolean toggleToolboxLockRandom(int side) {
+		final int s = normalizeSide(side);
+		final int laneCount = getLaneCount(s);
+		if (laneCount <= 0) {
+			return false;
+		}
+		final boolean nextLock = !getConfig().isLockRandom(s);
+		clearSwapSelectionInternal();
+		return mutateAndPersist(rtc -> {
+			ensureExplicitSideModes(rtc);
+			if (nextLock) {
+				final int[] existing = rtc.getFixedLanes(s);
+				if (!FixedLaneShuffleModifier.isValidPermutation(existing, laneCount)) {
+					rtc.setFixedLanes(s, identityPermutation(laneCount));
+				}
+				rtc.setLockRandom(s, true);
+				rtc.setPendingManualOnce(s, false);
+				rtc.setArrangementMode(s, ArrangementMode.CONSTRAINED_RANDOM);
+			} else {
+				rtc.setLockRandom(s, false);
+				rtc.setLockedPositions(s, null);
+				rtc.setPendingManualOnce(s, false);
+				rtc.setArrangementMode(s, rtc.isGroupColor(s)
+						? ArrangementMode.CONSTRAINED_RANDOM
+						: ArrangementMode.MANUAL_FIXED);
+			}
+		}, sideLabel(s) + (nextLock ? " 已开启锁轨随机 (鎖)" : " 已关闭锁轨随机 (鎖)"));
+	}
+
+	public boolean toggleLockAtSlot(int side, int slot) {
+		final int s = normalizeSide(side);
+		final int laneCount = getLaneCount(s);
+		if (slot < 0 || slot >= laneCount) {
+			return false;
+		}
+		final int[] displayed = getEffectiveFixedLanes(s);
+		final int[] locks = getEffectiveLockedPositions(s);
+		final boolean unpinning = locks[slot] >= 0;
+		if (unpinning) {
+			locks[slot] = -1;
+		} else {
+			final int pinnedKey = displayed[slot];
+			for (int i = 0; i < laneCount; i++) {
+				if (i != slot && locks[i] == pinnedKey) {
+					locks[i] = -1;
+				}
+			}
+			locks[slot] = pinnedKey;
+		}
+		final int[] toStore = hasAnyLock(locks) ? locks : null;
+		final String msg = unpinning
+				? sideLabel(s) + " 已解除第 " + (slot + 1) + " 轨锁定"
+				: sideLabel(s) + " 已锁定第 " + (slot + 1) + " 轨 (" + getLaneLabel(s, displayed[slot]) + ")";
+		return mutateAndPersist(rtc -> {
+			if (!FixedLaneShuffleModifier.isValidPermutation(rtc.getFixedLanes(s), laneCount)) {
+				rtc.setFixedLanes(s, displayed);
+			}
+			rtc.setLockedPositions(s, toStore);
+		}, msg);
+	}
+
+	public boolean dragMoveLaneSlot(int side, int fromSlot, int toSlot) {
+		final int s = normalizeSide(side);
+		final int laneCount = getLaneCount(s);
+		if (fromSlot < 0 || fromSlot >= laneCount || toSlot < 0 || toSlot >= laneCount) {
+			return false;
+		}
+		if (PreviewGuard.blocks("random trainer setting")) {
+			setStatus("皮肤预览中不保存设置", true);
+			dirty = true;
+			return false;
+		}
+		final boolean lockRandomOn = isToolboxLockRandomActive(s);
+		final boolean groupColorOn = isToolboxGroupActive(s);
+		final int[] locks = lockRandomOn ? getEffectiveLockedPositions(s) : null;
+		if (locks != null && fromSlot < locks.length && locks[fromSlot] >= 0) {
+			setStatus("已锁定轨道不可拖动，请先点击解锁", true);
+			dirty = true;
+			return false;
+		}
+		final int[] current = getEffectiveFixedLanes(s);
+		final int[] order = buildPhysicalSlotOrder(
+				getActiveMode(), visualDeckSideForLogicalSide(s), getConfig().isIncludeScratch(), laneCount);
+		int fromVis = -1;
+		int toVis = -1;
+		final int[] screenLanes = new int[laneCount];
+		final int[] screenLocks = locks != null ? new int[laneCount] : null;
+		for (int v = 0; v < laneCount; v++) {
+			final int logSlot = order[v];
+			screenLanes[v] = current[logSlot];
+			if (screenLocks != null) {
+				screenLocks[v] = logSlot < locks.length ? locks[logSlot] : -1;
+			}
+			if (logSlot == fromSlot) {
+				fromVis = v;
+			}
+			if (logSlot == toSlot) {
+				toVis = v;
+			}
+		}
+		if (fromVis < 0 || toVis < 0) {
+			return false;
+		}
+		final int[] movedScreen = RandomTrainerConfig.moveLaneSkipLocked(
+				screenLanes, screenLocks, fromVis, toVis);
+		if (movedScreen == null) {
+			return false;
+		}
+		final int[] next = new int[laneCount];
+		for (int v = 0; v < laneCount; v++) {
+			next[order[v]] = movedScreen[v];
+		}
+		if (Arrays.equals(current, next)) {
+			return false;
+		}
+		clearSwapSelectionInternal();
+		final String okMsg = lockRandomOn
+				? "下局使用本排: " + RandomTrainerConfig.formatLaneDigits(next)
+				: sideLabel(s) + " 固定排列: " + RandomTrainerConfig.formatLaneDigits(next);
+		return mutateAndPersist(rtc -> {
+			ensureExplicitSideModes(rtc);
+			rtc.setFixedLanes(s, next);
+			if (lockRandomOn) {
+				rtc.setArrangementMode(s, ArrangementMode.CONSTRAINED_RANDOM);
+				rtc.setPendingManualOnce(s, true);
+			} else if (groupColorOn) {
+				rtc.setArrangementMode(s, ArrangementMode.CONSTRAINED_RANDOM);
+			} else {
+				rtc.setArrangementMode(s, ArrangementMode.MANUAL_FIXED);
+			}
+		}, okMsg);
+	}
+
+	public boolean flipCurrentArrangement(int side) {
+		final int s = normalizeSide(side);
+		final int laneCount = getLaneCount(s);
+		if (laneCount <= 1) {
+			return false;
+		}
+		final boolean lockRandomOn = isToolboxLockRandomActive(s);
+		final boolean groupColorOn = isToolboxGroupActive(s);
+		final int[] current = getEffectiveFixedLanes(s);
+		final int[] rawLocks = getEffectiveLockedPositions(s);
+		final int[] order = buildPhysicalSlotOrder(
+				getActiveMode(), visualDeckSideForLogicalSide(s), getConfig().isIncludeScratch(), laneCount);
+		final int[] screenLanes = new int[laneCount];
+		final int[] screenLocks = new int[laneCount];
+		for (int v = 0; v < laneCount; v++) {
+			final int logSlot = order[v];
+			screenLanes[v] = current[logSlot];
+			screenLocks[v] = (rawLocks != null && logSlot < rawLocks.length) ? rawLocks[logSlot] : -1;
+		}
+		final int[] flipped = new int[laneCount];
+		final int[] mirroredLocksArr = new int[laneCount];
+		for (int v = 0; v < laneCount; v++) {
+			final int srcV = laneCount - 1 - v;
+			flipped[order[v]] = screenLanes[srcV];
+			mirroredLocksArr[order[v]] = screenLocks[srcV];
+		}
+		final int[] mirroredLocks = hasAnyLock(mirroredLocksArr) ? mirroredLocksArr : null;
+		clearSwapSelectionInternal();
+		final String okMsg = lockRandomOn
+				? "下局使用本排: " + RandomTrainerConfig.formatLaneDigits(flipped)
+				: sideLabel(s) + " 翻转排列: " + RandomTrainerConfig.formatLaneDigits(flipped);
+		return mutateAndPersist(rtc -> {
+			ensureExplicitSideModes(rtc);
+			rtc.setFixedLanes(s, flipped);
+			rtc.setLockedPositions(s, mirroredLocks);
+			if (lockRandomOn) {
+				rtc.setArrangementMode(s, ArrangementMode.CONSTRAINED_RANDOM);
+				rtc.setPendingManualOnce(s, true);
+			} else if (groupColorOn) {
+				rtc.setArrangementMode(s, ArrangementMode.CONSTRAINED_RANDOM);
+			} else {
+				rtc.setArrangementMode(s, ArrangementMode.MANUAL_FIXED);
+			}
+		}, okMsg);
 	}
 
 	// ---- Fixed Lane Editor, Presets, Recent-10, Replay Extraction ------------------------------
@@ -469,6 +884,9 @@ public final class RandomTrainerMenuController {
 		if (slot < 0 || slot >= laneCount) {
 			return false;
 		}
+		if (isToolboxLockRandomActive(side)) {
+			return toggleLockAtSlot(side, slot);
+		}
 		if (PreviewGuard.blocks("random trainer setting")) {
 			clearSwapSelectionInternal();
 			setStatus("皮肤预览中不保存设置", true);
@@ -514,6 +932,9 @@ public final class RandomTrainerMenuController {
 		clearSwapSelectionInternal();
 		return mutateAndPersist(rtc -> {
 			ensureExplicitSideModes(rtc);
+			rtc.setLockRandom(s, false);
+			rtc.setGroupColor(s, false);
+			rtc.setPendingManualOnce(s, false);
 			rtc.setArrangementMode(s, ArrangementMode.MANUAL_FIXED);
 			rtc.setFixedLanes(s, parsed);
 		}, sideLabel(s) + " 固定排列: " + RandomTrainerConfig.formatLaneDigits(parsed));
@@ -804,7 +1225,8 @@ public final class RandomTrainerMenuController {
 					return false;
 				}
 			}
-			if (getConfig().isSameColor(s)) {
+			final RandomTrainerConfig currentCfg = getConfig();
+			if (currentCfg.isSameColor(s) && !currentCfg.isGroupColor(s) && !currentCfg.isLockRandom(s)) {
 				final int[] colors = getKeyColorGroups(s);
 				if (colors.length == laneCount && colors[targetLane] != colors[slot]) {
 					setStatus("同色模式下无法将第 " + (slot + 1) + " 轨锁定到异色轨道", true);
@@ -890,6 +1312,11 @@ public final class RandomTrainerMenuController {
 			return null;
 		}
 		final int[] locks = getEffectiveLockedPositions(s);
+		if (rtc.isGroupColor(s)) {
+			final int[] base = getEffectiveFixedLanes(s);
+			final int[] keyColors = RandomTrainerConfig.keyColorGroups(mode, s, rtc.isIncludeScratch());
+			return RandomTrainerConfig.generateGroupPermutation(base, locks, keyColors, previewSeed);
+		}
 		final int[] colorGroups = rtc.isSameColor(s)
 				? RandomTrainerConfig.keyColorGroups(mode, s, rtc.isIncludeScratch())
 				: null;
@@ -1026,7 +1453,10 @@ public final class RandomTrainerMenuController {
 				if (sm == ArrangementMode.MANUAL_FIXED) {
 					manualFixedApplied = true;
 				} else if (sm == ArrangementMode.CONSTRAINED_RANDOM) {
-					constrainedApplied = true;
+					final boolean toolboxPolicy = rtc.isLockRandom(s) || rtc.isGroupColor(s);
+					if (!toolboxPolicy || isSideOptionRandom(s)) {
+						constrainedApplied = true;
+					}
 				}
 			}
 		}
@@ -1077,11 +1507,15 @@ public final class RandomTrainerMenuController {
 		}
 		final List<String> parts = new ArrayList<>();
 		parts.add("每局重抽");
-		if (rtc.isSameColor(s)) {
+		if (rtc.isGroupColor(s)) {
+			parts.add("分组同色(組)");
+		} else if (rtc.isSameColor(s)) {
 			parts.add("同色");
 		}
 		final int lockCount = countLockedSlots(getEffectiveLockedPositions(s));
-		if (lockCount > 0) {
+		if (rtc.isLockRandom(s)) {
+			parts.add(lockCount > 0 ? "鎖轨随机·锁" + lockCount + "轨" : "鎖轨随机");
+		} else if (lockCount > 0) {
 			parts.add("锁" + lockCount + "轨");
 		}
 		if (rtc.getMaxOriginalPositions() >= 0) {
@@ -1089,6 +1523,10 @@ public final class RandomTrainerMenuController {
 		}
 		if (rtc.isIncludeScratch()) {
 			parts.add("含皿");
+		}
+		final boolean toolboxPolicy = rtc.isLockRandom(s) || rtc.isGroupColor(s);
+		if (toolboxPolicy && !isSideOptionRandom(s)) {
+			parts.add("需选RANDOM生效");
 		}
 		return "条件随机(" + String.join(" · ", parts) + ")";
 	}
@@ -1421,6 +1859,14 @@ public final class RandomTrainerMenuController {
 		}
 		final int[] storedLocks = cfg.getLockedPositions(side);
 		final int[] locks = (storedLocks != null && storedLocks.length == laneCount) ? storedLocks : null;
+		if (cfg.isGroupColor(side)) {
+			int[] base = cfg.getFixedLanes(side);
+			if (!FixedLaneShuffleModifier.isValidPermutation(base, laneCount)) {
+				base = identityPermutation(laneCount);
+			}
+			final int[] keyColors = RandomTrainerConfig.keyColorGroups(evalMode, side, cfg.isIncludeScratch());
+			return RandomTrainerConfig.generateGroupPermutation(base, locks, keyColors, 0L) != null;
+		}
 		final int[] colors = cfg.isSameColor(side)
 				? RandomTrainerConfig.keyColorGroups(evalMode, side, cfg.isIncludeScratch())
 				: null;
@@ -1456,6 +1902,12 @@ public final class RandomTrainerMenuController {
 	private static void adaptScratchChange(
 			RandomTrainerConfig rtc, Mode mode, boolean prevScratch, boolean nextScratch) {
 		rtc.setIncludeScratch(nextScratch);
+		rtc.setGroupColor1P(false);
+		rtc.setGroupColor2P(false);
+		rtc.setLockRandom1P(false);
+		rtc.setLockRandom2P(false);
+		rtc.setPendingManualOnce1P(false);
+		rtc.setPendingManualOnce2P(false);
 		if (mode == null) {
 			return;
 		}

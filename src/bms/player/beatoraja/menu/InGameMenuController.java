@@ -47,6 +47,7 @@ public final class InGameMenuController {
 	public static final String SUBLAYER_SYSTEM_SETTINGS = InGameMenuState.SUBLAYER_SYSTEM_SETTINGS;
 	public static final String SUBLAYER_PLAYER_PROFILE = "player-profile";
 	public static final String SUBLAYER_LIBRARY = "library";
+	public static final String SUBLAYER_MODS = "mods";
 
 	public static final List<Mode> SELECTABLE_MODES = List.of(
 			Mode.BEAT_7K,
@@ -65,7 +66,8 @@ public final class InGameMenuController {
 		PRESETS(SUBLAYER_PRESETS, "自定义预设"),
 		SYSTEM_SETTINGS(SUBLAYER_SYSTEM_SETTINGS, "系统设置"),
 		PLAYER_PROFILE(SUBLAYER_PLAYER_PROFILE, "切换玩家"),
-		LIBRARY(SUBLAYER_LIBRARY, "曲库与工具");
+		LIBRARY(SUBLAYER_LIBRARY, "曲库与工具"),
+		MODS(SUBLAYER_MODS, "MOD / 插件");
 
 		private final String subLayerId;
 		private final String title;
@@ -106,6 +108,7 @@ public final class InGameMenuController {
 		SKIN_SETTINGS,
 		PRESETS,
 		SYSTEM_SETTINGS,
+		MODS,
 		PLAYER_PROFILE,
 		QUIT_GAME,
 		HOTKEY_SETTINGS
@@ -204,6 +207,7 @@ public final class InGameMenuController {
 	private final MainController main;
 	private final SkinSettingsController skinSettingsController;
 	private final RandomTrainerMenuController randomTrainerMenuController;
+	private final ModMenuRegistry modMenuRegistry = new ModMenuRegistry();
 
 	private View currentView = View.ROOT;
 	private Mode selectedMode = Mode.BEAT_7K;
@@ -212,6 +216,8 @@ public final class InGameMenuController {
 	private int focusedIndex;
 	private boolean focusChanged = true;
 	private boolean adjustMode;
+	private String selectedModId;
+	private long modSessionEpoch;
 	private String statusMessage = "";
 	private boolean statusError;
 	private boolean dirty = true;
@@ -246,6 +252,82 @@ public final class InGameMenuController {
 
 	public SystemSettingsController getSystemSettingsController() {
 		return main.getSystemSettingsController();
+	}
+
+	public ModMenuRegistry getModMenuRegistry() {
+		return modMenuRegistry;
+	}
+
+	public String getSelectedModId() {
+		return selectedModId;
+	}
+
+	public long getModSessionEpoch() {
+		return modSessionEpoch;
+	}
+
+	public boolean openModDetail(String modId) {
+		if (modId == null || modId.isBlank() || modMenuRegistry.findById(modId) == null) {
+			return false;
+		}
+		selectedModId = modId;
+		modSessionEpoch++;
+		dirty = true;
+		return true;
+	}
+
+	public boolean closeModDetail() {
+		if (selectedModId == null) {
+			return false;
+		}
+		selectedModId = null;
+		modSessionEpoch++;
+		dirty = true;
+		return true;
+	}
+
+	private void clearModDetailAndBumpEpoch() {
+		selectedModId = null;
+		modSessionEpoch++;
+	}
+
+	public boolean isLightMenuTheme() {
+		final PlayerConfig player = main.getPlayerConfig();
+		return player != null && player.isLightMenuTheme();
+	}
+
+	public boolean setLightMenuTheme(boolean light) {
+		if (PreviewGuard.blocks("menu theme")) {
+			setStatus("皮肤预览中不保存设置", true);
+			dirty = true;
+			return false;
+		}
+		final PlayerConfig player = main.getPlayerConfig();
+		final Config config = main.getConfig();
+		if (player == null || config == null) {
+			setStatus("玩家配置不可用", true);
+			dirty = true;
+			return false;
+		}
+		final String backup = player.getMenuTheme();
+		final String next = light ? "LIGHT" : "DARK";
+		if (backup.equals(next)) {
+			return false;
+		}
+		player.setMenuTheme(next);
+		if (!PlayerConfig.writeWithResult(config.getPlayerpath(), player)) {
+			player.setMenuTheme(backup);
+			setStatus("保存菜单主题失败，已还原修改", true);
+			dirty = true;
+			return false;
+		}
+		setStatus(light ? "菜单主题已切换为亮色 (Light)" : "菜单主题已切换为暗色 (Dark)", false);
+		dirty = true;
+		return true;
+	}
+
+	public boolean toggleMenuTheme() {
+		return setLightMenuTheme(!isLightMenuTheme());
 	}
 
 	public View getCurrentView() {
@@ -298,6 +380,7 @@ public final class InGameMenuController {
 	public void onMenuModeChanged(MenuInputMode nextMode) {
 		setAdjustMode(false);
 		randomTrainerMenuController.cancelSwapSelection();
+		clearModDetailAndBumpEpoch();
 		focusedIndex = 0;
 		focusChanged = true;
 		if (nextMode != null && nextMode.isOpen()) {
@@ -319,6 +402,9 @@ public final class InGameMenuController {
 		}
 		if (SUBLAYER_RANDOM_TRAINER.equals(popped)) {
 			randomTrainerMenuController.cancelSwapSelection();
+		}
+		if (SUBLAYER_MODS.equals(popped)) {
+			clearModDetailAndBumpEpoch();
 		}
 		setAdjustMode(false);
 		syncViewFromMenuState();
@@ -374,6 +460,9 @@ public final class InGameMenuController {
 		if (currentView == View.RANDOM_TRAINER && resolved != View.RANDOM_TRAINER) {
 			randomTrainerMenuController.cancelSwapSelection();
 		}
+		if (currentView == View.MODS || resolved == View.MODS) {
+			clearModDetailAndBumpEpoch();
+		}
 		setAdjustMode(false);
 		clearStatus();
 		// Normalize sub-layer stack: ROOT = depth 1, any tab = depth 2.
@@ -415,6 +504,9 @@ public final class InGameMenuController {
 			dirty = true;
 			return true;
 		}
+		if (getCurrentView() == View.MODS && closeModDetail()) {
+			return true;
+		}
 		if (getCurrentView() == View.RANDOM_TRAINER && randomTrainerMenuController.cancelSwapSelection()) {
 			dirty = true;
 			return true;
@@ -450,6 +542,7 @@ public final class InGameMenuController {
 			skinSettingsController.cancel();
 		}
 		randomTrainerMenuController.cancelSwapSelection();
+		clearModDetailAndBumpEpoch();
 		setAdjustMode(false);
 		final InGameMenuState state = main.getInGameMenuState();
 		if (state != null) {
@@ -490,6 +583,7 @@ public final class InGameMenuController {
 		final boolean canSkin = current != null && current.canSwitchSkinFromMenu();
 		final String pendingHint = isPendingRestartSwitch() ? "重启生效: " + getPendingPlayerSwitchId() : "";
 		final String randomTrainerHint = buildRandomTrainerRootHint();
+		final String modsHint = buildModsRootHint();
 
 		if (current instanceof BMSPlayer play) {
 			final boolean canRestart = play.canRestartFromInGameMenu();
@@ -504,6 +598,7 @@ public final class InGameMenuController {
 			actions.add(new RootAction(RootActionId.HOTKEY_SETTINGS, "快捷键菜单", true, ""));
 			actions.add(new RootAction(RootActionId.PRESETS, "自定义预设 (1-3)", true, ""));
 			actions.add(new RootAction(RootActionId.SYSTEM_SETTINGS, "系统设置", true, "显示、音频、输入设备、性能监控与按键配置"));
+			actions.add(new RootAction(RootActionId.MODS, "MOD / 插件", true, modsHint));
 			actions.add(new RootAction(RootActionId.PLAYER_PROFILE, "切换玩家", true, pendingHint));
 		} else if (current instanceof MusicSelector) {
 			actions.add(new RootAction(RootActionId.RESUME, "继续选曲", true, "ESC"));
@@ -515,6 +610,7 @@ public final class InGameMenuController {
 			actions.add(new RootAction(RootActionId.HOTKEY_SETTINGS, "快捷键菜单", true, ""));
 			actions.add(new RootAction(RootActionId.PRESETS, "自定义预设 (1-3)", true, ""));
 			actions.add(new RootAction(RootActionId.SYSTEM_SETTINGS, "系统设置", true, "显示、音频、输入设备、性能监控与按键配置"));
+			actions.add(new RootAction(RootActionId.MODS, "MOD / 插件", true, modsHint));
 			actions.add(new RootAction(RootActionId.PLAYER_PROFILE, "切换玩家", true, pendingHint));
 			actions.add(new RootAction(RootActionId.QUIT_GAME, "退出游戏", true, ""));
 		} else {
@@ -526,10 +622,16 @@ public final class InGameMenuController {
 			actions.add(new RootAction(RootActionId.HOTKEY_SETTINGS, "快捷键菜单", true, ""));
 			actions.add(new RootAction(RootActionId.PRESETS, "自定义预设 (1-3)", true, ""));
 			actions.add(new RootAction(RootActionId.SYSTEM_SETTINGS, "系统设置", true, "显示、音频、输入设备、性能监控与按键配置"));
+			actions.add(new RootAction(RootActionId.MODS, "MOD / 插件", true, modsHint));
 			actions.add(new RootAction(RootActionId.PLAYER_PROFILE, "切换玩家", true, pendingHint));
 			actions.add(new RootAction(RootActionId.QUIT_GAME, "退出游戏", true, ""));
 		}
 		return actions;
+	}
+
+	private String buildModsRootHint() {
+		final int count = modMenuRegistry.getLoadedMods().size();
+		return count > 0 ? "已加载 " + count + " 个扩展" : "未检测到外部插件";
 	}
 
 	private String buildRandomTrainerRootHint() {
@@ -601,6 +703,10 @@ public final class InGameMenuController {
 			case SYSTEM_SETTINGS -> {
 				main.getSystemSettingsController().onOpened();
 				openView(View.SYSTEM_SETTINGS);
+				return true;
+			}
+			case MODS -> {
+				openView(View.MODS);
 				return true;
 			}
 			case PLAYER_PROFILE -> {
@@ -1369,6 +1475,7 @@ public final class InGameMenuController {
 
 		final PlayerProfileSwitchHelper.CommitResult result = main.requestPlayerProfileSwitch(prepared, false);
 		if (result.isSuccess()) {
+			clearModDetailAndBumpEpoch();
 			final String pending = result.pendingPlayerId();
 			setStatus("已预设下次启动切换至「" + pending + "」（重启游戏后生效）", false);
 			if (main.getMessageRenderer() != null) {
@@ -1424,6 +1531,7 @@ public final class InGameMenuController {
 			case SYSTEM_SETTINGS -> handleSystemSettingsNav(action);
 			case SKIN_SETTINGS -> handleSkinSettingsNav(action);
 			case LIBRARY -> handleLibraryNav(action);
+			case MODS -> handleModsNav(action);
 		}
 		dirty = true;
 	}
@@ -1451,6 +1559,30 @@ public final class InGameMenuController {
 					setStatus(selected.hint().isEmpty() ? "当前选项不可用" : selected.hint(), true);
 				}
 			}
+			default -> {
+			}
+		}
+	}
+
+	private void handleModsNav(InGameMenuState.PrePlayNavAction action) {
+		if (selectedModId != null) {
+			return;
+		}
+		final List<ModMenuRegistry.RegisteredMod> mods = modMenuRegistry.getLoadedMods();
+		if (mods.isEmpty()) {
+			return;
+		}
+		clampFocus(mods.size());
+		switch (action) {
+			case UP -> {
+				focusedIndex = Math.floorMod(focusedIndex - 1, mods.size());
+				focusChanged = true;
+			}
+			case DOWN -> {
+				focusedIndex = Math.floorMod(focusedIndex + 1, mods.size());
+				focusChanged = true;
+			}
+			case CONFIRM -> openModDetail(mods.get(focusedIndex).id());
 			default -> {
 			}
 		}

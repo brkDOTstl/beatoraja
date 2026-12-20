@@ -409,6 +409,7 @@ public final class PlayerConfig {
 	private boolean enableRequest = false;
 	private boolean notifyRequest = false;
 	private int maxRequestCount = 30;
+	private String menuTheme = "DARK";
 
 	public PlayerConfig() {
 		validate();
@@ -1082,6 +1083,22 @@ public final class PlayerConfig {
 		this.randomTrainer.validate();
 	}
 
+	public String getMenuTheme() {
+		return normalizeMenuTheme(menuTheme);
+	}
+
+	public void setMenuTheme(String menuTheme) {
+		this.menuTheme = normalizeMenuTheme(menuTheme);
+	}
+
+	public boolean isLightMenuTheme() {
+		return "LIGHT".equals(getMenuTheme());
+	}
+
+	private static String normalizeMenuTheme(String value) {
+		return "LIGHT".equalsIgnoreCase(value) ? "LIGHT" : "DARK";
+	}
+
 	public boolean isGuideSE() {
 		return isGuideSE;
 	}
@@ -1515,6 +1532,7 @@ public final class PlayerConfig {
 		getPlayHotkeys().validate();
 		getCoreVisualSettings().validate();
 		getRandomTrainer().validate();
+		menuTheme = normalizeMenuTheme(menuTheme);
 		final bms.player.beatoraja.menu.HierarchicalSettingsConfig hs = getHierarchicalSettings();
 		hs.validate();
 		final boolean legacy = hs.getSchemaVersion() == 1;

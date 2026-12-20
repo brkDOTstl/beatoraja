@@ -135,6 +135,9 @@ public class BMSPlayer extends MainState {
 	private long hotkeyResumeAt;
 	private int activeTrainingSpeedPercent = RandomTrainerConfig.SPEED_DEFAULT;
 	private int activeTrainingJudgeRank = -1;
+	private final int[][] plannedManualOncePattern = new int[2][];
+	private final long[] plannedManualOnceVersion = new long[2];
+	private boolean manualOnceConsumed;
 	/** 判定のキー音・ガイド SE の出力先。null なら本体のオーディオ(スキンプレビューのデモ画面では無音のもの) */
 	private AudioDriver keysoundDriver;
 
@@ -408,8 +411,14 @@ public class BMSPlayer extends MainState {
 				} else if (liveTrainerArrangement) {
 					final boolean incScratch = rtc.isIncludeScratch();
 					final int expected = FixedLaneShuffleModifier.expectedKeyCount(randomMode, 1, incScratch);
-					final int[] perm = resolveTrainerPermutation(rtc, randomMode, 1, incScratch, expected, playinfo);
+					final TrainerPermutationResolution resolved = resolveTrainerPermutationDetailed(
+							rtc, randomMode, 1, incScratch, expected, playinfo);
+					final int[] perm = resolved != null ? resolved.permutation() : null;
 					if (perm != null) {
+						if (resolved.usesPendingManualOnce()) {
+							plannedManualOncePattern[1] = perm.clone();
+							plannedManualOnceVersion[1] = resolved.manualOnceVersion();
+						}
 						fixed2P = new FixedLaneShuffleModifier(1, incScratch, perm);
 						liveAppliedFixed[1] = perm.clone();
 						final RandomTrainerConfig.ArrangementMode sideMode = rtc.getArrangementMode(1);
@@ -456,8 +465,14 @@ public class BMSPlayer extends MainState {
 			} else if (liveTrainerArrangement) {
 				final boolean incScratch = rtc.isIncludeScratch();
 				final int expected = FixedLaneShuffleModifier.expectedKeyCount(randomMode, 0, incScratch);
-				final int[] perm = resolveTrainerPermutation(rtc, randomMode, 0, incScratch, expected, playinfo);
+				final TrainerPermutationResolution resolved = resolveTrainerPermutationDetailed(
+						rtc, randomMode, 0, incScratch, expected, playinfo);
+				final int[] perm = resolved != null ? resolved.permutation() : null;
 				if (perm != null) {
+					if (resolved.usesPendingManualOnce()) {
+						plannedManualOncePattern[0] = perm.clone();
+						plannedManualOnceVersion[0] = resolved.manualOnceVersion();
+					}
 					fixed1P = new FixedLaneShuffleModifier(0, incScratch, perm);
 					liveAppliedFixed[0] = perm.clone();
 					final RandomTrainerConfig.ArrangementMode sideMode = rtc.getArrangementMode(0);
@@ -657,7 +672,17 @@ public class BMSPlayer extends MainState {
 		return rejectedReplayReason;
 	}
 
-	private static int[] resolveTrainerPermutation(
+	record TrainerPermutationResolution(int[] permutation, boolean usesPendingManualOnce, long manualOnceVersion) {
+	}
+
+	static int[] resolveTrainerPermutation(
+			RandomTrainerConfig rtc, Mode randomMode, int side, boolean incScratch, int expected, ReplayData playinfo) {
+		final TrainerPermutationResolution resolved = resolveTrainerPermutationDetailed(
+				rtc, randomMode, side, incScratch, expected, playinfo);
+		return resolved != null ? resolved.permutation() : null;
+	}
+
+	static TrainerPermutationResolution resolveTrainerPermutationDetailed(
 			RandomTrainerConfig rtc, Mode randomMode, int side, boolean incScratch, int expected, ReplayData playinfo) {
 		if (rtc == null || expected <= 0) {
 			return null;
@@ -666,21 +691,61 @@ public class BMSPlayer extends MainState {
 		if (sideMode == RandomTrainerConfig.ArrangementMode.MANUAL_FIXED) {
 			final int[] candidate = rtc.getFixedLanes(side);
 			if (FixedLaneShuffleModifier.isValidPermutation(candidate, expected)) {
-				return candidate;
+				return new TrainerPermutationResolution(candidate, false, 0L);
 			}
 			Logger.getGlobal().warning("Manual fixed lane arrangement invalid for side " + (side + 1)
 					+ "P (expected " + expected + " lanes); falling back to standard option");
 			return null;
 		}
 		if (sideMode == RandomTrainerConfig.ArrangementMode.CONSTRAINED_RANDOM) {
-			long seed = side == 0 ? playinfo.randomoptionseed : playinfo.randomoption2seed;
+			final boolean toolboxRandomPolicy = rtc.isLockRandom(side) || rtc.isGroupColor(side);
+			if (toolboxRandomPolicy) {
+				final int rawOption = playinfo != null
+						? (side == 1 ? playinfo.randomoption2 : playinfo.randomoption) : 0;
+				final boolean sideIsRandom = randomMode != null
+						&& bms.player.beatoraja.pattern.Random.getRandom(rawOption, randomMode)
+								== bms.player.beatoraja.pattern.Random.RANDOM;
+				if (!sideIsRandom) {
+					return null;
+				}
+				// Pure planning only: consumption of pendingManualOnce is deferred to STATE_PLAY
+				// via consumePlannedManualOnce() so cancelling during preload/READY preserves it.
+				if (rtc.isLockRandom(side) && rtc.isPendingManualOnce(side)) {
+					final int[] fixed = rtc.getFixedLanes(side);
+					if (FixedLaneShuffleModifier.isValidPermutation(fixed, expected)
+							&& honorsLockedPositions(fixed, rtc.getLockedPositions(side))) {
+						return new TrainerPermutationResolution(fixed, true, rtc.getManualOnceVersion(side));
+					}
+				}
+			}
+			long seed = playinfo != null ? (side == 0 ? playinfo.randomoptionseed : playinfo.randomoption2seed) : -1L;
 			if (seed == -1) {
 				seed = (long) (Math.random() * 65536 * 256);
-				if (side == 0) {
-					playinfo.randomoptionseed = seed;
-				} else {
-					playinfo.randomoption2seed = seed;
+				if (playinfo != null) {
+					if (side == 0) {
+						playinfo.randomoptionseed = seed;
+					} else {
+						playinfo.randomoption2seed = seed;
+					}
 				}
+			}
+			if (rtc.isGroupColor(side)) {
+				int[] base = rtc.getFixedLanes(side);
+				if (!FixedLaneShuffleModifier.isValidPermutation(base, expected)) {
+					base = new int[expected];
+					for (int i = 0; i < expected; i++) {
+						base[i] = i;
+					}
+				}
+				final int[] keyColors = RandomTrainerConfig.keyColorGroups(randomMode, side, incScratch);
+				final int[] candidate = RandomTrainerConfig.generateGroupPermutation(
+						base, rtc.getLockedPositions(side), keyColors, seed);
+				if (FixedLaneShuffleModifier.isValidPermutation(candidate, expected)) {
+					return new TrainerPermutationResolution(candidate, false, 0L);
+				}
+				Logger.getGlobal().warning("Group constrained random arrangement unsatisfiable for side " + (side + 1)
+						+ "P (expected " + expected + " lanes); falling back to standard option");
+				return null;
 			}
 			final int[] colorGroups = rtc.isSameColor(side)
 					? RandomTrainerConfig.keyColorGroups(randomMode, side, incScratch)
@@ -688,13 +753,79 @@ public class BMSPlayer extends MainState {
 			final int[] candidate = RandomTrainerConfig.generateConstrainedPermutation(
 					expected, rtc.getLockedPositions(side), rtc.getMaxOriginalPositions(), colorGroups, seed);
 			if (FixedLaneShuffleModifier.isValidPermutation(candidate, expected)) {
-				return candidate;
+				return new TrainerPermutationResolution(candidate, false, 0L);
 			}
 			Logger.getGlobal().warning("Constrained random arrangement unsatisfiable for side " + (side + 1)
 					+ "P (expected " + expected + " lanes); falling back to standard option");
 			return null;
 		}
 		return null;
+	}
+
+	/**
+	 * Consumes any one-shot {@code pendingManualOnce} arrangement planned during construction once
+	 * this stage actually enters {@link #STATE_PLAY}. Cancelling during preload/READY skips this
+	 * call so the arrangement stays armed for the next play; editing a new arrangement during
+	 * preload/READY mismatches the planned pattern/version and is likewise preserved.
+	 */
+	boolean consumePlannedManualOnce() {
+		if (manualOnceConsumed) {
+			return false;
+		}
+		manualOnceConsumed = true;
+		final PlayerConfig config = resource != null ? resource.getPlayerConfig() : null;
+		final RandomTrainerConfig rtc = config != null ? config.getRandomTrainer() : null;
+		if (rtc == null || plannedManualOncePattern == null || plannedManualOnceVersion == null) {
+			return false;
+		}
+		boolean consumedAny = false;
+		final int limit = Math.min(plannedManualOncePattern.length, plannedManualOnceVersion.length);
+		for (int side = 0; side < limit; side++) {
+			final int[] planned = plannedManualOncePattern[side];
+			if (planned == null) {
+				continue;
+			}
+			if (consumePlannedManualOnceForSide(rtc, side, planned, plannedManualOnceVersion[side])) {
+				consumedAny = true;
+			}
+		}
+		return consumedAny;
+	}
+
+	boolean hasPlannedManualOnce(int side) {
+		return plannedManualOncePattern != null
+				&& side >= 0 && side < plannedManualOncePattern.length
+				&& plannedManualOncePattern[side] != null;
+	}
+
+	static boolean consumePlannedManualOnceForSide(
+			RandomTrainerConfig rtc, int side, int[] plannedPattern, long plannedVersion) {
+		if (rtc == null || plannedPattern == null) {
+			return false;
+		}
+		if (!rtc.isLockRandom(side) || !rtc.isPendingManualOnce(side)) {
+			return false;
+		}
+		if (rtc.getManualOnceVersion(side) != plannedVersion) {
+			return false;
+		}
+		if (!Arrays.equals(rtc.getFixedLanes(side), plannedPattern)) {
+			return false;
+		}
+		rtc.setPendingManualOnce(side, false);
+		return true;
+	}
+
+	private static boolean honorsLockedPositions(int[] perm, int[] locks) {
+		if (locks == null) {
+			return true;
+		}
+		for (int i = 0; i < locks.length; i++) {
+			if (locks[i] >= 0 && (i >= perm.length || perm[i] != locks[i])) {
+				return false;
+			}
+		}
+		return true;
 	}
 
 	private static final int LAYOUT_NORMAL = 0;
@@ -1220,6 +1351,7 @@ public class BMSPlayer extends MainState {
 					replayConfig = players[0].lanerender.getPlayConfig().clone();
                     replayConfig2P = battleLaneRenderer != null ? battleLaneRenderer.getPlayConfig().clone() : null;
 					state = STATE_PLAY;
+					consumePlannedManualOnce();
 					obsPlayEndNotified = false;
 					timer.setMicroTimer(TIMER_PLAY, micronow - starttimeoffset * 1000);
 					timer.startPlayClock(micronow, starttimeoffset * 1000L, playspeed);

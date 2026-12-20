@@ -3,11 +3,14 @@ package bms.player.beatoraja.menu;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Objects;
 
 import com.badlogic.gdx.Gdx;
+import com.badlogic.gdx.Input;
 import com.badlogic.gdx.graphics.Color;
 import com.badlogic.gdx.graphics.g2d.Batch;
 import com.badlogic.gdx.graphics.g2d.BitmapFont;
@@ -16,6 +19,8 @@ import com.badlogic.gdx.graphics.g2d.freetype.FreeTypeFontGenerator;
 import com.badlogic.gdx.math.Matrix4;
 import com.badlogic.gdx.math.Vector2;
 import com.badlogic.gdx.scenes.scene2d.Actor;
+import com.badlogic.gdx.scenes.scene2d.InputEvent;
+import com.badlogic.gdx.scenes.scene2d.InputListener;
 import com.badlogic.gdx.scenes.scene2d.Stage;
 import com.badlogic.gdx.scenes.scene2d.Touchable;
 import com.badlogic.gdx.scenes.scene2d.ui.Image;
@@ -36,12 +41,13 @@ import bms.player.beatoraja.Config;
 import bms.player.beatoraja.MainController;
 import bms.player.beatoraja.MainState;
 import bms.player.beatoraja.PlayConfig;
+import bms.player.beatoraja.PlaySide;
 import bms.player.beatoraja.menu.MenuTheme.Symbol;
 import bms.player.beatoraja.pattern.RandomTrainerConfig;
 import bms.player.beatoraja.play.PlayProvenance;
 import bms.player.beatoraja.skin.SystemFontFactory;
 
-import static bms.player.beatoraja.menu.MenuTheme.*;
+import static bms.player.beatoraja.menu.MenuTheme.truncate;
 
 /**
  * Render-thread LibGDX Scene2D overlay for the unified native ESC Settings Center and ESC
@@ -70,8 +76,11 @@ public final class InGameMenuOverlay implements Disposable {
 			SystemSettingsController.Tab systemTab,
 			Mode rtMode,
 			int rtSide,
+			int visualDeckSide,
 			RandomTrainerConfig.ArrangementMode rtArrangementMode,
 			boolean rtIncludeScratch,
+			boolean rtGroup,
+			boolean rtLockRandom,
 			boolean rtStoredMismatch,
 			int rtRecentCount,
 			Mode playMode,
@@ -79,6 +88,10 @@ public final class InGameMenuOverlay implements Disposable {
 			int viewportH,
 			MenuInputMode menuInputMode,
 			boolean draggable,
+			boolean lightTheme,
+			String selectedModId,
+			long modSessionEpoch,
+			int modCount,
 			int playRowCount,
 			int sysRowCount,
 			int playerCount,
@@ -89,24 +102,36 @@ public final class InGameMenuOverlay implements Disposable {
 				SystemSettingsController.Tab systemTab,
 				Mode rtMode,
 				int rtSide,
+				int visualDeckSide,
 				RandomTrainerConfig.ArrangementMode rtArrangementMode,
 				boolean rtIncludeScratch,
+				boolean rtGroup,
+				boolean rtLockRandom,
 				Mode playMode,
 				int viewportW,
 				int viewportH,
 				MenuInputMode inputMode,
-				boolean draggable) {
+				boolean draggable,
+				boolean lightTheme,
+				String selectedModId,
+				long modSessionEpoch) {
 			return this.view == view
 					&& this.systemTab == systemTab
 					&& this.rtMode == rtMode
 					&& this.rtSide == rtSide
+					&& this.visualDeckSide == visualDeckSide
 					&& this.rtArrangementMode == rtArrangementMode
 					&& this.rtIncludeScratch == rtIncludeScratch
+					&& this.rtGroup == rtGroup
+					&& this.rtLockRandom == rtLockRandom
 					&& this.playMode == playMode
 					&& this.viewportW == viewportW
 					&& this.viewportH == viewportH
 					&& this.menuInputMode == inputMode
-					&& this.draggable == draggable;
+					&& this.draggable == draggable
+					&& this.lightTheme == lightTheme
+					&& Objects.equals(this.selectedModId, selectedModId)
+					&& this.modSessionEpoch == modSessionEpoch;
 		}
 	}
 
@@ -116,9 +141,11 @@ public final class InGameMenuOverlay implements Disposable {
 	private final MainController main;
 	private final InGameMenuController controller;
 	private final Stage stage;
-	private final MenuTheme theme;
-	private final Drawable dim, divider, activeStrip, transparent;
-	private final TextButton.TextButtonStyle leaveRow, focusedRow, focusedRowCompact, focusedLeave;
+	private final MenuTheme darkTheme;
+	private final MenuTheme lightTheme;
+	private MenuTheme theme;
+	private Drawable dim, divider, activeStrip, transparent;
+	private TextButton.TextButtonStyle leaveRow, focusedRow, focusedRowCompact, focusedLeave;
 	private final Table centeredWrapper;
 	private final SkinSettingsPanel skinSettingsPanel;
 
@@ -133,6 +160,13 @@ public final class InGameMenuOverlay implements Disposable {
 	private Table alertBar;
 	private AlertSnapshot lastAlertSnapshot;
 	private Actor focusedScrollTarget;
+	private MenuWidgets.KeyDeckWidget activeKeyDeck;
+	private String cachedModId;
+	private long cachedModEpoch = Long.MIN_VALUE;
+	private ModMenuRegistry.ModStateSnapshot cachedModState;
+	private String modInlineStatus;
+	private boolean modInlineStatusError;
+	private String pendingConfirmActionKey;
 	private StructuralKey lastStructuralKey;
 	private MainState lastBuiltScreen;
 	private int lastViewportWidth;
@@ -143,19 +177,23 @@ public final class InGameMenuOverlay implements Disposable {
 		this.main = Objects.requireNonNull(main, "main");
 		this.controller = Objects.requireNonNull(controller, "controller");
 		stage = new Stage(new ScreenViewport());
-		theme = createTheme(main);
-		dim = theme.solid.tint(Color.valueOf("03071088"));
-		divider = theme.solid.tint(RULE);
-		activeStrip = theme.round(5, Color.valueOf("0f323b30"));
-		transparent = theme.solid.tint(Color.valueOf("00000000"));
-		leaveRow = theme.button(theme.body, "192232", "3c202c", "2d1720", PINK);
-		focusedRow = theme.button(theme.body, "163344", "1e4459", "122836", MINT);
-		focusedRowCompact = theme.button(theme.small, "163344", "1e4459", "122836", MINT);
-		focusedLeave = theme.button(theme.body, "492331", "5d2b3d", "361924", PINK);
+		stage.addCaptureListener(new InputListener() {
+			@Override
+			public boolean keyDown(InputEvent event, int keycode) {
+				if (keycode == Input.Keys.ESCAPE && cancelActiveKeyDrag()) {
+					event.stop();
+					return true;
+				}
+				return false;
+			}
+		});
+		darkTheme = createTheme(main, MenuTheme.PaletteMode.DARK);
+		lightTheme = MenuTheme.withSharedAtlas(darkTheme, MenuTheme.PaletteMode.LIGHT);
 		centeredWrapper = new Table();
 		centeredWrapper.setFillParent(true);
 		centeredWrapper.setVisible(false);
 		stage.addActor(centeredWrapper);
+		applyActiveTheme(controller.isLightMenuTheme());
 		skinSettingsPanel = new SkinSettingsPanel(controller.getSkinSettingsController(), theme, () -> {
 			controller.handleBackAction();
 			rebuildIfNeeded(true);
@@ -163,6 +201,37 @@ public final class InGameMenuOverlay implements Disposable {
 		Actor panel = skinSettingsPanel.getRootActor();
 		panel.setVisible(false);
 		stage.addActor(panel);
+	}
+
+	private void applyActiveTheme(boolean light) {
+		final MenuTheme next = light ? lightTheme : darkTheme;
+		if (this.theme == next && dim != null) {
+			return;
+		}
+		this.theme = next;
+		this.dim = theme.dimDrawable;
+		this.divider = theme.dividerDrawable;
+		this.activeStrip = theme.round(5, theme.mode == MenuTheme.PaletteMode.LIGHT
+				? Color.valueOf("0c4a6e22") : Color.valueOf("0f323b44"));
+		this.transparent = theme.transparentDrawable;
+		this.leaveRow = theme.leaveRow;
+		this.focusedRow = theme.focusRow;
+		this.focusedRowCompact = theme.focusRowCompact;
+		this.focusedLeave = theme.focusedLeave;
+		if (skinSettingsPanel != null) {
+			skinSettingsPanel.setTheme(theme);
+		}
+	}
+
+	public boolean cancelActiveKeyDrag() {
+		if (activeKeyDeck != null && activeKeyDeck.cancelActiveDrag()) {
+			return true;
+		}
+		return false;
+	}
+
+	MenuWidgets.KeyDeckWidget activeKeyDeck() {
+		return activeKeyDeck;
 	}
 
 	static String[] discoverSystemCjkFallbackFonts() {
@@ -206,12 +275,16 @@ public final class InGameMenuOverlay implements Disposable {
 	}
 
 	static MenuTheme createTheme(MainController main) {
+		return createTheme(main, MenuTheme.PaletteMode.DARK);
+	}
+
+	static MenuTheme createTheme(MainController main, MenuTheme.PaletteMode mode) {
 		Config config = main.getConfig();
 		String face = config != null ? config.getSystemfontpath() : null;
 		String[] fallbacks = discoverSystemCjkFallbackFonts();
 		float scale = displayScale(Gdx.graphics.getWidth(), Gdx.graphics.getHeight());
 		return new MenuTheme(createMenuFont(face, 16, fallbacks, scale), createMenuFont(face, 22, fallbacks, scale),
-				createMenuFont(face, 13, fallbacks, scale));
+				createMenuFont(face, 13, fallbacks, scale), mode);
 	}
 
 	MenuTheme theme() {
@@ -307,6 +380,7 @@ public final class InGameMenuOverlay implements Disposable {
 	/** The abort hint uses the game's hold tracker, including custom thresholds. */
 	public void drawEscAbortProgress(float progress, long abortDurationMs) {
 		if (disposed || Gdx.graphics == null || !(progress > 0f)) return;
+		applyActiveTheme(controller.isLightMenuTheme());
 		int w = Gdx.graphics.getWidth(), h = Gdx.graphics.getHeight();
 		float scale = displayScale(w, h);
 		w = Math.round(w / scale);
@@ -324,12 +398,12 @@ public final class InGameMenuOverlay implements Disposable {
 		try {
 			batch.setColor(Color.WHITE);
 			theme.panel.draw(batch, x, y, barW, 44f);
-			font.setColor(TEXT);
+			font.setColor(theme.cText);
 			hudGlyphLayout.setText(font, abortLabels[percent]);
 			font.draw(batch, hudGlyphLayout, Math.round((w - hudGlyphLayout.width) * .5f), y + 35f);
-			batch.setColor(OUTLINE);
+			batch.setColor(theme.cRule);
 			theme.solid.draw(batch, x + 16f, y + 10f, barW - 32f, 4f);
-			batch.setColor(PINK);
+			batch.setColor(theme.cDanger);
 			theme.solid.draw(batch, x + 16f, y + 10f, (barW - 32f) * fraction, 4f);
 		} finally {
 			batch.setColor(Color.WHITE);
@@ -346,16 +420,24 @@ public final class InGameMenuOverlay implements Disposable {
 			RandomTrainerMenuController rt,
 			Mode rtMode,
 			int rtSide,
+			int visualDeckSide,
 			RandomTrainerConfig.ArrangementMode rtArr,
 			boolean rtScratch,
+			boolean rtGroup,
+			boolean rtLock,
 			Mode playMode,
 			int viewportW,
 			int viewportH,
 			MenuInputMode inputMode,
-			boolean draggable) {
+			boolean draggable,
+			boolean lightTheme,
+			String selectedModId,
+			long modSessionEpoch) {
 		final boolean isRt = view == InGameMenuController.View.RANDOM_TRAINER && rt != null;
 		final boolean rtMismatch = isRt && rt.isStoredFixedLanesLengthMismatch(rtSide);
 		final int rtRecent = isRt ? rt.getRecentPatterns(rtSide).size() : 0;
+		final int modCount = view == InGameMenuController.View.MODS
+				? controller.getModMenuRegistry().getLoadedMods().size() : 0;
 		final int playRows = view == InGameMenuController.View.PLAY_SETTINGS ? controller.getSettingRows().size() : 0;
 		final int sysRows = (view == InGameMenuController.View.SYSTEM_SETTINGS && sys != null) ? sys.getActiveRows().size() : 0;
 		final int playerCount = view == InGameMenuController.View.PLAYER_PROFILE ? controller.getAvailablePlayerIds().size() : 0;
@@ -366,8 +448,11 @@ public final class InGameMenuOverlay implements Disposable {
 				sysTab,
 				rtMode,
 				rtSide,
+				visualDeckSide,
 				rtArr,
 				rtScratch,
+				rtGroup,
+				rtLock,
 				rtMismatch,
 				rtRecent,
 				playMode,
@@ -375,6 +460,10 @@ public final class InGameMenuOverlay implements Disposable {
 				viewportH,
 				inputMode,
 				draggable,
+				lightTheme,
+				selectedModId,
+				modSessionEpoch,
+				modCount,
 				playRows,
 				sysRows,
 				playerCount,
@@ -390,15 +479,15 @@ public final class InGameMenuOverlay implements Disposable {
 		final boolean dirty = controller.consumeDirty();
 		final boolean focusChanged = controller.consumeFocusChanged();
 
-		// Never tear down actors while the user is dragging a SmoothSlider; skip full key assembly on idle drag frames.
-		if (MenuWidgets.isAnySliderDragging()) {
+		// Never tear down actors while the user is dragging a SmoothSlider or KeyDeck key; skip full key assembly on idle drag frames.
+		if (MenuWidgets.isAnySliderDragging() || MenuWidgets.isAnyKeyDragging()) {
 			if (dirty || focusChanged) {
 				refreshInPlace(false);
 			}
 			return;
 		}
 
-		// Skip row-list assembly and player-directory enumeration on idle frames.
+		// Skip row-list assembly, mod registry copy, and player-directory enumeration on idle frames.
 		final InGameMenuController.View view = controller.getCurrentView();
 		final SystemSettingsController sys = controller.getSystemSettingsController();
 		final SystemSettingsController.Tab sysTab = (view == InGameMenuController.View.SYSTEM_SETTINGS && sys != null)
@@ -407,26 +496,34 @@ public final class InGameMenuOverlay implements Disposable {
 		final boolean isRt = view == InGameMenuController.View.RANDOM_TRAINER && rt != null;
 		final Mode rtMode = isRt ? rt.getActiveMode() : null;
 		final int rtSide = isRt ? rt.getActiveSide() : 0;
+		final int visualDeckSide = isRt ? rt.getVisualDeckSide() : 0;
 		final RandomTrainerConfig.ArrangementMode rtArr = isRt ? rt.getArrangementMode(rtSide) : null;
 		final boolean rtScratch = isRt && rt.getConfig().isIncludeScratch();
+		final boolean rtGroup = isRt && rt.isToolboxGroupActive(rtSide);
+		final boolean rtLock = isRt && rt.isToolboxLockRandomActive(rtSide);
 		final Mode playMode = controller.getActiveMode();
 		final int stageW = Math.round(stage.getWidth());
 		final int stageH = Math.round(stage.getHeight());
 		final MenuInputMode inputMode = menuState.getInputMode();
 		final boolean draggable = menuState.isDraggablePanelActive();
+		final boolean lightTheme = controller.isLightMenuTheme();
+		final String selectedModId = view == InGameMenuController.View.MODS ? controller.getSelectedModId() : null;
+		final long modSessionEpoch = view == InGameMenuController.View.MODS ? controller.getModSessionEpoch() : 0L;
 		final MainState currentScreen = main.getCurrentState();
 
 		if (!force && !dirty && !focusChanged && lastStructuralKey != null
 				&& lastBuiltScreen == currentScreen
 				&& lastStructuralKey.matchesLightweight(
-						view, sysTab, rtMode, rtSide, rtArr, rtScratch,
-						playMode, stageW, stageH, inputMode, draggable)) {
+						view, sysTab, rtMode, rtSide, visualDeckSide, rtArr, rtScratch, rtGroup, rtLock,
+						playMode, stageW, stageH, inputMode, draggable, lightTheme,
+						selectedModId, modSessionEpoch)) {
 			return;
 		}
 
 		final StructuralKey key = computeStructuralKey(
-				view, sys, sysTab, rt, rtMode, rtSide, rtArr, rtScratch,
-				playMode, stageW, stageH, inputMode, draggable);
+				view, sys, sysTab, rt, rtMode, rtSide, visualDeckSide, rtArr, rtScratch, rtGroup, rtLock,
+				playMode, stageW, stageH, inputMode, draggable, lightTheme,
+				selectedModId, modSessionEpoch);
 
 		if (!force && lastBuiltScreen == currentScreen && key.equals(lastStructuralKey)) {
 			if (dirty || focusChanged) {
@@ -439,20 +536,30 @@ public final class InGameMenuOverlay implements Disposable {
 			return;
 		}
 
+		if (view != InGameMenuController.View.MODS || selectedModId == null) {
+			modInlineStatus = null;
+			modInlineStatusError = false;
+			pendingConfirmActionKey = null;
+		}
+
 		final boolean preserveScroll = activeScrollPane != null
 				&& lastStructuralKey != null
 				&& !key.draggable()
 				&& key.view() == lastStructuralKey.view()
 				&& Objects.equals(key.systemTab(), lastStructuralKey.systemTab())
-				&& Objects.equals(key.rtMode(), lastStructuralKey.rtMode());
+				&& Objects.equals(key.rtMode(), lastStructuralKey.rtMode())
+				&& Objects.equals(key.selectedModId(), lastStructuralKey.selectedModId());
 		final float savedScrollY = preserveScroll ? activeScrollPane.getScrollY() : 0f;
 
+		applyActiveTheme(key.lightTheme());
 		lastStructuralKey = key;
 		lastBuiltScreen = currentScreen;
 
 		final Actor skinActor = skinSettingsPanel.getRootActor();
 		if (key.draggable()) {
 			MenuWidgets.resetSliderDrags();
+			MenuWidgets.resetKeyDrags();
+			activeKeyDeck = null;
 			centeredWrapper.setVisible(false);
 			centeredWrapper.clearChildren();
 			inPlaceUpdaters.clear();
@@ -506,6 +613,7 @@ public final class InGameMenuOverlay implements Disposable {
 		centeredWrapper.setVisible(true);
 		centeredWrapper.setBackground(key.menuInputMode() == MenuInputMode.MODAL ? dim : null);
 		inPlaceUpdaters.clear();
+		activeKeyDeck = null;
 		focusedScrollTarget = null;
 		lastAlertSnapshot = null;
 
@@ -572,6 +680,7 @@ public final class InGameMenuOverlay implements Disposable {
 			case PRESETS -> buildPresetsBody(content, compact);
 			case SYSTEM_SETTINGS -> buildSystemSettingsBody(content, contentW, compact);
 			case PLAYER_PROFILE -> buildPlayerProfileBody(content, compact);
+			case MODS -> buildModsBody(content, contentW, compact);
 		}
 
 		final ScrollPane scroll = new ScrollPane(content, theme.scroll);
@@ -721,9 +830,9 @@ public final class InGameMenuOverlay implements Disposable {
 		final Label text = btn.getLabel();
 		text.setAlignment(Align.left);
 		text.setEllipsis(true);
-		final Image icon = theme.icon(symbol, SOFT);
+		final Image icon = theme.icon(symbol, theme.cSoft);
 		final Image badgeDot = new Image(theme.circle);
-		badgeDot.setColor(GOLD);
+		badgeDot.setColor(theme.cGold);
 		badgeDot.setTouchable(Touchable.disabled);
 		badgeDot.setVisible(false);
 
@@ -745,13 +854,13 @@ public final class InGameMenuOverlay implements Disposable {
 			strip.setDrawable(isActive ? theme.accentStripV : transparent);
 			if (isRootFocused) {
 				btn.setStyle(focusStyle);
-				icon.setColor(MINT);
+				icon.setColor(theme.cAccent);
 			} else if (isActive) {
 				btn.setStyle(activeStyle);
-				icon.setColor(MINT);
+				icon.setColor(theme.cOnAccent);
 			} else {
 				btn.setStyle(idleStyle);
-				icon.setColor(enabled ? SOFT : MUTED);
+				icon.setColor(enabled ? theme.cSoft : theme.cMuted);
 			}
 			badgeDot.setVisible(shouldShowAmberDot(actionId));
 		});
@@ -779,7 +888,7 @@ public final class InGameMenuOverlay implements Disposable {
 	private static boolean isSidebarCategoryAction(InGameMenuController.RootActionId id) {
 		return switch (id) {
 			case LIBRARY, PLAY_SETTINGS, RANDOM_TRAINER, SKIN_SETTINGS,
-					HOTKEY_SETTINGS, PRESETS, SYSTEM_SETTINGS, PLAYER_PROFILE -> true;
+					HOTKEY_SETTINGS, PRESETS, SYSTEM_SETTINGS, PLAYER_PROFILE, MODS -> true;
 			default -> false;
 		};
 	}
@@ -797,6 +906,7 @@ public final class InGameMenuOverlay implements Disposable {
 			case HOTKEY_SETTINGS -> Symbol.KEYS;
 			case SYSTEM_SETTINGS -> Symbol.SYSTEM;
 			case PLAYER_PROFILE -> Symbol.USER;
+			case MODS -> Symbol.PLUG;
 			case QUIT_GAME -> Symbol.POWER;
 		};
 	}
@@ -810,6 +920,7 @@ public final class InGameMenuOverlay implements Disposable {
 			case PRESETS -> InGameMenuController.View.PRESETS;
 			case SYSTEM_SETTINGS -> InGameMenuController.View.SYSTEM_SETTINGS;
 			case PLAYER_PROFILE -> InGameMenuController.View.PLAYER_PROFILE;
+			case MODS -> InGameMenuController.View.MODS;
 			default -> null;
 		};
 	}
@@ -832,6 +943,16 @@ public final class InGameMenuOverlay implements Disposable {
 		copy.add(subLbl).growX().minWidth(0f).left().padTop(tight ? 1f : 3f).row();
 		h.add(copy).growX().minWidth(0f).padRight(8f);
 
+		final boolean isLight = theme.mode == MenuTheme.PaletteMode.LIGHT;
+		final TextButton themeBtn = button(isLight ? "暗色" : "亮色", theme.quiet, controller::toggleMenuTheme, true);
+		themeBtn.setName("MENU_THEME_TOGGLE");
+		final Label themeBtnLbl = themeBtn.getLabel();
+		themeBtn.clearChildren();
+		themeBtn.pad(0f, 8f, 0f, 8f);
+		themeBtn.add(theme.icon(isLight ? Symbol.MOON : Symbol.SUN, theme.cSoft)).size(14f).spaceRight(4f);
+		themeBtn.add(themeBtnLbl);
+		h.add(themeBtn).height(32f).spaceRight(6f);
+
 		if (!root) {
 			h.add(symbolButton(Symbol.BACK, "返回菜单", () -> controller.openView(InGameMenuController.View.ROOT)))
 					.size(32f).spaceRight(6f);
@@ -845,6 +966,9 @@ public final class InGameMenuOverlay implements Disposable {
 			boolean highlight = false;
 			if (key.view() == InGameMenuController.View.RANDOM_TRAINER) {
 				info = modeLabel(m) + "  ·  " + player + "  ·  下一局 / 重开生效";
+			} else if (key.view() == InGameMenuController.View.MODS) {
+				info = modeLabel(m) + "  ·  " + player
+						+ (controller.getSelectedModId() != null ? "  ·  MOD 详情" : "  ·  内置 MOD 扩展");
 			} else {
 				info = modeLabel(m) + "  ·  " + player;
 				final boolean pendingSwitch = controller.isPendingRestartSwitch();
@@ -882,7 +1006,7 @@ public final class InGameMenuOverlay implements Disposable {
 
 		if (view == InGameMenuController.View.RANDOM_TRAINER && rt != null && !rt.previewProvenance().localScoreEligible()) {
 			kind = 1;
-			msg = "训练中 · 不计成绩 / 不存回放 / 不上传 IR";
+			msg = "训练 · 不计分 / 不存回放 / 禁 IR";
 			btnLabel = "恢复默认训练";
 			btnName = "RT_BANNER_RESET_TRAINING";
 			btnAction = () -> {
@@ -907,6 +1031,9 @@ public final class InGameMenuOverlay implements Disposable {
 			btnLabel = "取消待切换";
 			btnName = "PROFILE_CANCEL_SWITCH";
 			btnAction = controller::cancelPendingSwitch;
+		} else if (view == InGameMenuController.View.MODS && modInlineStatus != null && !modInlineStatus.isBlank()) {
+			kind = modInlineStatusError ? 2 : 3;
+			msg = modInlineStatus;
 		} else {
 			String status = controller.getStatusMessage();
 			boolean statusError = controller.isStatusError();
@@ -924,10 +1051,13 @@ public final class InGameMenuOverlay implements Disposable {
 				msg = status;
 			} else if (view == InGameMenuController.View.RANDOM_TRAINER && rt != null) {
 				kind = 0;
-				msg = "点击键位互换或锁定 · 本页改动将于下一局 / 重开生效";
+				msg = "下一局 / 重开生效";
+			} else if (view == InGameMenuController.View.MODS) {
+				kind = 0;
+				msg = controller.getSelectedModId() != null ? "MOD 详情" : "MOD 扩展";
 			} else {
 				kind = 0;
-				msg = "左侧栏可一键直切分类 · 修改自动保存";
+				msg = "自动保存";
 			}
 		}
 
@@ -971,7 +1101,7 @@ public final class InGameMenuOverlay implements Disposable {
 		final Table footer = new Table();
 		footer.left();
 		if (key.menuInputMode() == MenuInputMode.LIVE_PLAY_MENU) {
-			footer.add(theme.icon(Symbol.SOUND, MINT)).size(16f).spaceRight(6f);
+			footer.add(theme.icon(Symbol.SOUND, theme.cAccent)).size(16f).spaceRight(6f);
 			footer.add(new Label("乐曲播放中 · 打歌按键不受影响", theme.accent));
 			footer.add().expandX();
 			footer.add(theme.badge("ESC", theme.secondary, theme.keycap));
@@ -1033,13 +1163,14 @@ public final class InGameMenuOverlay implements Disposable {
 			final Label text = btn.getLabel();
 			text.setAlignment(Align.left);
 			text.setEllipsis(true);
-			final Image icon = theme.icon(symbolForRootAction(a.id()), isResume ? INK : (isLeave ? PINK : SOFT));
+			final Image icon = theme.icon(symbolForRootAction(a.id()),
+					isResume ? theme.cOnAccent : (isLeave ? theme.cDanger : theme.cSoft));
 			btn.clearChildren();
 			btn.pad(0f, compact ? 10f : 14f, 0f, compact ? 10f : 12f);
 			btn.add(icon).size(18f).spaceRight(10f);
 			btn.add(text).growX().minWidth(0f).left();
 			if (isResume) {
-				btn.add(theme.badge("ESC", new Label.LabelStyle(theme.small, INK), activeStrip)).padLeft(6f);
+				btn.add(theme.badge("ESC", new Label.LabelStyle(theme.small, theme.cOnAccent), activeStrip)).padLeft(6f);
 			} else if (a.id() == InGameMenuController.RootActionId.ABORT_PLAY) {
 				btn.add(new Label("长按 ESC", theme.faint)).padLeft(6f);
 			}
@@ -1051,13 +1182,13 @@ public final class InGameMenuOverlay implements Disposable {
 						&& controller.getFocusedIndex() == actionIdx;
 				if (isResume) {
 					btn.setStyle(theme.primary);
-					icon.setColor(INK);
+					icon.setColor(theme.cOnAccent);
 				} else if (isLeave) {
 					btn.setStyle(focused ? focusedLeave : leaveRow);
-					icon.setColor(PINK);
+					icon.setColor(theme.cDanger);
 				} else {
 					btn.setStyle(focused ? focusedRow : theme.action);
-					icon.setColor(focused ? MINT : SOFT);
+					icon.setColor(focused ? theme.cAccent : theme.cSoft);
 				}
 				if (focused) {
 					focusedScrollTarget = btn;
@@ -1074,22 +1205,22 @@ public final class InGameMenuOverlay implements Disposable {
 
 		// 2. Real-time Read-only Status Summary Cards (2x2 wide, 1-column compact, 3 lines each)
 		final Table grid = new Table();
-		final Table cardPlay = buildSummaryCard("速度与视野", Symbol.MIXER, MINT, compact);
+		final Table cardPlay = buildSummaryCard("速度与视野", Symbol.MIXER, theme.cAccent, compact);
 		final Label playLine1 = cardLine(cardPlay, theme.normal);
 		final Label playLine2 = cardLine(cardPlay, theme.secondary);
 		final Label playLine3 = cardLine(cardPlay, theme.faint);
 
-		final Table cardTrainer = buildSummaryCard("排键与训练", Symbol.RANDOM, COBALT, compact);
+		final Table cardTrainer = buildSummaryCard("排键与训练", Symbol.RANDOM, theme.cAccent, compact);
 		final Label trainerLine1 = cardLine(cardTrainer, theme.normal);
 		final Label trainerLine2 = cardLine(cardTrainer, theme.secondary);
 		final Label trainerLine3 = cardLine(cardTrainer, theme.faint);
 
-		final Table cardSystem = buildSummaryCard("显示与音频", Symbol.SYSTEM, MINT, compact);
+		final Table cardSystem = buildSummaryCard("显示与音频", Symbol.SYSTEM, theme.cAccent, compact);
 		final Label sysLine1 = cardLine(cardSystem, theme.normal);
 		final Label sysLine2 = cardLine(cardSystem, theme.secondary);
 		final Label sysLine3 = cardLine(cardSystem, theme.faint);
 
-		final Table cardProfile = buildSummaryCard("档案与预设", Symbol.USER, COBALT, compact);
+		final Table cardProfile = buildSummaryCard("档案与预设", Symbol.USER, theme.cAccent, compact);
 		final Label profLine1 = cardLine(cardProfile, theme.normal);
 		final Label profLine2 = cardLine(cardProfile, theme.secondary);
 		final Label profLine3 = cardLine(cardProfile, theme.faint);
@@ -1106,17 +1237,6 @@ public final class InGameMenuOverlay implements Disposable {
 			grid.add(cardProfile).uniformX().growX().fill().minWidth(0f).row();
 		}
 		content.add(grid).growX().row();
-
-		if (!compact) {
-			final Table tipCard = new Table();
-			tipCard.setBackground(theme.cardBg);
-			tipCard.pad(10f, 14f, 10f, 14f);
-			tipCard.left();
-			tipCard.add(theme.icon(Symbol.KEYS, MINT)).size(16f).spaceRight(8f);
-			tipCard.add(truncate("快捷操作：ESC 返回/关闭  ·  游玩中可边打边调不断条  ·  点击左侧栏任意分类一键直切",
-					theme.secondary)).growX().minWidth(0f).left();
-			content.add(tipCard).padTop(4f).row();
-		}
 
 		inPlaceUpdaters.add(() -> {
 			final List<InGameMenuController.SettingRow> playRows = controller.getSettingRows();
@@ -1139,7 +1259,7 @@ public final class InGameMenuOverlay implements Disposable {
 					trainerLine2.setText("2P  " + rt.getSideSummary(1));
 				} else {
 					trainerLine1.setText(modeLabel(rt.getActiveMode()) + "  ·  1P " + rt.getSideSummary(0));
-					trainerLine2.setText("2P 排列: " + rt.getSideSummary(1) + "（已保留）");
+					trainerLine2.setText("2P: " + rt.getSideSummary(1));
 				}
 				trainerLine3.setText("变速 " + rtc.getTrainingSpeedPercent() + "% · 判定 "
 						+ RandomTrainerMenuController.formatJudgeRank(rtc.getTrainingJudgeRank())
@@ -1176,7 +1296,7 @@ public final class InGameMenuOverlay implements Disposable {
 				profLine3.setText("待切换 → " + controller.getPendingPlayerSwitchId() + "（重启生效）");
 				profLine3.setStyle(theme.hint);
 			} else {
-				profLine3.setText("修改自动保存 · 随时可恢复默认");
+				profLine3.setText("自动保存");
 				profLine3.setStyle(theme.faint);
 			}
 		});
@@ -1236,7 +1356,7 @@ public final class InGameMenuOverlay implements Disposable {
 			final Table card = new Table();
 			card.setBackground(theme.row);
 			card.pad(8f, 12f, 8f, 10f);
-			final Image icon = theme.icon(symbol, SOFT);
+			final Image icon = theme.icon(symbol, theme.cSoft);
 			final TextButton btn = button(a.label(), theme.navIdle, () -> controller.executeLibraryAction(a.id()), compact);
 			btn.setName(a.id().name());
 			btn.setDisabled(!a.enabled());
@@ -1263,7 +1383,7 @@ public final class InGameMenuOverlay implements Disposable {
 				card.setBackground(focused ? theme.selected : theme.row);
 				btn.setStyle(focused ? focusedRow : theme.navIdle);
 				btn.setDisabled(!cur.enabled());
-				icon.setColor(!cur.enabled() ? MUTED : (focused ? MINT : SOFT));
+				icon.setColor(!cur.enabled() ? theme.cMuted : (focused ? theme.cAccent : theme.cSoft));
 				final String hText = (cur.hint() != null && !cur.hint().isBlank())
 						? cur.hint() : (!cur.enabled() ? "暂不可用" : "");
 				hint.setText(hText);
@@ -1559,7 +1679,7 @@ public final class InGameMenuOverlay implements Disposable {
 		};
 	}
 
-	// ---- View.RANDOM_TRAINER (Authentic KeyDeck + SmoothSlider + Zero-Jump In-Place) -----------
+	// ---- View.RANDOM_TRAINER (Toolbox Single-Row KeyDeck + SmoothSlider + Zero-Jump) -----------
 
 	private void buildRandomTrainerBody(Table content, float contentW, boolean compact) {
 		final RandomTrainerMenuController rt = controller.getRandomTrainerMenuController();
@@ -1569,10 +1689,14 @@ public final class InGameMenuOverlay implements Disposable {
 		}
 		final RandomTrainerConfig rtc = rt.getConfig();
 		final int side = rt.getActiveSide();
-		final String sideLabel = side == 1 ? "2P" : "1P";
+		final int visualDeckSide = rt.getVisualDeckSide();
+		final String visualSideLabel = rt.getVisualSideLabel();
+		final String sideLabel = visualSideLabel;
 		final boolean dp = rt.isDoublePlayMode();
 		final Mode activeMode = rt.getActiveMode();
 		final RandomTrainerConfig.ArrangementMode sideMode = rt.getArrangementMode(side);
+		final boolean groupActive = rt.isToolboxGroupActive(side);
+		final boolean lockActive = rt.isToolboxLockRandomActive(side);
 		final int laneCount = rt.getLaneCount(side);
 		final float btnH = compact ? 27f : 30f;
 
@@ -1590,33 +1714,31 @@ public final class InGameMenuOverlay implements Disposable {
 			final PlayProvenance prov = rt.previewProvenance();
 			final boolean restricted = rt.isRestrictedCourseContext();
 			if (!prov.localScoreEligible()) {
-				provLine.setText("训练隔离 · 不计成绩 · 不存回放 · 不上传 IR");
+				provLine.setText("训练 · 不计分 / 不存回放 / 禁 IR");
 				provLine.setStyle(theme.error);
+			} else if (prov.source() == PlayProvenance.Source.ASSIST_MODIFIER) {
+				provLine.setText("辅助 (RANDOM+) · 仅亮辅助灯 / 不计 EX 分 / 禁 IR");
+				provLine.setStyle(theme.hint);
 			} else {
-				provLine.setText((prov.isManualMarked() ? "手排记分" : "正常计分")
-						+ " · 回放按设置 · "
-						+ (prov.irUploadEligible() ? "IR 允许" : "IR 禁用"));
+				provLine.setText((prov.isManualMarked() ? "手排" : "正常")
+						+ (prov.irUploadEligible() ? " · 允许 IR" : " · 禁 IR"));
 				provLine.setStyle(prov.irUploadEligible() ? theme.accent : theme.hint);
 			}
-			danLine.setText(restricted
-					? "受限段位 (CLASS/MIRROR) 自动抑制自定义排键，不改本页配置"
-					: "受限段位(CLASS/MIRROR)将自动抑制本页自定义排键");
+			danLine.setText(restricted ? "受限段位 · 已抑制自排" : "");
 			danLine.setStyle(restricted ? theme.hint : theme.faint);
 		});
 
-		// 2. Side switcher + Mode SegmentedBar + Scratch ToggleSwitch
-		final Table modeCard = new Table();
-		modeCard.setBackground(theme.cardBg);
-		modeCard.pad(8f, 10f, 8f, 10f);
-
+		// 2. DP Side Switcher (1P/2P) or SP Mode Line
 		final Table sideRow = new Table();
+		sideRow.setBackground(theme.cardBg);
+		sideRow.pad(7f, 10f, 7f, 10f);
 		final MenuWidgets.SegmentedBar<Integer> sideBar;
 		if (dp) {
 			sideBar = new MenuWidgets.SegmentedBar<>(
 					theme,
 					List.of(
-							new MenuWidgets.SegmentedBar.Option<>(0, "1P  " + rt.getSideSummary(0), "RT_SIDE_1P"),
-							new MenuWidgets.SegmentedBar.Option<>(1, "2P  " + rt.getSideSummary(1), "RT_SIDE_2P")),
+							new MenuWidgets.SegmentedBar.Option<>(0, compactSideBarLabel(rt, 0), "RT_SIDE_1P"),
+							new MenuWidgets.SegmentedBar.Option<>(1, compactSideBarLabel(rt, 1), "RT_SIDE_2P")),
 					side, btnH - 2f,
 					s -> {
 						rt.setActiveSide(s);
@@ -1625,32 +1747,186 @@ public final class InGameMenuOverlay implements Disposable {
 			sideRow.add(sideBar).growX().minWidth(0f);
 		} else {
 			sideBar = null;
-			final Label spLbl = truncate("当前模式: " + modeLabel(activeMode) + " (1P · 2P 设置已保留)", theme.secondary);
+			final Label spLbl = truncate(
+					"当前模式: " + modeLabel(activeMode) + (PlaySide.supports(activeMode) ? " · " + visualSideLabel : ""),
+					theme.secondary);
 			sideRow.add(spLbl).growX().minWidth(0f).left();
 		}
-		modeCard.add(sideRow).growX().padBottom(6f).row();
+		content.add(sideRow).row();
 
-		final Table modeRow = new Table();
-		final MenuWidgets.SegmentedBar<RandomTrainerConfig.ArrangementMode> modeBar = new MenuWidgets.SegmentedBar<>(
-				theme,
-				List.of(
-						new MenuWidgets.SegmentedBar.Option<>(RandomTrainerConfig.ArrangementMode.OFF, "关闭", "RT_MODE_OFF"),
-						new MenuWidgets.SegmentedBar.Option<>(RandomTrainerConfig.ArrangementMode.MANUAL_FIXED,
-								compact ? "固定排列" : "固定排列 (锁定)", "RT_MODE_MANUAL_FIXED"),
-						new MenuWidgets.SegmentedBar.Option<>(RandomTrainerConfig.ArrangementMode.CONSTRAINED_RANDOM,
-								compact ? "条件随机" : "条件随机 (每局重抽)", "RT_MODE_CONSTRAINED_RANDOM")),
-				sideMode, btnH - 2f,
-				m -> {
-					rt.setArrangementMode(side, m);
+		// 3. Toolbox Key-Order Card (theme.cardBg -> theme.keyWellBg + 5 mode pills + KeyDeck)
+		final boolean is24k = activeMode == Mode.KEYBOARD_24K || activeMode == Mode.KEYBOARD_24K_DOUBLE;
+		final Table keyOrderCard = new Table();
+		keyOrderCard.setBackground(theme.cardBg);
+		keyOrderCard.pad(compact ? 8f : 10f);
+
+		final Table keyWell = new Table();
+		keyWell.setBackground(theme.keyWellBg);
+		keyWell.pad(compact ? 8f : 10f);
+
+		// 3a. Top header inside key well: code box (full-width 2-line wrap for 24K/48K) + 5 compact 30x27 mode buttons
+		final Table codeBox = new Table();
+		codeBox.setBackground(theme.keyCodeBox);
+		final Label codeLbl;
+		if (is24k) {
+			codeBox.pad(4f, 8f, 4f, 8f);
+			codeLbl = new Label("", theme.secondary);
+			codeLbl.setWrap(true);
+			codeLbl.setName("RT_CODE_BOX");
+			codeLbl.setAlignment(Align.left);
+			codeBox.add(codeLbl).growX().minWidth(0f).left();
+			keyWell.add(codeBox).growX().minWidth(0f).minHeight(compact ? 38f : 36f).padBottom(6f).row();
+		} else {
+			codeBox.pad(3f, 8f, 3f, 8f);
+			codeLbl = truncate("", theme.emphasis);
+			codeLbl.setName("RT_CODE_BOX");
+			codeLbl.setAlignment(Align.left);
+			codeBox.add(codeLbl).growX().minWidth(0f).left();
+		}
+
+		final Table tbHeader = new Table();
+		tbHeader.left();
+		final Label tbSideLbl = new Label(sideLabel, theme.accent);
+		tbHeader.add(tbSideLbl).left().spaceRight(compact ? 6f : 8f);
+		if (is24k) {
+			tbHeader.add().growX();
+		} else {
+			tbHeader.add(codeBox).growX().minWidth(0f).height(27f).spaceRight(compact ? 6f : 10f);
+		}
+
+		final TextButton tbNormalBtn = button("正", theme.tbModeIdle, () -> {
+			rt.applyToolboxNormal(side);
+			controller.markDirty();
+		}, true);
+		tbNormalBtn.setName("RT_PRESET_IDENTITY");
+		tbNormalBtn.pad(0f);
+
+		final TextButton tbMirrorBtn = button("鏡", theme.tbModeIdle, () -> {
+			rt.applyToolboxMirror(side);
+			controller.markDirty();
+		}, true);
+		tbMirrorBtn.setName("RT_PRESET_MIRROR");
+		tbMirrorBtn.pad(0f);
+
+		final TextButton tbRandomBtn = button("乱", theme.tbModeIdle, () -> {
+			rt.applyToolboxRandom(side);
+			controller.markDirty();
+		}, true);
+		tbRandomBtn.setName("RT_MODE_OFF");
+		tbRandomBtn.pad(0f);
+
+		final TextButton tbGroupBtn = button("組", theme.tbModeIdle, () -> {
+			rt.toggleToolboxGroup(side);
+			controller.markDirty();
+		}, true);
+		tbGroupBtn.setName("RT_TB_GROUP");
+		tbGroupBtn.pad(0f);
+
+		final TextButton tbLockBtn = button("鎖", theme.tbModeIdle, () -> {
+			rt.toggleToolboxLockRandom(side);
+			controller.markDirty();
+		}, true);
+		tbLockBtn.setName("RT_TB_LOCK");
+		tbLockBtn.pad(0f);
+
+		tbHeader.add(tbNormalBtn).size(30f, 27f).spaceRight(3f);
+		tbHeader.add(tbMirrorBtn).size(30f, 27f).spaceRight(3f);
+		tbHeader.add(tbRandomBtn).size(30f, 27f).spaceRight(3f);
+		tbHeader.add(tbGroupBtn).size(30f, 27f).spaceRight(3f);
+		tbHeader.add(tbLockBtn).size(30f, 27f);
+		keyWell.add(tbHeader).growX().minWidth(0f).padBottom(6f).row();
+
+		// 3b. Fixed 1-line terse active state/warning cue (0px height jump!)
+		final Label cueLbl = truncate("", theme.faint);
+		cueLbl.setAlignment(Align.left);
+		keyWell.add(cueLbl).growX().minWidth(0f).left().padBottom(compact ? 6f : 8f).row();
+
+		// 3c. Optional stored-length mismatch notice
+		if (rt.isStoredFixedLanesLengthMismatch(side)) {
+			final Label mismatch = new Label("原排列轨数不匹配", theme.hint);
+			mismatch.setWrap(true);
+			keyWell.add(mismatch).growX().minWidth(0f).left().padBottom(6f).row();
+		}
+
+		// 3d. Single-row draggable Toolbox KeyDeckWidget + RT_FLIP button (visualDeckSide controls left/right SC/wheel)
+		final MenuWidgets.KeyDeckWidget deck = new MenuWidgets.KeyDeckWidget(
+				theme, activeMode, visualDeckSide, rtc.isIncludeScratch(), compact,
+				slotIdx -> {
+					rt.clickLaneSlot(slotIdx);
+					controller.markDirty();
+				},
+				(fromSlot, toSlot) -> {
+					rt.dragMoveLaneSlot(side, fromSlot, toSlot);
+					controller.markDirty();
+				},
+				() -> {
+					rt.flipCurrentArrangement(side);
 					controller.markDirty();
 				});
-		modeRow.add(modeBar).growX().minWidth(0f);
-		modeCard.add(modeRow).growX().padBottom(6f).row();
+		activeKeyDeck = deck;
+		keyWell.add(deck).growX().minWidth(0f).row();
+		keyOrderCard.add(keyWell).growX().minWidth(0f).row();
+		content.add(keyOrderCard).row();
+
+		// 4. Separate Quieter Utility Row BELOW Key-Order Card
+		final Table utilityCard = new Table();
+		utilityCard.setBackground(theme.cardBg);
+		utilityCard.pad(8f, 10f, 8f, 10f);
+
+		final Table utilRow = new Table();
+		final TextButton shiftLeftBtn = button("左移", theme.quiet, () -> {
+			rt.applyShiftPreset(side, 1);
+			controller.markDirty();
+		}, true);
+		shiftLeftBtn.setName("RT_PRESET_SHIFT_LEFT");
+		shiftLeftBtn.getLabel().setEllipsis(true);
+
+		final TextButton shiftRightBtn = button("右移", theme.quiet, () -> {
+			rt.applyShiftPreset(side, -1);
+			controller.markDirty();
+		}, true);
+		shiftRightBtn.setName("RT_PRESET_SHIFT_RIGHT");
+		shiftRightBtn.getLabel().setEllipsis(true);
+
+		final TextButton randomOnceBtn = button("随机一版", theme.primary, () -> {
+			rt.applyRandomPreset(side);
+			controller.markDirty();
+		}, true);
+		randomOnceBtn.setName("RT_PRESET_RANDOM");
+		randomOnceBtn.getLabel().setEllipsis(true);
+
+		final TextButton fromReplayBtn = button("提取回放", theme.quiet, () -> {
+			rt.extractFromCurrentReplay(side);
+			controller.markDirty();
+		}, true);
+		fromReplayBtn.setName("RT_PRESET_FROM_REPLAY");
+		fromReplayBtn.getLabel().setEllipsis(true);
+
+		utilRow.add(shiftLeftBtn).uniformX().fillX().minWidth(0f).height(btnH).spaceRight(5f);
+		utilRow.add(shiftRightBtn).uniformX().fillX().minWidth(0f).height(btnH).spaceRight(5f);
+		utilRow.add(randomOnceBtn).uniformX().fillX().minWidth(0f).height(btnH).spaceRight(5f);
+		utilRow.add(fromReplayBtn).uniformX().fillX().minWidth(0f).height(btnH);
+		utilityCard.add(utilRow).growX().minWidth(0f).padBottom(6f).row();
+
+		// Mode quick-access strip (RT_MODE_MANUAL_FIXED / RT_MODE_CONSTRAINED_RANDOM) + RT_INCLUDE_SCRATCH toggle
+		final TextButton manualModeBtn = button(compact ? "固定排列" : "固定排列 (手排)", theme.quiet, () -> {
+			rt.setArrangementMode(side, RandomTrainerConfig.ArrangementMode.MANUAL_FIXED);
+			controller.markDirty();
+		}, true);
+		manualModeBtn.setName("RT_MODE_MANUAL_FIXED");
+		manualModeBtn.getLabel().setEllipsis(true);
+
+		final TextButton constrainedModeBtn = button(compact ? "条件随机" : "条件随机 (约束)", theme.quiet, () -> {
+			rt.setArrangementMode(side, RandomTrainerConfig.ArrangementMode.CONSTRAINED_RANDOM);
+			controller.markDirty();
+		}, true);
+		constrainedModeBtn.setName("RT_MODE_CONSTRAINED_RANDOM");
+		constrainedModeBtn.getLabel().setEllipsis(true);
 
 		final Table scratchRow = new Table();
 		scratchRow.setBackground(theme.row);
-		scratchRow.pad(6f, 10f, 6f, 8f);
-		final Label scratchLbl = truncate("含皿排列 (1P/2P 共享 · 触发辅助禁IR)", theme.normal);
+		scratchRow.pad(5f, 8f, 5f, 8f);
+		final Label scratchLbl = truncate("含皿 (RANDOM+)", theme.normal);
 		final MenuWidgets.ToggleSwitch scratchSwitch = new MenuWidgets.ToggleSwitch(
 				theme, rtc.isIncludeScratch(),
 				next -> {
@@ -1658,193 +1934,222 @@ public final class InGameMenuOverlay implements Disposable {
 					controller.markDirty();
 				});
 		scratchSwitch.setName("RT_INCLUDE_SCRATCH");
-		scratchRow.add(scratchLbl).growX().minWidth(0f).left().padRight(8f);
-		scratchRow.add(scratchSwitch).right();
-		modeCard.add(scratchRow).growX().row();
-		content.add(modeCard).row();
+
+		final Table modeRow = new Table();
+		if (compact) {
+			modeRow.add(manualModeBtn).uniformX().fillX().minWidth(0f).height(btnH).spaceRight(5f);
+			modeRow.add(constrainedModeBtn).uniformX().fillX().minWidth(0f).height(btnH);
+			utilityCard.add(modeRow).growX().minWidth(0f).padBottom(6f).row();
+			scratchRow.add(scratchLbl).growX().minWidth(0f).left().padRight(8f);
+			scratchRow.add(scratchSwitch).right();
+			utilityCard.add(scratchRow).growX().minWidth(0f).row();
+		} else {
+			modeRow.add(manualModeBtn).height(btnH).spaceRight(5f);
+			modeRow.add(constrainedModeBtn).height(btnH).spaceRight(10f);
+			scratchRow.add(scratchLbl).growX().minWidth(0f).left().padRight(8f);
+			scratchRow.add(scratchSwitch).right();
+			modeRow.add(scratchRow).growX().minWidth(0f);
+			utilityCard.add(modeRow).growX().minWidth(0f).row();
+		}
+
+		// Recent-10 1-Click Lock Chips
+		final List<int[]> recent = rt.getRecentPatterns(side);
+		if (!recent.isEmpty()) {
+			utilityCard.add(new Label("最近排列", theme.faint)).left().padTop(8f).padBottom(4f).row();
+			final int recentPerRow = compact ? 2 : 4;
+			final Table recentGrid = new Table();
+			for (int i = 0; i < recent.size(); i++) {
+				final int rIdx = i;
+				final int[] pat = recent.get(i);
+				final boolean matchLen = pat != null && pat.length == laneCount;
+				final String digits = RandomTrainerConfig.formatLaneDigits(pat);
+				final String text = matchLen ? digits : digits + " (" + (pat != null ? pat.length : 0) + "轨)";
+				final TextButton recBtn = button(text, theme.quiet, () -> {
+					rt.lockRecentPattern(side, rIdx);
+					controller.markDirty();
+				}, true);
+				recBtn.setName("RT_RECENT_" + i);
+				recBtn.setDisabled(!matchLen);
+				recBtn.getLabel().setEllipsis(true);
+				final boolean endOfRow = ((i + 1) % recentPerRow == 0) || (i + 1 == recent.size());
+				recentGrid.add(recBtn).uniformX().fillX().minWidth(0f).height(btnH)
+						.spaceRight(endOfRow ? 0f : 5f)
+						.padBottom(i + recentPerRow < recent.size() ? 5f : 0f);
+				if (endOfRow) {
+					recentGrid.row();
+				}
+			}
+			utilityCard.add(recentGrid).growX().row();
+		}
+		content.add(utilityCard).row();
 
 		inPlaceUpdaters.add(() -> {
 			final RandomTrainerMenuController.RowId fId = focusedRandomTrainerRowId(rt);
+			final RandomTrainerConfig curCfg = rt.getConfig();
+			final RandomTrainerConfig.ArrangementMode curMode = rt.getArrangementMode(side);
+			final boolean normOn = rt.isToolboxNormalActive(side);
+			final boolean mirrOn = rt.isToolboxMirrorActive(side);
+			final boolean randOn = rt.isToolboxRandomActive(side);
+			final boolean grpOn = rt.isToolboxGroupActive(side);
+			final boolean lckOn = rt.isToolboxLockRandomActive(side);
+
 			if (sideBar != null) {
 				sideBar.setSelected(rt.getActiveSide());
-				sideBar.setOptionLabel(0, "1P  " + rt.getSideSummary(0));
-				sideBar.setOptionLabel(1, "2P  " + rt.getSideSummary(1));
+				sideBar.setOptionLabel(0, compactSideBarLabel(rt, 0));
+				sideBar.setOptionLabel(1, compactSideBarLabel(rt, 1));
 			}
-			sideRow.setBackground(fId == RandomTrainerMenuController.RowId.SIDE_SWITCH ? theme.selected : null);
+			sideRow.setBackground(fId == RandomTrainerMenuController.RowId.SIDE_SWITCH ? theme.selected : theme.cardBg);
 			if (fId == RandomTrainerMenuController.RowId.SIDE_SWITCH) focusedScrollTarget = sideRow;
 
-			modeBar.setSelected(rt.getArrangementMode(side));
-			modeRow.setBackground(fId == RandomTrainerMenuController.RowId.ARRANGEMENT_MODE ? theme.selected : null);
-			if (fId == RandomTrainerMenuController.RowId.ARRANGEMENT_MODE) focusedScrollTarget = modeRow;
+			final int[] lanes = rt.getEffectiveFixedLanes(side);
+			final int[] locks = lckOn ? rt.getEffectiveLockedPositions(side) : null;
+			codeLbl.setText(randOn
+					? "RANDOM"
+					: formatDisplayArrangementCode(rt, activeMode, side, visualDeckSide, curCfg.isIncludeScratch(), lanes));
+			codeLbl.setStyle(randOn ? theme.faint : (is24k ? theme.secondary : theme.emphasis));
+
+			tbNormalBtn.setStyle(normOn ? theme.tbModeActive
+					: (fId == RandomTrainerMenuController.RowId.PRESET_IDENTITY ? theme.focusAction : theme.tbModeIdle));
+			tbMirrorBtn.setStyle(mirrOn ? theme.tbModeActive
+					: (fId == RandomTrainerMenuController.RowId.PRESET_MIRROR ? theme.focusAction : theme.tbModeIdle));
+			tbRandomBtn.setStyle(randOn ? theme.tbModeActive : theme.tbModeIdle);
+			tbGroupBtn.setStyle(grpOn ? theme.tbModeActive : theme.tbModeIdle);
+			tbLockBtn.setStyle(lckOn ? theme.tbModeActive : theme.tbModeIdle);
+
+			final boolean needsRandomHint = (grpOn || lckOn) && !rt.isSideOptionRandom(side);
+			int lockCount = 0;
+			if (locks != null) {
+				for (int v : locks) {
+					if (v >= 0) lockCount++;
+				}
+			}
+			final String cueText;
+			final Label.LabelStyle cueStyle;
+			if (needsRandomHint) {
+				cueText = "需选 RANDOM 生效";
+				cueStyle = theme.hint;
+			} else if (lckOn && curCfg.isPendingManualOnce(side)) {
+				cueText = "下局固定本次排键";
+				cueStyle = theme.accent;
+			} else if (rt.getSelectedSwapSlot() >= 0) {
+				cueText = "交换中: #" + (rt.getSelectedSwapSlot() + 1);
+				cueStyle = theme.hint;
+			} else if (lckOn) {
+				cueText = "已锁 " + lockCount + "/" + lanes.length;
+				cueStyle = theme.accent;
+			} else if (grpOn) {
+				cueText = "組";
+				cueStyle = theme.accent;
+			} else {
+				cueText = "";
+				cueStyle = theme.faint;
+			}
+			cueLbl.setText(cueText);
+			cueLbl.setStyle(cueStyle);
+
+			deck.refreshToolbox(lanes, locks, grpOn, lckOn, randOn,
+					rt.getSelectedSwapSlot(), idx -> rt.getLaneLabel(side, idx));
+
+			shiftLeftBtn.setStyle(fId == RandomTrainerMenuController.RowId.PRESET_SHIFT_LEFT ? theme.focusAction : theme.quiet);
+			shiftRightBtn.setStyle(fId == RandomTrainerMenuController.RowId.PRESET_SHIFT_RIGHT ? theme.focusAction : theme.quiet);
+			randomOnceBtn.setStyle(theme.primary);
+			fromReplayBtn.setStyle(fId == RandomTrainerMenuController.RowId.PRESET_FROM_REPLAY ? theme.focusAction : theme.quiet);
+			if (fId == RandomTrainerMenuController.RowId.PRESET_SHIFT_LEFT) focusedScrollTarget = shiftLeftBtn;
+			else if (fId == RandomTrainerMenuController.RowId.PRESET_SHIFT_RIGHT) focusedScrollTarget = shiftRightBtn;
+			else if (fId == RandomTrainerMenuController.RowId.PRESET_RANDOM) focusedScrollTarget = randomOnceBtn;
+			else if (fId == RandomTrainerMenuController.RowId.PRESET_FROM_REPLAY) focusedScrollTarget = fromReplayBtn;
+
+			final boolean modeFoc = fId == RandomTrainerMenuController.RowId.ARRANGEMENT_MODE;
+			manualModeBtn.setStyle(curMode == RandomTrainerConfig.ArrangementMode.MANUAL_FIXED ? theme.focusAction : theme.quiet);
+			constrainedModeBtn.setStyle(curMode == RandomTrainerConfig.ArrangementMode.CONSTRAINED_RANDOM ? theme.focusAction : theme.quiet);
+			modeRow.setBackground(modeFoc ? theme.selected : null);
+			if (modeFoc) focusedScrollTarget = modeRow;
 
 			final boolean scFoc = fId == RandomTrainerMenuController.RowId.INCLUDE_SCRATCH;
 			scratchRow.setBackground(scFoc ? theme.selected : theme.row);
 			scratchLbl.setStyle(scFoc ? theme.emphasis : theme.normal);
-			scratchSwitch.setChecked(rt.getConfig().isIncludeScratch());
+			scratchSwitch.setChecked(curCfg.isIncludeScratch());
 			if (scFoc) focusedScrollTarget = scratchRow;
 		});
 
-		// 3. Contextual Visual KeyDeck Editor (MANUAL_FIXED / OFF vs CONSTRAINED_RANDOM)
-		if (sideMode != RandomTrainerConfig.ArrangementMode.CONSTRAINED_RANDOM) {
-			addSectionHeading(content, sideLabel + " 固定排列（点击两轨互换 · 锁定同一排键）");
-			final Table fixedCard = new Table();
-			fixedCard.setBackground(theme.cardBg);
-			fixedCard.pad(8f, 10f, 8f, 10f);
-
-			if (rt.isStoredFixedLanesLengthMismatch(side)) {
-				final Label mismatch = new Label("原保存排列轨数与当前模式不同，点击下方任意轨道或预设将按当前键数更新", theme.hint);
-				mismatch.setWrap(true);
-				fixedCard.add(mismatch).growX().minWidth(0f).left().padBottom(6f).row();
-			}
-
-			final MenuWidgets.KeyDeckWidget deck = new MenuWidgets.KeyDeckWidget(
-					theme, activeMode, side, rtc.isIncludeScratch(), false, compact,
-					slotIdx -> {
-						rt.clickLaneSlot(slotIdx);
-						controller.markDirty();
-					});
-			fixedCard.add(deck).growX().minWidth(0f).padBottom(8f).row();
-
-			inPlaceUpdaters.add(() -> deck.refreshFixed(
-					rt.getEffectiveFixedLanes(side),
-					rt.getSelectedSwapSlot(),
-					idx -> rt.getLaneLabel(side, idx)));
-
-			// 6 Wrapping Preset Capsules
-			final String[] presetNames = {
-					"RT_PRESET_IDENTITY", "RT_PRESET_MIRROR", "RT_PRESET_SHIFT_LEFT",
-					"RT_PRESET_SHIFT_RIGHT", "RT_PRESET_RANDOM", "RT_PRESET_FROM_REPLAY"
-			};
-			final String[] presetLabels = { "原谱", "镜像", "左移", "右移", "随机一版", "提取回放" };
-			final RandomTrainerMenuController.RowId[] presetRowIds = {
-					RandomTrainerMenuController.RowId.PRESET_IDENTITY,
-					RandomTrainerMenuController.RowId.PRESET_MIRROR,
-					RandomTrainerMenuController.RowId.PRESET_SHIFT_LEFT,
-					RandomTrainerMenuController.RowId.PRESET_SHIFT_RIGHT,
-					RandomTrainerMenuController.RowId.PRESET_RANDOM,
-					RandomTrainerMenuController.RowId.PRESET_FROM_REPLAY
-			};
-			final Runnable[] presetActions = {
-					() -> { rt.applyIdentityPreset(side); controller.markDirty(); },
-					() -> { rt.applyMirrorPreset(side); controller.markDirty(); },
-					() -> { rt.applyShiftPreset(side, 1); controller.markDirty(); },
-					() -> { rt.applyShiftPreset(side, -1); controller.markDirty(); },
-					() -> { rt.applyRandomPreset(side); controller.markDirty(); },
-					() -> { rt.extractFromCurrentReplay(side); controller.markDirty(); }
-			};
-			final int presetPerRow = compact ? 3 : 6;
-			final Table presetGrid = new Table();
-			final TextButton[] presetBtns = new TextButton[presetNames.length];
-			for (int i = 0; i < presetNames.length; i++) {
-				final TextButton pBtn = button(presetLabels[i], theme.quiet, presetActions[i], true);
-				pBtn.setName(presetNames[i]);
-				pBtn.getLabel().setEllipsis(true);
-				presetBtns[i] = pBtn;
-				final boolean endOfRow = ((i + 1) % presetPerRow == 0) || (i + 1 == presetNames.length);
-				presetGrid.add(pBtn).uniformX().fillX().minWidth(0f).height(btnH)
-						.spaceRight(endOfRow ? 0f : 5f)
-						.padBottom(i + presetPerRow < presetNames.length ? 5f : 0f);
-				if (endOfRow) {
-					presetGrid.row();
-				}
-			}
-			fixedCard.add(presetGrid).growX().row();
-
-			inPlaceUpdaters.add(() -> {
-				final RandomTrainerMenuController.RowId fId = focusedRandomTrainerRowId(rt);
-				for (int i = 0; i < presetBtns.length; i++) {
-					final boolean foc = fId == presetRowIds[i];
-					presetBtns[i].setStyle(foc ? theme.focusAction : theme.quiet);
-					if (foc) focusedScrollTarget = presetBtns[i];
-				}
-			});
-
-			// Recent-10 1-Click Lock Chips
-			final List<int[]> recent = rt.getRecentPatterns(side);
-			if (!recent.isEmpty()) {
-				fixedCard.add(new Label("最近排列一键锁定", theme.faint)).left().padTop(8f).padBottom(4f).row();
-				final int recentPerRow = compact ? 2 : 4;
-				final Table recentGrid = new Table();
-				for (int i = 0; i < recent.size(); i++) {
-					final int rIdx = i;
-					final int[] pat = recent.get(i);
-					final boolean matchLen = pat != null && pat.length == laneCount;
-					final String digits = RandomTrainerConfig.formatLaneDigits(pat);
-					final String text = matchLen ? digits : digits + " (" + (pat != null ? pat.length : 0) + "轨)";
-					final TextButton recBtn = button(text, theme.quiet, () -> {
-						rt.lockRecentPattern(side, rIdx);
-						controller.markDirty();
-					}, true);
-					recBtn.setName("RT_RECENT_" + i);
-					recBtn.setDisabled(!matchLen);
-					recBtn.getLabel().setEllipsis(true);
-					final boolean endOfRow = ((i + 1) % recentPerRow == 0) || (i + 1 == recent.size());
-					recentGrid.add(recBtn).uniformX().fillX().minWidth(0f).height(btnH)
-							.spaceRight(endOfRow ? 0f : 5f)
-							.padBottom(i + recentPerRow < recent.size() ? 5f : 0f);
-					if (endOfRow) {
-						recentGrid.row();
-					}
-				}
-				fixedCard.add(recentGrid).growX().row();
-			}
-			content.add(fixedCard).row();
-		} else {
-			addSectionHeading(content, sideLabel + " 条件随机约束（每局重抽）");
+		// 5. Constrained Random Section (Toolbox preview strip for 組/鎖, full constraint controls for legacy CONSTRAINED_RANDOM)
+		if (sideMode == RandomTrainerConfig.ArrangementMode.CONSTRAINED_RANDOM) {
+			final boolean toolboxConstrained = groupActive || lockActive;
+			addSectionHeading(content, toolboxConstrained
+					? sideLabel + " 约束示例"
+					: sideLabel + " 条件随机约束");
 			final Table constrainedCard = new Table();
 			constrainedCard.setBackground(theme.cardBg);
 			constrainedCard.pad(8f, 10f, 8f, 10f);
 
-			// Same-color ToggleSwitch
-			final Table sameColorRow = new Table();
-			sameColorRow.setBackground(theme.row);
-			sameColorRow.pad(6f, 10f, 6f, 8f);
-			final Label scLbl = truncate("同色随机 (仅同键色互换)", theme.normal);
-			final MenuWidgets.ToggleSwitch scSwitch = new MenuWidgets.ToggleSwitch(
-					theme, rtc.isSameColor(side),
-					next -> {
-						rt.setSameColor(side, next);
-						controller.markDirty();
-					});
-			scSwitch.setName("RT_SAME_COLOR");
-			sameColorRow.add(scLbl).growX().minWidth(0f).left().padRight(8f);
-			sameColorRow.add(scSwitch).right();
-			constrainedCard.add(sameColorRow).growX().padBottom(6f).row();
+			final Table sameColorRow;
+			final Label scLbl;
+			final MenuWidgets.ToggleSwitch scSwitch;
+			final Table maxOrigRow;
+			final Label moLbl;
+			final Label moVal;
+			final MenuWidgets.KeyDeckWidget lockDeck;
 
-			// Max original positions stepper
-			final Table maxOrigRow = new Table();
-			maxOrigRow.setBackground(theme.row);
-			maxOrigRow.pad(6f, 10f, 6f, 8f);
-			final Label moLbl = truncate("最大原位上限 (1P/2P 共享)", theme.normal);
-			final Table moControls = new Table();
-			moControls.defaults().spaceRight(4f);
-			final TextButton moMinus = button("-", theme.miniIconBtn, () -> {
-				rt.stepMaxOriginalPositions(-1);
-				controller.markDirty();
-			}, true);
-			moMinus.setName("RT_MAX_ORIG_MINUS");
-			final Label moVal = truncate("", theme.normal);
-			moVal.setAlignment(Align.center);
-			final TextButton moPlus = button("+", theme.miniIconBtn, () -> {
-				rt.stepMaxOriginalPositions(1);
-				controller.markDirty();
-			}, true);
-			moPlus.setName("RT_MAX_ORIG_PLUS");
-			moControls.add(moMinus).size(28f, btnH);
-			moControls.add(moVal).width(compact ? 92f : 112f);
-			moControls.add(moPlus).size(28f, btnH).spaceRight(0f);
-			maxOrigRow.add(moLbl).growX().minWidth(0f).left().padRight(8f);
-			maxOrigRow.add(moControls).right();
-			constrainedCard.add(maxOrigRow).growX().padBottom(8f).row();
+			if (!toolboxConstrained) {
+				// Same-color ToggleSwitch
+				sameColorRow = new Table();
+				sameColorRow.setBackground(theme.row);
+				sameColorRow.pad(6f, 10f, 6f, 8f);
+				scLbl = truncate("同色随机", theme.normal);
+				scSwitch = new MenuWidgets.ToggleSwitch(
+						theme, rtc.isSameColor(side),
+						next -> {
+							rt.setSameColor(side, next);
+							controller.markDirty();
+						});
+				scSwitch.setName("RT_SAME_COLOR");
+				sameColorRow.add(scLbl).growX().minWidth(0f).left().padRight(8f);
+				sameColorRow.add(scSwitch).right();
+				constrainedCard.add(sameColorRow).growX().padBottom(6f).row();
 
-			// Authentic KeyDeckWidget in lockedMode
-			final MenuWidgets.KeyDeckWidget lockDeck = new MenuWidgets.KeyDeckWidget(
-					theme, activeMode, side, rtc.isIncludeScratch(), true, compact,
-					slotIdx -> {
-						rt.cycleLockedPosition(side, slotIdx);
-						controller.markDirty();
-					});
-			constrainedCard.add(lockDeck).growX().minWidth(0f).padBottom(8f).row();
+				// Max original positions stepper
+				maxOrigRow = new Table();
+				maxOrigRow.setBackground(theme.row);
+				maxOrigRow.pad(6f, 10f, 6f, 8f);
+				moLbl = truncate("原位上限", theme.normal);
+				final Table moControls = new Table();
+				moControls.defaults().spaceRight(4f);
+				final TextButton moMinus = button("-", theme.miniIconBtn, () -> {
+					rt.stepMaxOriginalPositions(-1);
+					controller.markDirty();
+				}, true);
+				moMinus.setName("RT_MAX_ORIG_MINUS");
+				moVal = truncate("", theme.normal);
+				moVal.setAlignment(Align.center);
+				final TextButton moPlus = button("+", theme.miniIconBtn, () -> {
+					rt.stepMaxOriginalPositions(1);
+					controller.markDirty();
+				}, true);
+				moPlus.setName("RT_MAX_ORIG_PLUS");
+				moControls.add(moMinus).size(28f, btnH);
+				moControls.add(moVal).width(compact ? 92f : 112f);
+				moControls.add(moPlus).size(28f, btnH).spaceRight(0f);
+				maxOrigRow.add(moLbl).growX().minWidth(0f).left().padRight(8f);
+				maxOrigRow.add(moControls).right();
+				constrainedCard.add(maxOrigRow).growX().padBottom(8f).row();
+
+				// Legacy KeyDeckWidget in lockedMode (RT_LOCK_0..N)
+				lockDeck = new MenuWidgets.KeyDeckWidget(
+						theme, activeMode, visualDeckSide, rtc.isIncludeScratch(), true, compact,
+						slotIdx -> {
+							rt.cycleLockedPosition(side, slotIdx);
+							controller.markDirty();
+						});
+				constrainedCard.add(lockDeck).growX().minWidth(0f).padBottom(8f).row();
+			} else {
+				sameColorRow = null;
+				scLbl = null;
+				scSwitch = null;
+				maxOrigRow = null;
+				moLbl = null;
+				moVal = null;
+				lockDeck = null;
+			}
 
 			// Fixed-structure feasibility preview row (always keeps label + RT_REROLL_PREVIEW + RT_CLEAR_LOCKS!)
 			final Table previewRow = new Table();
@@ -1878,25 +2183,30 @@ public final class InGameMenuOverlay implements Disposable {
 				final RandomTrainerMenuController.RowId fId = focusedRandomTrainerRowId(rt);
 				final RandomTrainerConfig curCfg = rt.getConfig();
 
-				final boolean scFoc = fId == RandomTrainerMenuController.RowId.SAME_COLOR;
-				sameColorRow.setBackground(scFoc ? theme.selected : theme.row);
-				scLbl.setStyle(scFoc ? theme.emphasis : theme.normal);
-				scSwitch.setChecked(curCfg.isSameColor(side));
-				if (scFoc) focusedScrollTarget = sameColorRow;
-
-				final boolean moFoc = fId == RandomTrainerMenuController.RowId.MAX_ORIGINAL_POSITIONS;
-				maxOrigRow.setBackground(moFoc ? theme.selected : theme.row);
-				moLbl.setStyle(moFoc ? theme.emphasis : theme.normal);
-				moVal.setText(RandomTrainerMenuController.formatMaxOriginalPositions(curCfg.getMaxOriginalPositions()));
-				moVal.setStyle(moFoc && controller.isAdjustMode() ? theme.accent : theme.normal);
-				if (moFoc) focusedScrollTarget = maxOrigRow;
+				if (sameColorRow != null) {
+					final boolean scFoc = fId == RandomTrainerMenuController.RowId.SAME_COLOR;
+					sameColorRow.setBackground(scFoc ? theme.selected : theme.row);
+					scLbl.setStyle(scFoc ? theme.emphasis : theme.normal);
+					scSwitch.setChecked(curCfg.isSameColor(side));
+					if (scFoc) focusedScrollTarget = sameColorRow;
+				}
+				if (maxOrigRow != null) {
+					final boolean moFoc = fId == RandomTrainerMenuController.RowId.MAX_ORIGINAL_POSITIONS;
+					maxOrigRow.setBackground(moFoc ? theme.selected : theme.row);
+					moLbl.setStyle(moFoc ? theme.emphasis : theme.normal);
+					moVal.setText(RandomTrainerMenuController.formatMaxOriginalPositions(curCfg.getMaxOriginalPositions()));
+					moVal.setStyle(moFoc && controller.isAdjustMode() ? theme.accent : theme.normal);
+					if (moFoc) focusedScrollTarget = maxOrigRow;
+				}
 
 				final int[] locks = rt.getEffectiveLockedPositions(side);
 				int lockedCount = 0;
 				for (int v : locks) {
 					if (v >= 0) lockedCount++;
 				}
-				lockDeck.refreshLocked(locks, idx -> rt.getLaneLabel(side, idx));
+				if (lockDeck != null) {
+					lockDeck.refreshLocked(locks, idx -> rt.getLaneLabel(side, idx));
+				}
 
 				final boolean clFoc = fId == RandomTrainerMenuController.RowId.CLEAR_LOCKS;
 				previewRow.setBackground(clFoc ? theme.selected : null);
@@ -1904,23 +2214,23 @@ public final class InGameMenuOverlay implements Disposable {
 				clearLocksBtn.setDisabled(lockedCount == 0);
 				final int[] sample = rt.previewConstrainedPermutation(side);
 				if (sample != null) {
-					previewLbl.setText("可行 · 示例: " + RandomTrainerConfig.formatLaneDigits(sample));
+					previewLbl.setText("示例: " + RandomTrainerConfig.formatLaneDigits(sample));
 					previewLbl.setStyle(theme.accent);
 					rerollBtn.setDisabled(false);
 				} else {
-					previewLbl.setText("当前约束无解，请放宽同色/锁轨/原位上限");
+					previewLbl.setText("约束无解");
 					previewLbl.setStyle(theme.error);
 					rerollBtn.setDisabled(true);
 				}
 			});
 		}
 
-		// 4. Training Section (SmoothSlider for Speed + Stepper for Judge Rank)
-		addSectionHeading(content, "训练模式 · 仅 PLAY 生效且完全隔离");
+		// 6. Training Section (SmoothSlider for Speed + Stepper for Judge Rank)
+		addSectionHeading(content, "训练模式");
 		final Table speedRow = new Table();
 		speedRow.setBackground(theme.row);
 		speedRow.pad(7f, 10f, 7f, 8f);
-		final Label speedLbl = truncate("训练变速 (50%-200%)", theme.normal);
+		final Label speedLbl = truncate("训练变速", theme.normal);
 		final MenuWidgets.SmoothSlider speedSlider = new MenuWidgets.SmoothSlider(
 				theme,
 				RandomTrainerConfig.SPEED_MIN, RandomTrainerConfig.SPEED_MAX, 5f,
@@ -1959,7 +2269,7 @@ public final class InGameMenuOverlay implements Disposable {
 		final Table judgeRow = new Table();
 		judgeRow.setBackground(theme.row);
 		judgeRow.pad(7f, 10f, 7f, 8f);
-		final Label judgeLbl = truncate("训练判定宽严", theme.normal);
+		final Label judgeLbl = truncate("训练判定", theme.normal);
 		final Table judgeControls = new Table();
 		judgeControls.defaults().spaceRight(4f);
 		final TextButton judgeMinus = button("-", theme.miniIconBtn, () -> {
@@ -2103,6 +2413,92 @@ public final class InGameMenuOverlay implements Disposable {
 		});
 	}
 
+	private static String formatDisplayArrangementCode(
+			RandomTrainerMenuController rt,
+			Mode mode,
+			int logicalSide,
+			int visualDeckSide,
+			boolean includeScratch,
+			int[] lanes) {
+		if (lanes == null || lanes.length == 0) {
+			return "";
+		}
+		if (!includeScratch || mode == null) {
+			return RandomTrainerConfig.formatLaneDigits(lanes);
+		}
+		final boolean isBeat = mode == Mode.BEAT_5K || mode == Mode.BEAT_7K
+				|| mode == Mode.BEAT_10K || mode == Mode.BEAT_14K;
+		final boolean is24k = mode == Mode.KEYBOARD_24K || mode == Mode.KEYBOARD_24K_DOUBLE;
+		if (!isBeat && !is24k) {
+			return RandomTrainerConfig.formatLaneDigits(lanes);
+		}
+		final int n = lanes.length;
+		final int[] order = new int[n];
+		if (isBeat) {
+			final int playable = (mode == Mode.BEAT_5K || mode == Mode.BEAT_10K) ? 5 : 7;
+			if (n > playable && visualDeckSide == 0) {
+				order[0] = playable;
+				for (int i = 0; i < playable; i++) {
+					order[i + 1] = i;
+				}
+			} else {
+				for (int i = 0; i < n; i++) {
+					order[i] = i;
+				}
+			}
+		} else {
+			if (n >= 26 && visualDeckSide == 0) {
+				order[0] = 24;
+				order[1] = 25;
+				for (int i = 0; i < 24; i++) {
+					order[i + 2] = i;
+				}
+			} else {
+				for (int i = 0; i < n; i++) {
+					order[i] = i;
+				}
+			}
+		}
+		final StringBuilder sb = new StringBuilder(n * 3);
+		for (int i = 0; i < n; i++) {
+			if (i > 0) {
+				sb.append(',');
+			}
+			sb.append(rt.getLaneLabel(logicalSide, lanes[order[i]]));
+		}
+		return sb.toString();
+	}
+
+	private static String compactSideBarLabel(RandomTrainerMenuController rt, int s) {
+		final String prefix = s == 0 ? "1P" : "2P";
+		final RandomTrainerConfig.ArrangementMode mode = rt.getArrangementMode(s);
+		if (mode == RandomTrainerConfig.ArrangementMode.OFF) {
+			return prefix + " · 乱";
+		}
+		if (mode == RandomTrainerConfig.ArrangementMode.MANUAL_FIXED) {
+			if (rt.isStoredFixedLanesLengthMismatch(s)) {
+				return prefix + " · 不匹配";
+			}
+			final String digits = RandomTrainerConfig.formatLaneDigits(rt.getEffectiveFixedLanes(s));
+			return prefix + " · " + (digits.length() <= 7 ? digits : "固定");
+		}
+		final boolean grp = rt.isToolboxGroupActive(s);
+		final boolean lck = rt.isToolboxLockRandomActive(s);
+		final String shortTag = (grp && lck) ? "組+鎖" : (lck ? "鎖" : (grp ? "組" : "条件"));
+		int lockCount = 0;
+		for (int v : rt.getEffectiveLockedPositions(s)) {
+			if (v >= 0) lockCount++;
+		}
+		final StringBuilder sb = new StringBuilder(prefix).append(" · ").append(shortTag);
+		if (lockCount > 0) {
+			sb.append(' ').append(lockCount);
+		}
+		if ((grp || lck) && !rt.isSideOptionRandom(s)) {
+			sb.append('*');
+		}
+		return sb.toString();
+	}
+
 	private RandomTrainerMenuController.RowId focusedRandomTrainerRowId(RandomTrainerMenuController rt) {
 		final List<RandomTrainerMenuController.NavRow> navRows = rt.getNavRows();
 		final int idx = controller.getFocusedIndex();
@@ -2131,7 +2527,7 @@ public final class InGameMenuOverlay implements Disposable {
 
 		final List<SystemSettingsController.SettingRow> rows = sys.getActiveRows();
 		if (rows.isEmpty()) {
-			content.add(new Label("当前分类下没有可显示的系统设置", theme.faint)).padTop(8f).row();
+			content.add(new Label("暂无设置项", theme.faint)).padTop(8f).row();
 			return;
 		}
 
@@ -2450,14 +2846,14 @@ public final class InGameMenuOverlay implements Disposable {
 			content.add(new Label("没有可用的玩家档案", theme.faint)).row();
 			return;
 		}
-		content.add(truncate("切换玩家将在下次启动游戏时生效。", theme.secondary)).padBottom(4f).row();
+		content.add(truncate("切换玩家将于下次启动生效", theme.secondary)).padBottom(4f).row();
 		for (int i = 0; i < players.size(); i++) {
 			final int idx = i;
 			final String id = players.get(i);
 			final Table row = new Table();
 			row.setBackground(theme.row);
 			row.pad(10f, 12f, 10f, 10f);
-			final Image icon = theme.icon(Symbol.USER, MUTED);
+			final Image icon = theme.icon(Symbol.USER, theme.cMuted);
 			final Label nameLbl = truncate(id, theme.normal);
 			final Label statusLbl = new Label("", theme.accent);
 			final TextButton switchBtn = button("切换玩家", theme.quiet, () -> controller.requestSwitchToPlayer(id), true);
@@ -2475,7 +2871,7 @@ public final class InGameMenuOverlay implements Disposable {
 				final boolean isPending = id.equals(pendingId);
 				final boolean foc = controller.getFocusedIndex() == idx;
 				row.setBackground(foc ? theme.selected : theme.row);
-				icon.setColor(foc ? MINT : (isActive ? COBALT : MUTED));
+				icon.setColor(foc ? theme.cAccent : (isActive ? theme.cAccent : theme.cMuted));
 				nameLbl.setStyle(foc ? theme.emphasis : theme.normal);
 				if (isPending || isActive) {
 					statusLbl.setVisible(true);
@@ -2491,6 +2887,456 @@ public final class InGameMenuOverlay implements Disposable {
 				if (foc) focusedScrollTarget = row;
 			});
 		}
+	}
+
+	// ---- View.MODS (In-Memory Extension Seam: List & Detail View) ------------------------------
+
+	private void buildModsBody(Table content, float contentW, boolean compact) {
+		final String selectedId = controller.getSelectedModId();
+		if (selectedId != null) {
+			buildModDetailBody(content, selectedId, compact);
+			return;
+		}
+		final List<ModMenuRegistry.RegisteredMod> mods = controller.getModMenuRegistry().getLoadedMods();
+		if (mods.isEmpty()) {
+			final Table emptyCard = new Table();
+			emptyCard.setBackground(theme.cardBg);
+			emptyCard.pad(compact ? 14f : 18f);
+			emptyCard.left();
+			final Table head = new Table();
+			head.left();
+			head.add(theme.icon(Symbol.PLUG, theme.cMuted)).size(18f).spaceRight(8f);
+			head.add(truncate("暂无已注册 MOD", theme.secondary)).growX().minWidth(0f).left();
+			emptyCard.add(head).growX().minWidth(0f).row();
+			content.add(emptyCard).row();
+			return;
+		}
+
+		for (int i = 0; i < mods.size(); i++) {
+			final int idx = i;
+			final ModMenuRegistry.RegisteredMod mod = mods.get(i);
+			final Table card = new Table();
+			card.setBackground(theme.row);
+			card.pad(10f, 12f, 10f, 10f);
+
+			final boolean isError = mod.isReadOnlyError();
+			final boolean hasGroups = !mod.groups().isEmpty();
+			final Image icon = theme.icon(Symbol.PLUG, isError ? theme.cDanger : theme.cAccent);
+			final String title = mod.name() != null && !mod.name().isBlank() ? mod.name() : String.valueOf(mod.id());
+			final String ver = (mod.version() != null && !mod.version().isBlank()) ? "  " + mod.version() : "";
+			final Label nameLbl = truncate(title + ver, theme.normal);
+			final String subText;
+			final Label.LabelStyle subStyle;
+			if (isError) {
+				subText = mod.conflictOrError();
+				subStyle = theme.error;
+			} else if (!hasGroups) {
+				final String fb = mod.fallbackHint();
+				subText = (fb != null && !fb.isBlank()) ? fb : "MOD 自带 UI";
+				subStyle = theme.secondary;
+			} else {
+				subText = mod.id() + "  ·  " + mod.groups().size() + " 组设置";
+				subStyle = theme.faint;
+			}
+			final Label subLbl = truncate(subText, subStyle);
+
+			final Table info = new Table();
+			info.left();
+			info.add(nameLbl).growX().minWidth(0f).left().row();
+			info.add(subLbl).growX().minWidth(0f).left().padTop(3f);
+
+			card.add(icon).size(18f).spaceRight(10f);
+			card.add(info).growX().minWidth(0f).padRight(8f);
+
+			if (!isError && hasGroups) {
+				final TextButton openBtn = button("打开", theme.focusAction, () -> controller.openModDetail(mod.id()), true);
+				openBtn.setName("MOD_OPEN_" + mod.id());
+				card.add(openBtn).height(30f).right();
+			} else if (isError) {
+				card.add(theme.badge("错误·只读", theme.error, theme.keycap)).right();
+			} else {
+				card.add(theme.badge("只读", theme.faint, theme.keycap)).right();
+			}
+			content.add(card).row();
+
+			inPlaceUpdaters.add(() -> {
+				final boolean foc = controller.getFocusedIndex() == idx;
+				card.setBackground(foc ? theme.selected : theme.row);
+				nameLbl.setStyle(foc ? theme.emphasis : theme.normal);
+				if (foc) focusedScrollTarget = card;
+			});
+		}
+	}
+
+	private void buildModDetailBody(Table content, String selectedId, boolean compact) {
+		final float btnH = compact ? 27f : 30f;
+		final ModMenuRegistry.RegisteredMod mod = controller.getModMenuRegistry().findById(selectedId);
+		if (mod == null) {
+			final Table missing = new Table();
+			missing.setBackground(theme.cardBg);
+			missing.pad(14f);
+			missing.add(truncate("MOD 未找到", theme.error)).growX().minWidth(0f).left().padBottom(8f).row();
+			final TextButton back = button("返回列表", theme.quiet, controller::closeModDetail, true);
+			back.setName("MOD_BACK");
+			missing.add(back).height(btnH).left();
+			content.add(missing).row();
+			return;
+		}
+
+		loadOrRefreshModState(mod, controller.getModSessionEpoch(), false);
+
+		// Detail Header Bar
+		final Table headerCard = new Table();
+		headerCard.setBackground(theme.cardBg);
+		headerCard.pad(8f, 10f, 8f, 10f);
+		final TextButton backBtn = button("返回列表", theme.quiet, controller::closeModDetail, true);
+		backBtn.setName("MOD_BACK");
+		final String ver = (mod.version() != null && !mod.version().isBlank()) ? "  " + mod.version() : "";
+		final Label titleLbl = truncate(mod.name() + ver, theme.emphasis);
+		final TextButton refreshBtn = button("刷新", theme.quiet, () -> {
+			loadOrRefreshModState(mod, controller.getModSessionEpoch(), true);
+			controller.markDirty();
+		}, true);
+		refreshBtn.setName("MOD_REFRESH");
+
+		headerCard.add(backBtn).height(btnH).spaceRight(8f);
+		headerCard.add(titleLbl).growX().minWidth(0f).left().padRight(8f);
+		headerCard.add(refreshBtn).height(btnH).right();
+		content.add(headerCard).row();
+
+		if (mod.isReadOnlyError()) {
+			final Table errCard = new Table();
+			errCard.setBackground(theme.cardBg);
+			errCard.pad(12f);
+			final Label err = new Label(mod.conflictOrError(), theme.error);
+			err.setWrap(true);
+			errCard.add(err).growX().minWidth(0f).left();
+			content.add(errCard).row();
+			return;
+		}
+		if (mod.groups().isEmpty()) {
+			final Table fbCard = new Table();
+			fbCard.setBackground(theme.cardBg);
+			fbCard.pad(12f);
+			final String fb = mod.fallbackHint();
+			final Label msg = new Label(
+					(fb != null && !fb.isBlank()) ? fb : "MOD 自带 UI",
+					theme.secondary);
+			msg.setWrap(true);
+			fbCard.add(msg).growX().minWidth(0f).left();
+			content.add(fbCard).row();
+			return;
+		}
+
+		for (ModMenuRegistry.ModGroup group : mod.groups()) {
+			final String heading = (group.title() != null && !group.title().isBlank()) ? group.title() : group.id();
+			addSectionHeading(content, heading);
+			for (ModMenuRegistry.ModItem item : group.items()) {
+				buildModItemRow(content, mod, item, compact, btnH);
+			}
+		}
+	}
+
+	private void loadOrRefreshModState(ModMenuRegistry.RegisteredMod mod, long epoch, boolean forceReload) {
+		if (!forceReload && Objects.equals(cachedModId, mod.id()) && cachedModEpoch == epoch && cachedModState != null) {
+			return;
+		}
+		cachedModId = mod.id();
+		cachedModEpoch = epoch;
+		cachedModState = ModMenuRegistry.safeReadState(mod);
+		pendingConfirmActionKey = null;
+		if (cachedModState.errorMessage() != null && !cachedModState.errorMessage().isBlank()) {
+			modInlineStatus = cachedModState.errorMessage();
+			modInlineStatusError = true;
+		} else if (forceReload) {
+			modInlineStatus = "已刷新 " + mod.name() + " 状态";
+			modInlineStatusError = false;
+		} else {
+			modInlineStatus = null;
+			modInlineStatusError = false;
+		}
+	}
+
+	private String currentModRevision() {
+		return cachedModState != null ? cachedModState.revision() : null;
+	}
+
+	private void applyModResult(ModMenuRegistry.ModActionResult res, String fallbackOkMsg) {
+		if (res == null) {
+			return;
+		}
+		final Map<String, Object> mergedValues = new LinkedHashMap<>(
+				cachedModState != null ? cachedModState.values() : Map.of());
+		if (res.values() != null && !res.values().isEmpty()) {
+			mergedValues.putAll(res.values());
+		}
+		final Map<String, ModMenuRegistry.StatusValue> mergedStatus = new LinkedHashMap<>(
+				cachedModState != null ? cachedModState.status() : Map.of());
+		if (res.status() != null && !res.status().isEmpty()) {
+			mergedStatus.putAll(res.status());
+		}
+		final String nextRev = res.revision() != null ? res.revision() : currentModRevision();
+		cachedModState = new ModMenuRegistry.ModStateSnapshot(
+				nextRev, mergedValues, mergedStatus, res.ok() ? null : res.message());
+		modInlineStatus = (res.message() != null && !res.message().isBlank())
+				? res.message() : (res.ok() ? fallbackOkMsg : "MOD 操作失败");
+		modInlineStatusError = !res.ok();
+		pendingConfirmActionKey = null;
+		controller.markDirty();
+	}
+
+	private void buildModItemRow(
+			Table content,
+			ModMenuRegistry.RegisteredMod mod,
+			ModMenuRegistry.ModItem item,
+			boolean compact,
+			float btnH) {
+		final Table row = new Table();
+		row.setBackground(theme.row);
+		row.pad(7f, 10f, 7f, 8f);
+
+		final Label nameLbl = truncate(item.label(), theme.normal);
+		final boolean hasTiming = item.applyTiming() != null && !item.applyTiming().isBlank();
+		final boolean hasHint = item.hint() != null && !item.hint().isBlank();
+		final Table leftInfo = new Table();
+		leftInfo.left();
+		leftInfo.add(nameLbl).growX().minWidth(0f).left().row();
+		if (hasTiming || hasHint) {
+			final String meta = (hasTiming ? item.applyTiming() : "")
+					+ (hasTiming && hasHint ? " · " : "")
+					+ (hasHint ? item.hint() : "");
+			leftInfo.add(truncate(meta, theme.faint)).growX().minWidth(0f).left().padTop(2f);
+		}
+
+		final Table ctrl = new Table();
+		final boolean ro = item.readOnly() || mod.isReadOnlyError();
+		final String key = item.key();
+
+		switch (item.type()) {
+			case TOGGLE -> {
+				final boolean init = readModBoolean(key);
+				final MenuWidgets.ToggleSwitch sw = new MenuWidgets.ToggleSwitch(
+						theme, init,
+						next -> applyModResult(
+								ModMenuRegistry.safeApplyValue(mod, key, Boolean.valueOf(next), currentModRevision()),
+								item.label() + (next ? " 已开启" : " 已关闭")));
+				sw.setName("MOD_ITEM_" + key);
+				sw.setDisabled(ro);
+				ctrl.add(sw).right();
+				inPlaceUpdaters.add(() -> {
+					sw.setChecked(readModBoolean(key));
+					sw.setDisabled(ro);
+				});
+			}
+			case SLIDER -> {
+				final float min = (float) item.min();
+				final float max = (float) Math.max(item.min() + 0.001, item.max());
+				final float step = (float) (item.step() > 0 ? item.step() : 1.0);
+				final float initVal = (float) readModDouble(key, min);
+				final MenuWidgets.SmoothSlider slider = new MenuWidgets.SmoothSlider(
+						theme, min, max, step,
+						initVal, formatModNumber(initVal, step, item.unit()),
+						56f,
+						"MOD_MINUS_" + key, "MOD_PLUS_" + key,
+						() -> {
+							double cur = readModDouble(key, min);
+							double next = Math.max(min, cur - step);
+							applyModResult(ModMenuRegistry.safeApplyValue(mod, key, next, currentModRevision()),
+									item.label() + ": " + formatModNumber(next, step, item.unit()));
+						},
+						() -> {
+							double cur = readModDouble(key, min);
+							double next = Math.min(max, cur + step);
+							applyModResult(ModMenuRegistry.safeApplyValue(mod, key, next, currentModRevision()),
+									item.label() + ": " + formatModNumber(next, step, item.unit()));
+						},
+						v -> applyModResult(ModMenuRegistry.safeApplyValue(mod, key, (double) v, currentModRevision()),
+								item.label() + ": " + formatModNumber(v, step, item.unit())));
+				slider.setTrackName("MOD_SLIDER_" + key);
+				if (compact) {
+					ctrl.add(slider).growX().minWidth(0f);
+				} else {
+					ctrl.add(slider).width(248f).right();
+				}
+				inPlaceUpdaters.add(() -> {
+					double cur = readModDouble(key, min);
+					slider.updateState((float) cur, formatModNumber(cur, step, item.unit()), ro, false, false);
+				});
+			}
+			case STEPPER -> {
+				final double min = item.min();
+				final double max = Math.max(min, item.max());
+				final double step = item.step() > 0 ? item.step() : 1.0;
+				final TextButton minus = button("-", theme.miniIconBtn, () -> {
+					double next = Math.max(min, readModDouble(key, min) - step);
+					applyModResult(ModMenuRegistry.safeApplyValue(mod, key, next, currentModRevision()),
+							item.label() + ": " + formatModNumber(next, step, item.unit()));
+				}, true);
+				minus.setName("MOD_MINUS_" + key);
+				final Label valLbl = truncate(formatModNumber(readModDouble(key, min), step, item.unit()), theme.normal);
+				valLbl.setAlignment(Align.center);
+				final TextButton plus = button("+", theme.miniIconBtn, () -> {
+					double next = Math.min(max, readModDouble(key, min) + step);
+					applyModResult(ModMenuRegistry.safeApplyValue(mod, key, next, currentModRevision()),
+							item.label() + ": " + formatModNumber(next, step, item.unit()));
+				}, true);
+				plus.setName("MOD_PLUS_" + key);
+				ctrl.add(minus).size(28f, btnH).spaceRight(4f);
+				ctrl.add(valLbl).width(compact ? 84f : 104f);
+				ctrl.add(plus).size(28f, btnH).padLeft(4f);
+				inPlaceUpdaters.add(() -> {
+					minus.setDisabled(ro);
+					plus.setDisabled(ro);
+					valLbl.setText(formatModNumber(readModDouble(key, min), step, item.unit()));
+					valLbl.setStyle(ro ? theme.faint : theme.normal);
+				});
+			}
+			case SELECT -> {
+				final List<ModMenuRegistry.SelectOption> opts = item.options();
+				if (opts.isEmpty()) {
+					ctrl.add(new Label("-", theme.faint)).right();
+				} else if (!compact && opts.size() >= 2 && opts.size() <= 4) {
+					final List<MenuWidgets.SegmentedBar.Option<String>> segOpts = new ArrayList<>(opts.size());
+					for (ModMenuRegistry.SelectOption o : opts) {
+						segOpts.add(new MenuWidgets.SegmentedBar.Option<>(
+								o.value(), o.label() != null ? o.label() : o.value(), "MOD_OPT_" + key + "_" + o.value()));
+					}
+					final String initSel = readModString(key, opts.get(0).value());
+					final MenuWidgets.SegmentedBar<String> bar = new MenuWidgets.SegmentedBar<>(
+							theme, segOpts, initSel, btnH - 2f,
+							v -> applyModResult(ModMenuRegistry.safeApplyValue(mod, key, v, currentModRevision()),
+									item.label() + " 已更新"));
+					bar.setDisabled(ro);
+					ctrl.add(bar).width(Math.min(270f, opts.size() * 68f)).right();
+					inPlaceUpdaters.add(() -> {
+						bar.setSelected(readModString(key, opts.get(0).value()));
+						bar.setDisabled(ro);
+					});
+				} else {
+					final TextButton prev = button("<", theme.miniIconBtn, () -> {
+						final int curIdx = findSelectIndex(opts, readModString(key, opts.get(0).value()));
+						final ModMenuRegistry.SelectOption next = opts.get(Math.floorMod(curIdx - 1, opts.size()));
+						applyModResult(ModMenuRegistry.safeApplyValue(mod, key, next.value(), currentModRevision()),
+								item.label() + ": " + next.label());
+					}, true);
+					prev.setName("MOD_PREV_" + key);
+					final Label valLbl = truncate("", theme.normal);
+					valLbl.setAlignment(Align.center);
+					final TextButton nextBtn = button(">", theme.miniIconBtn, () -> {
+						final int curIdx = findSelectIndex(opts, readModString(key, opts.get(0).value()));
+						final ModMenuRegistry.SelectOption next = opts.get(Math.floorMod(curIdx + 1, opts.size()));
+						applyModResult(ModMenuRegistry.safeApplyValue(mod, key, next.value(), currentModRevision()),
+								item.label() + ": " + next.label());
+					}, true);
+					nextBtn.setName("MOD_NEXT_" + key);
+					ctrl.add(prev).size(28f, btnH).spaceRight(4f);
+					ctrl.add(valLbl).width(compact ? 110f : 148f);
+					ctrl.add(nextBtn).size(28f, btnH).padLeft(4f);
+					inPlaceUpdaters.add(() -> {
+						prev.setDisabled(ro);
+						nextBtn.setDisabled(ro);
+						final int curIdx = findSelectIndex(opts, readModString(key, opts.get(0).value()));
+						final ModMenuRegistry.SelectOption o = opts.get(curIdx);
+						valLbl.setText(o.label() != null ? o.label() : o.value());
+						valLbl.setStyle(ro ? theme.faint : theme.normal);
+					});
+				}
+			}
+			case STATUS -> {
+				final Label statusLbl = truncate("", theme.secondary);
+				statusLbl.setAlignment(Align.right);
+				ctrl.add(statusLbl).width(compact ? 136f : 220f).right();
+				inPlaceUpdaters.add(() -> {
+					final ModMenuRegistry.StatusValue sv = cachedModState != null ? cachedModState.status().get(key) : null;
+					if (sv != null) {
+						statusLbl.setText(sv.text());
+						statusLbl.setStyle(switch (sv.tone()) {
+							case ACCENT -> theme.accent;
+							case WARN -> theme.hint;
+							case ERROR -> theme.error;
+							case NEUTRAL -> theme.secondary;
+						});
+					} else {
+						statusLbl.setText(readModString(key, "-"));
+						statusLbl.setStyle(theme.secondary);
+					}
+				});
+			}
+			case ACTION -> {
+				final TextButton actionBtn = button(item.label(), ro ? theme.quiet : theme.focusAction, () -> {
+					if (item.confirm() && !key.equals(pendingConfirmActionKey)) {
+						pendingConfirmActionKey = key;
+						modInlineStatus = "再次点击以确认执行：" + item.label();
+						modInlineStatusError = false;
+						controller.markDirty();
+						return;
+					}
+					applyModResult(ModMenuRegistry.safeTriggerAction(mod, key, currentModRevision()),
+							item.label() + " 已执行");
+				}, true);
+				actionBtn.setName("MOD_ACTION_" + key);
+				actionBtn.setDisabled(ro);
+				actionBtn.getLabel().setEllipsis(true);
+				ctrl.add(actionBtn).minWidth(compact ? 96f : 120f).height(btnH).right();
+				inPlaceUpdaters.add(() -> {
+					final boolean armed = item.confirm() && key.equals(pendingConfirmActionKey);
+					actionBtn.setText(armed ? "确认执行" : item.label());
+					actionBtn.setStyle(ro ? theme.quiet : (armed ? theme.danger : theme.focusAction));
+					actionBtn.setDisabled(ro);
+				});
+			}
+		}
+
+		final boolean sliderCompact = compact && item.type() == ModMenuRegistry.ItemType.SLIDER;
+		if (sliderCompact) {
+			row.add(leftInfo).growX().minWidth(0f).left().row();
+			row.add(ctrl).growX().minWidth(0f).padTop(5f).row();
+		} else {
+			row.add(leftInfo).growX().minWidth(0f).left().padRight(8f);
+			row.add(ctrl).right();
+		}
+		content.add(row).row();
+	}
+
+	private boolean readModBoolean(String key) {
+		final Object v = cachedModState != null ? cachedModState.values().get(key) : null;
+		if (v instanceof Boolean b) return b;
+		if (v instanceof Number n) return n.doubleValue() != 0.0;
+		return v != null && Boolean.parseBoolean(v.toString());
+	}
+
+	private double readModDouble(String key, double fallback) {
+		final Object v = cachedModState != null ? cachedModState.values().get(key) : null;
+		if (v instanceof Number n) return n.doubleValue();
+		if (v != null) {
+			try {
+				return Double.parseDouble(v.toString());
+			} catch (NumberFormatException ignored) {
+			}
+		}
+		return fallback;
+	}
+
+	private String readModString(String key, String fallback) {
+		final Object v = cachedModState != null ? cachedModState.values().get(key) : null;
+		return v != null ? v.toString() : fallback;
+	}
+
+	private static int findSelectIndex(List<ModMenuRegistry.SelectOption> opts, String value) {
+		for (int i = 0; i < opts.size(); i++) {
+			if (Objects.equals(opts.get(i).value(), value)) {
+				return i;
+			}
+		}
+		return 0;
+	}
+
+	private static String formatModNumber(double value, double step, String unit) {
+		final String suffix = (unit != null && !unit.isBlank()) ? " " + unit : "";
+		if (step >= 1.0 && Math.abs(step - Math.rint(step)) < 1e-6) {
+			return Math.round(value) + suffix;
+		}
+		return String.format(Locale.ROOT, "%.2f", value) + suffix;
 	}
 
 	// ---- Shared Helpers ------------------------------------------------------------------------
@@ -2530,7 +3376,7 @@ public final class InGameMenuOverlay implements Disposable {
 		final TextButton button = button("", theme.miniIconBtn, action, true);
 		button.setName(name);
 		button.clearChildren();
-		button.add(theme.icon(symbol, TEXT)).size(17f);
+		button.add(theme.icon(symbol, theme.cText)).size(17f);
 		return button;
 	}
 
@@ -2551,7 +3397,9 @@ public final class InGameMenuOverlay implements Disposable {
 		if (disposed) return;
 		disposed = true;
 		MenuWidgets.resetSliderDrags();
+		MenuWidgets.resetKeyDrags();
+		activeKeyDeck = null;
 		stage.dispose();
-		theme.dispose();
+		darkTheme.dispose();
 	}
 }

@@ -30,10 +30,11 @@ import com.badlogic.gdx.utils.Align;
 public final class SkinSettingsPanel {
 
 	private static final String[] AXES = { "水平", "垂直", "宽度", "高度", "旋转", "透明度" };
-	private final MenuTheme theme;
+	private MenuTheme theme;
 	private final SkinSettingsController controller;
 	private final Runnable onBack, onClose;
 	private final Table root = new Table();
+	private final Image accentBar;
 	private final Table contentFrame = new Table();
 	private ScrollPane activeScrollPane;
 	private float preferredHeight = SkinSettingsController.DEFAULT_PANEL_HEIGHT;
@@ -52,9 +53,9 @@ public final class SkinSettingsPanel {
 		this.onClose = onClose != null ? onClose : () -> {};
 		root.setBackground(theme.rim);
 		root.pad(1f);
-		final Image accentBar = new Image(theme.topAccent);
-		accentBar.setTouchable(Touchable.disabled);
-		root.add(accentBar).growX().height(3f).row();
+		this.accentBar = new Image(theme.topAccent);
+		this.accentBar.setTouchable(Touchable.disabled);
+		root.add(this.accentBar).growX().height(3f).row();
 		contentFrame.setBackground(theme.panel);
 		contentFrame.top().left().pad(10f, 12f, 12f, 12f);
 		root.add(contentFrame).grow();
@@ -64,6 +65,19 @@ public final class SkinSettingsPanel {
 
 	public Actor getRootActor() {
 		return root;
+	}
+
+	void setTheme(MenuTheme nextTheme) {
+		if (nextTheme == null || nextTheme == this.theme) {
+			return;
+		}
+		this.theme = nextTheme;
+		root.setBackground(theme.rim);
+		accentBar.setDrawable(theme.topAccent);
+		contentFrame.setBackground(theme.panel);
+		if (root.isVisible() && contentFrame.getChildren().size > 0) {
+			rebuild();
+		}
 	}
 
 	public void clampToViewport(float viewportWidth, float viewportHeight) {
@@ -90,7 +104,7 @@ public final class SkinSettingsPanel {
 		final Table titleBar = new Table();
 		titleBar.pad(1f, 0f, 7f, 0f);
 		titleBar.setTouchable(Touchable.enabled);
-		titleBar.add(theme.icon(Symbol.GRIP, MUTED)).size(21f).spaceRight(4f);
+		titleBar.add(theme.icon(Symbol.GRIP, theme.cMuted)).size(21f).spaceRight(4f);
 		titleBar.add(truncate("皮肤设置", theme.title)).minWidth(0).growX();
 		Label info = truncate(controller.getScreenLabel() + "  /  " + controller.getSideLabel(), theme.faint);
 		titleBar.add(info).minWidth(0).maxWidth(137f).right().spaceRight(8f);

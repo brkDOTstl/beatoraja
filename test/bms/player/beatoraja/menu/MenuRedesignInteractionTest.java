@@ -4,11 +4,14 @@ import static bms.player.beatoraja.input.KeyboardQueueTestSupport.allocate;
 import static bms.player.beatoraja.input.KeyboardQueueTestSupport.set;
 
 import java.lang.reflect.Method;
+import java.lang.reflect.Proxy;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -17,7 +20,12 @@ import java.util.concurrent.atomic.AtomicLong;
 import com.badlogic.gdx.Gdx;
 import com.badlogic.gdx.Input;
 import com.badlogic.gdx.Input.Keys;
+import com.badlogic.gdx.graphics.Texture;
+import com.badlogic.gdx.graphics.g2d.BitmapFont;
+import com.badlogic.gdx.graphics.g2d.TextureRegion;
+import com.badlogic.gdx.scenes.scene2d.utils.TextureRegionDrawable;
 import com.badlogic.gdx.utils.Array;
+import com.badlogic.gdx.utils.Json;
 
 import bms.model.BMSModel;
 import bms.model.Mode;
@@ -43,6 +51,18 @@ import bms.player.beatoraja.input.controller.ControllerBackend;
 import bms.player.beatoraja.input.keyboard.RawKeyboardQueue;
 import bms.player.beatoraja.menu.InGameMenuController.RootActionId;
 import bms.player.beatoraja.menu.InGameMenuController.View;
+import bms.player.beatoraja.menu.InGameMenuState.EscLayerResult;
+import bms.player.beatoraja.menu.ModMenuRegistry.ItemType;
+import bms.player.beatoraja.menu.ModMenuRegistry.ModActionResult;
+import bms.player.beatoraja.menu.ModMenuRegistry.ModBackend;
+import bms.player.beatoraja.menu.ModMenuRegistry.ModGroup;
+import bms.player.beatoraja.menu.ModMenuRegistry.ModItem;
+import bms.player.beatoraja.menu.ModMenuRegistry.ModStateSnapshot;
+import bms.player.beatoraja.menu.ModMenuRegistry.RegisteredMod;
+import bms.player.beatoraja.menu.ModMenuRegistry.SelectOption;
+import bms.player.beatoraja.menu.ModMenuRegistry.StatusTone;
+import bms.player.beatoraja.menu.ModMenuRegistry.StatusValue;
+import bms.player.beatoraja.pattern.RandomTrainerConfig;
 import bms.player.beatoraja.play.BMSPlayer;
 import bms.player.beatoraja.play.LaneRenderer;
 import bms.player.beatoraja.preview.PreviewGuard;
@@ -69,6 +89,13 @@ import bms.player.beatoraja.song.SongData;
  *   <li>D2 {@code #693} {@code POPN_9K} / {@code POPN_5K} ({@code mode == 9}) resolution across
  *       {@code SongBar}, {@code GradeBar}, foreign-chart {@code POPN_5K} non-hijack, same-chart
  *       {@code POPN_5K} preservation, live {@code BMSPlayer} {@code POPN_5K}, and null-resource fallback.</li>
+ *   <li>E Light / F Dark dual theme persistence, {@link PreviewGuard}, rollback, zero {@code config_sys.json}
+ *       mutation, and state preservation across theme toggle.</li>
+ *   <li>{@link View#MODS} extension seam: mock MOD listing, detail open, {@code TOGGLE}/{@code SLIDER}/
+ *       {@code STEPPER}/{@code SELECT}/{@code ACTION}, 1-layer ESC peel, duplicate-ID &amp; throwing-backend isolation.</li>
+ *   <li>Procedural refresh-rate-synced motion ({@code 60/120/144/165/240/360 Hz}) on {@link MenuWidgets.KeyDeckWidget}
+ *       and {@link MenuWidgets.ToggleSwitch}.</li>
+ *   <li>Terse UI copy verification ({@code #695–#697}/{@code #783}, zero tutorial walls).</li>
  * </ol>
  */
 public final class MenuRedesignInteractionTest {
@@ -80,11 +107,19 @@ public final class MenuRedesignInteractionTest {
 		testSection2DualColumnDirectCrossViewSwitchAndSingleLayerEsc();
 		testSection3LivePlayZeroLnDropAndSwapCancelPriority();
 		testSection4Popn9kAndPopn5kModeResolutionMatrix();
+		testSection5DualThemePersistenceGuardRollbackAndStatePreservation();
+		testSection6ModsExtensionSeamEscPeelAndIsolation();
+		testSection7ProceduralRefreshRateSyncedMotion();
+		testSection8TerseUiZeroTutorialWalls();
 		System.out.println("MenuRedesignInteractionTest PASSED (" + passedSections
-				+ "/4 sections: setSettingValue 4-tier/clamp/no-op/PreviewGuard/disk-error/live-sync, "
+				+ "/8 sections: setSettingValue 4-tier/clamp/no-op/PreviewGuard/disk-error/live-sync, "
 				+ "dual-column 1-click direct switch & single-layer ESC, "
 				+ "LIVE_PLAY_MENU 0-LN-drop & swap-cancel ESC priority, "
-				+ "D2 #693 POPN_9K/POPN_5K mode resolution matrix)");
+				+ "D2 #693 POPN_9K/POPN_5K mode resolution matrix, "
+				+ "E Light/F Dark dual theme persistence/rollback/state preservation, "
+				+ "View.MODS extension seam/1-layer ESC/duplicate & throwing isolation, "
+				+ "procedural 60..360Hz motion convergence, "
+				+ "terse UI zero tutorial walls)");
 	}
 
 	// ============================================================================================
@@ -440,6 +475,412 @@ public final class MenuRedesignInteractionTest {
 		} finally {
 			TestFiles.deleteTree(tempDir);
 		}
+	}
+
+	// ============================================================================================
+	// Section 5: E Light / F Dark Dual Theme (default DARK, persist, PreviewGuard, rollback, state)
+	// ============================================================================================
+
+	private static void testSection5DualThemePersistenceGuardRollbackAndStatePreservation() throws Exception {
+		// Legacy / missing JSON defaults strictly to "DARK"
+		Json json = new Json();
+		PlayerConfig legacy = json.fromJson(PlayerConfig.class, "{}");
+		legacy.validate();
+		checkEq("DARK", legacy.getMenuTheme(), "legacy/missing PlayerConfig defaults menuTheme to DARK");
+		check(!legacy.isLightMenuTheme(), "legacy/missing PlayerConfig isLightMenuTheme == false");
+
+		Path tempDir = Files.createTempDirectory("phase7f-sec5-theme-");
+		try (Fixture fx = new Fixture(tempDir, "ThemeUser")) {
+			Path sysConfigPath = tempDir.resolve("config_sys.json");
+			Config.writeWithResult(sysConfigPath, fx.config);
+			byte[] sysBytesBefore = Files.readAllBytes(sysConfigPath);
+
+			InGameMenuController menu = fx.menuController;
+			RandomTrainerMenuController rt = menu.getRandomTrainerMenuController();
+			check(!menu.isLightMenuTheme(), "initial menu theme is F Dark");
+
+			// Register a mock MOD and stage live state (view, focus, key-order, locks, selectedModId)
+			ModMenuRegistry reg = menu.getModMenuRegistry();
+			reg.register(makeSampleMod("theme-mod", "Theme Mod", new AtomicInteger()));
+			fx.menuState.openModal(false);
+			menu.openView(View.RANDOM_TRAINER);
+			check(rt.applyLaneDigits(0, "3617425"), "seed 3617425 before theme toggle");
+			check(rt.toggleToolboxLockRandom(0), "enable 鎖 before theme toggle");
+			check(rt.toggleLockAtSlot(0, 1), "lock slot 1='6' before theme toggle");
+			menu.openView(View.MODS);
+			check(menu.openModDetail("theme-mod"), "open MOD detail before theme toggle");
+			set(menu, InGameMenuController.class, "focusedIndex", 3);
+
+			// Toggle F Dark -> E Light: persists to config_player.json, zero config_sys.json mutation, preserves ALL state!
+			check(menu.toggleMenuTheme(), "toggleMenuTheme DARK -> LIGHT succeeds");
+			check(menu.isLightMenuTheme(), "in-memory theme is now E Light");
+			checkEq("LIGHT", fx.playerConfig.getMenuTheme(), "PlayerConfig.getMenuTheme() == LIGHT");
+			PlayerConfig reloadedLight = PlayerConfig.readPlayerConfig(
+					fx.playersDir.toString(), "ThemeUser", ControllerBackend.JINPUT);
+			checkEq("LIGHT", reloadedLight.getMenuTheme(), "LIGHT persisted to config_player.json");
+			check(Arrays.equals(sysBytesBefore, Files.readAllBytes(sysConfigPath)),
+					"toggleMenuTheme writes zero bytes to config_sys.json");
+			checkEq(View.MODS, menu.getCurrentView(), "theme toggle preserves current view");
+			checkEq("theme-mod", menu.getSelectedModId(), "theme toggle preserves selectedModId");
+			checkEq(3, menu.getFocusedIndex(), "theme toggle preserves focusedIndex");
+			checkEq("3617425", RandomTrainerConfig.formatLaneDigits(rt.getEffectiveFixedLanes(0)),
+					"theme toggle preserves key-order");
+			checkEq(5, rt.getEffectiveLockedPositions(0)[1], "theme toggle preserves locks");
+
+			// PreviewGuard blocks theme write & keeps state + disk unchanged!
+			byte[] diskBeforePreview = Files.readAllBytes(fx.playerConfigPath);
+			PreviewSandbox sandbox = new PreviewSandbox();
+			AtomicBoolean previewResult = new AtomicBoolean(true);
+			PreviewGuard.run(sandbox, () -> previewResult.set(menu.toggleMenuTheme()));
+			check(!previewResult.get(), "PreviewGuard blocks toggleMenuTheme (returns false)");
+			check(menu.isLightMenuTheme(), "PreviewGuard leaves theme unchanged in memory");
+			check(sandbox.blockedCount("menu theme") >= 1, "PreviewGuard recorded blocked menu theme write");
+			check(Arrays.equals(diskBeforePreview, Files.readAllBytes(fx.playerConfigPath)),
+					"PreviewGuard leaves config_player.json untouched");
+
+			// Disk-write failure rolls back in-memory theme + flags statusError + leaves disk untouched!
+			Path blocker = tempDir.resolve("theme-disk-blocker");
+			Files.writeString(blocker, "blocked", StandardCharsets.UTF_8);
+			String origPlayerPath = fx.config.getPlayerpath();
+			fx.config.setPlayerpath(blocker.toString());
+			byte[] diskBeforeFail = Files.readAllBytes(fx.playerConfigPath);
+			check(!menu.toggleMenuTheme(), "toggleMenuTheme returns false on disk write failure");
+			check(menu.isLightMenuTheme(), "disk write failure rolls back in-memory theme to LIGHT");
+			checkEq("LIGHT", fx.playerConfig.getMenuTheme(), "PlayerConfig.menuTheme rolled back to LIGHT");
+			check(menu.isStatusError(), "disk write failure sets statusError");
+			check(Arrays.equals(diskBeforeFail, Files.readAllBytes(fx.playerConfigPath)),
+					"disk write failure leaves config_player.json untouched");
+
+			// Restore path & toggle E Light -> F Dark cleanly
+			fx.config.setPlayerpath(origPlayerPath);
+			check(menu.toggleMenuTheme(), "toggleMenuTheme LIGHT -> DARK succeeds");
+			check(!menu.isLightMenuTheme(), "in-memory theme restored to DARK");
+			PlayerConfig reloadedDark = PlayerConfig.readPlayerConfig(
+					fx.playersDir.toString(), "ThemeUser", ControllerBackend.JINPUT);
+			checkEq("DARK", reloadedDark.getMenuTheme(), "DARK persisted to config_player.json");
+
+			passedSections++;
+		} finally {
+			TestFiles.deleteTree(tempDir);
+		}
+	}
+
+	// ============================================================================================
+	// Section 6: View.MODS Extension Seam, 1-Layer ESC Peel, & Duplicate/Throwing Isolation
+	// ============================================================================================
+
+	private static void testSection6ModsExtensionSeamEscPeelAndIsolation() throws Exception {
+		Path tempDir = Files.createTempDirectory("phase7f-sec6-mods-");
+		try (Fixture fx = new Fixture(tempDir, "ModsUser")) {
+			InGameMenuController menu = fx.menuController;
+			ModMenuRegistry reg = menu.getModMenuRegistry();
+			AtomicInteger actionCount = new AtomicInteger(0);
+
+			// 6A. Register valid in-memory MOD -> stable listing
+			RegisteredMod mockMod = makeSampleMod("alpha.mod", "Alpha Helper", actionCount);
+			RegisteredMod stored = reg.register(mockMod);
+			check(stored != null && !stored.isReadOnlyError(), "valid mock MOD registered cleanly");
+			checkEq(1, reg.getLoadedMods().size(), "1 loaded MOD");
+			checkEq("alpha.mod", reg.getLoadedMods().get(0).id(), "stable MOD id in listing");
+
+			// 6B. Open View.MODS -> open detail -> edit TOGGLE/SLIDER/STEPPER/SELECT -> readback -> ACTION
+			fx.menuState.openModal(false);
+			menu.openView(View.MODS);
+			checkEq(View.MODS, menu.getCurrentView(), "opened View.MODS");
+			check(menu.getSelectedModId() == null, "list view has null selectedModId");
+			check(menu.openModDetail("alpha.mod"), "open detail for alpha.mod");
+			checkEq("alpha.mod", menu.getSelectedModId(), "selectedModId == alpha.mod");
+
+			ModStateSnapshot snap0 = ModMenuRegistry.safeReadState(stored);
+			check(snap0.errorMessage() == null && "r1".equals(snap0.revision()), "initial snapshot rev=r1");
+			checkEq(Boolean.FALSE, snap0.values().get("enabled"), "initial TOGGLE == false");
+
+			ModActionResult rToggle = ModMenuRegistry.safeApplyValue(stored, "enabled", Boolean.TRUE, snap0.revision());
+			check(rToggle.ok() && Boolean.TRUE.equals(rToggle.values().get("enabled")), "TOGGLE edit applied");
+			ModActionResult rSlider = ModMenuRegistry.safeApplyValue(stored, "gain", 0.75d, rToggle.revision());
+			check(rSlider.ok() && Double.valueOf(0.75d).equals(rSlider.values().get("gain")), "SLIDER edit applied");
+			ModActionResult rStepper = ModMenuRegistry.safeApplyValue(stored, "offset", 12, rSlider.revision());
+			check(rStepper.ok() && Integer.valueOf(12).equals(rStepper.values().get("offset")), "STEPPER edit applied");
+			ModActionResult rSelect = ModMenuRegistry.safeApplyValue(stored, "mode", "pro", rStepper.revision());
+			check(rSelect.ok() && "pro".equals(rSelect.values().get("mode")), "SELECT edit applied");
+
+			ModStateSnapshot snap1 = ModMenuRegistry.safeReadState(stored);
+			checkEq(Boolean.TRUE, snap1.values().get("enabled"), "backend readback TOGGLE == true");
+			checkEq(0.75d, snap1.values().get("gain"), "backend readback SLIDER == 0.75");
+			checkEq(12, snap1.values().get("offset"), "backend readback STEPPER == 12");
+			checkEq("pro", snap1.values().get("mode"), "backend readback SELECT == pro");
+
+			ModActionResult rAct = ModMenuRegistry.safeTriggerAction(stored, "ping", snap1.revision());
+			check(rAct.ok() && actionCount.get() == 1, "ACTION trigger executed mock backend");
+			checkEq("pong#1", rAct.status().get("health").text(), "ACTION updated status readback");
+
+			// 6C. Strict 1-layer ESC peel: detail -> View.MODS -> View.ROOT -> close
+			checkEq(EscLayerResult.NONE, menu.handleBackAction(), "ESC #1 closes MOD detail only");
+			checkEq(View.MODS, menu.getCurrentView(), "still in View.MODS after ESC #1");
+			check(menu.getSelectedModId() == null, "selectedModId cleared after ESC #1");
+			checkEq(EscLayerResult.POPPED_MENU_SUBLAYER, menu.handleBackAction(), "ESC #2 pops View.MODS -> ROOT");
+			checkEq(View.ROOT, menu.getCurrentView(), "in View.ROOT after ESC #2");
+			check(fx.menuState.isOpen(), "menu still open in View.ROOT");
+			checkEq(EscLayerResult.CLOSED_MENU, menu.handleBackAction(), "ESC #3 closes menu");
+			check(!fx.menuState.isOpen(), "menu closed after ESC #3");
+
+			// 6D. Duplicate-ID conflict downgrades BOTH conflicting entries to read-only error!
+			RegisteredMod dupA = reg.register(makeSampleMod("dup.mod", "Dup A", new AtomicInteger()));
+			check(!dupA.isReadOnlyError(), "first dup.mod valid initially");
+			RegisteredMod dupB = reg.register(makeSampleMod("dup.mod", "Dup B", new AtomicInteger()));
+			check(dupB.isReadOnlyError(), "second dup.mod downgraded to read-only error");
+			int dupCount = 0;
+			for (RegisteredMod m : reg.getLoadedMods()) {
+				if ("dup.mod".equals(m.id())) {
+					dupCount++;
+					check(m.isReadOnlyError(), "BOTH duplicate dup.mod entries are read-only errors");
+				}
+			}
+			checkEq(2, dupCount, "both duplicate entries tracked without silent shadowing");
+			check(!ModMenuRegistry.safeApplyValue(dupB, "enabled", Boolean.TRUE, "r1").ok(),
+					"conflicting MOD rejects writes safely");
+
+			// 6E. Throwing backend isolated cleanly without crashing ESC!
+			ModBackend throwingBackend = new ModBackend() {
+				@Override public ModStateSnapshot readState() { throw new IllegalStateException("boom-read"); }
+				@Override public ModActionResult applyValue(String k, Object v, String rev) { throw new RuntimeException("boom-apply"); }
+				@Override public ModActionResult triggerAction(String k, String rev) { throw new RuntimeException("boom-action"); }
+			};
+			RegisteredMod faulty = reg.register(new RegisteredMod(
+					"faulty.mod", "Faulty Mod", "0.1", "fallback",
+					List.of(new ModGroup("g", "G", List.of(
+							new ModItem("k", ItemType.TOGGLE, "K", "", 0, 1, 1, "", List.of(), false, false, "IMMEDIATE"),
+							new ModItem("a", ItemType.ACTION, "A", "", 0, 0, 0, "", List.of(), false, false, "IMMEDIATE")))),
+					throwingBackend, null));
+			check(!faulty.isReadOnlyError(), "schema valid; runtime faults isolated at call boundaries");
+			ModStateSnapshot failSnap = ModMenuRegistry.safeReadState(faulty);
+			check(failSnap.errorMessage() != null && failSnap.errorMessage().contains("boom-read"),
+					"throwing readState isolated into error snapshot");
+			ModActionResult failApply = ModMenuRegistry.safeApplyValue(faulty, "k", Boolean.TRUE, "r0");
+			check(!failApply.ok() && failApply.message().contains("boom-apply"),
+					"throwing applyValue isolated into failed result");
+			ModActionResult failAction = ModMenuRegistry.safeTriggerAction(faulty, "a", "r0");
+			check(!failAction.ok() && failAction.message().contains("boom-action"),
+					"throwing triggerAction isolated into failed result");
+			// ESC still works cleanly even with faulty MOD open!
+			fx.menuState.openModal(false);
+			menu.openView(View.MODS);
+			check(menu.openModDetail("faulty.mod"), "can open faulty.mod detail safely");
+			menu.handleBackAction();
+			check(menu.getCurrentView() == View.MODS && menu.getSelectedModId() == null, "ESC peels faulty detail");
+			menu.handleBackAction();
+			check(menu.getCurrentView() == View.ROOT, "ESC peels MODS to ROOT");
+			menu.handleBackAction();
+			check(!fx.menuState.isOpen(), "ESC closes cleanly after faulty MOD");
+
+			passedSections++;
+		} finally {
+			TestFiles.deleteTree(tempDir);
+		}
+	}
+
+	// ============================================================================================
+	// Section 7: Procedural Refresh-Rate-Synced Motion (60/120/144/165/240/360 Hz)
+	// ============================================================================================
+
+	private static void testSection7ProceduralRefreshRateSyncedMotion() throws Exception {
+		com.badlogic.gdx.Files prevFiles = Gdx.files;
+		Gdx.files = (com.badlogic.gdx.Files) Proxy.newProxyInstance(
+				com.badlogic.gdx.Files.class.getClassLoader(),
+				new Class<?>[] { com.badlogic.gdx.Files.class },
+				(proxy, method, args) -> null);
+		try {
+			MenuTheme headlessTheme = createHeadlessMenuTheme();
+			int[] refreshRates = { 60, 120, 144, 165, 240, 360 };
+			int[] base7 = { 0, 1, 2, 3, 4, 5, 6 };
+			int[] flipped7 = { 6, 5, 4, 3, 2, 1, 0 };
+
+			for (int hz : refreshRates) {
+				final float dt = 1f / hz;
+				final int steps170ms = Math.round(0.17f * hz);
+				final int steps200ms = Math.round(0.20f * hz);
+
+				// 7A. KeyDeckWidget procedural spring/exp slide after flip
+				MenuWidgets.KeyDeckWidget deck = new MenuWidgets.KeyDeckWidget(
+						headlessTheme, Mode.BEAT_7K, 0, false, false, null, null, null);
+				deck.pack();
+				deck.validate();
+				deck.refreshToolbox(base7, null, false, false, false, -1, i -> String.valueOf(i + 1));
+				float startX0 = deck.getKeyVisualX(0);
+				float endX0 = deck.getKeyVisualX(6);
+				float totalDist = Math.abs(endX0 - startX0);
+				check(totalDist > 20f, "KeyDeckWidget slots separated by >20px (dist=" + totalDist + ")");
+
+				deck.refreshToolbox(flipped7, null, false, false, false, -1, i -> String.valueOf(i + 1));
+				check(deck.isAnimating(), "KeyDeckWidget starts animating immediately after flip at " + hz + "Hz");
+
+				for (int s = 0; s < steps170ms; s++) {
+					deck.stepAnimation(dt);
+				}
+				float progress170 = Math.abs(deck.getKeyVisualX(0) - startX0) / totalDist;
+				check(progress170 >= 0.94f,
+						"KeyDeckWidget at " + hz + "Hz converges ~95%+ by 170ms (got " + progress170 + ")");
+
+				for (int s = steps170ms; s < steps200ms; s++) {
+					deck.stepAnimation(dt);
+				}
+				float progress200 = Math.abs(deck.getKeyVisualX(0) - startX0) / totalDist;
+				check(progress200 >= 0.95f,
+						"KeyDeckWidget at " + hz + "Hz >= 95% by 200ms (got " + progress200 + ")");
+
+				// Step slightly further until fully settled -> isAnimating() MUST become false!
+				for (int s = 0; s < hz; s++) {
+					deck.stepAnimation(dt);
+				}
+				check(!deck.isAnimating(), "KeyDeckWidget settles with isAnimating()==false at " + hz + "Hz");
+				check(Math.abs(deck.getKeyVisualX(0) - endX0) < 0.01f,
+						"KeyDeckWidget key 0 landed exactly on slot 6 at " + hz + "Hz");
+
+				// 7B. ToggleSwitch procedural knob slide
+				MenuWidgets.ToggleSwitch sw = new MenuWidgets.ToggleSwitch(headlessTheme, false, null);
+				check(!sw.isAnimating(), "ToggleSwitch idle before toggle at " + hz + "Hz");
+				sw.setChecked(true);
+				check(sw.isAnimating(), "ToggleSwitch animates after setChecked(true) at " + hz + "Hz");
+				for (int s = 0; s < steps170ms; s++) {
+					sw.act(dt);
+				}
+				check(sw.getKnobPosition() >= 0.95f,
+						"ToggleSwitch at " + hz + "Hz >= 95% by 170ms (got " + sw.getKnobPosition() + ")");
+				for (int s = steps170ms; s < steps200ms; s++) {
+					sw.act(dt);
+				}
+				check(sw.getKnobPosition() >= 0.95f,
+						"ToggleSwitch at " + hz + "Hz >= 95% by 200ms (got " + sw.getKnobPosition() + ")");
+				for (int s = 0; s < hz; s++) {
+					sw.act(dt);
+				}
+				check(!sw.isAnimating() && sw.getKnobPosition() == 1f,
+						"ToggleSwitch settles cleanly to 1.0 with isAnimating()==false at " + hz + "Hz");
+			}
+
+			passedSections++;
+		} finally {
+			Gdx.files = prevFiles;
+		}
+	}
+
+	// ============================================================================================
+	// Section 8: Terse UI Copy Verification (#695-#697 / #783 — Zero Tutorial Walls)
+	// ============================================================================================
+
+	private static void testSection8TerseUiZeroTutorialWalls() throws Exception {
+		Path overlaySrc = Path.of("src", "bms", "player", "beatoraja", "menu", "InGameMenuOverlay.java");
+		if (Files.isRegularFile(overlaySrc)) {
+			String src = Files.readString(overlaySrc, StandardCharsets.UTF_8);
+			for (String forbidden : new String[] { "如何试排键", "点击锁轨" }) {
+				check(!src.contains(forbidden),
+						"InGameMenuOverlay must NOT contain verbose tutorial prose: " + forbidden);
+			}
+		}
+		Path tempDir = Files.createTempDirectory("phase7f-sec8-terse-");
+		try (Fixture fx = new Fixture(tempDir, "TerseUser")) {
+			RandomTrainerMenuController rt = fx.menuController.getRandomTrainerMenuController();
+			for (RandomTrainerMenuController.NavRow row : rt.getNavRows()) {
+				String combined = (row.label() != null ? row.label() : "") + " " + (row.hint() != null ? row.hint() : "");
+				check(!combined.contains("如何试排键") && !combined.contains("点击锁轨"),
+						"RandomTrainer NavRow must remain terse: " + combined);
+			}
+			passedSections++;
+		} finally {
+			TestFiles.deleteTree(tempDir);
+		}
+	}
+
+	private static RegisteredMod makeSampleMod(String id, String name, AtomicInteger actionCount) {
+		final Map<String, Object> state = new LinkedHashMap<>();
+		state.put("enabled", Boolean.FALSE);
+		state.put("gain", 0.50d);
+		state.put("offset", 0);
+		state.put("mode", "std");
+		final Map<String, StatusValue> status = new LinkedHashMap<>();
+		status.put("health", new StatusValue("idle", StatusTone.NEUTRAL));
+		final AtomicInteger rev = new AtomicInteger(1);
+
+		ModBackend backend = new ModBackend() {
+			@Override
+			public ModStateSnapshot readState() {
+				return new ModStateSnapshot("r" + rev.get(), state, status, null);
+			}
+
+			@Override
+			public ModActionResult applyValue(String key, Object value, String expectedRevision) {
+				state.put(key, value);
+				int r = rev.incrementAndGet();
+				return new ModActionResult(true, "r" + r, state, status, "ok");
+			}
+
+			@Override
+			public ModActionResult triggerAction(String key, String expectedRevision) {
+				int c = actionCount.incrementAndGet();
+				status.put("health", new StatusValue("pong#" + c, StatusTone.ACCENT));
+				int r = rev.incrementAndGet();
+				return new ModActionResult(true, "r" + r, state, status, "pong#" + c);
+			}
+		};
+
+		List<ModItem> items = List.of(
+				new ModItem("enabled", ItemType.TOGGLE, "启用功能", "", 0, 1, 1, "", List.of(), false, false, "IMMEDIATE"),
+				new ModItem("gain", ItemType.SLIDER, "增益", "", 0.0, 1.0, 0.05, "", List.of(), false, false, "IMMEDIATE"),
+				new ModItem("offset", ItemType.STEPPER, "偏移", "", -50, 50, 1, "ms", List.of(), false, false, "NEXT_PLAY"),
+				new ModItem("mode", ItemType.SELECT, "模式", "", 0, 0, 0, "",
+						List.of(new SelectOption("std", "标准"), new SelectOption("pro", "专业")),
+						false, false, "NEXT_PLAY"),
+				new ModItem("health", ItemType.STATUS, "状态", "", 0, 0, 0, "", List.of(), true, false, ""),
+				new ModItem("ping", ItemType.ACTION, "测试动作", "", 0, 0, 0, "", List.of(), false, false, "IMMEDIATE"));
+		return new RegisteredMod(id, name, "1.0.0", "fallback",
+				List.of(new ModGroup("main", "基础设置", items)), backend, null);
+	}
+
+	private static MenuTheme createHeadlessMenuTheme() throws Exception {
+		BitmapFont.BitmapFontData data = new BitmapFont.BitmapFontData();
+		data.lineHeight = 16f;
+		data.capHeight = 12f;
+		data.ascent = -12f;
+		data.descent = 4f;
+		data.spaceXadvance = 8f;
+		BitmapFont.Glyph fallbackGlyph = new BitmapFont.Glyph();
+		fallbackGlyph.id = ' ';
+		fallbackGlyph.width = 8;
+		fallbackGlyph.height = 12;
+		fallbackGlyph.xadvance = 8;
+		data.missingGlyph = fallbackGlyph;
+		for (int ch = 32; ch <= 126; ch++) {
+			BitmapFont.Glyph g = new BitmapFont.Glyph();
+			g.id = ch;
+			g.width = 8;
+			g.height = 12;
+			g.xadvance = 8;
+			data.setGlyph(ch, g);
+		}
+		BitmapFont.Glyph flipGlyph = new BitmapFont.Glyph();
+		flipGlyph.id = '⇄';
+		flipGlyph.width = 10;
+		flipGlyph.height = 12;
+		flipGlyph.xadvance = 10;
+		data.setGlyph('⇄', flipGlyph);
+
+		Texture stubTex = allocate(Texture.class);
+		set(stubTex, Texture.class, "data", new com.badlogic.gdx.graphics.TextureData() {
+			@Override public TextureDataType getType() { return TextureDataType.Custom; }
+			@Override public boolean isPrepared() { return true; }
+			@Override public void prepare() {}
+			@Override public com.badlogic.gdx.graphics.Pixmap consumePixmap() { return null; }
+			@Override public boolean disposePixmap() { return false; }
+			@Override public void consumeCustomData(int target) {}
+			@Override public int getWidth() { return 64; }
+			@Override public int getHeight() { return 64; }
+			@Override public com.badlogic.gdx.graphics.Pixmap.Format getFormat() { return com.badlogic.gdx.graphics.Pixmap.Format.RGBA8888; }
+			@Override public boolean useMipMaps() { return false; }
+			@Override public boolean isManaged() { return false; }
+		});
+		TextureRegion stubRegion = new TextureRegion(stubTex, 0, 0, 1, 1);
+		BitmapFont font = new BitmapFont(data, stubRegion, true);
+		return new MenuTheme(font, font, font, new TextureRegionDrawable(stubRegion));
 	}
 
 	// ============================================================================================

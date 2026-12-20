@@ -64,6 +64,14 @@ public final class RandomTrainerConfig implements Validatable {
 	private boolean includeScratch;
 	private boolean sameColor1P;
 	private boolean sameColor2P;
+	private boolean groupColor1P;
+	private boolean groupColor2P;
+	private boolean lockRandom1P;
+	private boolean lockRandom2P;
+	private boolean pendingManualOnce1P;
+	private boolean pendingManualOnce2P;
+	private transient long manualOnceVersion1P;
+	private transient long manualOnceVersion2P;
 	private int[] lockedPositions1P;
 	private int[] lockedPositions2P;
 	private int maxOriginalPositions = -1;
@@ -177,6 +185,108 @@ public final class RandomTrainerConfig implements Validatable {
 		} else {
 			sameColor1P = sameColor;
 		}
+	}
+
+	public boolean isGroupColor1P() {
+		return groupColor1P;
+	}
+
+	public void setGroupColor1P(boolean groupColor1P) {
+		this.groupColor1P = groupColor1P;
+	}
+
+	public boolean isGroupColor2P() {
+		return groupColor2P;
+	}
+
+	public void setGroupColor2P(boolean groupColor2P) {
+		this.groupColor2P = groupColor2P;
+	}
+
+	public boolean isGroupColor(int player) {
+		return player == 1 ? groupColor2P : groupColor1P;
+	}
+
+	public void setGroupColor(int player, boolean groupColor) {
+		if (player == 1) {
+			groupColor2P = groupColor;
+		} else {
+			groupColor1P = groupColor;
+		}
+	}
+
+	public boolean isLockRandom1P() {
+		return lockRandom1P;
+	}
+
+	public void setLockRandom1P(boolean lockRandom1P) {
+		this.lockRandom1P = lockRandom1P;
+	}
+
+	public boolean isLockRandom2P() {
+		return lockRandom2P;
+	}
+
+	public void setLockRandom2P(boolean lockRandom2P) {
+		this.lockRandom2P = lockRandom2P;
+	}
+
+	public boolean isLockRandom(int player) {
+		return player == 1 ? lockRandom2P : lockRandom1P;
+	}
+
+	public void setLockRandom(int player, boolean lockRandom) {
+		if (player == 1) {
+			lockRandom2P = lockRandom;
+		} else {
+			lockRandom1P = lockRandom;
+		}
+	}
+
+	public boolean isPendingManualOnce1P() {
+		return pendingManualOnce1P;
+	}
+
+	public void setPendingManualOnce1P(boolean pendingManualOnce1P) {
+		this.pendingManualOnce1P = pendingManualOnce1P;
+		if (pendingManualOnce1P) {
+			this.manualOnceVersion1P++;
+		}
+	}
+
+	public boolean isPendingManualOnce2P() {
+		return pendingManualOnce2P;
+	}
+
+	public void setPendingManualOnce2P(boolean pendingManualOnce2P) {
+		this.pendingManualOnce2P = pendingManualOnce2P;
+		if (pendingManualOnce2P) {
+			this.manualOnceVersion2P++;
+		}
+	}
+
+	public boolean isPendingManualOnce(int player) {
+		return player == 1 ? pendingManualOnce2P : pendingManualOnce1P;
+	}
+
+	public void setPendingManualOnce(int player, boolean pendingManualOnce) {
+		if (player == 1) {
+			setPendingManualOnce2P(pendingManualOnce);
+		} else {
+			setPendingManualOnce1P(pendingManualOnce);
+		}
+	}
+
+	public long getManualOnceVersion1P() {
+		return manualOnceVersion1P;
+	}
+
+	public long getManualOnceVersion2P() {
+		return manualOnceVersion2P;
+	}
+
+	public long getManualOnceVersion(int player) {
+		return player == 1 ? manualOnceVersion2P : manualOnceVersion1P;
 	}
 
 	public int[] getLockedPositions1P() {
@@ -334,6 +444,12 @@ public final class RandomTrainerConfig implements Validatable {
 		fixedLanes2P = sanitizePermutation(fixedLanes2P);
 		lockedPositions1P = sanitizeLockedPositions(lockedPositions1P);
 		lockedPositions2P = sanitizeLockedPositions(lockedPositions2P);
+		if (!lockRandom1P) {
+			pendingManualOnce1P = false;
+		}
+		if (!lockRandom2P) {
+			pendingManualOnce2P = false;
+		}
 		if (maxOriginalPositions < 0) {
 			maxOriginalPositions = -1;
 		}
@@ -354,6 +470,14 @@ public final class RandomTrainerConfig implements Validatable {
 		c.includeScratch = this.includeScratch;
 		c.sameColor1P = this.sameColor1P;
 		c.sameColor2P = this.sameColor2P;
+		c.groupColor1P = this.groupColor1P;
+		c.groupColor2P = this.groupColor2P;
+		c.lockRandom1P = this.lockRandom1P;
+		c.lockRandom2P = this.lockRandom2P;
+		c.pendingManualOnce1P = this.pendingManualOnce1P;
+		c.pendingManualOnce2P = this.pendingManualOnce2P;
+		c.manualOnceVersion1P = this.manualOnceVersion1P;
+		c.manualOnceVersion2P = this.manualOnceVersion2P;
 		c.lockedPositions1P = getLockedPositions1P();
 		c.lockedPositions2P = getLockedPositions2P();
 		c.maxOriginalPositions = this.maxOriginalPositions;
@@ -647,6 +771,187 @@ public final class RandomTrainerConfig implements Validatable {
 			}
 		}
 		return groups;
+	}
+
+	/**
+	 * Generates a permutation preserving the screen-order color signature of {@code baseOrder}
+	 * ({@code slotColors[i] = keyColors[baseOrder[i]]}) while honoring every pinned key in
+	 * {@code lockedPositions}.
+	 */
+	public static int[] generateGroupPermutation(
+			int[] baseOrder,
+			int[] lockedPositions,
+			int[] keyColors,
+			long seed) {
+		if (baseOrder == null || baseOrder.length == 0 || baseOrder.length > MAX_LANE_COUNT
+				|| !FixedLaneShuffleModifier.isValidPermutation(baseOrder, baseOrder.length)
+				|| keyColors == null || keyColors.length != baseOrder.length) {
+			return null;
+		}
+		final int n = baseOrder.length;
+		final int[] workingBase = baseOrder.clone();
+		final int[] slotLocks = new int[n];
+		Arrays.fill(slotLocks, -1);
+		final boolean[] pinnedSlot = new boolean[n];
+		final boolean[] usedLockVal = new boolean[n];
+
+		if (lockedPositions != null) {
+			for (int i = 0; i < lockedPositions.length; i++) {
+				final int wanted = lockedPositions[i];
+				if (wanted < 0) {
+					continue;
+				}
+				if (i >= n || wanted >= n || usedLockVal[wanted]) {
+					return null;
+				}
+				usedLockVal[wanted] = true;
+				pinnedSlot[i] = true;
+			}
+			for (int i = 0; i < n; i++) {
+				if (!pinnedSlot[i]) {
+					continue;
+				}
+				final int wanted = lockedPositions[i];
+				if (workingBase[i] != wanted) {
+					int found = -1;
+					for (int j = 0; j < n; j++) {
+						if (workingBase[j] == wanted) {
+							found = j;
+							break;
+						}
+					}
+					if (found < 0 || pinnedSlot[found]) {
+						return null;
+					}
+					if (keyColors[workingBase[i]] != keyColors[wanted]) {
+						return null;
+					}
+					final int tmp = workingBase[i];
+					workingBase[i] = workingBase[found];
+					workingBase[found] = tmp;
+				}
+				slotLocks[i] = i;
+			}
+		}
+
+		final int[] slotColors = new int[n];
+		for (int i = 0; i < n; i++) {
+			slotColors[i] = keyColors[workingBase[i]];
+		}
+		final int[] srcPerm = generateConstrainedPermutation(n, slotLocks, -1, slotColors, seed);
+		if (srcPerm == null) {
+			return null;
+		}
+		final int[] next = new int[n];
+		for (int i = 0; i < n; i++) {
+			next[i] = workingBase[srcPerm[i]];
+		}
+		if (!FixedLaneShuffleModifier.isValidPermutation(next, n)) {
+			return null;
+		}
+		if (lockedPositions != null) {
+			for (int i = 0; i < lockedPositions.length; i++) {
+				if (lockedPositions[i] >= 0 && next[i] != lockedPositions[i]) {
+					return null;
+				}
+			}
+		}
+		return next;
+	}
+
+	/**
+	 * Moves an unlocked key from {@code fromSlot} to {@code toSlot}, shifting only unlocked
+	 * neighbors while keeping every locked slot strictly stationary. Returns {@code null} if
+	 * {@code fromSlot} is locked or inputs are invalid.
+	 */
+	public static int[] moveLaneSkipLocked(int[] current, int[] locks, int fromSlot, int toSlot) {
+		if (current == null || current.length == 0 || current.length > MAX_LANE_COUNT
+				|| !FixedLaneShuffleModifier.isValidPermutation(current, current.length)) {
+			return null;
+		}
+		final int n = current.length;
+		if (fromSlot < 0 || fromSlot >= n || toSlot < 0 || toSlot >= n) {
+			return null;
+		}
+		if (locks != null && fromSlot < locks.length && locks[fromSlot] >= 0) {
+			return null;
+		}
+		if (fromSlot == toSlot) {
+			return current.clone();
+		}
+		final List<Integer> unlockedSlots = new ArrayList<>(n);
+		final List<Integer> unlockedVals = new ArrayList<>(n);
+		int fromUnlockedIdx = -1;
+		for (int i = 0; i < n; i++) {
+			final boolean isLocked = locks != null && i < locks.length && locks[i] >= 0;
+			if (!isLocked) {
+				if (i == fromSlot) {
+					fromUnlockedIdx = unlockedSlots.size();
+				}
+				unlockedSlots.add(i);
+				unlockedVals.add(current[i]);
+			}
+		}
+		if (fromUnlockedIdx < 0) {
+			return null;
+		}
+
+		final boolean toLocked = locks != null && toSlot < locks.length && locks[toSlot] >= 0;
+		final int targetUnlockedIdx;
+		if (!toLocked) {
+			targetUnlockedIdx = unlockedSlots.indexOf(toSlot);
+		} else if (toSlot > fromSlot) {
+			int idx = 0;
+			for (int u = 0; u < unlockedSlots.size(); u++) {
+				if (unlockedSlots.get(u) < toSlot) {
+					idx = u;
+				}
+			}
+			targetUnlockedIdx = idx;
+		} else {
+			int idx = unlockedSlots.size() - 1;
+			for (int u = 0; u < unlockedSlots.size(); u++) {
+				if (unlockedSlots.get(u) > toSlot) {
+					idx = u;
+					break;
+				}
+			}
+			targetUnlockedIdx = idx;
+		}
+		if (targetUnlockedIdx < 0) {
+			return null;
+		}
+
+		final int movingVal = unlockedVals.remove(fromUnlockedIdx);
+		unlockedVals.add(targetUnlockedIdx, movingVal);
+
+		final int[] next = current.clone();
+		for (int u = 0; u < unlockedSlots.size(); u++) {
+			next[unlockedSlots.get(u)] = unlockedVals.get(u);
+		}
+		return next;
+	}
+
+	/**
+	 * Mirrors lock slot positions across {@code 0..laneCount-1} while preserving pinned key IDs
+	 * ({@code newLocks[laneCount - 1 - i] = oldLocks[i]}). Returns {@code null} if no lock is set.
+	 */
+	public static int[] mirrorLocks(int[] locks, int laneCount) {
+		if (locks == null || laneCount <= 0 || laneCount > MAX_LANE_COUNT) {
+			return null;
+		}
+		final int[] mirrored = new int[laneCount];
+		Arrays.fill(mirrored, -1);
+		boolean any = false;
+		final int limit = Math.min(locks.length, laneCount);
+		for (int i = 0; i < limit; i++) {
+			final int v = locks[i];
+			if (v >= 0 && v < laneCount) {
+				mirrored[laneCount - 1 - i] = v;
+				any = true;
+			}
+		}
+		return any ? mirrored : null;
 	}
 
 	/** Returns the mirror permutation {@code {n-1, ..., 0}}, or {@code null} if {@code laneCount} is invalid. */

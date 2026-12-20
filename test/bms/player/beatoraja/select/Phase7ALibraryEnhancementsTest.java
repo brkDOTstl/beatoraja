@@ -3,19 +3,42 @@ package bms.player.beatoraja.select;
 import static bms.player.beatoraja.input.KeyboardQueueTestSupport.allocate;
 import static bms.player.beatoraja.input.KeyboardQueueTestSupport.set;
 
+import java.io.FilterInputStream;
+import java.io.IOException;
+import java.io.InputStream;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
+import java.net.URI;
+import java.nio.channels.SeekableByteChannel;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.AccessMode;
+import java.nio.file.CopyOption;
+import java.nio.file.DirectoryStream;
+import java.nio.file.FileStore;
+import java.nio.file.FileSystem;
+import java.nio.file.FileSystems;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.OpenOption;
 import java.nio.file.Path;
+import java.nio.file.PathMatcher;
+import java.nio.file.WatchService;
+import java.nio.file.attribute.BasicFileAttributes;
+import java.nio.file.attribute.FileAttribute;
+import java.nio.file.attribute.FileAttributeView;
+import java.nio.file.attribute.UserPrincipalLookupService;
+import java.nio.file.spi.FileSystemProvider;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 import java.util.Random;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 import com.badlogic.gdx.graphics.Color;
@@ -516,6 +539,38 @@ public final class Phase7ALibraryEnhancementsTest {
 				lookupDir.addLast(new TableLookupBar.CourseEntryBar(fx.selector, spoofedLocalWithSameTableName));
 				check(fx.barManager.findEnclosingTableBar(makeSongBar("X", 1, localShaA, true, null)) == null,
 						"#554: CourseEntryBar(source=LOCAL_COURSE) NEVER matches same-named remote TableBar");
+
+				// #573: Shared CourseDataAccessor.readFileReadOnly (single source of truth for TableHashIndex & TableLookupBar)
+				Path sharedMissingCourseDir = tempDir.resolve("never-created-course-dir");
+				CourseData[] missingRead = CourseDataAccessor.readFileReadOnly(sharedMissingCourseDir.resolve("absent.json"));
+				checkEq(0, missingRead.length, "#573: readFileReadOnly returns empty on missing file");
+				check(!Files.exists(sharedMissingCourseDir), "#573: readFileReadOnly never creates directories");
+
+				Path singleCourseFile = tempDir.resolve("single-course.json");
+				CourseData singleCourse = new CourseData();
+				singleCourse.setName("SingleObjectCourse");
+				String singleSha = "e".repeat(64);
+				singleCourse.setSong(new SongData[] { hashSong("", singleSha, "SingleStage") });
+				Json singleJson = new Json();
+				singleJson.setOutputType(com.badlogic.gdx.utils.JsonWriter.OutputType.json);
+				Files.writeString(singleCourseFile, singleJson.prettyPrint(singleCourse), StandardCharsets.UTF_8);
+
+				AtomicInteger courseOpened = new AtomicInteger();
+				AtomicInteger courseClosed = new AtomicInteger();
+				Path trackedSingleCourse = wrapPathWithStreamCounter(singleCourseFile, courseOpened, courseClosed);
+				CourseData[] parsedSingle = CourseDataAccessor.readFileReadOnly(trackedSingleCourse);
+				checkEq(1, parsedSingle.length, "#573: readFileReadOnly supports single-object JSON fallback");
+				checkEq("SingleObjectCourse", parsedSingle[0].getName(), "#573: single-object course name preserved");
+				check(courseOpened.get() >= 2 && courseOpened.get() == courseClosed.get(),
+						"#573: readFileReadOnly closes every opened stream across array->single fallback");
+
+				CourseEntry singleEntry = new CourseEntry(
+						0, CourseSource.LOCAL_COURSE, "", "Local Course", singleCourseFile.toAbsolutePath().toString(), 0,
+						"SingleObjectCourse", 1, 1, "", singleSha);
+				Bar[] singleChildren = new TableLookupBar.CourseEntryBar(fx.selector, singleEntry).getChildren();
+				checkEq(1, singleChildren.length, "#573: CourseEntryBar resolves single-object local course via shared reader");
+				checkEq(singleSha, ((SongBar) singleChildren[0]).getSongData().getSha256(),
+						"#573: CourseEntryBar resolved stage matches single-object local course");
 			}
 
 			passedSections++;
@@ -553,6 +608,50 @@ public final class Phase7ALibraryEnhancementsTest {
 			check(TableData.writeWithResult(upperJson, validTd), "writeWithResult succeeds on uppercase .JSON");
 			TableData readUpperJson = TableData.read(upperJson);
 			check(readUpperJson != null && "ValidTable".equals(readUpperJson.getName()), "TableData.read reads uppercase .JSON");
+
+			// #566: Truncated 3-byte GZIP header (.BmT and .bmt) MUST close the underlying raw InputStream immediately
+			// without waiting for GC (fails deterministically on pre-fix code where opened=160, closed=0).
+			byte[] truncatedGzipHeader = new byte[] { 0x1f, (byte) 0x8b, 0x08 };
+			Path brokenMixedBmt = tableDir.resolve("truncated_header.BmT");
+			Path brokenLowerBmt = tableDir.resolve("truncated_header.bmt");
+			Files.write(brokenMixedBmt, truncatedGzipHeader);
+			Files.write(brokenLowerBmt, truncatedGzipHeader);
+
+			AtomicInteger mixedOpened = new AtomicInteger();
+			AtomicInteger mixedClosed = new AtomicInteger();
+			Path trackedMixedBmt = wrapPathWithStreamCounter(brokenMixedBmt, mixedOpened, mixedClosed);
+			for (int i = 0; i < 160; i++) {
+				check(TableData.read(trackedMixedBmt) == null, "#566: truncated .BmT returns null on iter " + i);
+			}
+			checkEq(160, mixedOpened.get(), "#566: 160 streams opened for truncated .BmT");
+			checkEq(160, mixedClosed.get(), "#566: all 160 raw streams closed immediately for truncated .BmT (no FD leak)");
+
+			AtomicInteger lowerOpened = new AtomicInteger();
+			AtomicInteger lowerClosed = new AtomicInteger();
+			Path trackedLowerBmt = wrapPathWithStreamCounter(brokenLowerBmt, lowerOpened, lowerClosed);
+			for (int i = 0; i < 160; i++) {
+				check(TableData.read(trackedLowerBmt) == null, "#566: truncated .bmt returns null on iter " + i);
+			}
+			checkEq(160, lowerOpened.get(), "#566: 160 streams opened for truncated .bmt");
+			checkEq(160, lowerClosed.get(), "#566: all 160 raw streams closed immediately for truncated .bmt (no FD leak)");
+
+			// Recovery after bad header: overwrite with valid .BmT and verify read + close parity
+			check(TableData.writeWithResult(brokenMixedBmt, validTd), "#566: overwrite broken .BmT with valid table");
+			TableData recoveredMixed = TableData.read(trackedMixedBmt);
+			check(recoveredMixed != null && "ValidTable".equals(recoveredMixed.getName()),
+					"#566: valid .BmT reads cleanly after truncated-header failures");
+			checkEq(161, mixedOpened.get(), "#566: recovery opened stream #161");
+			checkEq(161, mixedClosed.get(), "#566: recovery closed stream #161 cleanly");
+
+			// Valid .JSON through counting wrapper also closes exactly once per open
+			AtomicInteger jsonOpened = new AtomicInteger();
+			AtomicInteger jsonClosed = new AtomicInteger();
+			Path trackedUpperJson = wrapPathWithStreamCounter(upperJson, jsonOpened, jsonClosed);
+			TableData trackedJsonTd = TableData.read(trackedUpperJson);
+			check(trackedJsonTd != null && "ValidTable".equals(trackedJsonTd.getName()),
+					"#566: valid .JSON reads cleanly through counting Path");
+			checkEq(1, jsonOpened.get(), "#566: valid .JSON opened 1 stream");
+			checkEq(1, jsonClosed.get(), "#566: valid .JSON closed 1 stream");
 
 			// Invalid TableData (non-empty name, 0 folders, 0 courses) returns false and preserves existing valid file (#442 item 4b)
 			byte[] originalBmtBytes = Files.readAllBytes(upperBmt);
@@ -1394,5 +1493,192 @@ public final class Phase7ALibraryEnhancementsTest {
 		if (expected == null ? actual != null : !expected.equals(actual)) {
 			throw new AssertionError("Assertion failed: " + msg + " (expected=" + expected + ", actual=" + actual + ")");
 		}
+	}
+
+	private static Path wrapPathWithStreamCounter(Path real, AtomicInteger opened, AtomicInteger closed) {
+		FileSystemProvider delegate = real.getFileSystem().provider();
+		FileSystemProvider countingProvider = new FileSystemProvider() {
+			@Override
+			public String getScheme() {
+				return delegate.getScheme();
+			}
+
+			@Override
+			public InputStream newInputStream(Path path, OpenOption... options) throws IOException {
+				InputStream raw = delegate.newInputStream(real, options);
+				opened.incrementAndGet();
+				AtomicBoolean once = new AtomicBoolean();
+				return new FilterInputStream(raw) {
+					@Override
+					public void close() throws IOException {
+						try {
+							super.close();
+						} finally {
+							if (once.compareAndSet(false, true)) {
+								closed.incrementAndGet();
+							}
+						}
+					}
+				};
+			}
+
+			@Override
+			public <A extends BasicFileAttributes> A readAttributes(Path path, Class<A> type, LinkOption... options)
+					throws IOException {
+				return delegate.readAttributes(real, type, options);
+			}
+
+			@Override
+			public void checkAccess(Path path, AccessMode... modes) throws IOException {
+				delegate.checkAccess(real, modes);
+			}
+
+			@Override
+			public FileSystem newFileSystem(URI uri, Map<String, ?> env) {
+				throw new UnsupportedOperationException();
+			}
+
+			@Override
+			public FileSystem getFileSystem(URI uri) {
+				throw new UnsupportedOperationException();
+			}
+
+			@Override
+			public Path getPath(URI uri) {
+				throw new UnsupportedOperationException();
+			}
+
+			@Override
+			public SeekableByteChannel newByteChannel(Path path, Set<? extends OpenOption> options,
+					FileAttribute<?>... attrs) throws IOException {
+				return delegate.newByteChannel(real, options, attrs);
+			}
+
+			@Override
+			public DirectoryStream<Path> newDirectoryStream(Path dir, DirectoryStream.Filter<? super Path> filter) {
+				throw new UnsupportedOperationException();
+			}
+
+			@Override
+			public void createDirectory(Path dir, FileAttribute<?>... attrs) {
+				throw new UnsupportedOperationException();
+			}
+
+			@Override
+			public void delete(Path path) {
+				throw new UnsupportedOperationException();
+			}
+
+			@Override
+			public void copy(Path source, Path target, CopyOption... options) {
+				throw new UnsupportedOperationException();
+			}
+
+			@Override
+			public void move(Path source, Path target, CopyOption... options) {
+				throw new UnsupportedOperationException();
+			}
+
+			@Override
+			public boolean isSameFile(Path path, Path path2) {
+				return false;
+			}
+
+			@Override
+			public boolean isHidden(Path path) {
+				return false;
+			}
+
+			@Override
+			public FileStore getFileStore(Path path) {
+				throw new UnsupportedOperationException();
+			}
+
+			@Override
+			public <V extends FileAttributeView> V getFileAttributeView(Path path, Class<V> type,
+					LinkOption... options) {
+				return delegate.getFileAttributeView(real, type, options);
+			}
+
+			@Override
+			public Map<String, Object> readAttributes(Path path, String attributes, LinkOption... options)
+					throws IOException {
+				return delegate.readAttributes(real, attributes, options);
+			}
+
+			@Override
+			public void setAttribute(Path path, String attribute, Object value, LinkOption... options) {
+				throw new UnsupportedOperationException();
+			}
+		};
+		FileSystem countingFs = new FileSystem() {
+			@Override
+			public FileSystemProvider provider() {
+				return countingProvider;
+			}
+
+			@Override
+			public void close() {
+			}
+
+			@Override
+			public boolean isOpen() {
+				return true;
+			}
+
+			@Override
+			public boolean isReadOnly() {
+				return true;
+			}
+
+			@Override
+			public String getSeparator() {
+				return FileSystems.getDefault().getSeparator();
+			}
+
+			@Override
+			public Iterable<Path> getRootDirectories() {
+				return FileSystems.getDefault().getRootDirectories();
+			}
+
+			@Override
+			public Iterable<FileStore> getFileStores() {
+				return FileSystems.getDefault().getFileStores();
+			}
+
+			@Override
+			public Set<String> supportedFileAttributeViews() {
+				return FileSystems.getDefault().supportedFileAttributeViews();
+			}
+
+			@Override
+			public Path getPath(String first, String... more) {
+				return real.getFileSystem().getPath(first, more);
+			}
+
+			@Override
+			public PathMatcher getPathMatcher(String syntaxAndPattern) {
+				return FileSystems.getDefault().getPathMatcher(syntaxAndPattern);
+			}
+
+			@Override
+			public UserPrincipalLookupService getUserPrincipalLookupService() {
+				return FileSystems.getDefault().getUserPrincipalLookupService();
+			}
+
+			@Override
+			public WatchService newWatchService() {
+				throw new UnsupportedOperationException();
+			}
+		};
+		return (Path) Proxy.newProxyInstance(
+				Path.class.getClassLoader(),
+				new Class<?>[] { Path.class },
+				(proxy, method, args) -> {
+					if ("getFileSystem".equals(method.getName())) {
+						return countingFs;
+					}
+					return method.invoke(real, args);
+				});
 	}
 }

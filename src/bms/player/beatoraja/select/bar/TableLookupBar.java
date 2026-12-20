@@ -281,7 +281,7 @@ public final class TableLookupBar extends DirectoryBar {
 				if (sourceFile != null && !sourceFile.isEmpty()) {
 					Path p = Paths.get(sourceFile);
 					if (Files.isRegularFile(p)) {
-						CourseData[] courses = readCourseFileReadOnly(p);
+						CourseData[] courses = CourseDataAccessor.readFileReadOnly(p);
 						CourseData matched = findCourse(courses, entry);
 						if (matched != null) {
 							return matched;
@@ -318,35 +318,6 @@ public final class TableLookupBar extends DirectoryBar {
 				return findCourse(local != null ? local.getCourse() : null, entry);
 			}
 			return null;
-		}
-
-		private static CourseData[] readCourseFileReadOnly(Path p) {
-			try {
-				com.badlogic.gdx.utils.Json json = new com.badlogic.gdx.utils.Json();
-				json.setIgnoreUnknownFields(true);
-				try (java.io.InputStream in = new java.io.BufferedInputStream(Files.newInputStream(p))) {
-					CourseData[] arr = json.fromJson(CourseData[].class, in);
-					if (arr != null) {
-						List<CourseData> valid = new ArrayList<>(arr.length);
-						for (CourseData cd : arr) {
-							if (cd != null && cd.validate()) {
-								valid.add(cd);
-							}
-						}
-						return valid.toArray(CourseData[]::new);
-					}
-				} catch (java.io.IOException | RuntimeException ignored) {
-				}
-				try (java.io.InputStream in = new java.io.BufferedInputStream(Files.newInputStream(p))) {
-					CourseData single = json.fromJson(CourseData.class, in);
-					if (single != null && single.validate()) {
-						return new CourseData[] { single };
-					}
-				} catch (java.io.IOException | RuntimeException ignored) {
-				}
-			} catch (RuntimeException ignored) {
-			}
-			return new CourseData[0];
 		}
 
 		private static CourseData findCourse(CourseData[] courses, CourseEntry entry) {

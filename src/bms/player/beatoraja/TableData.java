@@ -109,12 +109,12 @@ public class TableData implements Validatable {
 		if (!isBmt && !isJson) {
 			return null;
 		}
-		try (InputStream is = isBmt
-				? new GZIPInputStream(Files.newInputStream(p))
-				: Files.newInputStream(p)) {
+		try (InputStream raw = Files.newInputStream(p);
+				InputStream decompressed = isBmt ? new GZIPInputStream(raw) : null;
+				BufferedInputStream bis = new BufferedInputStream(decompressed != null ? decompressed : raw)) {
 			Json json = new Json();
 			json.setIgnoreUnknownFields(true);
-			TableData td = json.fromJson(TableData.class, new BufferedInputStream(is));
+			TableData td = json.fromJson(TableData.class, bis);
 			if (td == null || !td.validate()) {
 				td = null;
 			}

@@ -85,11 +85,12 @@ public class CourseDataAccessor {
     }
 
     /** Strictly read-only course file parser (array + single-object fallback); never creates directories. */
-    static CourseData[] readFileReadOnly(Path p) {
+    public static CourseData[] readFileReadOnly(Path p) {
         if (p == null || !Files.isRegularFile(p)) {
             return new CourseData[0];
         }
-        try (InputStream input = new BufferedInputStream(Files.newInputStream(p))) {
+        try (InputStream raw = Files.newInputStream(p);
+                InputStream input = new BufferedInputStream(raw)) {
             Json json = new Json();
             json.setIgnoreUnknownFields(true);
             CourseData[] courses = json.fromJson(CourseData[].class, input);
@@ -102,7 +103,8 @@ public class CourseDataAccessor {
         } catch (IOException | RuntimeException e) {
             // A single course object is supported as a fallback below.
         }
-        try (InputStream input = new BufferedInputStream(Files.newInputStream(p))) {
+        try (InputStream raw = Files.newInputStream(p);
+                InputStream input = new BufferedInputStream(raw)) {
             Json json = new Json();
             json.setIgnoreUnknownFields(true);
             CourseData course = json.fromJson(CourseData.class, input);

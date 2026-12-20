@@ -163,6 +163,11 @@ public final class ReplayData implements Validatable {
 	
 	public long randomoption2seed = -1;
 	/**
+	 * Static RANDOM PRNG algorithm identifier (e.g. {@code "lr2_mt19937"}).
+	 * Nullable; {@code null} in legacy replays uses standard Java {@link java.util.Random}.
+	 */
+	public String randomAlgorithm;
+	/**
 	 * DP用オプション 0:OFF 1:FLIP。旧形式の 2(BATTLE)/3(BATTLE AS) は KEY MODE CONVERT の DOUBLE MIRROR を表す
 	 */
 	public int doubleoption = 0;
@@ -245,6 +250,9 @@ public final class ReplayData implements Validatable {
 
 		keylog = keylog != null ? Validatable.removeInvalidElements(keylog) : KeyInputLog.EMPTYARRAY;
 		pattern = pattern != null ? Validatable.removeInvalidElements(pattern) : null;
+		if (randomAlgorithm != null && randomAlgorithm.isBlank()) {
+			randomAlgorithm = null;
+		}
 		if (fixedLanePattern != null) {
 			boolean valid = fixedLanePattern.length > 0 && fixedLanePattern.length <= 2;
 			boolean anyNonNullSide = false;

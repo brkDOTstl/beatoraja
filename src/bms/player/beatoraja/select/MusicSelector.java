@@ -844,6 +844,7 @@ public class MusicSelector extends MainState {
 						chartOption.randomoptionseed = replay.randomoptionseed;
 						chartOption.randomoption2 = replay.randomoption2;
 						chartOption.randomoption2seed = replay.randomoption2seed;
+						chartOption.randomAlgorithm = replay.randomAlgorithm;
 						chartOption.doubleoption = replay.doubleoption;
 						KeyModeConvert.Setting.fromReplay(replay, KeyModeConvert.Setting.NONE).writeTo(chartOption);
 						chartOption.rand = replay.rand;

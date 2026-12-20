@@ -468,13 +468,13 @@ public final class InGameMenuWave3ControlsAndVisualsTest {
 		checkEq(500, evalIntProp(NUMBER_LIFT1, fx.player), "NUMBER_LIFT1 == 500");
 		checkEq(0, evalIntProp(NUMBER_LANECOVER1, fx.player), "NUMBER_LANECOVER1 == 0");
 
-		// Step 3: setLiftRegion(0.150f) -> L=0.150, S=0.350 (visible 500)
+		// Step 3: setLiftRegion(0.150f) -> L=0.150, S=0.150 (visible 700, reversible clipping-debt repayment)
 		lr.setLiftRegion(0.150f);
 		checkFloat(0.150f, lr.getLiftRegion(), "step 3 L=0.150");
-		checkFloat(0.350f, lr.getLanecover(), "step 3 S=0.350");
+		checkFloat(0.150f, lr.getLanecover(), "step 3 S=0.150");
 		checkEq(150, evalIntProp(NUMBER_LIFT1, fx.player), "NUMBER_LIFT1 == 150");
-		checkEq(350, evalIntProp(NUMBER_LANECOVER1, fx.player), "NUMBER_LANECOVER1 == 350");
-		checkEq(350, evalIntProp(NUMBER_LANECOVER2, fx.player), "NUMBER_LANECOVER2 == 350");
+		checkEq(150, evalIntProp(NUMBER_LANECOVER1, fx.player), "NUMBER_LANECOVER1 == 150");
+		checkEq(150, evalIntProp(NUMBER_LANECOVER2, fx.player), "NUMBER_LANECOVER2 == 150");
 
 		// 2. Direct setLanecover(0.0f) allows S==0 (NO 42 floor, NO auto-off!), setLanecover(0.95f) with L=0.50 clamps to 0.50
 		lr.setLanecover(0.0f);
@@ -516,9 +516,10 @@ public final class InGameMenuWave3ControlsAndVisualsTest {
 		r.set(PlaySettingKey.ENABLE_LANECOVER, true, layer, mode, null);
 		r.set(PlaySettingKey.LIFT, .10f, layer, mode, null);
 		r.set(PlaySettingKey.LANECOVER, .20f, layer, mode, null);
-		for (float[] pair : new float[][]{{.15f,.15f}, {.50f,0f}, {.15f,.35f}}) {
-			r.adjust(PlaySettingKey.LIFT, pair[0], SettingTier.SESSION, mode, null);
-			var config = r.resolvePlayConfig(mode, null);
+		for (float[] pair : new float[][]{{.15f,.15f}, {.50f,0f}, {.15f,.15f}}) {
+			var resolver = fx.main.createSettingsResolver();
+			resolver.adjust(PlaySettingKey.LIFT, pair[0], SettingTier.SESSION, mode, null);
+			var config = resolver.resolvePlayConfig(mode, null);
 			checkFloat(pair[1], config.getLanecover(), "same-layer S compensation");
 			fx.player.refreshAllLivePlaySettingsFromMenu();
 			checkFloat(pair[1], lr.getLanecover(), "profile refresh never consumes S twice");

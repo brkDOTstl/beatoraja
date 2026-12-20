@@ -987,6 +987,11 @@ public final class RandomTrainerConfig implements Validatable {
 	 */
 	public static ExtractedPermutation extractStandardRandomPermutation(
 			Mode mode, int player, int randomOption, long seed) {
+		return extractStandardRandomPermutation(mode, player, randomOption, seed, null);
+	}
+
+	public static ExtractedPermutation extractStandardRandomPermutation(
+			Mode mode, int player, int randomOption, long seed, String randomAlgorithm) {
 		if (mode == null || player < 0 || player >= mode.player) {
 			return null;
 		}
@@ -1027,6 +1032,9 @@ public final class RandomTrainerConfig implements Validatable {
 			case RANDOM, RANDOM_EX -> {
 				if (seed < 0) {
 					return null;
+				}
+				if (opt == Random.RANDOM && LR2Random.isLr2Algorithm(randomAlgorithm)) {
+					return new ExtractedPermutation(LR2Random.lanePermutation((int) seed, n), false);
 				}
 				final java.util.Random rand = new java.util.Random(seed);
 				final int[] pool = new int[n];
@@ -1076,7 +1084,7 @@ public final class RandomTrainerConfig implements Validatable {
 		}
 		final int opt = player == 1 ? replay.randomoption2 : replay.randomoption;
 		final long seed = player == 1 ? replay.randomoption2seed : replay.randomoptionseed;
-		return extractStandardRandomPermutation(mode, player, opt, seed);
+		return extractStandardRandomPermutation(mode, player, opt, seed, replay.randomAlgorithm);
 	}
 
 	/**

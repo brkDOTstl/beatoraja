@@ -151,15 +151,33 @@ public abstract class LaneShuffleModifier extends PatternModifier {
 
 	public static class LaneRandomShuffleModifier extends LaneShuffleModifier {
 
+		private final boolean lr2Mt19937;
+
 		public LaneRandomShuffleModifier(int player, boolean isScratchLaneModify) {
+			this(player, isScratchLaneModify, false);
+		}
+
+		public LaneRandomShuffleModifier(int player, boolean isScratchLaneModify, boolean lr2Mt19937) {
 			super(player, isScratchLaneModify, true);
+			this.lr2Mt19937 = lr2Mt19937 && !isScratchLaneModify;
 			setAssistLevel(isScratchLaneModify ? AssistLevel.LIGHT_ASSIST : AssistLevel.NONE);
+		}
+
+		public boolean isLr2Mt19937() {
+			return lr2Mt19937;
 		}
 		
 		protected int[] makeRandom(int[] keys, BMSModel model) {
+			int[] result = IntStream.range(0, model.getMode().key).toArray();
+			if (lr2Mt19937) {
+				int[] perm = LR2Random.lanePermutation((int) getSeed(), keys.length);
+				for (int lane = 0; lane < keys.length; lane++) {
+					result[keys[lane]] = keys[perm[lane]];
+				}
+				return result;
+			}
 			java.util.Random rand = new java.util.Random(getSeed());
 			IntArray l = new IntArray(keys);
-			int[] result = IntStream.range(0, model.getMode().key).toArray();
 			for (int lane = 0; lane < keys.length; lane++) {
 				int r = rand.nextInt(l.size);
 				result[keys[lane]] = l.get(r);

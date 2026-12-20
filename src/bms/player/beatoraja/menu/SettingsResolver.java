@@ -2,14 +2,17 @@ package bms.player.beatoraja.menu;
 
 import java.util.Collections;
 import java.util.EnumMap;
+import java.util.HashMap;
 import java.util.Map;
 import java.util.Objects;
+import java.util.WeakHashMap;
 
 import bms.model.Mode;
 import bms.player.beatoraja.PlayConfig;
 import bms.player.beatoraja.PlaySide;
 import bms.player.beatoraja.PlayerConfig;
 import bms.player.beatoraja.SkinConfig;
+import bms.player.beatoraja.play.CoverLiftMemory;
 import bms.player.beatoraja.skin.SkinType;
 
 /**
@@ -48,10 +51,46 @@ public final class SettingsResolver {
 		}
 	}
 
+	private record CoverLiftScope(SettingTier tier, Mode mode, String skinPath) {}
+
+	private static final Map<PlayerConfig, Map<CoverLiftScope, CoverLiftMemory>> COVER_LIFT_MEMORIES =
+			Collections.synchronizedMap(new WeakHashMap<>());
+
 	private final PlayerConfig player;
 
 	public SettingsResolver(PlayerConfig player) {
 		this.player = Objects.requireNonNull(player, "player");
+	}
+
+	private static CoverLiftScope coverLiftScope(SettingTier tier, Mode mode, String skinPath) {
+		return switch (tier) {
+			case GLOBAL -> new CoverLiftScope(SettingTier.GLOBAL, null, null);
+			case MODE -> new CoverLiftScope(SettingTier.MODE, HierarchicalSettingsConfig.canonicalMode(mode), null);
+			case SESSION -> new CoverLiftScope(SettingTier.SESSION, HierarchicalSettingsConfig.canonicalMode(mode), null);
+			case SKIN -> new CoverLiftScope(SettingTier.SKIN, HierarchicalSettingsConfig.canonicalMode(mode),
+					SkinSettingsOverride.normalizeSkinPath(skinPath));
+			default -> new CoverLiftScope(tier, HierarchicalSettingsConfig.canonicalMode(mode), null);
+		};
+	}
+
+	private Map<CoverLiftScope, CoverLiftMemory> playerCoverLiftMap(boolean create) {
+		synchronized (COVER_LIFT_MEMORIES) {
+			Map<CoverLiftScope, CoverLiftMemory> map = COVER_LIFT_MEMORIES.get(player);
+			if (map == null && create) {
+				map = new HashMap<>();
+				COVER_LIFT_MEMORIES.put(player, map);
+			}
+			return map;
+		}
+	}
+
+	private void clearCoverLiftMemory(CoverLiftScope scope) {
+		final Map<CoverLiftScope, CoverLiftMemory> map = playerCoverLiftMap(false);
+		if (map != null) {
+			synchronized (map) {
+				map.remove(scope);
+			}
+		}
 	}
 
 	public PlayerConfig player() {
@@ -178,6 +217,14 @@ public final class SettingsResolver {
 	 * @throws IllegalArgumentException if the key cannot be stored at {@code tier}
 	 */
 	public boolean set(PlaySettingKey key, Object value, SettingTier tier, Mode mode, String skinPath) {
+		final boolean changed = setInternal(key, value, tier, mode, skinPath);
+		if (key == PlaySettingKey.LIFT || key == PlaySettingKey.LANECOVER) {
+			clearCoverLiftMemory(coverLiftScope(tier, mode, skinPath));
+		}
+		return changed;
+	}
+
+	private boolean setInternal(PlaySettingKey key, Object value, SettingTier tier, Mode mode, String skinPath) {
 		Objects.requireNonNull(key, "key");
 		if (!key.allows(tier)) {
 			throw new IllegalArgumentException(key + " cannot be stored at " + tier);
@@ -227,19 +274,30 @@ public final class SettingsResolver {
 		if (normalized == null) return false;
 		float amount = (Float) normalized;
 		Mode m = HierarchicalSettingsConfig.canonicalMode(mode);
-		if (!Boolean.TRUE.equals(valueAt(PlaySettingKey.ENABLE_LIFT, tier, m, skinPath))
-				|| !Boolean.TRUE.equals(valueAt(PlaySettingKey.ENABLE_LANECOVER, tier, m, skinPath))) {
-			return set(key, amount, tier, m, skinPath);
+		boolean enableLift = Boolean.TRUE.equals(valueAt(PlaySettingKey.ENABLE_LIFT, tier, m, skinPath));
+		boolean enableCover = Boolean.TRUE.equals(valueAt(PlaySettingKey.ENABLE_LANECOVER, tier, m, skinPath));
+		CoverLiftScope scope = coverLiftScope(tier, m, skinPath);
+		Map<CoverLiftScope, CoverLiftMemory> map = playerCoverLiftMap(true);
+		if (key == PlaySettingKey.LANECOVER) {
+			float prevCover = (Float) valueAt(PlaySettingKey.LANECOVER, tier, m, skinPath);
+			float lift = (Float) valueAt(PlaySettingKey.LIFT, tier, m, skinPath);
+			float clamped = (enableLift && enableCover) ? Math.min(1f - lift, amount) : amount;
+			synchronized (map) {
+				CoverLiftMemory mem = map.computeIfAbsent(scope, k -> new CoverLiftMemory());
+				mem.onCoverEdit(prevCover, clamped);
+			}
+			return setInternal(key, clamped, tier, m, skinPath);
 		}
 		float lift = (Float) valueAt(PlaySettingKey.LIFT, tier, m, skinPath);
-		if (key == PlaySettingKey.LANECOVER) {
-			return set(key, Math.min(1f - lift, amount), tier, m, skinPath);
-		}
 		float cover = (Float) valueAt(PlaySettingKey.LANECOVER, tier, m, skinPath);
-		if (!set(key, amount, tier, m, skinPath)) return false;
-		float adjusted = Math.max(0, Math.min(1f - amount, cover + lift - amount));
-		if (!PlaySettingKey.LANECOVER.sameValue(cover, adjusted)) {
-			set(PlaySettingKey.LANECOVER, adjusted, tier, m, skinPath);
+		if (!setInternal(key, amount, tier, m, skinPath)) return false;
+		final float nextCover;
+		synchronized (map) {
+			CoverLiftMemory mem = map.computeIfAbsent(scope, k -> new CoverLiftMemory());
+			nextCover = mem.applyLift(cover, lift, amount, enableLift, enableCover);
+		}
+		if (enableLift && enableCover && !PlaySettingKey.LANECOVER.sameValue(cover, nextCover)) {
+			setInternal(PlaySettingKey.LANECOVER, nextCover, tier, m, skinPath);
 		}
 		return true;
 	}
@@ -267,13 +325,18 @@ public final class SettingsResolver {
 		if (s != null && !s.isEmpty()) { s.clear(); changed = true; }
 		PlaySettingsLayer p = h.playerSessionIfPresent();
 		if (p != null && !p.isEmpty()) { p.clear(); changed = true; }
+		clearCoverLiftMemory(coverLiftScope(SettingTier.SESSION, mode, null));
 		return changed;
 	}
 
 	/** Undo Session (撤销本次) for one key. */
 	public boolean undoSession(PlaySettingKey key, Mode mode) {
 		PlaySettingsLayer s = key.isPlayConfigKey() ? h().sessionIfPresent(mode) : h().playerSessionIfPresent();
-		return s != null && s.remove(key);
+		boolean changed = s != null && s.remove(key);
+		if (key == PlaySettingKey.LIFT || key == PlaySettingKey.LANECOVER) {
+			clearCoverLiftMemory(coverLiftScope(SettingTier.SESSION, mode, null));
+		}
+		return changed;
 	}
 
 	/**
@@ -288,6 +351,9 @@ public final class SettingsResolver {
 		if (!key.allows(tier)) return false;
 		final HierarchicalSettingsConfig h = h();
 		final Mode m = HierarchicalSettingsConfig.canonicalMode(mode);
+		if (key == PlaySettingKey.LIFT || key == PlaySettingKey.LANECOVER) {
+			clearCoverLiftMemory(coverLiftScope(tier, m, skinPath));
+		}
 		switch (tier) {
 		case SESSION:
 			return undoSession(key, m);
@@ -377,6 +443,7 @@ public final class SettingsResolver {
 		for (PlaySettingKey key : p.getValues().keys()) {
 			if (key.allows(tier)) set(key, p.getValues().get(key), tier, mode, skinPath);
 		}
+		clearCoverLiftMemory(coverLiftScope(tier, mode, skinPath));
 		return true;
 	}
 
@@ -450,6 +517,7 @@ public final class SettingsResolver {
 		for (PlaySettingKey key : PlaySettingKey.values()) {
 			if (key.isPlayConfigKey()) s.set(key, key.read(replayConfig));
 		}
+		clearCoverLiftMemory(coverLiftScope(SettingTier.SESSION, m, null));
 	}
 
 	// ---- legacy coherence ----------------------------------------------------------------------

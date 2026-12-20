@@ -99,6 +99,10 @@ public abstract class PatternModifier {
      * @return
      */
     public static PatternModifier create(int id, int player, Mode mode, PlayerConfig config) {
+		return create(id, player, mode, config, false);
+	}
+
+    public static PatternModifier create(int id, int player, Mode mode, PlayerConfig config, boolean useLr2Random) {
 		final Random chartOprion = Random.getRandom(id, mode);
 		PatternModifier pm = switch (chartOprion) {
 			case IDENTITY -> new PatternModifier() {
@@ -110,7 +114,7 @@ public abstract class PatternModifier {
 			case MIRROR_EX -> new LaneMirrorShuffleModifier(player, true);
 			case ROTATE -> new LaneRotateShuffleModifier(player, false);
 			case ROTATE_EX -> new LaneRotateShuffleModifier(player, true);
-			case RANDOM -> new LaneRandomShuffleModifier(player, false);
+			case RANDOM -> new LaneRandomShuffleModifier(player, false, useLr2Random);
 			case RANDOM_EX -> new LaneRandomShuffleModifier(player, true);
 			case CROSS -> new LaneCrossShuffleModifier(player, false);
 			case RANDOM_PLAYABLE -> new LanePlayableRandomShuffleModifier(player, false);

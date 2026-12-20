@@ -345,6 +345,7 @@ public class BMSPlayer extends MainState {
 				playinfo.randomoptionseed = rd.randomoptionseed;
 				playinfo.randomoption2 = rd.randomoption2;
 				playinfo.randomoption2seed = rd.randomoption2seed;
+				playinfo.randomAlgorithm = rd.randomAlgorithm;
 				playinfo.doubleoption = KeyModeConvert.normalizeDoubleOption(rd.doubleoption);
 				playinfo.arrangementMode = rd.arrangementMode;
 				playinfo.arrangementModes = ReplayData.copyArrangementModes(rd.arrangementModes);
@@ -383,6 +384,12 @@ public class BMSPlayer extends MainState {
 			final int[][] liveAppliedFixed = liveTrainerArrangement ? new int[randomMode.player][] : null;
 			final String[] liveAppliedModes = liveTrainerArrangement ? new String[randomMode.player] : null;
 			boolean anyLiveFixedApplied = false;
+
+			final boolean seedRestored = rd != null || playinfo.randomoptionseed != -1 || playinfo.randomoption2seed != -1;
+			final PrimaryScoringSelection liveSelectionForRandom = seedRestored ? null
+					: PrimaryScoringSelection.resolve(config.getPrimaryScoringRule(resource.getOriginalMode()), model, resource, config.getGauge());
+			final boolean useLr2StaticRandom = shouldUseLr2StaticRandom(seedRestored, playinfo.randomAlgorithm, targetMode, liveSelectionForRandom);
+			boolean appliedLr2StaticRandom = false;
 
 			Array<PatternModifier> mods = new Array<PatternModifier>();
 			if (randomAfterConvert) {
@@ -437,7 +444,10 @@ public class BMSPlayer extends MainState {
 					mods.add(fixed2P);
 					Logger.getGlobal().info("固定/制約譜面オプション(2P) : " + Arrays.toString(fixed2P.getKeyPermutation()));
 				} else {
-					PatternModifier pm = PatternModifier.create(playinfo.randomoption2, 1, randomMode, config);
+					PatternModifier pm = PatternModifier.create(playinfo.randomoption2, 1, randomMode, config, useLr2StaticRandom);
+					if (pm instanceof LaneRandomShuffleModifier lrm && lrm.isLr2Mt19937()) {
+						appliedLr2StaticRandom = true;
+					}
 					if(playinfo.randomoption2seed != -1) {
 						pm.setSeed(playinfo.randomoption2seed);
 					} else {
@@ -491,7 +501,10 @@ public class BMSPlayer extends MainState {
 				mods.add(fixed1P);
 				Logger.getGlobal().info("固定/制約譜面オプション(1P) : " + Arrays.toString(fixed1P.getKeyPermutation()));
 			} else {
-				PatternModifier pm = PatternModifier.create(playinfo.randomoption, 0, randomMode, config);
+				PatternModifier pm = PatternModifier.create(playinfo.randomoption, 0, randomMode, config, useLr2StaticRandom);
+				if (pm instanceof LaneRandomShuffleModifier lrm && lrm.isLr2Mt19937()) {
+					appliedLr2StaticRandom = true;
+				}
 				if(playinfo.randomoptionseed != -1) {
 					pm.setSeed(playinfo.randomoptionseed);
 				} else {
@@ -500,6 +513,7 @@ public class BMSPlayer extends MainState {
 				mods.add(pm);
 				Logger.getGlobal().info("譜面オプション(1P) :  " + playinfo.randomoption + ", Seed : " + playinfo.randomoptionseed);
 			}
+			playinfo.randomAlgorithm = appliedLr2StaticRandom ? LR2Random.ALGORITHM_LR2_MT19937 : null;
 			if (anyLiveFixedApplied) {
 				playinfo.arrangementModes = liveAppliedModes;
 				playinfo.arrangementMode = constrainedApplied
@@ -916,6 +930,24 @@ public class BMSPlayer extends MainState {
 				: rd.arrangementMode;
 	}
 
+	static long packScoreSeed(int playerCount, long seed1, long seed2) {
+		if (playerCount == 2) {
+			if (seed1 < 0 && seed2 < 0) {
+				return seed2 * LR2Random.SEED_PACK_MODULUS + seed1;
+			}
+			return Math.max(0L, seed2) * LR2Random.SEED_PACK_MODULUS + Math.max(0L, seed1);
+		}
+		return seed1;
+	}
+
+	static boolean shouldUseLr2StaticRandom(boolean seedRestored, String restoredAlgorithm, Mode targetMode,
+			PrimaryScoringSelection liveSelection) {
+		if (seedRestored) {
+			return LR2Random.isLr2Algorithm(restoredAlgorithm);
+		}
+		return targetMode == null && liveSelection != null && liveSelection.effective() == SecondaryScoringRule.LR2;
+	}
+
 	/** Replay modifiers are restored without changing the user's current configuration. */
 	private void restoreReplayChart(ReplayData source) {
 		chartReplay = source;
@@ -923,6 +955,7 @@ public class BMSPlayer extends MainState {
 		playinfo.randomoptionseed = source.randomoptionseed;
 		playinfo.randomoption2 = source.randomoption2;
 		playinfo.randomoption2seed = source.randomoption2seed;
+		playinfo.randomAlgorithm = source.randomAlgorithm;
 		playinfo.doubleoption = KeyModeConvert.normalizeDoubleOption(source.doubleoption);
 		playinfo.rand = source.rand;
 		playinfo.chartModifiers = source.chartModifiers;
@@ -1443,6 +1476,7 @@ public class BMSPlayer extends MainState {
 					if (!resource.isUpdateScore() && !isBattle() && !resource.getPlayProvenance().isManualMarked()) {
 						resource.getReplayData().randomoptionseed = -1;
 						resource.getReplayData().randomoption2seed = -1;
+						resource.getReplayData().randomAlgorithm = null;
 						resource.getReplayData().fixedLanePattern = null;
 						resource.getReplayData().arrangementMode = null;
 						resource.getReplayData().arrangementModes = null;
@@ -1451,6 +1485,7 @@ public class BMSPlayer extends MainState {
 					} else if (input.startPressed()) {
 						resource.getReplayData().randomoptionseed = -1;
 						resource.getReplayData().randomoption2seed = -1;
+						resource.getReplayData().randomAlgorithm = null;
 						resource.getReplayData().fixedLanePattern = null;
 						resource.getReplayData().arrangementMode = null;
 						resource.getReplayData().arrangementModes = null;
@@ -2254,6 +2289,7 @@ public class BMSPlayer extends MainState {
 		if (resource.getPlayMode().mode == BMSPlayerMode.Mode.PLAY && resource.getReplayData() != null) {
 			resource.getReplayData().randomoptionseed = -1;
 			resource.getReplayData().randomoption2seed = -1;
+			resource.getReplayData().randomAlgorithm = null;
 			resource.getReplayData().fixedLanePattern = null;
 			resource.getReplayData().arrangementMode = null;
 			resource.getReplayData().arrangementModes = null;
@@ -2440,7 +2476,7 @@ public class BMSPlayer extends MainState {
 		score.setGauge(gauge.isTypeChanged() ? -1 : gauge.getType());
 		score.setOption(playinfo.randomoption + (model.getMode().player == 2
 				? (playinfo.randomoption2 * 10 + playinfo.doubleoption * 100) : 0));
-		score.setSeed((model.getMode().player == 2 ? playinfo.randomoption2seed * 65536 * 256 : 0) + playinfo.randomoptionseed);
+		score.setSeed(packScoreSeed(model.getMode().player, playinfo.randomoptionseed, playinfo.randomoption2seed));
 		score.encodeGhost(judge.getGhost());
 		// リプレイデータ保存。スコア保存されない場合はリプレイ保存しない
 		final ReplayData replay = resource.getReplayData();
@@ -2469,6 +2505,7 @@ public class BMSPlayer extends MainState {
 		replay.randomoptionseed = playinfo.randomoptionseed;
 		replay.randomoption2 = playinfo.randomoption2;
 		replay.randomoption2seed = playinfo.randomoption2seed;
+		replay.randomAlgorithm = playinfo.randomAlgorithm;
 		replay.doubleoption = playinfo.doubleoption;
 		replay.arrangementMode = playinfo.arrangementMode;
 		replay.arrangementModes = ReplayData.copyArrangementModes(playinfo.arrangementModes);
@@ -2504,7 +2541,7 @@ public class BMSPlayer extends MainState {
 		score.setPlaytime(playTimeTracker.getPlaytime());
 		score.setOption(playinfo.randomoption + (model.getMode().player == 2
 				? playinfo.randomoption2 * 10 + playinfo.doubleoption * 100 : 0));
-		score.setSeed((model.getMode().player == 2 ? playinfo.randomoption2seed * 65536 * 256 : 0) + playinfo.randomoptionseed);
+		score.setSeed(packScoreSeed(model.getMode().player, playinfo.randomoptionseed, playinfo.randomoption2seed));
 		score.setAssist(scoringAssist);
 		score.setDeviceType(main.getInputProcessor().getDeviceType());
 		score.setSkin(getSkin().header.getName());

@@ -150,8 +150,13 @@ final class AudioMixer {
 	}
 
 	/**
-	 * 同一音源・同一チャンネルの再生中入力を停止し、単一ロック内で先頭から再割り当てする。
+	 * 同一チャンネルの再生中入力を停止し、単一ロック内で先頭から再割り当てする。
 	 * {@link #stop(PCM, int)} と {@link #put} を分離した場合に生じるブロック間の無音ギャップを防ぐ。
+	 * <p>
+	 * 非負チャンネル ({@code channel >= 0}、譜面のWAV/ピッチチャンネル) はバスを跨いで同一チャンネル上で
+	 * 再生中の任意の {@link PCM} を単一ロック内で原子的に置換する（全スロット使用中を含む）。
+	 * 負チャンネル ({@code channel < 0}、例: {@link AudioBus#SYSTEM} の {@code -1}) は
+	 * {@code (pcm, channel)} 一致で扱うため、異なるシステム音は互いに分離される。
 	 *
 	 * @return 入力ID。空きがない場合、音源がnullの場合、クローズ済みの場合は-1
 	 */
@@ -168,7 +173,7 @@ final class AudioMixer {
 					if (target == -1) {
 						target = i;
 					}
-				} else if (input.pcm == pcm && input.channel == channel) {
+				} else if (matchesChannel(input, pcm, channel)) {
 					clearSlot(input);
 					if (target == -1) {
 						target = i;
@@ -214,7 +219,7 @@ final class AudioMixer {
 		synchronized (inputs) {
 			for (int i = 0; i < activeHighWater; i++) {
 				Input input = inputs[i];
-				if (input.pcm == pcm && input.channel == channel) {
+				if (input.pos != -1 && matchesChannel(input, pcm, channel)) {
 					input.volume = volume;
 				}
 			}
@@ -249,7 +254,7 @@ final class AudioMixer {
 		synchronized (inputs) {
 			for (int i = 0; i < activeHighWater; i++) {
 				Input input = inputs[i];
-				if (input.pcm == pcm && input.channel == channel) {
+				if (input.pos != -1 && matchesChannel(input, pcm, channel)) {
 					clearSlot(input);
 				}
 			}
@@ -278,6 +283,10 @@ final class AudioMixer {
 
 	private void trimInactiveTail() {
 		while (activeHighWater > 0 && inputs[activeHighWater - 1].pos == -1) activeHighWater--;
+	}
+
+	private static boolean matchesChannel(Input input, PCM pcm, int channel) {
+		return input.channel == channel && (channel >= 0 || input.pcm == pcm);
 	}
 
 	private static void clearSlot(Input input) {

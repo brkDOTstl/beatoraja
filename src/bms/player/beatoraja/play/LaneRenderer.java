@@ -253,6 +253,14 @@ public class LaneRenderer implements Disposable {
 	}
 
 	private boolean coverHiddenWithStart;
+	private CoverLiftMemory coverLiftMemory;
+
+	private CoverLiftMemory coverLiftMemory() {
+		if (coverLiftMemory == null) {
+			coverLiftMemory = new CoverLiftMemory();
+		}
+		return coverLiftMemory;
+	}
 
 	void toggleCoverFromStart() {
 		boolean wasEnabled = isEnableLanecover();
@@ -263,11 +271,12 @@ public class LaneRenderer implements Disposable {
 	public void setLiftRegion(float liftRegion) {
 		final float prevLift = MathUtils.clamp(playconfig.getLift(), 0f, 1f);
 		final float nextLift = MathUtils.clamp(liftRegion, 0f, 1f);
+		final float prevCover = MathUtils.clamp(playconfig.getLanecover(), 0f, 1f);
+		final boolean coverLinked = playconfig.isEnablelanecover() || coverHiddenWithStart;
+		final float nextCover = coverLiftMemory().applyLift(
+				prevCover, prevLift, nextLift, playconfig.isEnablelift(), coverLinked);
 		playconfig.setLift(nextLift);
-		if (playconfig.isEnablelift() && (playconfig.isEnablelanecover() || coverHiddenWithStart)) {
-			final float prevCover = MathUtils.clamp(playconfig.getLanecover(), 0f, 1f);
-			final float maxCover = Math.max(0f, 1f - nextLift);
-			final float nextCover = MathUtils.clamp(prevCover - (nextLift - prevLift), 0f, maxCover);
+		if (playconfig.isEnablelift() && coverLinked) {
 			playconfig.setLanecover(nextCover);
 			final double targetBpm = resolveSpeedTargetBpm();
 			if (targetBpm > 0) {
@@ -280,8 +289,13 @@ public class LaneRenderer implements Disposable {
 		playconfig.setEnablelift(enableLift);
 		if (playconfig.isEnablelanecover()) {
 			if (enableLift) {
+				final float prevCover = MathUtils.clamp(playconfig.getLanecover(), 0f, 1f);
 				final float maxCover = Math.max(0f, 1f - MathUtils.clamp(playconfig.getLift(), 0f, 1f));
-				playconfig.setLanecover(MathUtils.clamp(playconfig.getLanecover(), 0f, maxCover));
+				final float clamped = MathUtils.clamp(prevCover, 0f, maxCover);
+				if (clamped != prevCover) {
+					coverLiftMemory().onCoverEdit(prevCover, clamped);
+					playconfig.setLanecover(clamped);
+				}
 			}
 			final double targetBpm = resolveSpeedTargetBpm();
 			if (targetBpm > 0) {
@@ -302,10 +316,13 @@ public class LaneRenderer implements Disposable {
 	}
 	
 	public void setLanecover(float lanecover) {
+		final float prevCover = MathUtils.clamp(playconfig.getLanecover(), 0f, 1f);
 		final float maxCover = playconfig.isEnablelift()
 				? Math.max(0f, 1f - MathUtils.clamp(playconfig.getLift(), 0f, 1f))
 				: 1f;
-		playconfig.setLanecover(MathUtils.clamp(lanecover, 0f, maxCover));
+		final float clamped = MathUtils.clamp(lanecover, 0f, maxCover);
+		coverLiftMemory().onCoverEdit(prevCover, clamped);
+		playconfig.setLanecover(clamped);
 		playconfig.normalizeLaneCover(false);
 		if (basebpm > 0) {
 			resetHispeed(basebpm);
@@ -316,8 +333,13 @@ public class LaneRenderer implements Disposable {
 		coverHiddenWithStart = false;
 		playconfig.setEnablelanecover(b);
 		if (b && playconfig.isEnablelift()) {
+			final float prevCover = MathUtils.clamp(playconfig.getLanecover(), 0f, 1f);
 			final float maxCover = Math.max(0f, 1f - MathUtils.clamp(playconfig.getLift(), 0f, 1f));
-			playconfig.setLanecover(MathUtils.clamp(playconfig.getLanecover(), 0f, maxCover));
+			final float clamped = MathUtils.clamp(prevCover, 0f, maxCover);
+			if (clamped != prevCover) {
+				coverLiftMemory().onCoverEdit(prevCover, clamped);
+				playconfig.setLanecover(clamped);
+			}
 			final double targetBpm = resolveSpeedTargetBpm();
 			if (targetBpm > 0) {
 				resetHispeed(targetBpm);

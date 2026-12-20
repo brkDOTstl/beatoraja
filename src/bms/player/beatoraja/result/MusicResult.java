@@ -543,6 +543,7 @@ public class MusicResult extends AbstractResult {
 						// オプションを変更せず同じ譜面でリプレイ
 						resource.getReplayData().randomoptionseed = -1;
 						resource.getReplayData().randomoption2seed = -1;
+						resource.getReplayData().randomAlgorithm = null;
 						resource.getReplayData().fixedLanePattern = null;
 						resource.getReplayData().arrangementMode = null;
 						resource.getReplayData().arrangementModes = null;
@@ -559,6 +560,7 @@ public class MusicResult extends AbstractResult {
 							Logger.getGlobal().info("アシストモード時は同じ譜面でリプレイできません");
 							resource.getReplayData().randomoptionseed = -1;
 							resource.getReplayData().randomoption2seed = -1;
+							resource.getReplayData().randomAlgorithm = null;
 							resource.getReplayData().fixedLanePattern = null;
 							resource.getReplayData().arrangementMode = null;
 							resource.getReplayData().arrangementModes = null;

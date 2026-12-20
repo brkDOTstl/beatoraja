@@ -16,7 +16,9 @@ import bms.player.beatoraja.PlayConfig;
 import bms.player.beatoraja.PlaySide;
 import bms.player.beatoraja.PlayerConfig;
 import bms.player.beatoraja.PlayerResource;
+import bms.player.beatoraja.pattern.RandomTrainerConfig;
 import bms.player.beatoraja.play.BMSPlayer;
+import bms.player.beatoraja.play.PlayProvenance;
 import bms.player.beatoraja.preview.PreviewGuard;
 import bms.player.beatoraja.result.CourseResult;
 import bms.player.beatoraja.result.MusicResult;
@@ -25,9 +27,11 @@ import bms.player.beatoraja.select.BarSorter;
 import bms.player.beatoraja.select.MusicSelectCommand;
 import bms.player.beatoraja.select.MusicSelector;
 import bms.player.beatoraja.select.bar.Bar;
+import bms.player.beatoraja.select.bar.GradeBar;
 import bms.player.beatoraja.select.bar.SongBar;
 import bms.player.beatoraja.select.bar.TableBar;
 import bms.player.beatoraja.skin.SkinType;
+import bms.player.beatoraja.song.SongData;
 
 /**
  * Pure-Java, headless-testable controller for the unified native ESC in-game menu.
@@ -39,6 +43,7 @@ import bms.player.beatoraja.skin.SkinType;
 public final class InGameMenuController {
 
 	public static final String SUBLAYER_PLAY_SETTINGS = "play-settings";
+	public static final String SUBLAYER_RANDOM_TRAINER = InGameMenuState.SUBLAYER_RANDOM_TRAINER;
 	public static final String SUBLAYER_SKIN_SETTINGS = SkinSettingsController.SUBLAYER_ID;
 	public static final String SUBLAYER_PRESETS = "presets";
 	public static final String SUBLAYER_SYSTEM_SETTINGS = InGameMenuState.SUBLAYER_SYSTEM_SETTINGS;
@@ -57,6 +62,7 @@ public final class InGameMenuController {
 	public enum View {
 		ROOT(null, "主菜单"),
 		PLAY_SETTINGS(SUBLAYER_PLAY_SETTINGS, "游玩设置"),
+		RANDOM_TRAINER(SUBLAYER_RANDOM_TRAINER, "随机与训练"),
 		SKIN_SETTINGS(SUBLAYER_SKIN_SETTINGS, "皮肤设置"),
 		PRESETS(SUBLAYER_PRESETS, "自定义预设"),
 		SYSTEM_SETTINGS(SUBLAYER_SYSTEM_SETTINGS, "系统设置"),
@@ -98,6 +104,7 @@ public final class InGameMenuController {
 		ABORT_PLAY,
 		LIBRARY,
 		PLAY_SETTINGS,
+		RANDOM_TRAINER,
 		SKIN_SETTINGS,
 		PRESETS,
 		SYSTEM_SETTINGS,
@@ -198,6 +205,7 @@ public final class InGameMenuController {
 
 	private final MainController main;
 	private final SkinSettingsController skinSettingsController;
+	private final RandomTrainerMenuController randomTrainerMenuController;
 
 	private View currentView = View.ROOT;
 	private Mode selectedMode = Mode.BEAT_7K;
@@ -215,16 +223,27 @@ public final class InGameMenuController {
 	}
 
 	public InGameMenuController(MainController main, SkinSettingsController skinSettingsController) {
+		this(main, skinSettingsController, new RandomTrainerMenuController(main));
+	}
+
+	InGameMenuController(MainController main, SkinSettingsController skinSettingsController,
+			RandomTrainerMenuController randomTrainerMenuController) {
 		this.main = Objects.requireNonNull(main, "main");
 		this.skinSettingsController = Objects.requireNonNull(skinSettingsController, "skinSettingsController");
+		this.randomTrainerMenuController = Objects.requireNonNull(randomTrainerMenuController, "randomTrainerMenuController");
 		final InGameMenuState state = main.getInGameMenuState();
 		if (state != null) {
 			state.setSubLayerPopListener(this::onSubLayerPopped);
+			state.setBackInterceptor(this::consumePendingBackInteraction);
 		}
 	}
 
 	public SkinSettingsController getSkinSettingsController() {
 		return skinSettingsController;
+	}
+
+	public RandomTrainerMenuController getRandomTrainerMenuController() {
+		return randomTrainerMenuController;
 	}
 
 	public SystemSettingsController getSystemSettingsController() {
@@ -258,6 +277,9 @@ public final class InGameMenuController {
 		if (currentView == View.SYSTEM_SETTINGS && main.getSystemSettingsController().consumeDirty()) {
 			wasDirty = true;
 		}
+		if (currentView == View.RANDOM_TRAINER && randomTrainerMenuController.consumeDirty()) {
+			wasDirty = true;
+		}
 		return wasDirty;
 	}
 
@@ -277,6 +299,7 @@ public final class InGameMenuController {
 	 */
 	public void onMenuModeChanged(MenuInputMode nextMode) {
 		setAdjustMode(false);
+		randomTrainerMenuController.cancelSwapSelection();
 		focusedIndex = 0;
 		focusChanged = true;
 		if (nextMode != null && nextMode.isOpen()) {
@@ -296,6 +319,9 @@ public final class InGameMenuController {
 		if (SUBLAYER_SKIN_SETTINGS.equals(popped) && skinSettingsController.hasUnsavedOffsetEdits()) {
 			skinSettingsController.cancel();
 		}
+		if (SUBLAYER_RANDOM_TRAINER.equals(popped)) {
+			randomTrainerMenuController.cancelSwapSelection();
+		}
 		setAdjustMode(false);
 		syncViewFromMenuState();
 		focusedIndex = 0;
@@ -314,14 +340,68 @@ public final class InGameMenuController {
 
 	private void syncInitialMode() {
 		final MainState current = main.getCurrentState();
-		if (current instanceof BMSPlayer play && play.getMode() != null) {
-			selectedMode = HierarchicalSettingsConfig.canonicalMode(play.getMode());
-			return;
+		if (current instanceof BMSPlayer play) {
+			final Mode playMode = RandomTrainerMenuController.safePlayMode(play);
+			if (playMode != null) {
+				selectedMode = HierarchicalSettingsConfig.canonicalMode(playMode);
+				return;
+			}
+		}
+		if (current instanceof MusicSelector selector) {
+			final Mode selectorMode = resolveSelectedSelectorMode(selector);
+			if (selectorMode != null) {
+				selectedMode = HierarchicalSettingsConfig.canonicalMode(selectorMode);
+				return;
+			}
 		}
 		final PlayerResource resource = main.getPlayerResource();
 		if (resource != null && resource.getBMSModel() != null && resource.getBMSModel().getMode() != null) {
 			selectedMode = HierarchicalSettingsConfig.canonicalMode(resource.getBMSModel().getMode());
 		}
+	}
+
+	private static Mode resolveSelectedSelectorMode(MusicSelector selector) {
+		if (selector == null) {
+			return null;
+		}
+		Bar selected = null;
+		try {
+			selected = selector.getSelectedBar();
+		} catch (RuntimeException ignored) {
+		}
+		if (selected == null) {
+			try {
+				final BarManager manager = selector.getBarManager();
+				selected = manager != null ? manager.getSelected() : null;
+			} catch (RuntimeException ignored) {
+			}
+		}
+		if (selected instanceof SongBar sb && sb.getSongData() != null) {
+			return modeFromId(sb.getSongData().getMode());
+		}
+		if (selected instanceof GradeBar gb && gb.getSongDatas() != null) {
+			for (SongData song : gb.getSongDatas()) {
+				if (song != null) {
+					final Mode m = modeFromId(song.getMode());
+					if (m != null) {
+						return m;
+					}
+				}
+			}
+		}
+		return null;
+	}
+
+	private static Mode modeFromId(int modeId) {
+		if (modeId <= 0) {
+			return null;
+		}
+		for (Mode m : Mode.values()) {
+			if (m.id == modeId) {
+				return m;
+			}
+		}
+		return null;
 	}
 
 	// ---- View navigation -----------------------------------------------------------------------
@@ -335,6 +415,9 @@ public final class InGameMenuController {
 		if (currentView == View.SKIN_SETTINGS && resolved != View.SKIN_SETTINGS
 				&& skinSettingsController.hasUnsavedOffsetEdits()) {
 			skinSettingsController.cancel();
+		}
+		if (currentView == View.RANDOM_TRAINER && resolved != View.RANDOM_TRAINER) {
+			randomTrainerMenuController.cancelSwapSelection();
 		}
 		setAdjustMode(false);
 		clearStatus();
@@ -355,6 +438,8 @@ public final class InGameMenuController {
 				state.setDraggablePanelActive(false);
 				if (resolved == View.PLAY_SETTINGS) {
 					syncInitialMode();
+				} else if (resolved == View.RANDOM_TRAINER) {
+					randomTrainerMenuController.onOpened();
 				} else if (resolved == View.SYSTEM_SETTINGS) {
 					main.getSystemSettingsController().onOpened();
 				}
@@ -369,13 +454,25 @@ public final class InGameMenuController {
 		openView(View.SKIN_SETTINGS);
 	}
 
-	/**
-	 * Exits adjust mode first; otherwise peels strictly 1 layer via {@link InGameMenuState#handleBack()}.
-	 */
-	public InGameMenuState.EscLayerResult handleBackAction() {
+	private boolean consumePendingBackInteraction() {
 		if (adjustMode) {
 			setAdjustMode(false);
 			dirty = true;
+			return true;
+		}
+		if (getCurrentView() == View.RANDOM_TRAINER && randomTrainerMenuController.cancelSwapSelection()) {
+			dirty = true;
+			return true;
+		}
+		return false;
+	}
+
+	/**
+	 * Exits adjust mode or pending lane swap selection first; otherwise peels strictly 1 layer via
+	 * {@link InGameMenuState#handleBack()}.
+	 */
+	public InGameMenuState.EscLayerResult handleBackAction() {
+		if (consumePendingBackInteraction()) {
 			return InGameMenuState.EscLayerResult.NONE;
 		}
 		if (currentView == View.SKIN_SETTINGS && skinSettingsController.hasUnsavedOffsetEdits()) {
@@ -397,6 +494,7 @@ public final class InGameMenuController {
 		if (skinSettingsController.hasUnsavedOffsetEdits()) {
 			skinSettingsController.cancel();
 		}
+		randomTrainerMenuController.cancelSwapSelection();
 		setAdjustMode(false);
 		final InGameMenuState state = main.getInGameMenuState();
 		if (state != null) {
@@ -436,6 +534,7 @@ public final class InGameMenuController {
 		final List<RootAction> actions = new ArrayList<>();
 		final boolean canSkin = current != null && current.canSwitchSkinFromMenu();
 		final String pendingHint = isPendingRestartSwitch() ? "重启生效: " + getPendingPlayerSwitchId() : "";
+		final String randomTrainerHint = buildRandomTrainerRootHint();
 
 		if (current instanceof BMSPlayer play) {
 			final boolean canRestart = play.canRestartFromInGameMenu();
@@ -444,6 +543,7 @@ public final class InGameMenuController {
 					canRestart ? "" : "当前模式不支持重开"));
 			actions.add(new RootAction(RootActionId.ABORT_PLAY, "返回选曲 / 结束本局", true, "长按ESC"));
 			actions.add(new RootAction(RootActionId.PLAY_SETTINGS, "游玩设置", true, "4层设置"));
+			actions.add(new RootAction(RootActionId.RANDOM_TRAINER, "随机与训练", true, randomTrainerHint));
 			actions.add(new RootAction(RootActionId.SKIN_SETTINGS, "皮肤设置", canSkin,
 					canSkin ? "可拖动浮窗" : "当前不可切换"));
 			actions.add(new RootAction(RootActionId.HOTKEY_SETTINGS, "快捷键菜单", true, ""));
@@ -454,6 +554,7 @@ public final class InGameMenuController {
 			actions.add(new RootAction(RootActionId.RESUME, "继续选曲", true, "ESC"));
 			actions.add(new RootAction(RootActionId.LIBRARY, "曲库与工具", true, "最近游玩 / 反查 / 扫描 / 刷新表"));
 			actions.add(new RootAction(RootActionId.PLAY_SETTINGS, "游玩设置", true, "4层设置"));
+			actions.add(new RootAction(RootActionId.RANDOM_TRAINER, "随机与训练", true, randomTrainerHint));
 			actions.add(new RootAction(RootActionId.SKIN_SETTINGS, "皮肤设置", canSkin,
 					canSkin ? "可拖动浮窗" : "当前不可切换"));
 			actions.add(new RootAction(RootActionId.HOTKEY_SETTINGS, "快捷键菜单", true, ""));
@@ -464,6 +565,7 @@ public final class InGameMenuController {
 		} else {
 			actions.add(new RootAction(RootActionId.RESUME, "继续结算", true, "ESC"));
 			actions.add(new RootAction(RootActionId.PLAY_SETTINGS, "游玩设置", true, "4层设置"));
+			actions.add(new RootAction(RootActionId.RANDOM_TRAINER, "随机与训练", true, randomTrainerHint));
 			actions.add(new RootAction(RootActionId.SKIN_SETTINGS, "皮肤设置", canSkin,
 					canSkin ? "可拖动浮窗" : "当前不可切换"));
 			actions.add(new RootAction(RootActionId.HOTKEY_SETTINGS, "快捷键菜单", true, ""));
@@ -473,6 +575,18 @@ public final class InGameMenuController {
 			actions.add(new RootAction(RootActionId.QUIT_GAME, "退出游戏", true, ""));
 		}
 		return actions;
+	}
+
+	private String buildRandomTrainerRootHint() {
+		final PlayProvenance provenance = randomTrainerMenuController.previewProvenance();
+		if (provenance.source() == PlayProvenance.Source.TRAINING) {
+			return "训练中 · 不计成绩";
+		}
+		final RandomTrainerConfig rtc = randomTrainerMenuController.getConfig();
+		if (!rtc.isDefaultInactive() || provenance.source() != PlayProvenance.Source.STANDARD) {
+			return "已启用";
+		}
+		return "固定/条件随机与变速判定训练";
 	}
 
 	public boolean executeRootAction(RootActionId id) {
@@ -511,6 +625,10 @@ public final class InGameMenuController {
 			}
 			case PLAY_SETTINGS -> {
 				openView(View.PLAY_SETTINGS);
+				return true;
+			}
+			case RANDOM_TRAINER -> {
+				openView(View.RANDOM_TRAINER);
 				return true;
 			}
 			case SKIN_SETTINGS -> {
@@ -679,8 +797,11 @@ public final class InGameMenuController {
 
 	public Mode getActiveMode() {
 		final MainState current = main.getCurrentState();
-		if (current instanceof BMSPlayer play && play.getMode() != null) {
-			return HierarchicalSettingsConfig.canonicalMode(play.getMode());
+		if (current instanceof BMSPlayer play) {
+			final Mode playMode = RandomTrainerMenuController.safePlayMode(play);
+			if (playMode != null) {
+				return HierarchicalSettingsConfig.canonicalMode(playMode);
+			}
 		}
 		return HierarchicalSettingsConfig.canonicalMode(selectedMode);
 	}
@@ -1310,6 +1431,7 @@ public final class InGameMenuController {
 		switch (currentView) {
 			case ROOT -> handleRootNav(action);
 			case PLAY_SETTINGS -> handlePlaySettingsNav(action);
+			case RANDOM_TRAINER -> handleRandomTrainerNav(action);
 			case PRESETS -> handlePresetsNav(action);
 			case PLAYER_PROFILE -> handlePlayerProfileNav(action);
 			case SYSTEM_SETTINGS -> handleSystemSettingsNav(action);
@@ -1368,6 +1490,52 @@ public final class InGameMenuController {
 					executeLibraryAction(selected.id());
 				} else {
 					setStatus(selected.hint().isEmpty() ? "当前选项不可用" : selected.hint(), true);
+				}
+			}
+			default -> {
+			}
+		}
+	}
+
+	private void handleRandomTrainerNav(InGameMenuState.PrePlayNavAction action) {
+		final List<RandomTrainerMenuController.NavRow> rows = randomTrainerMenuController.getNavRows();
+		if (rows.isEmpty()) {
+			return;
+		}
+		clampFocus(rows.size());
+		final RandomTrainerMenuController.NavRow focused = rows.get(focusedIndex);
+		switch (action) {
+			case UP -> {
+				setAdjustMode(false);
+				focusedIndex = Math.floorMod(focusedIndex - 1, rows.size());
+				focusChanged = true;
+			}
+			case DOWN -> {
+				setAdjustMode(false);
+				focusedIndex = Math.floorMod(focusedIndex + 1, rows.size());
+				focusChanged = true;
+			}
+			case LEFT -> {
+				if (focused.enabled() && focused.steppable()) {
+					randomTrainerMenuController.stepRow(focused.id(), -1);
+				}
+			}
+			case RIGHT -> {
+				if (focused.enabled() && focused.steppable()) {
+					randomTrainerMenuController.stepRow(focused.id(), 1);
+				}
+			}
+			case CONFIRM -> {
+				if (!focused.enabled()) {
+					return;
+				}
+				if (focused.steppable() && (focused.id() == RandomTrainerMenuController.RowId.ARRANGEMENT_MODE
+						|| focused.id() == RandomTrainerMenuController.RowId.MAX_ORIGINAL_POSITIONS
+						|| focused.id() == RandomTrainerMenuController.RowId.TRAINING_SPEED
+						|| focused.id() == RandomTrainerMenuController.RowId.TRAINING_JUDGE_RANK)) {
+					setAdjustMode(!adjustMode);
+				} else {
+					randomTrainerMenuController.activateRow(focused.id());
 				}
 			}
 			default -> {

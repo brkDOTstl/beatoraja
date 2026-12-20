@@ -31,8 +31,11 @@ import com.badlogic.gdx.utils.Align;
 import com.badlogic.gdx.utils.Disposable;
 import com.badlogic.gdx.utils.viewport.ScreenViewport;
 
+import bms.model.Mode;
 import bms.player.beatoraja.Config;
 import bms.player.beatoraja.MainController;
+import bms.player.beatoraja.pattern.RandomTrainerConfig;
+import bms.player.beatoraja.play.PlayProvenance;
 import bms.player.beatoraja.skin.SystemFontFactory;
 
 /**
@@ -69,6 +72,7 @@ public final class InGameMenuOverlay implements Disposable {
 	private Actor focusedScrollTarget;
 	private InGameMenuController.View lastBuiltView;
 	private SystemSettingsController.Tab lastBuiltSystemTab;
+	private Mode lastBuiltRandomTrainerMode;
 	private boolean lastBuiltDraggable;
 	private MenuInputMode lastBuiltMode;
 	private int lastViewportWidth;
@@ -281,20 +285,26 @@ public final class InGameMenuOverlay implements Disposable {
 		final SystemSettingsController sys = controller.getSystemSettingsController();
 		final SystemSettingsController.Tab currentSystemTab = view == InGameMenuController.View.SYSTEM_SETTINGS && sys != null
 				? sys.getActiveTab() : null;
+		final RandomTrainerMenuController rt = controller.getRandomTrainerMenuController();
+		final Mode currentRandomTrainerMode = view == InGameMenuController.View.RANDOM_TRAINER && rt != null
+				? rt.getActiveMode() : null;
 		final boolean draggable = menuState.isDraggablePanelActive();
 		final MenuInputMode mode = menuState.getInputMode();
 		final boolean dirty = controller.consumeDirty();
 		final boolean focusChanged = controller.consumeFocusChanged();
 		if (!force && !dirty && !focusChanged && view == lastBuiltView && currentSystemTab == lastBuiltSystemTab
+				&& currentRandomTrainerMode == lastBuiltRandomTrainerMode
 				&& draggable == lastBuiltDraggable && mode == lastBuiltMode) {
 			return;
 		}
 		final float savedScrollY = (activeScrollPane != null && view == lastBuiltView
-				&& currentSystemTab == lastBuiltSystemTab && !draggable)
+				&& currentSystemTab == lastBuiltSystemTab
+				&& currentRandomTrainerMode == lastBuiltRandomTrainerMode && !draggable)
 				? activeScrollPane.getScrollY() : 0f;
 
 		lastBuiltView = view;
 		lastBuiltSystemTab = currentSystemTab;
+		lastBuiltRandomTrainerMode = currentRandomTrainerMode;
 		lastBuiltDraggable = draggable;
 		lastBuiltMode = mode;
 
@@ -328,7 +338,8 @@ public final class InGameMenuOverlay implements Disposable {
 		float w = stage.getWidth(), h = stage.getHeight();
 		boolean root = view == InGameMenuController.View.ROOT;
 		boolean wide = view == InGameMenuController.View.PLAY_SETTINGS
-				|| view == InGameMenuController.View.SYSTEM_SETTINGS;
+				|| view == InGameMenuController.View.SYSTEM_SETTINGS
+				|| view == InGameMenuController.View.RANDOM_TRAINER;
 		boolean shortScreen = h < 600;
 		float cardW = Math.min(root ? 510f : wide ? 870f : 685f, w - 20f);
 		float pad = shortScreen || cardW < 500 ? 12f : 20f;
@@ -353,6 +364,7 @@ public final class InGameMenuOverlay implements Disposable {
 			case ROOT, SKIN_SETTINGS -> buildRootBody(content, shortScreen);
 			case LIBRARY -> buildLibraryBody(content, shortScreen);
 			case PLAY_SETTINGS -> buildPlaySettingsBody(content, compact);
+			case RANDOM_TRAINER -> buildRandomTrainerBody(content, compact);
 			case PRESETS -> buildPresetsBody(content, innerW < 550);
 			case SYSTEM_SETTINGS -> buildSystemSettingsBody(content, compact);
 			case PLAYER_PROFILE -> buildPlayerProfileBody(content, innerW < 550);
@@ -417,8 +429,16 @@ public final class InGameMenuOverlay implements Disposable {
 		copy.add(truncate(name, theme.title)).growX().minWidth(0).row();
 		String player = controller.getActivePlayerId();
 		boolean compactHeaderInfo = view == InGameMenuController.View.PLAY_SETTINGS
-				|| view == InGameMenuController.View.SYSTEM_SETTINGS;
-		String info = compactHeaderInfo ? player : modeLabel() + "   /   " + player;
+				|| view == InGameMenuController.View.SYSTEM_SETTINGS
+				|| view == InGameMenuController.View.RANDOM_TRAINER;
+		String info;
+		if (view == InGameMenuController.View.RANDOM_TRAINER) {
+			RandomTrainerMenuController rt = controller.getRandomTrainerMenuController();
+			Mode rtMode = rt != null ? rt.getActiveMode() : controller.getActiveMode();
+			info = modeLabel(rtMode) + "  ·  " + player + "  ·  下一局 / 重开生效";
+		} else {
+			info = compactHeaderInfo ? player : modeLabel() + "   /   " + player;
+		}
 		boolean pendingSwitch = controller.isPendingRestartSwitch();
 		SystemSettingsController sys = view == InGameMenuController.View.SYSTEM_SETTINGS
 				? controller.getSystemSettingsController() : null;
@@ -442,7 +462,14 @@ public final class InGameMenuOverlay implements Disposable {
 	}
 
 	private String modeLabel() {
-		return switch (controller.getActiveMode()) {
+		return modeLabel(controller.getActiveMode());
+	}
+
+	private static String modeLabel(Mode mode) {
+		if (mode == null) {
+			return "SP  7K";
+		}
+		return switch (mode) {
 			case BEAT_5K -> "5K";
 			case BEAT_7K -> "SP  7K";
 			case BEAT_10K -> "10K";
@@ -472,6 +499,12 @@ public final class InGameMenuOverlay implements Disposable {
 			if (sys != null && sys.getStatusMessage() != null && !sys.getStatusMessage().isBlank()) {
 				status = sys.getStatusMessage();
 				statusError = sys.isStatusError();
+			}
+		} else if (view == InGameMenuController.View.RANDOM_TRAINER) {
+			RandomTrainerMenuController rt = controller.getRandomTrainerMenuController();
+			if (rt != null && rt.getStatusMessage() != null && !rt.getStatusMessage().isBlank()) {
+				status = rt.getStatusMessage();
+				statusError = rt.isStatusError();
 			}
 		}
 		if (status != null && !status.isBlank()) {
@@ -516,6 +549,7 @@ public final class InGameMenuOverlay implements Disposable {
 				case ABORT_PLAY -> Symbol.STOP;
 				case LIBRARY -> Symbol.PRESET;
 				case PLAY_SETTINGS -> Symbol.MIXER;
+				case RANDOM_TRAINER -> Symbol.PRESET;
 				case SKIN_SETTINGS -> Symbol.LAYERS;
 				case PRESETS -> Symbol.PRESET;
 				case HOTKEY_SETTINGS -> Symbol.KEYS;
@@ -550,6 +584,14 @@ public final class InGameMenuOverlay implements Disposable {
 			} else if (leave && a.id() == InGameMenuController.RootActionId.ABORT_PLAY) {
 				btn.add(new Label("长按 ESC", theme.faint));
 			} else if (!leave && symbol != Symbol.RETRY) {
+				if (a.id() == InGameMenuController.RootActionId.RANDOM_TRAINER
+						&& a.hint() != null && !a.hint().isBlank()) {
+					Label.LabelStyle hintStyle = a.hint().contains("训练") ? theme.hint
+							: ("已启用".equals(a.hint()) ? theme.accent : theme.faint);
+					Label hint = truncate(a.hint(), hintStyle);
+					hint.setAlignment(Align.right);
+					btn.add(hint).maxWidth(tight ? 140f : 210f).padLeft(8f).padRight(8f);
+				}
 				btn.add(theme.icon(Symbol.NEXT, selected ? MINT : MUTED)).size(17f);
 			}
 			boolean separate = symbol == Symbol.MIXER || symbol == Symbol.POWER;
@@ -701,6 +743,563 @@ public final class InGameMenuOverlay implements Disposable {
 		group.add(minus).size(31, height);
 		group.add(val).width(compact ? 92 : 102);
 		group.add(plus).size(31, height).spaceRight(0);
+	}
+
+	private void buildRandomTrainerBody(Table content, boolean compact) {
+		final RandomTrainerMenuController rt = controller.getRandomTrainerMenuController();
+		if (rt == null) {
+			content.add(new Label("随机与训练未就绪", theme.faint)).row();
+			return;
+		}
+		final RandomTrainerConfig rtc = rt.getConfig();
+		final List<RandomTrainerMenuController.NavRow> navRows = rt.getNavRows();
+		final int focusedIdx = controller.getFocusedIndex();
+		final RandomTrainerMenuController.RowId focusedRowId = (focusedIdx >= 0 && focusedIdx < navRows.size())
+				? navRows.get(focusedIdx).id() : null;
+		final int side = rt.getActiveSide();
+		final String sideLabel = side == 1 ? "2P" : "1P";
+		final boolean dp = rt.isDoublePlayMode();
+		final RandomTrainerConfig.ArrangementMode sideMode = rt.getArrangementMode(side);
+		final int laneCount = rt.getLaneCount(side);
+		final float btnH = compact ? 28f : 31f;
+
+		// A. Top Isolation / Provenance Banner
+		final PlayProvenance prov = rt.previewProvenance();
+		final boolean restrictedDan = rt.isRestrictedCourseContext();
+		if (!prov.localScoreEligible()) {
+			Table banner = new Table();
+			banner.setBackground(theme.banner);
+			banner.pad(8f, 12f, 8f, 10f);
+			Label warn = new Label("训练模式已激活：下一局不计正式成绩、不存自动回放、不上传 IR", theme.hint);
+			warn.setWrap(true);
+			banner.add(warn).expandX().fillX().minWidth(0).padRight(8f);
+			TextButton resetBtn = button("恢复默认训练", theme.quiet, () -> {
+				rt.resetTraining();
+				controller.markDirty();
+			}, true);
+			resetBtn.setName("RT_BANNER_RESET_TRAINING");
+			banner.add(resetBtn).height(btnH);
+			content.add(banner).row();
+		}
+
+		Table provCard = new Table();
+		provCard.setBackground(theme.section);
+		provCard.pad(8f, 12f, 8f, 12f);
+		final String localText = !prov.localScoreEligible() ? "不计正式成绩"
+				: (prov.isManualMarked() ? "计入(manual标注)" : "正常计入");
+		final String replayText = prov.autoReplayEligible() ? "按原设置" : "不自动保存";
+		final String irText = prov.irUploadEligible() ? "允许上传" : "不上传 IR";
+		Label provLine = new Label(
+				"当前生效预期：本地成绩 " + localText + "  ·  自动回放: " + replayText + "  ·  IR " + irText,
+				!prov.localScoreEligible() ? theme.error : (prov.irUploadEligible() ? theme.accent : theme.hint));
+		provLine.setWrap(true);
+		provCard.add(provLine).growX().minWidth(0).left().row();
+		Label danNote = new Label(
+				restrictedDan
+						? "受限段位 (CLASS/MIRROR) 自动抑制自定义排键，不改本页配置"
+						: "受限段位(CLASS/MIRROR)将自动抑制本页自定义排键",
+				restrictedDan ? theme.hint : theme.faint);
+		danNote.setWrap(true);
+		provCard.add(danNote).growX().minWidth(0).left().padTop(3f).row();
+		content.add(provCard).row();
+
+		// B. 1P / 2P Side Switcher & Mode Card
+		Table modeCard = new Table();
+		modeCard.setBackground(theme.section);
+		modeCard.pad(8f, 10f, 8f, 10f);
+
+		Table sideRow = new Table();
+		if (focusedRowId == RandomTrainerMenuController.RowId.SIDE_SWITCH) {
+			sideRow.setBackground(theme.selected);
+			sideRow.pad(4f, 6f, 4f, 6f);
+			focusedScrollTarget = sideRow;
+		}
+		if (dp) {
+			TextButton p1Btn = button("1P  " + rt.getSideSummary(0),
+					side == 0 ? theme.focusAction : theme.quiet, () -> {
+						rt.setActiveSide(0);
+						controller.markDirty();
+					}, true);
+			p1Btn.setName("RT_SIDE_1P");
+			p1Btn.getLabel().setEllipsis(true);
+			TextButton p2Btn = button("2P  " + rt.getSideSummary(1),
+					side == 1 ? theme.focusAction : theme.quiet, () -> {
+						rt.setActiveSide(1);
+						controller.markDirty();
+					}, true);
+			p2Btn.setName("RT_SIDE_2P");
+			p2Btn.getLabel().setEllipsis(true);
+			sideRow.add(p1Btn).uniformX().fillX().minWidth(0).height(btnH).spaceRight(6f);
+			sideRow.add(p2Btn).uniformX().fillX().minWidth(0).height(btnH);
+		} else {
+			Label spInfo = new Label("当前模式: " + modeLabel(rt.getActiveMode()) + " (1P · 2P 设置已保留)", theme.secondary);
+			spInfo.setWrap(true);
+			sideRow.add(spInfo).growX().minWidth(0).left();
+		}
+		modeCard.add(sideRow).growX().padBottom(6f).row();
+
+		Table modeRow = new Table();
+		if (focusedRowId == RandomTrainerMenuController.RowId.ARRANGEMENT_MODE) {
+			modeRow.setBackground(theme.selected);
+			modeRow.pad(4f, 6f, 4f, 6f);
+			focusedScrollTarget = modeRow;
+		}
+		TextButton modeOff = button("关闭",
+				sideMode == RandomTrainerConfig.ArrangementMode.OFF ? theme.focusAction : theme.quiet, () -> {
+					rt.setArrangementMode(side, RandomTrainerConfig.ArrangementMode.OFF);
+					controller.markDirty();
+				}, true);
+		modeOff.setName("RT_MODE_OFF");
+		modeOff.getLabel().setEllipsis(true);
+		TextButton modeFixed = button("固定排列 (锁定)",
+				sideMode == RandomTrainerConfig.ArrangementMode.MANUAL_FIXED ? theme.focusAction : theme.quiet, () -> {
+					rt.setArrangementMode(side, RandomTrainerConfig.ArrangementMode.MANUAL_FIXED);
+					controller.markDirty();
+				}, true);
+		modeFixed.setName("RT_MODE_MANUAL_FIXED");
+		modeFixed.getLabel().setEllipsis(true);
+		TextButton modeConstrained = button("条件随机 (每局重抽)",
+				sideMode == RandomTrainerConfig.ArrangementMode.CONSTRAINED_RANDOM ? theme.focusAction : theme.quiet, () -> {
+					rt.setArrangementMode(side, RandomTrainerConfig.ArrangementMode.CONSTRAINED_RANDOM);
+					controller.markDirty();
+				}, true);
+		modeConstrained.setName("RT_MODE_CONSTRAINED_RANDOM");
+		modeConstrained.getLabel().setEllipsis(true);
+		modeRow.add(modeOff).uniformX().fillX().minWidth(0).height(btnH).spaceRight(5f);
+		modeRow.add(modeFixed).uniformX().fillX().minWidth(0).height(btnH).spaceRight(5f);
+		modeRow.add(modeConstrained).uniformX().fillX().minWidth(0).height(btnH);
+		modeCard.add(modeRow).growX().padBottom(6f).row();
+
+		Table scratchRow = new Table();
+		boolean scratchFocused = focusedRowId == RandomTrainerMenuController.RowId.INCLUDE_SCRATCH;
+		scratchRow.setBackground(scratchFocused ? theme.selected : theme.row);
+		scratchRow.pad(6f, 10f, 6f, 8f);
+		Label scratchLabel = new Label("含皿排列 (1P/2P 共享 · 触发辅助禁IR)",
+				scratchFocused ? theme.emphasis : theme.normal);
+		scratchLabel.setWrap(true);
+		boolean scratchOn = rtc.isIncludeScratch();
+		TextButton scratchBtn = button(scratchOn ? "开" : "关",
+				scratchOn ? theme.focusAction : theme.quiet, () -> {
+					rt.toggleIncludeScratch();
+					controller.markDirty();
+				}, true);
+		scratchBtn.setName("RT_INCLUDE_SCRATCH");
+		scratchRow.add(scratchLabel).growX().minWidth(0).left().padRight(8f);
+		scratchRow.add(scratchBtn).width(64f).height(btnH).right();
+		modeCard.add(scratchRow).growX().row();
+		if (scratchFocused) focusedScrollTarget = scratchRow;
+
+		content.add(modeCard).row();
+
+		// C. Visual Lane Editor & Presets / Constrained Random
+		if (sideMode != RandomTrainerConfig.ArrangementMode.CONSTRAINED_RANDOM) {
+			addSectionHeading(content, sideLabel + " 固定排列（点击两轨互换 · 锁定同一排键）");
+			Table fixedCard = new Table();
+			fixedCard.setBackground(theme.section);
+			fixedCard.pad(8f, 10f, 8f, 10f);
+
+			if (rt.isStoredFixedLanesLengthMismatch(side)) {
+				Label mismatch = new Label("原保存排列轨数与当前模式不同，点击下方任意轨道或预设将按当前键数更新", theme.hint);
+				mismatch.setWrap(true);
+				fixedCard.add(mismatch).growX().minWidth(0).left().padBottom(6f).row();
+			}
+
+			final int[] lanes = rt.getEffectiveFixedLanes(side);
+			final int selectedSwap = rt.getSelectedSwapSlot();
+			if (laneCount > 0 && lanes.length >= laneCount) {
+				final int perRow = compact ? Math.min(4, laneCount) : Math.min(7, laneCount);
+				Table laneGrid = new Table();
+				for (int i = 0; i < laneCount; i++) {
+					final int slotIdx = i;
+					TextButton laneBtn = button(
+							(i + 1) + ":" + rt.getLaneLabel(side, lanes[i]),
+							i == selectedSwap ? theme.primary : theme.quiet, () -> {
+								rt.clickLaneSlot(slotIdx);
+								controller.markDirty();
+							}, true);
+					laneBtn.setName("RT_LANE_" + i);
+					laneBtn.getLabel().setEllipsis(true);
+					boolean endOfRow = ((i + 1) % perRow == 0) || (i + 1 == laneCount);
+					laneGrid.add(laneBtn).uniformX().fillX().minWidth(0).height(btnH)
+							.spaceRight(endOfRow ? 0f : 5f).padBottom(i + perRow < laneCount ? 5f : 0f);
+					if (endOfRow) {
+						laneGrid.row();
+					}
+				}
+				fixedCard.add(laneGrid).growX().padBottom(8f).row();
+			}
+
+			// Wrapping Preset Buttons (3 per row in compact, 6 per row in wide)
+			final String[] presetNames = {
+					"RT_PRESET_IDENTITY", "RT_PRESET_MIRROR", "RT_PRESET_SHIFT_LEFT",
+					"RT_PRESET_SHIFT_RIGHT", "RT_PRESET_RANDOM", "RT_PRESET_FROM_REPLAY"
+			};
+			final String[] presetLabels = { "原谱", "镜像", "左移", "右移", "随机一版", "提取回放" };
+			final RandomTrainerMenuController.RowId[] presetRowIds = {
+					RandomTrainerMenuController.RowId.PRESET_IDENTITY,
+					RandomTrainerMenuController.RowId.PRESET_MIRROR,
+					RandomTrainerMenuController.RowId.PRESET_SHIFT_LEFT,
+					RandomTrainerMenuController.RowId.PRESET_SHIFT_RIGHT,
+					RandomTrainerMenuController.RowId.PRESET_RANDOM,
+					RandomTrainerMenuController.RowId.PRESET_FROM_REPLAY
+			};
+			final Runnable[] presetActions = {
+					() -> { rt.applyIdentityPreset(side); controller.markDirty(); },
+					() -> { rt.applyMirrorPreset(side); controller.markDirty(); },
+					() -> { rt.applyShiftPreset(side, 1); controller.markDirty(); },
+					() -> { rt.applyShiftPreset(side, -1); controller.markDirty(); },
+					() -> { rt.applyRandomPreset(side); controller.markDirty(); },
+					() -> { rt.extractFromCurrentReplay(side); controller.markDirty(); }
+			};
+			final int presetPerRow = compact ? 3 : 6;
+			Table presetGrid = new Table();
+			for (int i = 0; i < presetNames.length; i++) {
+				boolean pFocused = focusedRowId == presetRowIds[i];
+				TextButton pBtn = button(presetLabels[i], pFocused ? theme.focusAction : theme.quiet, presetActions[i], true);
+				pBtn.setName(presetNames[i]);
+				pBtn.getLabel().setEllipsis(true);
+				boolean endOfRow = ((i + 1) % presetPerRow == 0) || (i + 1 == presetNames.length);
+				presetGrid.add(pBtn).uniformX().fillX().minWidth(0).height(btnH)
+						.spaceRight(endOfRow ? 0f : 5f).padBottom(i + presetPerRow < presetNames.length ? 5f : 0f);
+				if (endOfRow) {
+					presetGrid.row();
+				}
+				if (pFocused) focusedScrollTarget = pBtn;
+			}
+			fixedCard.add(presetGrid).growX().row();
+
+			// Recent-10 1-Click Lock
+			final List<int[]> recent = rt.getRecentPatterns(side);
+			if (!recent.isEmpty()) {
+				fixedCard.add(new Label("最近排列一键锁定", theme.faint)).left().padTop(8f).padBottom(4f).row();
+				final int recentPerRow = compact ? 2 : 4;
+				Table recentGrid = new Table();
+				for (int i = 0; i < recent.size(); i++) {
+					final int rIdx = i;
+					final int[] pat = recent.get(i);
+					final boolean matchLen = pat != null && pat.length == laneCount;
+					final String digits = RandomTrainerConfig.formatLaneDigits(pat);
+					final String text = matchLen ? digits : digits + " (" + (pat != null ? pat.length : 0) + "轨)";
+					TextButton recBtn = button(text, theme.quiet, () -> {
+						rt.lockRecentPattern(side, rIdx);
+						controller.markDirty();
+					}, true);
+					recBtn.setName("RT_RECENT_" + i);
+					recBtn.setDisabled(!matchLen);
+					recBtn.getLabel().setEllipsis(true);
+					boolean endOfRow = ((i + 1) % recentPerRow == 0) || (i + 1 == recent.size());
+					recentGrid.add(recBtn).uniformX().fillX().minWidth(0).height(btnH)
+							.spaceRight(endOfRow ? 0f : 5f).padBottom(i + recentPerRow < recent.size() ? 5f : 0f);
+					if (endOfRow) {
+						recentGrid.row();
+					}
+				}
+				fixedCard.add(recentGrid).growX().row();
+			}
+			content.add(fixedCard).row();
+		} else {
+			addSectionHeading(content, sideLabel + " 条件随机约束（每局重抽）");
+			Table constrainedCard = new Table();
+			constrainedCard.setBackground(theme.section);
+			constrainedCard.pad(8f, 10f, 8f, 10f);
+
+			// Same-color toggle
+			Table sameColorRow = new Table();
+			boolean scFocused = focusedRowId == RandomTrainerMenuController.RowId.SAME_COLOR;
+			sameColorRow.setBackground(scFocused ? theme.selected : theme.row);
+			sameColorRow.pad(6f, 10f, 6f, 8f);
+			Label scLabel = new Label("同色随机 (仅同键色互换)", scFocused ? theme.emphasis : theme.normal);
+			scLabel.setWrap(true);
+			boolean sameColorOn = rtc.isSameColor(side);
+			TextButton scBtn = button(sameColorOn ? "开" : "关",
+					sameColorOn ? theme.focusAction : theme.quiet, () -> {
+						rt.toggleSameColor(side);
+						controller.markDirty();
+					}, true);
+			scBtn.setName("RT_SAME_COLOR");
+			sameColorRow.add(scLabel).growX().minWidth(0).left().padRight(8f);
+			sameColorRow.add(scBtn).width(64f).height(btnH).right();
+			constrainedCard.add(sameColorRow).growX().padBottom(6f).row();
+			if (scFocused) focusedScrollTarget = sameColorRow;
+
+			// Max original positions stepper
+			Table maxOrigRow = new Table();
+			boolean moFocused = focusedRowId == RandomTrainerMenuController.RowId.MAX_ORIGINAL_POSITIONS;
+			maxOrigRow.setBackground(moFocused ? theme.selected : theme.row);
+			maxOrigRow.pad(6f, 10f, 6f, 8f);
+			Label moLabel = new Label("最大原位上限 (1P/2P 共享)", moFocused ? theme.emphasis : theme.normal);
+			moLabel.setWrap(true);
+			Table moControls = new Table();
+			moControls.defaults().spaceRight(4f);
+			TextButton moMinus = button("-", theme.quiet, () -> {
+				rt.stepMaxOriginalPositions(-1);
+				controller.markDirty();
+			}, true);
+			moMinus.setName("RT_MAX_ORIG_MINUS");
+			Label moVal = truncate(RandomTrainerMenuController.formatMaxOriginalPositions(rtc.getMaxOriginalPositions()),
+					moFocused && controller.isAdjustMode() ? theme.accent : theme.normal);
+			moVal.setAlignment(Align.center);
+			TextButton moPlus = button("+", theme.quiet, () -> {
+				rt.stepMaxOriginalPositions(1);
+				controller.markDirty();
+			}, true);
+			moPlus.setName("RT_MAX_ORIG_PLUS");
+			moControls.add(moMinus).size(30f, btnH);
+			moControls.add(moVal).width(compact ? 96f : 112f);
+			moControls.add(moPlus).size(30f, btnH).spaceRight(0f);
+			maxOrigRow.add(moLabel).growX().minWidth(0).left().padRight(8f);
+			maxOrigRow.add(moControls).right();
+			constrainedCard.add(maxOrigRow).growX().padBottom(6f).row();
+			if (moFocused) focusedScrollTarget = maxOrigRow;
+
+			// Wrapping Per-Lane Lock Grid
+			final int[] locks = rt.getEffectiveLockedPositions(side);
+			int lockedCount = 0;
+			for (int v : locks) {
+				if (v >= 0) lockedCount++;
+			}
+			if (laneCount > 0 && locks.length >= laneCount) {
+				final int perRow = compact ? Math.min(4, laneCount) : Math.min(7, laneCount);
+				Table lockGrid = new Table();
+				for (int i = 0; i < laneCount; i++) {
+					final int slotIdx = i;
+					final String lbl = locks[i] < 0
+							? (i + 1) + ":自由"
+							: (i + 1) + "→" + rt.getLaneLabel(side, locks[i]);
+					TextButton lockBtn = button(lbl, locks[i] >= 0 ? theme.focusAction : theme.quiet, () -> {
+						rt.cycleLockedPosition(side, slotIdx);
+						controller.markDirty();
+					}, true);
+					lockBtn.setName("RT_LOCK_" + i);
+					lockBtn.getLabel().setEllipsis(true);
+					boolean endOfRow = ((i + 1) % perRow == 0) || (i + 1 == laneCount);
+					lockGrid.add(lockBtn).uniformX().fillX().minWidth(0).height(btnH)
+							.spaceRight(endOfRow ? 0f : 5f).padBottom(i + perRow < laneCount ? 5f : 0f);
+					if (endOfRow) {
+						lockGrid.row();
+					}
+				}
+				constrainedCard.add(lockGrid).growX().padBottom(6f).row();
+			}
+
+			// Clear locks & live feasibility preview
+			Table previewRow = new Table();
+			boolean clearFocused = focusedRowId == RandomTrainerMenuController.RowId.CLEAR_LOCKS;
+			if (clearFocused) {
+				previewRow.setBackground(theme.selected);
+				previewRow.pad(4f, 6f, 4f, 6f);
+				focusedScrollTarget = previewRow;
+			}
+			final int[] sample = rt.previewConstrainedPermutation(side);
+			TextButton clearLocksBtn = button("清空本侧锁轨", theme.quiet, () -> {
+				rt.clearLockedPositions(side);
+				controller.markDirty();
+			}, true);
+			clearLocksBtn.setName("RT_CLEAR_LOCKS");
+			clearLocksBtn.setDisabled(lockedCount == 0);
+			if (sample != null) {
+				Label feasibleLbl = new Label("可行 · 示例: " + RandomTrainerConfig.formatLaneDigits(sample), theme.accent);
+				feasibleLbl.setWrap(true);
+				TextButton rerollBtn = button("换一版示例", theme.quiet, () -> {
+					rt.rerollConstrainedPreview();
+					controller.markDirty();
+				}, true);
+				rerollBtn.setName("RT_REROLL_PREVIEW");
+				if (compact) {
+					previewRow.add(feasibleLbl).colspan(2).growX().minWidth(0).left().padBottom(5f).row();
+					previewRow.add(rerollBtn).uniformX().fillX().minWidth(0).height(btnH).spaceRight(5f);
+					previewRow.add(clearLocksBtn).uniformX().fillX().minWidth(0).height(btnH);
+				} else {
+					previewRow.add(feasibleLbl).growX().minWidth(0).left().padRight(8f);
+					previewRow.add(rerollBtn).height(btnH).spaceRight(6f);
+					previewRow.add(clearLocksBtn).height(btnH);
+				}
+			} else {
+				Label infeasibleLbl = new Label("当前约束无解，请放宽同色/锁轨/原位上限", theme.error);
+				infeasibleLbl.setWrap(true);
+				if (compact) {
+					previewRow.add(infeasibleLbl).growX().minWidth(0).left().padBottom(5f).row();
+					previewRow.add(clearLocksBtn).left().height(btnH);
+				} else {
+					previewRow.add(infeasibleLbl).growX().minWidth(0).left().padRight(8f);
+					previewRow.add(clearLocksBtn).height(btnH);
+				}
+			}
+			constrainedCard.add(previewRow).growX().row();
+			content.add(constrainedCard).row();
+		}
+
+		// D. Training Section
+		addSectionHeading(content, "训练模式 · 仅 PLAY 生效且完全隔离");
+		Table speedRow = new Table();
+		boolean speedFocused = focusedRowId == RandomTrainerMenuController.RowId.TRAINING_SPEED;
+		speedRow.setBackground(speedFocused ? theme.selected : theme.row);
+		speedRow.pad(7f, 12f, 7f, 10f);
+		Label speedLabel = new Label("训练变速 (50%-200%)", speedFocused ? theme.emphasis : theme.normal);
+		speedLabel.setWrap(true);
+		int speedPct = rtc.getTrainingSpeedPercent();
+		Table speedControls = new Table();
+		speedControls.defaults().spaceRight(4f);
+		TextButton speedMinus = button("-", theme.quiet, () -> {
+			rt.stepTrainingSpeed(-1);
+			controller.markDirty();
+		}, true);
+		speedMinus.setName("RT_SPEED_MINUS");
+		Label speedVal = truncate(speedPct + "%",
+				speedPct != RandomTrainerConfig.SPEED_DEFAULT ? theme.hint
+						: (speedFocused && controller.isAdjustMode() ? theme.accent : theme.normal));
+		speedVal.setAlignment(Align.center);
+		TextButton speedPlus = button("+", theme.quiet, () -> {
+			rt.stepTrainingSpeed(1);
+			controller.markDirty();
+		}, true);
+		speedPlus.setName("RT_SPEED_PLUS");
+		TextButton speedReset = button("还原100%", theme.quiet, () -> {
+			rt.setTrainingSpeedPercent(RandomTrainerConfig.SPEED_DEFAULT);
+			controller.markDirty();
+		}, true);
+		speedReset.setName("RT_SPEED_RESET");
+		speedReset.setDisabled(speedPct == RandomTrainerConfig.SPEED_DEFAULT);
+		speedControls.add(speedMinus).size(30f, btnH);
+		speedControls.add(speedVal).width(compact ? 58f : 68f);
+		speedControls.add(speedPlus).size(30f, btnH);
+		speedControls.add(speedReset).height(btnH).spaceRight(0f);
+		speedRow.add(speedLabel).growX().minWidth(0).left().padRight(8f);
+		speedRow.add(speedControls).right();
+		content.add(speedRow).row();
+		if (speedFocused) focusedScrollTarget = speedRow;
+
+		Table judgeRow = new Table();
+		boolean judgeFocused = focusedRowId == RandomTrainerMenuController.RowId.TRAINING_JUDGE_RANK;
+		judgeRow.setBackground(judgeFocused ? theme.selected : theme.row);
+		judgeRow.pad(7f, 12f, 7f, 10f);
+		Label judgeLabel = new Label("训练判定宽严", judgeFocused ? theme.emphasis : theme.normal);
+		judgeLabel.setWrap(true);
+		int judgeRank = rtc.getTrainingJudgeRank();
+		Table judgeControls = new Table();
+		judgeControls.defaults().spaceRight(4f);
+		TextButton judgeMinus = button("-", theme.quiet, () -> {
+			rt.stepTrainingJudgeRank(-1);
+			controller.markDirty();
+		}, true);
+		judgeMinus.setName("RT_JUDGE_MINUS");
+		Label judgeVal = truncate(RandomTrainerMenuController.formatJudgeRank(judgeRank),
+				judgeRank >= 0 ? theme.hint
+						: (judgeFocused && controller.isAdjustMode() ? theme.accent : theme.normal));
+		judgeVal.setAlignment(Align.center);
+		TextButton judgePlus = button("+", theme.quiet, () -> {
+			rt.stepTrainingJudgeRank(1);
+			controller.markDirty();
+		}, true);
+		judgePlus.setName("RT_JUDGE_PLUS");
+		judgeControls.add(judgeMinus).size(30f, btnH);
+		judgeControls.add(judgeVal).width(compact ? 124f : 148f);
+		judgeControls.add(judgePlus).size(30f, btnH).spaceRight(0f);
+		judgeRow.add(judgeLabel).growX().minWidth(0).left().padRight(8f);
+		judgeRow.add(judgeControls).right();
+		content.add(judgeRow).row();
+		if (judgeFocused) focusedScrollTarget = judgeRow;
+
+		// E. IR & Training Policy Section
+		addSectionHeading(content, "IR 与训练隔离策略");
+		addRandomTrainerToggleRow(content,
+				"固定排列 IR 上传",
+				RandomTrainerMenuController.formatIrPolicy(rtc.getEffectiveManualIrPolicy()),
+				rtc.getEffectiveManualIrPolicy() == RandomTrainerConfig.ManualIrPolicy.ALLOW_IR ? theme.focusAction : theme.quiet,
+				"RT_MANUAL_IR",
+				focusedRowId == RandomTrainerMenuController.RowId.MANUAL_IR_POLICY,
+				btnH, compact, () -> {
+					rt.toggleManualIrPolicy();
+					controller.markDirty();
+				});
+		addRandomTrainerToggleRow(content,
+				"条件随机 IR 上传",
+				RandomTrainerMenuController.formatIrPolicy(rtc.getEffectiveConstrainedIrPolicy()),
+				rtc.getEffectiveConstrainedIrPolicy() == RandomTrainerConfig.ManualIrPolicy.ALLOW_IR ? theme.focusAction : theme.quiet,
+				"RT_CONSTRAINED_IR",
+				focusedRowId == RandomTrainerMenuController.RowId.CONSTRAINED_IR_POLICY,
+				btnH, compact, () -> {
+					rt.toggleConstrainedIrPolicy();
+					controller.markDirty();
+				});
+		addRandomTrainerToggleRow(content,
+				"条件随机视为训练",
+				rtc.isConstrainedTreatedAsTraining() ? "是（不计成绩）" : "否（正常计分）",
+				rtc.isConstrainedTreatedAsTraining() ? theme.danger : theme.quiet,
+				"RT_CONSTRAINED_TRAINING",
+				focusedRowId == RandomTrainerMenuController.RowId.CONSTRAINED_AS_TRAINING,
+				btnH, compact, () -> {
+					rt.toggleConstrainedAsTraining();
+					controller.markDirty();
+				});
+
+		// F. Restore / Reset Actions Row
+		Table resetRow = new Table();
+		boolean resetSideFocused = focusedRowId == RandomTrainerMenuController.RowId.RESET_SIDE;
+		boolean resetTrainingFocused = focusedRowId == RandomTrainerMenuController.RowId.RESET_TRAINING;
+		boolean resetAllFocused = focusedRowId == RandomTrainerMenuController.RowId.RESET_ALL;
+		if (resetSideFocused || resetTrainingFocused || resetAllFocused) {
+			resetRow.setBackground(theme.selected);
+			resetRow.pad(6f, 8f, 6f, 8f);
+			focusedScrollTarget = resetRow;
+		} else {
+			resetRow.pad(6f, 0f, 2f, 0f);
+		}
+		TextButton resetSideBtn = button("重置当前侧",
+				resetSideFocused ? theme.focusAction : theme.quiet, () -> {
+					rt.resetSide(side);
+					controller.markDirty();
+				}, true);
+		resetSideBtn.setName("RT_RESET_SIDE");
+		resetSideBtn.getLabel().setEllipsis(true);
+		TextButton resetTrainBtn = button("重置训练项",
+				resetTrainingFocused ? theme.focusAction : theme.quiet, () -> {
+					rt.resetTraining();
+					controller.markDirty();
+				}, true);
+		resetTrainBtn.setName("RT_RESET_TRAINING");
+		resetTrainBtn.getLabel().setEllipsis(true);
+		TextButton resetAllBtn = button("恢复全部默认", theme.danger, () -> {
+			rt.resetAll();
+			controller.markDirty();
+		}, true);
+		resetAllBtn.setName("RT_RESET_ALL");
+		resetAllBtn.getLabel().setEllipsis(true);
+		resetRow.add(resetSideBtn).uniformX().fillX().minWidth(0).height(btnH).spaceRight(6f);
+		resetRow.add(resetTrainBtn).uniformX().fillX().minWidth(0).height(btnH).spaceRight(6f);
+		resetRow.add(resetAllBtn).uniformX().fillX().minWidth(0).height(btnH);
+		content.add(resetRow).row();
+	}
+
+	private void addSectionHeading(Table content, String title) {
+		Table heading = new Table();
+		heading.add(new Label(title, theme.accent)).left().spaceRight(12f);
+		heading.add(new Image(divider)).growX().height(1f);
+		content.add(heading).padTop(8f).padBottom(2f).row();
+	}
+
+	private void addRandomTrainerToggleRow(
+			Table content,
+			String labelText,
+			String buttonText,
+			TextButton.TextButtonStyle buttonStyle,
+			String buttonName,
+			boolean focused,
+			float btnH,
+			boolean compact,
+			Runnable action) {
+		Table row = new Table();
+		row.setBackground(focused ? theme.selected : theme.row);
+		row.pad(7f, 12f, 7f, 10f);
+		Label label = new Label(labelText, focused ? theme.emphasis : theme.normal);
+		label.setWrap(true);
+		TextButton btn = button(buttonText, buttonStyle, action, true);
+		btn.setName(buttonName);
+		btn.getLabel().setEllipsis(true);
+		row.add(label).growX().minWidth(0).left().padRight(8f);
+		row.add(btn).width(compact ? 132f : 152f).height(btnH).right();
+		content.add(row).row();
+		if (focused) focusedScrollTarget = row;
 	}
 
 	private void buildPresetsBody(Table content, boolean compact) {

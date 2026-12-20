@@ -44,7 +44,11 @@ import bms.player.beatoraja.Config;
 import bms.player.beatoraja.MainController;
 import bms.player.beatoraja.MainState;
 import bms.player.beatoraja.PlayerConfig;
+import bms.player.beatoraja.PlayerResource;
 import bms.player.beatoraja.Resolution;
+import bms.model.BMSModel;
+import bms.model.Mode;
+import bms.player.beatoraja.pattern.RandomTrainerConfig;
 import bms.player.beatoraja.select.MusicSelectSkin;
 import bms.player.beatoraja.select.MusicSelector;
 import bms.player.beatoraja.skin.SkinHeader;
@@ -76,13 +80,27 @@ public final class InGameMenuStageTest extends ApplicationAdapter {
 		try {
 			tempDir = Files.createTempDirectory("menu-stage-test-");
 			MainController main = allocate(MainController.class);
+			Path playersDir = Files.createDirectories(tempDir.resolve("players"));
+			Files.createDirectories(playersDir.resolve("MenuTest"));
+			Config appConfig = new Config();
+			appConfig.setPlayerpath(playersDir.toString());
+			appConfig.setPlayername("MenuTest");
 			PlayerConfig player = new PlayerConfig();
 			player.setId("MenuTest");
+			player.setName("MenuTest");
+			PlayerConfig.write(playersDir.toString(), player);
 			InGameMenuState state = new InGameMenuState();
-			set(main, MainController.class, "config", new Config());
+			set(main, MainController.class, "config", appConfig);
 			set(main, MainController.class, "player", player);
 			set(main, MainController.class, "inGameMenuState", state);
 			setSystemConfigPath(main, tempDir.resolve("config_sys.json"));
+			PlayerResource stageResource = allocate(PlayerResource.class);
+			BMSModel stageModel = new BMSModel();
+			stageModel.setMode(Mode.BEAT_7K);
+			set(stageResource, PlayerResource.class, "model", stageModel);
+			set(stageResource, PlayerResource.class, "pconfig", player);
+			set(stageResource, PlayerResource.class, "config", appConfig);
+			set(main, MainController.class, "resource", stageResource);
 			SkinHeader header = new SkinHeader();
 			header.setPath(Path.of("skin/menu-test.json"));
 			header.setName("Test skin");
@@ -101,7 +119,8 @@ public final class InGameMenuStageTest extends ApplicationAdapter {
 			main.setInGameMenuHooks(stage, overlay::draw, controller::handleNavAction);
 			state.openModal(false);
 			overlay.draw();
-			check(count("游玩设置") == 1 && count("皮肤设置") == 1 && count("系统设置") == 1, "duplicate or missing menu entries");
+			check(count("游玩设置") == 1 && count("随机与训练") == 1 && count("皮肤设置") == 1 && count("系统设置") == 1,
+					"duplicate or missing menu entries");
 			click("游玩设置");
 			check(controller.getCurrentView() == InGameMenuController.View.PLAY_SETTINGS, "settings click");
 			for (int i = 0; i < 14; i++) {
@@ -130,6 +149,9 @@ public final class InGameMenuStageTest extends ApplicationAdapter {
 
 			// Wave 4: View.SYSTEM_SETTINGS across all 4 tabs + pending-restart banner (0 clipped buttons, 0 missing CJK glyphs)
 			checkSystemSettingsStage(main, state);
+
+			// Phase 7B-2: View.RANDOM_TRAINER across SP/DP/24K, swap/presets/constrained/training banner (0 clipped buttons, 0 missing CJK glyphs)
+			checkRandomTrainerStage(main, state, stageModel);
 
 			click("皮肤设置");
 			check(state.isDraggablePanelActive(), "missing floating skin panel");
@@ -182,6 +204,113 @@ public final class InGameMenuStageTest extends ApplicationAdapter {
 		clickByName("返回菜单");
 		check(controller.getCurrentView() == InGameMenuController.View.ROOT && state.isOpen(),
 				"header back button returns from SYSTEM_SETTINGS to ROOT");
+	}
+
+	private void checkRandomTrainerStage(MainController main, InGameMenuState state, BMSModel stageModel) {
+		click("随机与训练");
+		check(controller.getCurrentView() == InGameMenuController.View.RANDOM_TRAINER, "random trainer click");
+		check(!state.isDraggablePanelActive(), "random trainer must remain centered");
+		checkNoClippedButtonsOrMissingGlyphs("RANDOM_TRAINER:initial");
+
+		RandomTrainerMenuController rt = controller.getRandomTrainerMenuController();
+
+		// 1) SP MANUAL_FIXED: physical ESC cancels lane swap selection without leaving RANDOM_TRAINER (#514),
+		//    then swap lane 0 <-> 2 (3214567) and MIRROR preset (7654321)
+		clickByNameScrolled("RT_MODE_MANUAL_FIXED");
+		checkNoClippedButtonsOrMissingGlyphs("RANDOM_TRAINER:SP_MANUAL");
+		clickByNameScrolled("RT_LANE_0");
+		check(rt.getSelectedSwapSlot() == 0, "clicking RT_LANE_0 arms swap slot 0");
+		main.toggleInGameMenu();
+		overlay.draw();
+		check(rt.getSelectedSwapSlot() == -1
+				&& controller.getCurrentView() == InGameMenuController.View.RANDOM_TRAINER,
+				"#514: physical ESC cancels lane swap selection without leaving RANDOM_TRAINER");
+
+		clickByNameScrolled("RT_LANE_0");
+		clickByNameScrolled("RT_LANE_2");
+		check("3214567".equals(RandomTrainerConfig.formatLaneDigits(rt.getEffectiveFixedLanes(0))),
+				"stage swap persisted 3214567, got " + RandomTrainerConfig.formatLaneDigits(rt.getEffectiveFixedLanes(0)));
+		clickByNameScrolled("RT_PRESET_MIRROR");
+		check("7654321".equals(RandomTrainerConfig.formatLaneDigits(rt.getEffectiveFixedLanes(0))),
+				"stage mirror preset persisted 7654321");
+		checkNoClippedButtonsOrMissingGlyphs("RANDOM_TRAINER:SP_MIRROR");
+
+		// 2) CONSTRAINED_RANDOM: sameColor, lock slot 0, reroll preview
+		clickByNameScrolled("RT_MODE_CONSTRAINED_RANDOM");
+		clickByNameScrolled("RT_SAME_COLOR");
+		clickByNameScrolled("RT_LOCK_0");
+		clickByNameScrolled("RT_REROLL_PREVIEW");
+		checkNoClippedButtonsOrMissingGlyphs("RANDOM_TRAINER:SP_CONSTRAINED");
+
+		// 3) Training isolation banner & recovery: speed 95% -> banner visible -> reset -> dismissed
+		clickByNameScrolled("RT_SPEED_MINUS");
+		check(main.getPlayerConfig().getRandomTrainer().getTrainingSpeedPercent() == 95, "stage speed stepped to 95%");
+		check(count("恢复默认训练") == 1, "training banner visible at 95% speed");
+		checkNoClippedButtonsOrMissingGlyphs("RANDOM_TRAINER:TRAINING_SPEED_BANNER");
+		clickByNameScrolled("RT_BANNER_RESET_TRAINING");
+		check(count("恢复默认训练") == 0, "training banner dismissed after RT_BANNER_RESET_TRAINING");
+		check(main.getPlayerConfig().getRandomTrainer().getTrainingSpeedPercent() == 100, "speed restored to 100%");
+
+		// Also CONSTRAINED_RANDOM + constrainedAsTraining -> banner visible -> banner reset dismisses it!
+		clickByNameScrolled("RT_CONSTRAINED_TRAINING");
+		check(count("恢复默认训练") == 1, "training banner visible for constrainedAsTraining");
+		checkNoClippedButtonsOrMissingGlyphs("RANDOM_TRAINER:CONSTRAINED_TRAINING_BANNER");
+		clickByNameScrolled("RT_BANNER_RESET_TRAINING");
+		check(count("恢复默认训练") == 0, "training banner dismissed after clearing constrainedAsTraining");
+
+		// 4) DP (BEAT_14K) & high-key-count (KEYBOARD_24K) layout wrap: 0 clipped buttons & 0 missing glyphs even at 640x480!
+		stageModel.setMode(Mode.BEAT_14K);
+		overlay.draw();
+		check(findVisibleByName("RT_SIDE_1P") != null && findVisibleByName("RT_SIDE_2P") != null,
+				"DP 1P/2P side tabs visible after mode switch");
+		clickByNameScrolled("RT_SIDE_2P");
+		check(rt.getActiveSide() == 1, "switched to 2P tab");
+		clickByNameScrolled("RT_MODE_MANUAL_FIXED");
+		checkNoClippedButtonsOrMissingGlyphs("RANDOM_TRAINER:DP_2P_MANUAL");
+
+		stageModel.setMode(Mode.KEYBOARD_24K);
+		overlay.draw();
+		clickByNameScrolled("RT_MODE_MANUAL_FIXED");
+		checkNoClippedButtonsOrMissingGlyphs("RANDOM_TRAINER:24K_MANUAL");
+
+		// Restore BEAT_7K & reset all defaults
+		stageModel.setMode(Mode.BEAT_7K);
+		overlay.draw();
+		clickByNameScrolled("RT_RESET_ALL");
+		check(main.getPlayerConfig().getRandomTrainer().isDefaultInactive(), "RT_RESET_ALL restored default inactive");
+		checkNoClippedButtonsOrMissingGlyphs("RANDOM_TRAINER:RESET_ALL");
+
+		clickByName("返回菜单");
+		check(controller.getCurrentView() == InGameMenuController.View.ROOT && state.isOpen(),
+				"header back button returns from RANDOM_TRAINER to ROOT");
+	}
+
+	private Actor findVisibleByName(String name) {
+		return visible().stream().filter(a -> name.equals(a.getName())).findFirst().orElse(null);
+	}
+
+	private void clickByNameScrolled(String name) {
+		Actor target = findVisibleByName(name);
+		check(target != null, "Missing visible actor named " + name);
+		ScrollPane enclosingScroll = null;
+		for (Actor p = target.getParent(); p != null; p = p.getParent()) {
+			if (p instanceof ScrollPane sp) {
+				enclosingScroll = sp;
+				break;
+			}
+		}
+		if (enclosingScroll != null && enclosingScroll.getActor() != null) {
+			enclosingScroll.validate();
+			Vector2 inContent = target.localToAscendantCoordinates(enclosingScroll.getActor(), new Vector2(0f, 0f));
+			enclosingScroll.scrollTo(inContent.x, inContent.y, target.getWidth(), target.getHeight(), true, true);
+			enclosingScroll.updateVisualScroll();
+			enclosingScroll.layout();
+			stage.act(0f);
+		}
+		Vector2 at = target.localToScreenCoordinates(new Vector2(target.getWidth() / 2f, target.getHeight() / 2f));
+		check(stage.touchDown((int)at.x, (int)at.y, 0, 0), "down " + name);
+		check(stage.touchUp((int)at.x, (int)at.y, 0, 0), "up " + name);
+		overlay.draw();
 	}
 
 	private void checkNoClippedButtonsOrMissingGlyphs(String context) {

@@ -43,6 +43,7 @@ public final class InGameMenuState {
 	}
 
 	public static final String SUBLAYER_SYSTEM_SETTINGS = "system-settings";
+	public static final String SUBLAYER_RANDOM_TRAINER = "random-trainer";
 	public static final int DEFAULT_REPEAT_INITIAL_MS = 300;
 	public static final int DEFAULT_REPEAT_INTERVAL_MS = 60;
 	public static final int DEFAULT_ANALOG_TICKS_PER_STEP = 3;
@@ -54,6 +55,7 @@ public final class InGameMenuState {
 	private boolean textInputActive;
 	private Consumer<MenuInputMode> modeChangeListener;
 	private Consumer<String> subLayerPopListener;
+	private BooleanSupplier backInterceptor;
 
 	// Pre-play controller navigation state (analog accumulator + digital repeat + held-key suppression)
 	private int analogScrollBuffer;
@@ -124,6 +126,10 @@ public final class InGameMenuState {
 		this.subLayerPopListener = listener;
 	}
 
+	public void setBackInterceptor(BooleanSupplier interceptor) {
+		this.backInterceptor = interceptor;
+	}
+
 	public void configureNavigation(int repeatInitialMs, int repeatIntervalMs, int analogTicksPerStep) {
 		this.repeatInitialMs = Math.max(50, repeatInitialMs);
 		this.repeatIntervalMs = Math.max(16, repeatIntervalMs);
@@ -191,6 +197,9 @@ public final class InGameMenuState {
 	 */
 	public EscLayerResult handleBack() {
 		if (!inputMode.isOpen()) {
+			return EscLayerResult.NONE;
+		}
+		if (backInterceptor != null && backInterceptor.getAsBoolean()) {
 			return EscLayerResult.NONE;
 		}
 		if (popSubLayer()) {

@@ -1234,6 +1234,10 @@ public final class PlayDataAccessor implements AutoCloseable {
 	}
 
 	static ScoreLog updateScore(ScoreData score, ScoreData newscore, String hash, boolean updateScore) {
+		return updateScore(score, newscore, hash, updateScore, false);
+	}
+
+	static ScoreLog updateScore(ScoreData score, ScoreData newscore, String hash, boolean updateScore, boolean exOnlyMetadata) {
 		ScoreLog log = new ScoreLog();
 		
 		log.setOldclear(score.getClear());
@@ -1267,7 +1271,7 @@ public final class PlayDataAccessor implements AutoCloseable {
 			log.setCombo(newscore.getCombo());
 		}
 		
-		score.update(newscore, updateScore);
+		score.update(newscore, updateScore, exOnlyMetadata);
 
 		return log;
 	}

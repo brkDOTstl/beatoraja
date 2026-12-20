@@ -15,8 +15,12 @@ final class LunaticRave2Rules {
     LunaticRave2Rules(BMSPlayerRule.ChartParameters chart, int notes) {
         int rank = chart.rank();
         hitWindows = HIT_WINDOWS_MS[rank >= 0 && rank < HIT_WINDOWS_MS.length ? rank : 2];
-        total = chart.total() >= 1 ? (int) chart.total() : 0.8 * (200 + notes / 5.0
-                + Math.max(0, Math.min(200, notes - 400)) / 5.0);
+        double autoVal = notes < 400
+                ? notes / 5.0 + 200.0
+                : notes < 600
+                        ? (notes - 400) / 2.5 + 280.0
+                        : (notes - 600) / 5.0 + 360.0;
+        total = chart.total() >= 1 ? (int) chart.total() : (int) (autoVal * 0.8);
     }
 
     boolean isLate(long timeMs, long noteUs, boolean longNoteHead) {
@@ -46,8 +50,17 @@ final class LunaticRave2Rules {
         return Math.abs(earlyMs) <= BAD_MS;
     }
 
-    boolean isEarlyLongNoteRelease(long endMs, long releaseMs) {
-        return endMs - releaseMs > hitWindows[2];
+    boolean isEarlyLongNoteRelease(long endUs, long releaseMs) {
+        return releaseMs * 1_000L < endUs - hitWindows[2] * 1_000L;
+    }
+
+    static long longNoteEndMs(long endUs) {
+        return Math.floorDiv(endUs + 999L, 1_000L);
+    }
+
+    static int computeMinBp(int bad, int miss, int emptyPoor, int totalNotes, int passedNotes, boolean finished) {
+        int unjudged = finished ? 0 : Math.max(0, totalNotes - passedNotes);
+        return bad + miss + emptyPoor + unjudged;
     }
 
     boolean isMinePress(long timeMs, long noteUs) {

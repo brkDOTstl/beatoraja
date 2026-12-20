@@ -62,6 +62,7 @@ public final class LunaticRave2LongNoteComparisonTest {
         compare(failures, "scratch reverse direction released at boundary", 7, PG, GR,
                 down(REVERSE, 4_000_000), up(REVERSE, 4_900_000));
         checkHoldAndGauge();
+        checkFractionalMicrosecondTail();
         checkRankDependentHeadDeadline();
         if (!failures.isEmpty()) throw new AssertionError(String.join(System.lineSeparator(), failures));
         System.out.println("LunaticRave2LongNoteComparisonTest passed");
@@ -100,16 +101,74 @@ public final class LunaticRave2LongNoteComparisonTest {
         var fixture = fixture(LunaticRave2);
         fixture.gauge.setValue(HARD, 80);
         fixture.input.setKeyState(KEY, true, 1_982_000);
-        fixture.judge.update(3_000_999);
+        fixture.judge.update(2_999_999);
         check(fixture.judge.getProcessingLongNote(KEY) != null && fixture.judge.getPastNotes() == 0
-                && fixture.gauge.getValue() == 80, "exact end millisecond does not score or change gauge");
-        fixture.judge.update(3_001_000);
+                && fixture.gauge.getValue() == 80, "before integer end millisecond does not score or change gauge");
+        fixture.judge.update(3_000_000);
         check(fixture.judge.getProcessingLongNote(KEY) == null && fixture.judge.getPastNotes() == 1
                 && fixture.judge.getJudgeCount(0, true) == 1
-                && Math.abs(fixture.gauge.getValue() - 80.1) < 0.0001, "stored head judgment scores exactly once");
-        fixture.input.setKeyState(KEY, false, 3_002_000);
+                && Math.abs(fixture.gauge.getValue() - 80.1) < 0.0001, "stored head judgment scores exactly once at integer end ms");
+        fixture.input.setKeyState(KEY, false, 3_001_000);
         fixture.judge.update(3_100_000);
         check(fixture.judge.getPastNotes() == 1, "release after automatic end does not score again");
+    }
+
+    private static void checkFractionalMicrosecondTail() throws Exception {
+        // Tail at 3_000_300 us: ceil(3_000_300 / 1000) == 3001 ms, early release threshold 3_000_300 - releaseMs*1000 > 100_000.
+        var hold = fractionalTailFixture(3_000_300);
+        hold.gauge.setValue(HARD, 80);
+        hold.input.setKeyState(KEY, true, 1_982_000);
+        hold.judge.update(3_000_999);
+        check(hold.judge.getProcessingLongNote(KEY) != null && hold.judge.getPastNotes() == 0
+                && hold.gauge.getValue() == 80, "fractional tail still holds at 3_000_999 us");
+        hold.judge.update(3_001_000);
+        check(hold.judge.getProcessingLongNote(KEY) == null && hold.judge.getPastNotes() == 1
+                && hold.judge.getJudgeCount(0, true) == 1
+                && Math.abs(hold.gauge.getValue() - 80.1) < 0.0001, "fractional tail settles once at ceil ms (3_001_000 us)");
+        hold.input.setKeyState(KEY, false, 3_002_000);
+        hold.judge.update(3_100_000);
+        check(hold.judge.getPastNotes() == 1, "release after fractional automatic end does not score again");
+
+        var early = fractionalTailFixture(3_000_300);
+        early.input.setKeyState(KEY, true, 2_000_000);
+        early.input.setKeyState(KEY, false, 2_900_000);
+        early.judge.update(3_100_000);
+        check(early.judge.getPastNotes() == 1 && early.judge.getJudgeCount(3) == 1,
+                "release at 2_900_000 us is 100_300 us before 3_000_300 us tail -> BAD");
+        check(early.audioEvents.stream().anyMatch(e -> e.startsWith("stop[LongNote:2000000")),
+                "early LN release cuts head keysound: " + early.audioEvents);
+
+        var ok = fractionalTailFixture(3_000_300);
+        ok.input.setKeyState(KEY, true, 2_000_000);
+        ok.input.setKeyState(KEY, false, 2_901_000);
+        ok.judge.update(3_100_000);
+        check(ok.judge.getPastNotes() == 1 && ok.judge.getJudgeCount(0) == 1,
+                "release at 2_901_000 us is 99_300 us before 3_000_300 us tail -> PG");
+        check(ok.audioEvents.stream().noneMatch(e -> e.startsWith("stop[")),
+                "good LN release does not cut keysound: " + ok.audioEvents);
+    }
+
+    private static KeyboardJudgeCompatibilityTest.Fixture fractionalTailFixture(long tailUs) throws Exception {
+        var model = new BMSModel();
+        model.setMode(Mode.BEAT_7K);
+        model.setJudgerank(100);
+        model.setTotal(300);
+        model.setBpm(120);
+        model.setSHA256("f".repeat(64));
+        model.setChartInformation(new bms.model.ChartInformation(java.nio.file.Path.of("fractional-ln.bms"),
+                BMSModel.LNTYPE_LONGNOTE, new int[0]));
+        var startLine = new bms.model.TimeLine(1.0, 2_000_000L, Mode.BEAT_7K.key);
+        var endLine = new bms.model.TimeLine(tailUs / 2_000_000.0, tailUs, Mode.BEAT_7K.key);
+        var head = new LongNote(1);
+        var tail = new LongNote(1);
+        head.setType(LongNote.TYPE_LONGNOTE);
+        tail.setType(LongNote.TYPE_LONGNOTE);
+        startLine.setNote(KEY, head);
+        endLine.setNote(KEY, tail);
+        head.setPair(tail);
+        model.setAllTimeLine(new bms.model.TimeLine[]{startLine, endLine});
+        var chart = new BMSPlayerRule.ChartParameters(2, 300.0);
+        return new KeyboardJudgeCompatibilityTest.Fixture(model, true, LunaticRave2, chart, HARD);
     }
 
     private static KeyboardJudgeCompatibilityTest.Fixture fixture(BMSPlayerRule rule) throws Exception {

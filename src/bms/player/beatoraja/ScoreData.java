@@ -626,15 +626,28 @@ public final class ScoreData implements Validatable {
 	 * @return スコアデータが更新された場合はtrue
 	 */
 	public boolean update(ScoreData newscore, boolean updateScore) {
+		return update(newscore, updateScore, false);
+	}
+
+	/**
+	 * 指定したスコアデータを元に更新する
+	 * @param newscore スコアデータ
+	 * @param updateScore スコアを更新するかどうか。falseの場合はクリアのみ更新対象にする
+	 * @param exOnlyMetadata trueの場合、option/seedの更新をベストスコア更新時のみに限定する（LR2準拠）
+	 * @return スコアデータが更新された場合はtrue
+	 */
+	public boolean update(ScoreData newscore, boolean updateScore, boolean exOnlyMetadata) {
 		boolean update = false;
 		if (clear < newscore.getClear()) {
 			setClear(newscore.getClear());
-			setOption(newscore.getOption());
-			setSeed(newscore.getSeed());
+			if (!exOnlyMetadata) {
+				setOption(newscore.getOption());
+				setSeed(newscore.getSeed());
+			}
 			update = true;
 		}
 		if (updateScore && (notes <= 0 || getRuleScore() < newscore.getRuleScore()
-				|| nativeScore < 0 && newscore.getNativeScore() >= 0)) {
+				|| (nativeScore < 0 && newscore.getNativeScore() >= 0))) {
 			setNotes(newscore.getNotes());
 			setNativeScore(newscore.getNativeScore());
 			setNativeMaxScore(newscore.getNativeMaxScore());
@@ -657,20 +670,26 @@ public final class ScoreData implements Validatable {
 		}
 		if (getAvgjudge() > newscore.getAvgjudge() && updateScore) {
 			setAvgjudge(newscore.getAvgjudge());
-			setOption(newscore.getOption());
-			setSeed(newscore.getSeed());
+			if (!exOnlyMetadata) {
+				setOption(newscore.getOption());
+				setSeed(newscore.getSeed());
+			}
 			update = true;
 		}
 		if (getMinbp() > newscore.getMinbp() && updateScore) {
 			setMinbp(newscore.getMinbp());
-			setOption(newscore.getOption());
-			setSeed(newscore.getSeed());
+			if (!exOnlyMetadata) {
+				setOption(newscore.getOption());
+				setSeed(newscore.getSeed());
+			}
 			update = true;
 		}
 		if (getCombo() < newscore.getCombo() && updateScore) {
 			setCombo(newscore.getCombo());
-			setOption(newscore.getOption());
-			setSeed(newscore.getSeed());
+			if (!exOnlyMetadata) {
+				setOption(newscore.getOption());
+				setSeed(newscore.getSeed());
+			}
 			update = true;
 		}
 		return update;

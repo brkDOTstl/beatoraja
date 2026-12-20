@@ -172,7 +172,7 @@ public final class SecondaryJudgingTest {
                 "LR2 standalone differs for auto shift mode " + autoShift + ": " + result);
         check(primary.judge.getPastNotes() == 3, "primary continued through the later note");
         check(result.passed() == (autoShift == GAUGEAUTOSHIFT_NONE ? 2 : 3), "secondary scoring cutoff");
-        check(result.judgeCounts().get(10) == 1, "LR2 mine counts as POOR once");
+        check(result.judgeCounts().get(11) == 1 && result.judgeCounts().get(10) == 0, "LR2 mine counts as POOR once");
         check(result.gaugeType() == (autoShift == GAUGEAUTOSHIFT_SURVIVAL_TO_GROOVE ? NORMAL : HARD),
                 "independent secondary gauge selection");
         checkGaugeHistory(result, autoShift == GAUGEAUTOSHIFT_NONE ? 801_000 : END);
@@ -182,7 +182,7 @@ public final class SecondaryJudgingTest {
             check(result.gaugeChanged() && local.gauge() == -1 && result.gaugeHistory().gauge().getType() == NORMAL,
                     "Actual HARD-to-NORMAL shift keeps its GAS marker and usable NORMAL history");
         check(local.exscore() == result.exScore() && local.mode() == 0 && local.notes() == 3
-                        && local.judgeCounts().get(10) == 1,
+                        && local.judgeCounts().get(11) == 1 && local.judgeCounts().get(10) == 0,
                 "the local record uses the secondary judgments and played chart identity");
     }
 

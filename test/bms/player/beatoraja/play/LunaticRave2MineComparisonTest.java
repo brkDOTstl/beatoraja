@@ -33,7 +33,7 @@ public final class LunaticRave2MineComparisonTest {
             assertTap(rule, FIRST - 40_000, FIRST - 39_000, false);
             assertTap(rule, FIRST - 39_000, FIRST - 38_000, experimental);
             assertTap(rule, FIRST - 100_000, FIRST, false);
-            assertTap(rule, FIRST - 100_000, FIRST + 1_000, false);
+            assertTap(rule, FIRST - 100_000, FIRST + 1_000, experimental);
             assertTap(rule, FIRST - 100_000, FIRST + 2_000, experimental);
             var avoided = fixture(rule, HARD, 30);
             avoided.judge.update(FIRST + 2_000);

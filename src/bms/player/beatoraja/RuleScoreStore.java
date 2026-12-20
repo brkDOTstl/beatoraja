@@ -41,8 +41,10 @@ final class RuleScoreStore implements AutoCloseable {
 	private final Path historyPath;
 	private final SQLiteDataSource source;
 	private final QueryRunner query = new QueryRunner();
+	private final boolean exOnlyMetadata;
 
 	RuleScoreStore(Path profile, String suffix) throws SQLException, ClassNotFoundException {
+		exOnlyMetadata = "_lr2".equals(suffix);
 		scorePath = profile.resolve("score" + suffix + ".db");
 		bestLogPath = profile.resolve("scorelog" + suffix + ".db");
 		historyPath = profile.resolve("scoredatalog" + suffix + ".db");
@@ -594,7 +596,7 @@ final class RuleScoreStore implements AutoCloseable {
 					|| (best.getNativeScore() < 0 && score.getNativeScore() >= 0);
 			final boolean minbpImproved = best.getMinbp() > score.getMinbp();
 			final boolean comboImproved = best.getCombo() < score.getCombo();
-			var diff = PlayDataAccessor.updateScore(best, score, score.getSha256(), true);
+			var diff = PlayDataAccessor.updateScore(best, score, score.getSha256(), true, exOnlyMetadata);
 			var trophies = ScoreTrophies.forAttempt(score);
 			best.setTrophy(ScoreTrophies.merge(best.getTrophy(), trophies));
 			score.setTrophy(ScoreTrophies.merge(null, trophies));

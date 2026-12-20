@@ -91,7 +91,7 @@ public final class LunaticRave2DpOrderTest {
             var result = secondary.finish();
             var counts = result.judgeCounts();
             check(result.gaugeType() == NORMAL && result.gaugeValue() == 100 && counts.get(0) + counts.get(1) == 1
-                            && counts.get(6) + counts.get(7) == 1 && counts.get(10) == 1
+                            && counts.get(6) + counts.get(7) == 1 && counts.get(11) == 1 && counts.get(10) == 0
                             && result.passed() == 2 && result.maxCombo() == 1,
                     mode + " secondary orders left mine and BAD before right PG on the shared gauge: " + result);
         }

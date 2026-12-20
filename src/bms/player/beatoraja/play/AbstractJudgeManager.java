@@ -442,7 +442,7 @@ public abstract class AbstractJudgeManager {
 	private final int[] COMBO_TIMER = { TIMER_COMBO_1P, TIMER_COMBO_2P, TIMER_COMBO_3P };
 
 	final void updateMicro(LaneState state, Note n, long mtime, int judge, long mfast, boolean judgeVanish) {
-		updateMicro(state, n, mtime, judge, mfast, judgeVanish, true);
+		updateMicro(state, n, mtime, judge, mfast, judgeVanish, true, true);
 	}
 
 	boolean keepsCombo(Note note, int judge) {
@@ -454,6 +454,11 @@ public abstract class AbstractJudgeManager {
 
 	final void updateMicro(LaneState state, Note n, long mtime, int judge, long mfast, boolean judgeVanish,
 			boolean playGuideSE) {
+		updateMicro(state, n, mtime, judge, mfast, judgeVanish, playGuideSE, true);
+	}
+
+	protected void updateMicro(LaneState state, Note n, long mtime, int judge, long mfast, boolean judgeVanish,
+			boolean playGuideSE, boolean calibrate) {
 		// BATTLE の 2P のレーンなら 2P のスコア・コンボ・ゴーストに記録する
 		final BattleSide side2P = battle2P != null && state.player == 1 ? battle2P : null;
 		final ScoreData score = side2P != null ? side2P.score : this.score;
@@ -552,6 +557,15 @@ public abstract class AbstractJudgeManager {
 			keysound.play(judge, mfast >= 0);
 		}
 
+		if (calibrate) {
+			applyAutoJudgeCalibration(judge, mfast);
+		}
+	}
+
+	protected void applyAutoJudgeCalibration(int judge, long mfast) {
+		if (isHeadless()) {
+			return;
+		}
 		final PlayerConfig player = main.resource.getPlayerConfig();
 		if (player.isNotesDisplayTimingAutoAdjust()) {
 			final BMSPlayerMode autoplay = main.resource.getPlayMode();

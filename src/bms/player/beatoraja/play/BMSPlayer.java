@@ -2479,7 +2479,17 @@ public class BMSPlayer extends MainState {
         replay.config2P = replayConfig2P;
 
 		score.setPassnotes(judge.getPastNotes());
-		score.setMinbp(score.getEbd() + score.getLbd() + score.getEpr() + score.getLpr() + score.getEms() + score.getLms() + score.getNotes() - judge.getPastNotes());
+		if (judge instanceof LunaticRave2JudgeManager) {
+			score.setMinbp(LunaticRave2Rules.computeMinBp(
+					score.getEbd() + score.getLbd(),
+					score.getEpr() + score.getLpr(),
+					score.getEms() + score.getLms(),
+					score.getNotes(),
+					judge.getPastNotes(),
+					state == STATE_FINISHED));
+		} else {
+			score.setMinbp(score.getEbd() + score.getLbd() + score.getEpr() + score.getLpr() + score.getEms() + score.getLms() + score.getNotes() - judge.getPastNotes());
+		}
 		
 		judge.completeScoreStatistics();
 

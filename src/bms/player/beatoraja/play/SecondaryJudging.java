@@ -144,8 +144,16 @@ final class SecondaryJudging implements SecondaryJudgingGroup.Run {
 			counts.add(judge.getJudgeCount(i, true));
 			counts.add(judge.getJudgeCount(i, false));
 		}
-		int minbp = judge.getJudgeCount(3) + judge.getJudgeCount(4) + judge.getJudgeCount(5)
-				+ score.getNotes() - passed;
+		int minbp = judge instanceof LunaticRave2JudgeManager
+				? LunaticRave2Rules.computeMinBp(
+						judge.getJudgeCount(3),
+						judge.getJudgeCount(4),
+						judge.getJudgeCount(5),
+						score.getNotes(),
+						passed,
+						outcome == Outcome.FINISHED)
+				: judge.getJudgeCount(3) + judge.getJudgeCount(4) + judge.getJudgeCount(5)
+						+ score.getNotes() - passed;
 		return new Judgment(outcome, passed, score.getExscore(), score.getCombo(),
 				List.copyOf(counts), gauge.getType(), gauge.getValue(), score.getNotes(), minbp, clearType(),
 				new GaugeHistory(gauge, gaugeSamples, gaugeTimesUs, endUs), -1, -1,

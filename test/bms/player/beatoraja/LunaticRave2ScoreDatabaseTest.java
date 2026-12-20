@@ -9,19 +9,22 @@ import java.util.List;
 import bms.model.BMSModel;
 import bms.model.Mode;
 import bms.player.beatoraja.PlayDataAccessor.ScoreAttempt;
+import bms.player.beatoraja.PlayDataAccessor.ScoreMetadata;
 import bms.player.beatoraja.PlayDataAccessor.ScoreOutcome;
 import bms.player.beatoraja.play.SecondaryScoringRule;
 
 public final class LunaticRave2ScoreDatabaseTest {
     private static final String HASH = "1".repeat(64);
     private static final String INTERRUPTED_HASH = "2".repeat(64);
+    private static final String BEST_EX_HASH = "3".repeat(64);
 
     public static void main(String[] args) throws Exception {
         Path dir = Files.createTempDirectory("lr2-score-test");
         try {
             run(dir);
             migrationRetry(Files.createDirectory(dir.resolve("migration-retry")));
-            System.out.println("LunaticRave2ScoreDatabaseTest passed (separate files, interrupted history, idempotent migration and rollback)");
+            bestExAttribution(Files.createDirectory(dir.resolve("best-ex-attribution")));
+            System.out.println("LunaticRave2ScoreDatabaseTest passed (separate files, interrupted history, idempotent migration, rollback and LR2 best-EX attribution)");
         } finally {
             closeTracked();
             TestFiles.deleteTree(dir);
@@ -65,6 +68,141 @@ public final class LunaticRave2ScoreDatabaseTest {
         check(store.readBest(HASH, 0).getPlaycount() == 1
                         && count(history, "scoredatalog") == 2 && count(bestLog, "scorelog") == 1,
                 "migration can retry and then is idempotent across restarts");
+    }
+
+    private static void bestExAttribution(Path dir) throws Exception {
+        var config = new Config();
+        config.setPlayerpath(dir.toString());
+        config.setPlayername("attr");
+        Files.createDirectory(dir.resolve("attr"));
+        var scores = track(new PlayDataAccessor(config));
+
+        // 1) LR2 score_lr2.db: option/seed follow best EX only, never lower-EX clear/minbp/combo/avgjudge runs.
+        scores.writeLunaticRave2Attempt(attemptWithMeta(
+                BEST_EX_HASH, 0, ScoreOutcome.FINISHED, 180, 100, 10, ClearType.Easy,
+                2, 12345L, 5000L, "MANUAL"), true);
+        scores.writeLunaticRave2Attempt(attemptWithMeta(
+                BEST_EX_HASH, 0, ScoreOutcome.FINISHED, 160, 150, 4, ClearType.Normal,
+                1, 27582L, 2000L, "STANDARD"), true);
+
+        var reopened = track(new PlayDataAccessor(config));
+        var lr2Best = reopened.readLunaticRave2Best(BEST_EX_HASH, 0);
+        check(lr2Best != null
+                        && lr2Best.getExscore() == 180
+                        && lr2Best.getMinbp() == 4
+                        && lr2Best.getClear() == ClearType.Normal.id
+                        && lr2Best.getCombo() == 150
+                        && lr2Best.getAvgjudge() == 2000L,
+                "LR2 best aggregates EX/minbp/clear/combo/avgjudge independently");
+        check(lr2Best.getSeed() == 12345L && lr2Best.getOption() == 2,
+                "LR2 keeps best-EX seed/option when a lower-EX run improves clear/minbp/combo/avgjudge: seed="
+                        + lr2Best.getSeed() + " option=" + lr2Best.getOption());
+        var lr2Prov = reopened.readRuleBestProvenance(SecondaryScoringRule.LR2, BEST_EX_HASH, 0);
+        check(lr2Prov != null
+                        && "MANUAL".equals(lr2Prov.exscoreSource())
+                        && "STANDARD".equals(lr2Prov.clearSource())
+                        && "STANDARD".equals(lr2Prov.minbpSource())
+                        && "STANDARD".equals(lr2Prov.maxcomboSource()),
+                "LR2 provenance still tracks separate best sources: " + lr2Prov);
+
+        // Beating EX updates option/seed while keeping better minbp/clear/combo.
+        reopened.writeLunaticRave2Attempt(attemptWithMeta(
+                BEST_EX_HASH, 0, ScoreOutcome.FINISHED, 190, 120, 8, ClearType.Easy,
+                3, 99999L, 6000L, "RANDOM_TRAINER"), true);
+        var reopened2 = track(new PlayDataAccessor(config));
+        var lr2Best2 = reopened2.readLunaticRave2Best(BEST_EX_HASH, 0);
+        check(lr2Best2.getExscore() == 190
+                        && lr2Best2.getMinbp() == 4
+                        && lr2Best2.getClear() == ClearType.Normal.id
+                        && lr2Best2.getCombo() == 150
+                        && lr2Best2.getSeed() == 99999L
+                        && lr2Best2.getOption() == 3,
+                "LR2 updates seed/option when EX improves while preserving better clear/minbp/combo");
+        var lr2Prov2 = reopened2.readRuleBestProvenance(SecondaryScoringRule.LR2, BEST_EX_HASH, 0);
+        check(lr2Prov2 != null
+                        && "RANDOM_TRAINER".equals(lr2Prov2.exscoreSource())
+                        && "STANDARD".equals(lr2Prov2.clearSource())
+                        && "STANDARD".equals(lr2Prov2.minbpSource())
+                        && "STANDARD".equals(lr2Prov2.maxcomboSource()),
+                "LR2 provenance updates exscoreSource on new best EX: " + lr2Prov2);
+
+        // 2) Direct ScoreData.update(newscore, true) retains standard non-LR2 metadata updates.
+        var directBase = new ScoreData(Mode.BEAT_7K);
+        directBase.setSha256(BEST_EX_HASH);
+        directBase.setNotes(250);
+        directBase.setEpg(90);
+        directBase.setMinbp(10);
+        directBase.setClear(ClearType.Easy.id);
+        directBase.setCombo(100);
+        directBase.setOption(2);
+        directBase.setSeed(12345L);
+        var directLowerEx = new ScoreData(Mode.BEAT_7K);
+        directLowerEx.setSha256(BEST_EX_HASH);
+        directLowerEx.setNotes(250);
+        directLowerEx.setEpg(80);
+        directLowerEx.setMinbp(4);
+        directLowerEx.setClear(ClearType.Normal.id);
+        directLowerEx.setCombo(150);
+        directLowerEx.setOption(1);
+        directLowerEx.setSeed(27582L);
+        check(directBase.update(directLowerEx, true), "standard ScoreData.update reports improvement");
+        check(directBase.getExscore() == 180
+                        && directBase.getMinbp() == 4
+                        && directBase.getClear() == ClearType.Normal.id
+                        && directBase.getOption() == 1
+                        && directBase.getSeed() == 27582L,
+                "standard ScoreData.update(newscore, true) preserves legacy option/seed update semantics");
+
+        // 3) Non-LR2 rule store (BEATORAJA secondary store) keeps exOnlyMetadata=false.
+        scores.writeRuleAttempt(SecondaryScoringRule.BEATORAJA, attemptWithMeta(
+                BEST_EX_HASH, 0, ScoreOutcome.FINISHED, 180, 100, 10, ClearType.Easy,
+                2, 12345L, 5000L, "MANUAL"), true);
+        scores.writeRuleAttempt(SecondaryScoringRule.BEATORAJA, attemptWithMeta(
+                BEST_EX_HASH, 0, ScoreOutcome.FINISHED, 160, 150, 4, ClearType.Normal,
+                1, 27582L, 2000L, "STANDARD"), true);
+        var secondaryBeatorajaBest = reopened2.readRuleBest(SecondaryScoringRule.BEATORAJA, BEST_EX_HASH, 0);
+        check(secondaryBeatorajaBest != null
+                        && secondaryBeatorajaBest.getExscore() == 180
+                        && secondaryBeatorajaBest.getMinbp() == 4
+                        && secondaryBeatorajaBest.getClear() == ClearType.Normal.id
+                        && secondaryBeatorajaBest.getOption() == 1
+                        && secondaryBeatorajaBest.getSeed() == 27582L,
+                "non-LR2 RuleScoreStore preserves standard option/seed update semantics");
+
+        // 4) Standard score.db keeps exOnlyMetadata=false.
+        var model = new BMSModel();
+        model.setMode(Mode.BEAT_7K);
+        model.setSHA256(BEST_EX_HASH);
+        var stdRun1 = new ScoreData(Mode.BEAT_7K);
+        stdRun1.setSha256(BEST_EX_HASH);
+        stdRun1.setNotes(250);
+        stdRun1.setPassnotes(250);
+        stdRun1.setEpg(90);
+        stdRun1.setMinbp(10);
+        stdRun1.setClear(ClearType.Easy.id);
+        stdRun1.setCombo(100);
+        stdRun1.setOption(2);
+        stdRun1.setSeed(12345L);
+        scores.writeScoreData(stdRun1, model, 0, true);
+        var stdRun2 = new ScoreData(Mode.BEAT_7K);
+        stdRun2.setSha256(BEST_EX_HASH);
+        stdRun2.setNotes(250);
+        stdRun2.setPassnotes(250);
+        stdRun2.setEpg(80);
+        stdRun2.setMinbp(4);
+        stdRun2.setClear(ClearType.Normal.id);
+        stdRun2.setCombo(150);
+        stdRun2.setOption(1);
+        stdRun2.setSeed(27582L);
+        scores.writeScoreData(stdRun2, model, 0, true);
+        var stdBest = reopened2.readScoreData(model, 0);
+        check(stdBest != null
+                        && stdBest.getExscore() == 180
+                        && stdBest.getMinbp() == 4
+                        && stdBest.getClear() == ClearType.Normal.id
+                        && stdBest.getOption() == 1
+                        && stdBest.getSeed() == 27582L,
+                "standard score.db preserves legacy option/seed update semantics");
     }
 
     private static void run(Path dir) throws Exception {
@@ -198,6 +336,14 @@ public final class LunaticRave2ScoreDatabaseTest {
     private static ScoreAttempt attempt(String hash, int mode, ScoreOutcome outcome, int exscore, int combo, int minbp, ClearType clear) {
         return new ScoreAttempt(hash, mode, outcome, 250, 200, combo, minbp, clear, 2, 80f,
                 List.of(exscore / 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0));
+    }
+
+    private static ScoreAttempt attemptWithMeta(String hash, int mode, ScoreOutcome outcome, int exscore, int combo,
+            int minbp, ClearType clear, int option, long seed, long avgjudge, String arrangementSource) {
+        var meta = new ScoreMetadata(avgjudge, 0L, 0L, option, seed, 0, null, null, null, null, null,
+                Mode.BEAT_7K, null, arrangementSource, null);
+        return new ScoreAttempt(hash, mode, outcome, 250, 200, combo, minbp, clear, 2, 80f,
+                List.of(exscore / 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0), -1, -1, meta);
     }
 
     private static void check(boolean condition, String message) {

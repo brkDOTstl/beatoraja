@@ -532,6 +532,7 @@ val regressionClasses = listOf(
     "bms.player.beatoraja.select.VirtualOppositeRuleRivalTest",
     "bms.player.beatoraja.select.Phase7ALibraryEnhancementsTest",
     "bms.player.beatoraja.play.Phase7BRandomTrainerAndProvenanceTest",
+    "bms.player.beatoraja.play.Phase7G1Lr2MechanicsParityTest",
     "bms.player.beatoraja.RenderHangWatchdogTest",
     "bms.player.beatoraja.audio.WasapiAutoReconnectTest",
     "bms.player.beatoraja.menu.RandomTrainerMenuControllerTest",

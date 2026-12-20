@@ -191,16 +191,15 @@ final class LunaticRave2JudgeManager extends AbstractJudgeManager {
 		while (!lr2DpFailed && lr2DpProcessedMs < throughMs) {
 			long nextMs = Long.MAX_VALUE;
 			for (Lr2Lane lane : lr2DpLanes) {
-				if (lane.processing != null) {
-					nextMs = Math.min(nextMs, lane.processing.getMicroTime() / 1_000 + 1);
-					continue;
+				if (lane.nextNote < lane.scorableNotes.length) {
+					Note note = lane.scorableNotes[lane.nextNote];
+					nextMs = Math.min(nextMs, rules.missAtMs(note.getMicroTime(), note instanceof LongNote));
 				}
-				Note[] notes = lane.lanemodel.getNotes();
-				if (lane.nextLunaticRave2Note < notes.length) {
-					Note note = notes[lane.nextLunaticRave2Note];
-					long due = note instanceof MineNote ? note.getMicroTime() / 1_000 + 1
-							: rules.missAtMs(note.getMicroTime(), note instanceof LongNote);
-					nextMs = Math.min(nextMs, due);
+				if (lane.nextMine < lane.mines.length) {
+					nextMs = Math.min(nextMs, lane.mines[lane.nextMine].getMicroTime() / 1_000 + 1);
+				}
+				if (lane.processing != null) {
+					nextMs = Math.min(nextMs, LunaticRave2Rules.longNoteEndMs(lane.processing.getMicroTime()));
 				}
 			}
 			if (nextMs > throughMs) {
@@ -219,6 +218,9 @@ final class LunaticRave2JudgeManager extends AbstractJudgeManager {
 		lr2DpProcessedMs = Math.max(lr2DpProcessedMs, tick);
 	}
 	private void processLunaticRave2Event(Lr2Lane state, int key, boolean pressed, long inputUs, long nowUs, float volume) {
+		long inputMs = inputUs / 1_000;
+		boolean wasProcessing = state.processing != null;
+		finishLunaticRave2Lane(state, inputMs, nowUs, volume, state.releasetime != inputUs);
 		int direction = key == state.laneassign[0] ? 1 : 2;
 		boolean wasHeld = (state.lr2Held & direction) != 0;
 		if (pressed) state.lr2Held |= direction;
@@ -234,14 +236,13 @@ final class LunaticRave2JudgeManager extends AbstractJudgeManager {
 				if (wasHeld && state.lr2Held == 0 && state.processing != null) state.releasetime = inputUs;
 			}
 		}
-		long inputMs = inputUs / 1_000;
 		if (pressed) {
-			boolean wasProcessing = state.processing != null;
-			if (wasProcessing && inputMs > state.processing.getMicroTime() / 1_000) {
+			if (wasProcessing && state.processing != null
+					&& inputMs >= LunaticRave2Rules.longNoteEndMs(state.processing.getMicroTime())) {
 				finishLunaticRave2LongNote(state, nowUs, false);
 			}
 			if (state.processing == null) {
-				if (!wasProcessing || state.nextLunaticRave2Note < state.lanemodel.getNotes().length) {
+				if (!wasProcessing || state.nextNote < state.scorableNotes.length || state.nextMine < state.mines.length) {
 					processLunaticRave2Press(state, inputMs, nowUs, volume);
 				}
 			}
@@ -251,64 +252,70 @@ final class LunaticRave2JudgeManager extends AbstractJudgeManager {
 		}
 	}
 
+	private void playKeysoundOnly(Lr2Lane state, float volume) {
+		playKeySound(state.nextNote < state.scorableNotes.length
+				? state.scorableNotes[state.nextNote] : state.lastScorableNote, volume);
+	}
+
 	private void processLunaticRave2Press(Lr2Lane state, long inputMs, long nowUs, float volume) {
-		Note[] notes = state.lanemodel.getNotes();
-		if (state.nextLunaticRave2Note < notes.length) {
-			do {
-				Note note = notes[state.nextLunaticRave2Note];
-				long noteUs = note.getMicroTime();
-				if (note instanceof MineNote mine) {
-					if (rules.isMinePress(inputMs, noteUs)) hitLunaticRave2Mine(state, mine, volume);
-					return;
-				}
-				long earlyMs = noteUs / 1_000 - inputMs;
-				if (rules.isLate(inputMs, noteUs, note instanceof LongNote)) {
-					advanceLunaticRave2Note(state);
-					state.lastLunaticRave2Keysound = note;
-					updateMicro(state, note, nowUs, 4, noteUs - inputMs * 1_000, true);
-					return;
-				}
-				int result = rules.judge(earlyMs);
-				if (result < 0) {
-					playKeySound(state.lastLunaticRave2Keysound, volume);
-					return;
-				}
-				boolean consumed = result < 4;
-				state.lastLunaticRave2Keysound = note;
-				playKeySound(note, volume);
-				if (consumed && note instanceof LongNote ln) {
-					state.processing = ln.getPair();
-					state.lnstartJudge = result;
-					state.lnstartDuration = earlyMs * 1_000;
-					setLaneJudgement(state, 8);
-					if (!isHeadless()) main.timer.setTimerOn(state.timerHold);
-					return;
-				}
-				if (consumed) advanceLunaticRave2Note(state);
-				updateMicro(state, note, nowUs, result, earlyMs * 1_000, consumed);
-				if (result != 3) return;
-			} while (state.nextLunaticRave2Note < notes.length && LunaticRave2Rules.canChainBad(
-					notes[state.nextLunaticRave2Note].getMicroTime() / 1_000 - inputMs));
+		while (state.nextMine < state.mines.length) {
+			MineNote mine = state.mines[state.nextMine];
+			if (!rules.isMinePress(inputMs, mine.getMicroTime())) break;
+			state.nextMine++;
+			if (mine.getDamage() > 0) {
+				hitLunaticRave2Mine(state, mine, volume);
+			}
+		}
+		if (state.nextNote >= state.scorableNotes.length) {
+			playKeysoundOnly(state, volume);
 			return;
 		}
-		playKeySound(state.lastLunaticRave2Keysound, volume);
+		boolean chained = false;
+		do {
+			Note note = state.scorableNotes[state.nextNote];
+			long noteUs = note.getMicroTime();
+			long earlyMs = noteUs / 1_000 - inputMs;
+			if (!chained && rules.isLate(inputMs, noteUs, note instanceof LongNote)) {
+				state.nextNote++;
+				updateMicro(state, note, nowUs, 4, noteUs - inputMs * 1_000, true);
+				return;
+			}
+			int result = rules.judge(earlyMs);
+			if (result < 0) {
+				if (!chained) playKeysoundOnly(state, volume);
+				return;
+			}
+			boolean consumed = result < 4;
+			playKeySound(note, volume);
+			if (!chained && consumed && note instanceof LongNote ln) {
+				state.nextNote++;
+				state.processing = ln.getPair();
+				state.lnstartJudge = result;
+				state.lnstartDuration = earlyMs * 1_000;
+				if (!isHeadless()) {
+					applyAutoJudgeCalibration(result, earlyMs * 1_000);
+				}
+				if (result <= 2) {
+					setLaneJudgement(state, 8);
+					if (!isHeadless()) main.timer.setTimerOn(state.timerHold);
+				}
+				return;
+			}
+			if (consumed) state.nextNote++;
+			updateMicro(state, note, nowUs, result, earlyMs * 1_000, consumed, true, true);
+			if (result != 3) return;
+			chained = true;
+		} while (state.nextNote < state.scorableNotes.length
+				&& LunaticRave2Rules.canChainBad(state.scorableNotes[state.nextNote].getMicroTime() / 1_000 - inputMs));
 	}
 
 	private void playKeySound(Note note, float volume) {
 		if (!isHeadless() && note != null) keysound.play(note, volume, 0);
 	}
 
-	private static void advanceLunaticRave2Note(Lr2Lane state) {
-		Note[] notes = state.lanemodel.getNotes();
-		do {
-			state.nextLunaticRave2Note++;
-		} while (state.nextLunaticRave2Note < notes.length
-				&& notes[state.nextLunaticRave2Note] instanceof LongNote ln && ln.isEnd());
-	}
-
 	private void releaseLunaticRave2LongNote(Lr2Lane state, long releaseMs, long nowUs) {
 		finishLunaticRave2LongNote(state, nowUs,
-				rules.isEarlyLongNoteRelease(state.processing.getMicroTime() / 1_000, releaseMs));
+				rules.isEarlyLongNoteRelease(state.processing.getMicroTime(), releaseMs));
 	}
 
 	private void finishLunaticRave2LongNote(Lr2Lane state, long nowUs, boolean earlyRelease) {
@@ -316,16 +323,14 @@ final class LunaticRave2JudgeManager extends AbstractJudgeManager {
 		state.processing = null;
 		state.releasetime = Long.MIN_VALUE;
 		if (!isHeadless()) main.timer.setTimerOff(state.timerHold);
-		advanceLunaticRave2Note(state);
 		if (earlyRelease && !isHeadless()) keysound.stop(head);
-		updateMicro(state, head, nowUs, earlyRelease ? 3 : state.lnstartJudge, state.lnstartDuration, true);
+		updateMicro(state, head, nowUs, earlyRelease ? 3 : state.lnstartJudge, state.lnstartDuration, true, true, false);
 	}
 
 	private void hitLunaticRave2Mine(Lr2Lane state, MineNote mine, float volume) {
-		advanceLunaticRave2Note(state);
 		mine.setState(1);
-		// One POOR without consuming a scorable note, breaking combo, or applying the empty-POOR gauge delta.
-		getScoreData().addJudgeCount(5, true, 1);
+		// One POOR (recorded in late/lms, keeping fast/ems strictly for empty POORs) without consuming a scorable note, breaking combo, or applying the empty-POOR gauge delta.
+		getScoreData().addJudgeCount(5, false, 1);
 		gauge().applyMine(mine.getDamage());
 		playKeySound(mine, volume);
 	}
@@ -338,38 +343,66 @@ final class LunaticRave2JudgeManager extends AbstractJudgeManager {
 	}
 
 	private void finishLunaticRave2Lane(Lr2Lane state, long nowMs, long mtime, float volume) {
-		if (state.processing != null) {
-			if (state.releasetime != Long.MIN_VALUE) {
-				releaseLunaticRave2LongNote(state, state.releasetime / 1_000, mtime);
-			} else if (nowMs > state.processing.getMicroTime() / 1_000) {
-				finishLunaticRave2LongNote(state, mtime, false);
-			} else {
-				return;
-			}
+		finishLunaticRave2Lane(state, nowMs, mtime, volume, true);
+	}
+
+	private void finishLunaticRave2Lane(
+			Lr2Lane state, long nowMs, long mtime, float volume, boolean flushScratchRelease) {
+		if (flushScratchRelease && state.processing != null && state.releasetime != Long.MIN_VALUE) {
+			releaseLunaticRave2LongNote(state, state.releasetime / 1_000, mtime);
 		}
-		Note[] notes = state.lanemodel.getNotes();
-		while (state.nextLunaticRave2Note < notes.length) {
-			Note note = notes[state.nextLunaticRave2Note];
+		while (state.nextNote < state.scorableNotes.length) {
+			Note note = state.scorableNotes[state.nextNote];
 			long noteUs = note.getMicroTime();
-			if (note instanceof MineNote mine) {
-				if (nowMs * 1_000 <= noteUs) break;
-				if (state.lr2Held != 0) hitLunaticRave2Mine(state, mine, volume);
-				else advanceLunaticRave2Note(state);
-				continue;
-			}
 			if (!rules.isLate(nowMs, noteUs, note instanceof LongNote)) break;
-			advanceLunaticRave2Note(state);
-			state.lastLunaticRave2Keysound = note;
+			state.nextNote++;
 			updateMicro(state, note, mtime, 4, noteUs - nowMs * 1_000, true);
 		}
+		while (state.nextMine < state.mines.length) {
+			MineNote mine = state.mines[state.nextMine];
+			if (nowMs * 1_000 <= mine.getMicroTime()) break;
+			state.nextMine++;
+			if (mine.getDamage() > 0 && state.lr2Held != 0) {
+				hitLunaticRave2Mine(state, mine, volume);
+			}
+		}
+		if (state.processing != null && nowMs >= LunaticRave2Rules.longNoteEndMs(state.processing.getMicroTime())) {
+			finishLunaticRave2LongNote(state, mtime, false);
+		}
 	}
+
 	private static final class Lr2Lane extends LaneState {
-		int nextLunaticRave2Note;
+		final Note[] scorableNotes;
+		final MineNote[] mines;
+		final Note lastScorableNote;
+		int nextNote;
+		int nextMine;
 		int lr2Held;
-		Note lastLunaticRave2Keysound;
 
 		Lr2Lane(int lane, LaneProperty property, Lane lanemodel) {
 			super(lane, property, lanemodel);
+			Note[] all = lanemodel.getNotes();
+			int scorableCount = 0;
+			int mineCount = 0;
+			for (Note n : all) {
+				if (n instanceof MineNote) {
+					mineCount++;
+				} else if (!(n instanceof LongNote ln && ln.isEnd())) {
+					scorableCount++;
+				}
+			}
+			scorableNotes = new Note[scorableCount];
+			mines = new MineNote[mineCount];
+			int si = 0;
+			int mi = 0;
+			for (Note n : all) {
+				if (n instanceof MineNote mine) {
+					mines[mi++] = mine;
+				} else if (!(n instanceof LongNote ln && ln.isEnd())) {
+					scorableNotes[si++] = n;
+				}
+			}
+			lastScorableNote = scorableCount > 0 ? scorableNotes[scorableCount - 1] : null;
 		}
 	}
 }

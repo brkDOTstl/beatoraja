@@ -46,11 +46,11 @@ import bms.player.beatoraja.skin.SystemFontFactory;
  */
 public final class HotkeyMenuOverlay implements Disposable {
 
-	private static final Color COLOR_BORDER = Color.valueOf("3b566eff");
-	private static final Color COLOR_BG = Color.valueOf("141c24ee");
-	private static final Color COLOR_TITLE_BG = Color.valueOf("1d2e3ef5");
-	private static final Color COLOR_SECTION_BG = Color.valueOf("1b2733ee");
-	private static final Color COLOR_ROW_BG = Color.valueOf("1f2c39d8");
+	private static final Color COLOR_BORDER = Color.valueOf("263549ff");
+	private static final Color COLOR_BG = Color.valueOf("0f141ef2");
+	private static final Color COLOR_TITLE_BG = Color.valueOf("141c28f7");
+	private static final Color COLOR_SECTION_BG = Color.valueOf("141c28f0");
+	private static final Color COLOR_ROW_BG = Color.valueOf("192232e6");
 
 	private final MainController main;
 	private final HotkeyMenuController controller;
@@ -108,20 +108,20 @@ public final class HotkeyMenuOverlay implements Disposable {
 		}
 		this.whiteDrawable = new TextureRegionDrawable(new TextureRegion(pixel));
 
-		this.titleStyle = new Label.LabelStyle(font, Color.WHITE);
-		this.bodyStyle = new Label.LabelStyle(font, Color.valueOf("e8eef5"));
-		this.mutedStyle = new Label.LabelStyle(font, Color.valueOf("9ab0c4"));
-		this.accentStyle = new Label.LabelStyle(font, Color.valueOf("6ad3ff"));
-		this.successStyle = new Label.LabelStyle(font, Color.valueOf("72f09a"));
-		this.warnStyle = new Label.LabelStyle(font, Color.valueOf("ffb85c"));
-		this.errorStyle = new Label.LabelStyle(font, Color.valueOf("ff7373"));
+		this.titleStyle = new Label.LabelStyle(font, Color.valueOf("f3f7fd"));
+		this.bodyStyle = new Label.LabelStyle(font, Color.valueOf("f3f7fd"));
+		this.mutedStyle = new Label.LabelStyle(font, Color.valueOf("7f91ab"));
+		this.accentStyle = new Label.LabelStyle(font, Color.valueOf("32e8d8"));
+		this.successStyle = new Label.LabelStyle(font, Color.valueOf("32e8d8"));
+		this.warnStyle = new Label.LabelStyle(font, Color.valueOf("ffbe55"));
+		this.errorStyle = new Label.LabelStyle(font, Color.valueOf("ff5d78"));
 
-		this.buttonStyle = makeButtonStyle("253340", "364b5e", "1a252f", "1a2229", Color.WHITE, Color.valueOf("6f8090"));
-		this.primaryButtonStyle = makeButtonStyle("29577a", "36709c", "1d405b", "1c2b38", Color.WHITE, Color.valueOf("8aa0b2"));
-		this.compactButtonStyle = makeButtonStyle("2a3947", "3d5469", "1e2933", "1a2229", Color.valueOf("e8eef5"), Color.valueOf("627280"));
+		this.buttonStyle = makeButtonStyle("202c3d", "2d3d54", "17202e", "1a2330", Color.valueOf("f3f7fd"), Color.valueOf("61728a"));
+		this.primaryButtonStyle = makeButtonStyle("173e48", "1f505d", "123139", "1a2330", Color.valueOf("32e8d8"), Color.valueOf("61728a"));
+		this.compactButtonStyle = makeButtonStyle("1d2838", "2b3b52", "16202d", "1a2330", Color.valueOf("b8c6da"), Color.valueOf("61728a"));
 
-		final Drawable track = whiteDrawable.tint(Color.valueOf("18222b"));
-		final Drawable knob = whiteDrawable.tint(Color.valueOf("4f6a82"));
+		final Drawable track = whiteDrawable.tint(Color.valueOf("151e2c"));
+		final Drawable knob = whiteDrawable.tint(Color.valueOf("3d506b"));
 		track.setMinWidth(7f);
 		knob.setMinWidth(7f);
 		knob.setMinHeight(20f);

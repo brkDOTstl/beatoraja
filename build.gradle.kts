@@ -534,7 +534,8 @@ val regressionClasses = listOf(
     "bms.player.beatoraja.play.Phase7BRandomTrainerAndProvenanceTest",
     "bms.player.beatoraja.RenderHangWatchdogTest",
     "bms.player.beatoraja.audio.WasapiAutoReconnectTest",
-    "bms.player.beatoraja.menu.RandomTrainerMenuControllerTest"
+    "bms.player.beatoraja.menu.RandomTrainerMenuControllerTest",
+    "bms.player.beatoraja.menu.MenuRedesignInteractionTest"
 )
 val regressionTasks = regressionClasses.map { className ->
     tasks.register<JavaExec>("regression${className.substringAfterLast('.')}") {
@@ -587,8 +588,14 @@ val regressionInGameMenuStageTest by tasks.registering(JavaExec::class) {
     workingDir(projectDir)
     enableAssertions = true
     systemProperty("java.awt.headless", "true")
-    args(providers.gradleProperty("menuWidth").orElse("1280").get(),
-         providers.gradleProperty("menuHeight").orElse("720").get())
+    val stageArgs = mutableListOf(
+        providers.gradleProperty("menuWidth").orElse("1280").get(),
+        providers.gradleProperty("menuHeight").orElse("720").get()
+    )
+    providers.gradleProperty("menuScreenshotDir").orNull?.takeIf { it.isNotBlank() }?.let {
+        stageArgs.add(it)
+    }
+    args(stageArgs)
 }
 val regressionTest by tasks.registering {
     group = "verification"

@@ -17,6 +17,9 @@ import com.badlogic.gdx.ApplicationAdapter;
 import com.badlogic.gdx.Gdx;
 import com.badlogic.gdx.backends.lwjgl3.Lwjgl3Application;
 import com.badlogic.gdx.backends.lwjgl3.Lwjgl3ApplicationConfiguration;
+import com.badlogic.gdx.files.FileHandle;
+import com.badlogic.gdx.graphics.GL20;
+import com.badlogic.gdx.graphics.PixmapIO;
 import com.badlogic.gdx.math.Vector2;
 import com.badlogic.gdx.math.Rectangle;
 import com.badlogic.gdx.graphics.Color;
@@ -59,20 +62,31 @@ import bms.player.beatoraja.skin.SkinType;
  * Exercises real Scene2D layout and stage hits. No player files, window focus or sound device.
  */
 public final class InGameMenuStageTest extends ApplicationAdapter {
+	private final Path screenshotDir;
 	private InGameMenuOverlay overlay;
 	private InGameMenuController controller;
 	private Stage stage;
 
+	public InGameMenuStageTest() {
+		this(null);
+	}
+
+	public InGameMenuStageTest(Path screenshotDir) {
+		this.screenshotDir = screenshotDir;
+	}
+
 	public static void main(String[] args) {
-		int width = args.length == 2 ? Integer.parseInt(args[0]) : 640;
-		int height = args.length == 2 ? Integer.parseInt(args[1]) : 480;
+		int width = args.length >= 2 ? Integer.parseInt(args[0]) : 640;
+		int height = args.length >= 2 ? Integer.parseInt(args[1]) : 480;
+		Path screenshotDir = args.length >= 3 && !args[2].isBlank() ? Path.of(args[2]) : null;
 		var config = new Lwjgl3ApplicationConfiguration();
 		config.setTitle("Menu layout test");
 		config.setInitialVisible(false);
 		config.disableAudio(true);
 		config.setWindowedMode(width, height);
-		new Lwjgl3Application(new InGameMenuStageTest(), config);
-		System.out.println("InGameMenuStageTest OK " + width + "x" + height);
+		new Lwjgl3Application(new InGameMenuStageTest(screenshotDir), config);
+		System.out.println("InGameMenuStageTest OK " + width + "x" + height
+				+ (screenshotDir != null ? " (screenshots -> " + screenshotDir + ")" : ""));
 	}
 
 	@Override public void create() {
@@ -121,8 +135,14 @@ public final class InGameMenuStageTest extends ApplicationAdapter {
 			overlay.draw();
 			check(count("游玩设置") == 1 && count("随机与训练") == 1 && count("皮肤设置") == 1 && count("系统设置") == 1,
 					"duplicate or missing menu entries");
+			captureScreenshot("01-root-dashboard.png");
 			click("游玩设置");
 			check(controller.getCurrentView() == InGameMenuController.View.PLAY_SETTINGS, "settings click");
+			captureScreenshot("02-play-settings.png");
+
+			// Phase 7F: SmoothSlider continuous drag on PLAY_SLIDER_HISPEED (instance survives drag without rebuild!)
+			checkPlayHispeedSliderDrag(main);
+
 			for (int i = 0; i < 14; i++) {
 				controller.handleNavAction(InGameMenuState.PrePlayNavAction.DOWN);
 				overlay.draw();
@@ -144,17 +164,31 @@ public final class InGameMenuStageTest extends ApplicationAdapter {
 			main.toggleInGameMenu();
 			check(!controller.isAdjustMode() && controller.getCurrentView() == InGameMenuController.View.PLAY_SETTINGS,
 					"ESC skipped a layer");
+
+			// Phase 7F: Dual-column 1-click direct cross-view switching without returning through ROOT!
+			click("随机与训练");
+			check(controller.getCurrentView() == InGameMenuController.View.RANDOM_TRAINER, "1-click PLAY -> RANDOM_TRAINER");
+			checkNoClippedButtonsOrMissingGlyphs("DIRECT_SWITCH:RANDOM_TRAINER");
+			click("系统设置");
+			check(controller.getCurrentView() == InGameMenuController.View.SYSTEM_SETTINGS, "1-click RANDOM_TRAINER -> SYSTEM_SETTINGS");
+			checkNoClippedButtonsOrMissingGlyphs("DIRECT_SWITCH:SYSTEM_SETTINGS");
+			click("自定义预设");
+			check(controller.getCurrentView() == InGameMenuController.View.PRESETS, "1-click SYSTEM_SETTINGS -> PRESETS");
+			checkNoClippedButtonsOrMissingGlyphs("DIRECT_SWITCH:PRESETS");
 			controller.handleBackAction();
 			overlay.draw();
+			check(controller.getCurrentView() == InGameMenuController.View.ROOT && state.isOpen(),
+					"single Back from direct-switched view returns to ROOT");
 
 			// Wave 4: View.SYSTEM_SETTINGS across all 4 tabs + pending-restart banner (0 clipped buttons, 0 missing CJK glyphs)
 			checkSystemSettingsStage(main, state);
 
-			// Phase 7B-2: View.RANDOM_TRAINER across SP/DP/24K, swap/presets/constrained/training banner (0 clipped buttons, 0 missing CJK glyphs)
+			// Phase 7B-2 + 7F: View.RANDOM_TRAINER across SP/DP/POPN_9K/24K, zero-jump speed down (#690), slider drag, screenshots
 			checkRandomTrainerStage(main, state, stageModel);
 
 			click("皮肤设置");
 			check(state.isDraggablePanelActive(), "missing floating skin panel");
+			captureScreenshot("08-skin-settings-floating.png");
 			float oldX = skins.getPanelX(), oldY = skins.getPanelY();
 			Vector2 from = stage.stageToScreenCoordinates(new Vector2(oldX + 72, oldY + skins.getPanelHeight() - 24));
 			check(stage.touchDown((int)from.x, (int)from.y, 0, 0), "title not draggable");
@@ -201,6 +235,11 @@ public final class InGameMenuStageTest extends ApplicationAdapter {
 		check(count("撤销待重启") == 0, "pending-restart banner dismissed after revert");
 		checkNoClippedButtonsOrMissingGlyphs("SYSTEM_SETTINGS:reverted");
 
+		clickByName("SYSTEM_TAB_AUDIO");
+		check(sys.getActiveTab() == SystemSettingsController.Tab.AUDIO, "switched to AUDIO tab for screenshot");
+		checkNoClippedButtonsOrMissingGlyphs("SYSTEM_SETTINGS:AUDIO_CLEAN");
+		captureScreenshot("07-system-settings-audio.png");
+
 		clickByName("返回菜单");
 		check(controller.getCurrentView() == InGameMenuController.View.ROOT && state.isOpen(),
 				"header back button returns from SYSTEM_SETTINGS to ROOT");
@@ -230,6 +269,15 @@ public final class InGameMenuStageTest extends ApplicationAdapter {
 		clickByNameScrolled("RT_LANE_2");
 		check("3214567".equals(RandomTrainerConfig.formatLaneDigits(rt.getEffectiveFixedLanes(0))),
 				"stage swap persisted 3214567, got " + RandomTrainerConfig.formatLaneDigits(rt.getEffectiveFixedLanes(0)));
+		// Capture 03-random-trainer-sp-fixed.png with includeScratch ON (ivory white + cobalt blue + coral scratch disc!)
+		clickByNameScrolled("RT_INCLUDE_SCRATCH");
+		check(main.getPlayerConfig().getRandomTrainer().isIncludeScratch(), "includeScratch toggled ON");
+		scrollToTop();
+		checkNoClippedButtonsOrMissingGlyphs("RANDOM_TRAINER:SP_FIXED_SCRATCH");
+		captureScreenshot("03-random-trainer-sp-fixed.png");
+		clickByNameScrolled("RT_INCLUDE_SCRATCH");
+		check(!main.getPlayerConfig().getRandomTrainer().isIncludeScratch(), "includeScratch restored OFF");
+
 		clickByNameScrolled("RT_PRESET_MIRROR");
 		check("7654321".equals(RandomTrainerConfig.formatLaneDigits(rt.getEffectiveFixedLanes(0))),
 				"stage mirror preset persisted 7654321");
@@ -242,14 +290,27 @@ public final class InGameMenuStageTest extends ApplicationAdapter {
 		clickByNameScrolled("RT_REROLL_PREVIEW");
 		checkNoClippedButtonsOrMissingGlyphs("RANDOM_TRAINER:SP_CONSTRAINED");
 
-		// 3) Training isolation banner & recovery: speed 95% -> banner visible -> reset -> dismissed
+		// 3) Training isolation banner & recovery: speed 95% -> banner visible -> capture 04 -> reset -> dismissed
 		clickByNameScrolled("RT_SPEED_MINUS");
 		check(main.getPlayerConfig().getRandomTrainer().getTrainingSpeedPercent() == 95, "stage speed stepped to 95%");
 		check(count("恢复默认训练") == 1, "training banner visible at 95% speed");
 		checkNoClippedButtonsOrMissingGlyphs("RANDOM_TRAINER:TRAINING_SPEED_BANNER");
+		captureScreenshot("04-random-trainer-training-banner.png");
 		clickByNameScrolled("RT_BANNER_RESET_TRAINING");
 		check(count("恢复默认训练") == 0, "training banner dismissed after RT_BANNER_RESET_TRAINING");
 		check(main.getPlayerConfig().getRandomTrainer().getTrainingSpeedPercent() == 100, "speed restored to 100%");
+
+		// Continuous slider drag on RT_SPEED_TRACK: value changes smoothly & actor instance survives without rebuild!
+		Actor speedTrackBefore = scrollIntoView("RT_SPEED_TRACK");
+		int speedBeforeDrag = main.getPlayerConfig().getRandomTrainer().getTrainingSpeedPercent();
+		dragSliderTrack(speedTrackBefore, 0.20f, 0.50f, 0.80f);
+		check(main.getPlayerConfig().getRandomTrainer().getTrainingSpeedPercent() != speedBeforeDrag,
+				"RT_SPEED_TRACK drag updated trainingSpeedPercent");
+		check(findVisibleByName("RT_SPEED_TRACK") == speedTrackBefore,
+				"RT_SPEED_TRACK actor instance survived continuous drag without rebuild");
+		clickByNameScrolled("RT_BANNER_RESET_TRAINING");
+		check(main.getPlayerConfig().getRandomTrainer().getTrainingSpeedPercent() == 100,
+				"speed restored to 100% after slider drag");
 
 		// Also CONSTRAINED_RANDOM + constrainedAsTraining -> banner visible -> banner reset dismisses it!
 		clickByNameScrolled("RT_CONSTRAINED_TRAINING");
@@ -258,15 +319,67 @@ public final class InGameMenuStageTest extends ApplicationAdapter {
 		clickByNameScrolled("RT_BANNER_RESET_TRAINING");
 		check(count("恢复默认训练") == 0, "training banner dismissed after clearing constrainedAsTraining");
 
-		// 4) DP (BEAT_14K) & high-key-count (KEYBOARD_24K) layout wrap: 0 clipped buttons & 0 missing glyphs even at 640x480!
+		// 4) DP (BEAT_14K) 2P CONSTRAINED_RANDOM + D2 #690 zero-jump consecutive speed-down assertion!
 		stageModel.setMode(Mode.BEAT_14K);
 		overlay.draw();
 		check(findVisibleByName("RT_SIDE_1P") != null && findVisibleByName("RT_SIDE_2P") != null,
 				"DP 1P/2P side tabs visible after mode switch");
 		clickByNameScrolled("RT_SIDE_2P");
 		check(rt.getActiveSide() == 1, "switched to 2P tab");
+		clickByNameScrolled("RT_MODE_CONSTRAINED_RANDOM");
+		clickByNameScrolled("RT_LOCK_0");
+		scrollToTop();
+		checkNoClippedButtonsOrMissingGlyphs("RANDOM_TRAINER:DP_2P_CONSTRAINED");
+		captureScreenshot("05-random-trainer-dp-constrained.png");
+
+		// D2 #690: scroll RT_SPEED_MINUS into view ONCE, then click TWICE at the EXACT SAME screen coordinates!
+		Actor speedMinusBefore = scrollIntoView("RT_SPEED_MINUS");
+		ScrollPane rtScroll = findEnclosingScrollPane(speedMinusBefore);
+		check(rtScroll != null, "RT_SPEED_MINUS inside ScrollPane");
+		float scrollBefore = rtScroll.getScrollY();
+		Vector2 screenCenter = speedMinusBefore.localToScreenCoordinates(
+				new Vector2(speedMinusBefore.getWidth() / 2f, speedMinusBefore.getHeight() / 2f));
+		float stageYBefore = speedMinusBefore.localToStageCoordinates(
+				new Vector2(speedMinusBefore.getWidth() / 2f, speedMinusBefore.getHeight() / 2f)).y;
+
+		// Click #1 at fixed screen coordinates: 100% -> 95%
+		check(stage.touchDown((int) screenCenter.x, (int) screenCenter.y, 0, 0), "#690 click 1 down");
+		check(stage.touchUp((int) screenCenter.x, (int) screenCenter.y, 0, 0), "#690 click 1 up");
+		overlay.draw();
+		check(main.getPlayerConfig().getRandomTrainer().getTrainingSpeedPercent() == 95, "#690 click 1 -> 95%");
+		check(count("恢复默认训练") == 1, "#690 alertBar training reset visible");
+		float scrollAfter1 = rtScroll.getScrollY();
+		float stageYAfter1 = speedMinusBefore.localToStageCoordinates(
+				new Vector2(speedMinusBefore.getWidth() / 2f, speedMinusBefore.getHeight() / 2f)).y;
+		check(Math.abs(scrollAfter1 - scrollBefore) < 0.5f,
+				"#690 click 1 scroll jump: before=" + scrollBefore + " after=" + scrollAfter1);
+		check(Math.abs(stageYAfter1 - stageYBefore) < 0.5f,
+				"#690 click 1 button Y shift: before=" + stageYBefore + " after=" + stageYAfter1);
+		check(findVisibleByName("RT_SPEED_MINUS") == speedMinusBefore,
+				"#690 click 1 kept exact same RT_SPEED_MINUS actor instance (in-place update)");
+
+		// Click #2 at EXACT SAME screen coordinates without re-scrolling: 95% -> 90%
+		check(stage.touchDown((int) screenCenter.x, (int) screenCenter.y, 0, 0), "#690 click 2 down");
+		check(stage.touchUp((int) screenCenter.x, (int) screenCenter.y, 0, 0), "#690 click 2 up");
+		overlay.draw();
+		check(main.getPlayerConfig().getRandomTrainer().getTrainingSpeedPercent() == 90, "#690 click 2 -> 90%");
+		float scrollAfter2 = rtScroll.getScrollY();
+		check(Math.abs(scrollAfter2 - scrollBefore) < 0.5f,
+				"#690 click 2 scroll jump: before=" + scrollBefore + " after=" + scrollAfter2);
+		check(findVisibleByName("RT_SPEED_MINUS") == speedMinusBefore,
+				"#690 click 2 kept exact same RT_SPEED_MINUS actor instance");
+		clickByNameScrolled("RT_BANNER_RESET_TRAINING");
+
 		clickByNameScrolled("RT_MODE_MANUAL_FIXED");
 		checkNoClippedButtonsOrMissingGlyphs("RANDOM_TRAINER:DP_2P_MANUAL");
+
+		// 5) POPN_9K staggered 9-color deck screenshot + 24K wrapping grid check
+		stageModel.setMode(Mode.POPN_9K);
+		overlay.draw();
+		clickByNameScrolled("RT_MODE_MANUAL_FIXED");
+		scrollToTop();
+		checkNoClippedButtonsOrMissingGlyphs("RANDOM_TRAINER:POPN_9K_MANUAL");
+		captureScreenshot("06-random-trainer-popn9k.png");
 
 		stageModel.setMode(Mode.KEYBOARD_24K);
 		overlay.draw();
@@ -283,6 +396,96 @@ public final class InGameMenuStageTest extends ApplicationAdapter {
 		clickByName("返回菜单");
 		check(controller.getCurrentView() == InGameMenuController.View.ROOT && state.isOpen(),
 				"header back button returns from RANDOM_TRAINER to ROOT");
+	}
+
+	private void checkPlayHispeedSliderDrag(MainController main) {
+		SettingsResolver resolver = main.createSettingsResolver();
+		float before = (Float) resolver.effectiveValue(PlaySettingKey.HISPEED, controller.getActiveMode(), "skin/menu-test.json");
+		Actor trackBefore = scrollIntoView("PLAY_SLIDER_HISPEED");
+		dragSliderTrack(trackBefore, 0.20f, 0.55f, 0.85f);
+		float after = (Float) resolver.effectiveValue(PlaySettingKey.HISPEED, controller.getActiveMode(), "skin/menu-test.json");
+		check(Math.abs(after - before) > 0.01f,
+				"PLAY_SLIDER_HISPEED drag updated HISPEED (before=" + before + ", after=" + after + ")");
+		check(findVisibleByName("PLAY_SLIDER_HISPEED") == trackBefore,
+				"PLAY_SLIDER_HISPEED actor instance survived drag without rebuild");
+		// Reset scroll to top so subsequent DOWN nav test starts cleanly from row 0
+		scrollToTop();
+	}
+
+	private void dragSliderTrack(Actor track, float startFrac, float midFrac, float endFrac) {
+		float cy = track.getHeight() / 2f;
+		Vector2 p0 = track.localToScreenCoordinates(new Vector2(track.getWidth() * startFrac, cy));
+		Vector2 p1 = track.localToScreenCoordinates(new Vector2(track.getWidth() * midFrac, cy));
+		Vector2 p2 = track.localToScreenCoordinates(new Vector2(track.getWidth() * endFrac, cy));
+		check(stage.touchDown((int) p0.x, (int) p0.y, 0, 0), "slider touchDown " + track.getName());
+		overlay.draw();
+		stage.touchDragged((int) p1.x, (int) p1.y, 0);
+		overlay.draw();
+		stage.touchDragged((int) p2.x, (int) p2.y, 0);
+		overlay.draw();
+		stage.touchUp((int) p2.x, (int) p2.y, 0, 0);
+		overlay.draw();
+	}
+
+	private ScrollPane findEnclosingScrollPane(Actor target) {
+		for (Actor p = target.getParent(); p != null; p = p.getParent()) {
+			if (p instanceof ScrollPane sp) {
+				return sp;
+			}
+		}
+		return null;
+	}
+
+	private Actor scrollIntoView(String name) {
+		Actor target = findVisibleByName(name);
+		check(target != null, "Missing visible actor named " + name);
+		ScrollPane enclosingScroll = findEnclosingScrollPane(target);
+		if (enclosingScroll != null && enclosingScroll.getActor() != null) {
+			enclosingScroll.validate();
+			Vector2 inContent = target.localToAscendantCoordinates(enclosingScroll.getActor(), new Vector2(0f, 0f));
+			enclosingScroll.scrollTo(inContent.x, inContent.y, target.getWidth(), target.getHeight(), true, true);
+			enclosingScroll.updateVisualScroll();
+			enclosingScroll.layout();
+			stage.act(0f);
+		}
+		return target;
+	}
+
+	private void scrollToTop() {
+		Actor sf = stage.getScrollFocus();
+		if (sf instanceof ScrollPane sp) {
+			sp.setScrollY(0f);
+			sp.updateVisualScroll();
+			sp.layout();
+			stage.act(0f);
+		}
+	}
+
+	private void captureScreenshot(String filename) {
+		if (screenshotDir == null) {
+			return;
+		}
+		try {
+			Files.createDirectories(screenshotDir);
+			Gdx.gl.glClearColor(0.04f, 0.06f, 0.10f, 1f);
+			Gdx.gl.glClear(GL20.GL_COLOR_BUFFER_BIT);
+			overlay.draw();
+			int w = Gdx.graphics.getBackBufferWidth();
+			int h = Gdx.graphics.getBackBufferHeight();
+			Pixmap raw = Pixmap.createFromFrameBuffer(0, 0, w, h);
+			Pixmap flipped = new Pixmap(w, h, raw.getFormat());
+			try {
+				for (int y = 0; y < h; y++) {
+					flipped.drawPixmap(raw, 0, y, 0, h - 1 - y, w, 1);
+				}
+				PixmapIO.writePNG(new FileHandle(screenshotDir.resolve(filename).toFile()), flipped);
+			} finally {
+				raw.dispose();
+				flipped.dispose();
+			}
+		} catch (IOException e) {
+			throw new AssertionError("Failed to write screenshot " + filename, e);
+		}
 	}
 
 	private Actor findVisibleByName(String name) {

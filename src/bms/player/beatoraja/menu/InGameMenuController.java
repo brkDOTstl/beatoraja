@@ -27,11 +27,9 @@ import bms.player.beatoraja.select.BarSorter;
 import bms.player.beatoraja.select.MusicSelectCommand;
 import bms.player.beatoraja.select.MusicSelector;
 import bms.player.beatoraja.select.bar.Bar;
-import bms.player.beatoraja.select.bar.GradeBar;
 import bms.player.beatoraja.select.bar.SongBar;
 import bms.player.beatoraja.select.bar.TableBar;
 import bms.player.beatoraja.skin.SkinType;
-import bms.player.beatoraja.song.SongData;
 
 /**
  * Pure-Java, headless-testable controller for the unified native ESC in-game menu.
@@ -348,7 +346,8 @@ public final class InGameMenuController {
 			}
 		}
 		if (current instanceof MusicSelector selector) {
-			final Mode selectorMode = resolveSelectedSelectorMode(selector);
+			final Mode selectorMode = RandomTrainerMenuController.resolveSelectorMode(
+					selector, main.getPlayerResource());
 			if (selectorMode != null) {
 				selectedMode = HierarchicalSettingsConfig.canonicalMode(selectorMode);
 				return;
@@ -358,50 +357,6 @@ public final class InGameMenuController {
 		if (resource != null && resource.getBMSModel() != null && resource.getBMSModel().getMode() != null) {
 			selectedMode = HierarchicalSettingsConfig.canonicalMode(resource.getBMSModel().getMode());
 		}
-	}
-
-	private static Mode resolveSelectedSelectorMode(MusicSelector selector) {
-		if (selector == null) {
-			return null;
-		}
-		Bar selected = null;
-		try {
-			selected = selector.getSelectedBar();
-		} catch (RuntimeException ignored) {
-		}
-		if (selected == null) {
-			try {
-				final BarManager manager = selector.getBarManager();
-				selected = manager != null ? manager.getSelected() : null;
-			} catch (RuntimeException ignored) {
-			}
-		}
-		if (selected instanceof SongBar sb && sb.getSongData() != null) {
-			return modeFromId(sb.getSongData().getMode());
-		}
-		if (selected instanceof GradeBar gb && gb.getSongDatas() != null) {
-			for (SongData song : gb.getSongDatas()) {
-				if (song != null) {
-					final Mode m = modeFromId(song.getMode());
-					if (m != null) {
-						return m;
-					}
-				}
-			}
-		}
-		return null;
-	}
-
-	private static Mode modeFromId(int modeId) {
-		if (modeId <= 0) {
-			return null;
-		}
-		for (Mode m : Mode.values()) {
-			if (m.id == modeId) {
-				return m;
-			}
-		}
-		return null;
 	}
 
 	// ---- View navigation -----------------------------------------------------------------------
@@ -1016,6 +971,38 @@ public final class InGameMenuController {
 					+ " [" + tierLabel(target) + " / " + timingLabel(key.applyTiming()) + "]", false);
 		}
 		dirty = true;
+		return changed;
+	}
+
+	public boolean setSettingValue(PlaySettingKey key, Object value) {
+		if (key == null || value == null || main.getPlayerConfig() == null) {
+			return false;
+		}
+		final SettingsResolver resolver = main.createSettingsResolver();
+		final Mode mode = getActiveMode();
+		final String skinPath = getActiveSkinPath();
+		final ResolvedSetting<Object> resolved = resolver.resolve(key, mode, skinPath);
+		final SettingTier target = resolveEffectiveWriteTarget(key, resolved, skinPath);
+		if (target == null) {
+			return false;
+		}
+		final Object normalized = key.normalize(value);
+		if (normalized == null || key.sameValue(resolved.effectiveValue(), normalized)) {
+			return false;
+		}
+		final boolean changed = resolver.adjust(key, normalized, target, mode, skinPath);
+		if (changed) {
+			applyLiveIfImmediate(key);
+			if (target.isPersistent() && !persistPlayerConfig()) {
+				setStatus("「" + labelFor(key) + "」已在内存中更新为 " + formatSettingValue(key, resolver.effectiveValue(key, mode, skinPath))
+						+ "，但保存到磁盘失败（请检查玩家目录权限）", true);
+				dirty = true;
+				return false;
+			}
+			setStatus(labelFor(key) + " = " + formatSettingValue(key, normalized)
+					+ " [" + tierLabel(target) + " / " + timingLabel(key.applyTiming()) + "]", false);
+			dirty = true;
+		}
 		return changed;
 	}
 

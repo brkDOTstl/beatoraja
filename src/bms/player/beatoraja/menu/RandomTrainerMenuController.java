@@ -149,42 +149,127 @@ public final class RandomTrainerMenuController {
 
 	public Mode getActiveMode() {
 		final MainState current = main.getCurrentState();
+		final PlayerResource resource = main.getPlayerResource();
 		if (current instanceof BMSPlayer play) {
 			final Mode playMode = safePlayMode(play);
 			if (playMode != null) {
 				return playMode;
 			}
 		} else if (current instanceof MusicSelector selector) {
-			final Bar selected = safeSelectedBar(selector);
-			if (selected instanceof SongBar sb && sb.getSongData() != null) {
-				final Mode songMode = modeFromId(sb.getSongData().getMode());
-				if (songMode != null) {
-					return songMode;
-				}
-			} else if (selected instanceof GradeBar gb && gb.getSongDatas() != null) {
-				for (SongData song : gb.getSongDatas()) {
-					if (song != null) {
-						final Mode courseSongMode = modeFromId(song.getMode());
-						if (courseSongMode != null) {
-							return courseSongMode;
-						}
-					}
-				}
+			final Mode selectorMode = resolveSelectorMode(selector, resource);
+			if (selectorMode != null) {
+				return selectorMode;
 			}
 		}
-		final PlayerResource resource = main.getPlayerResource();
 		if (resource != null) {
 			if (resource.getBMSModel() != null && resource.getBMSModel().getMode() != null) {
 				return resource.getBMSModel().getMode();
 			}
 			if (resource.getSongdata() != null) {
-				final Mode resourceSongMode = modeFromId(resource.getSongdata().getMode());
+				final Mode resourceSongMode = resolveSongDataMode(resource.getSongdata(), resource);
 				if (resourceSongMode != null) {
 					return resourceSongMode;
 				}
 			}
 		}
 		return Mode.BEAT_7K;
+	}
+
+	static Mode resolveSelectorMode(MusicSelector selector, PlayerResource resource) {
+		final Bar selected = safeSelectedBar(selector);
+		if (selected instanceof SongBar sb && sb.getSongData() != null) {
+			return resolveSongDataMode(sb.getSongData(), resource);
+		}
+		if (selected instanceof GradeBar gb && gb.getSongDatas() != null) {
+			for (SongData song : gb.getSongDatas()) {
+				if (song != null) {
+					final Mode courseSongMode = resolveSongDataMode(song, resource);
+					if (courseSongMode != null) {
+						return courseSongMode;
+					}
+				}
+			}
+		}
+		return null;
+	}
+
+	static Mode resolveSongDataMode(SongData song, PlayerResource resource) {
+		if (song == null) {
+			return null;
+		}
+		final BMSModel songModel = song.getBMSModel();
+		if (songModel != null && songModel.getMode() != null) {
+			return songModel.getMode();
+		}
+		if (resource != null && resource.getBMSModel() != null && resource.getBMSModel().getMode() != null
+				&& isSameChart(song, resource.getSongdata(), resource.getBMSModel())) {
+			return resource.getBMSModel().getMode();
+		}
+		return modeFromId(song.getMode());
+	}
+
+	static Mode modeFromId(int modeId) {
+		if (modeId <= 0) {
+			return null;
+		}
+		if (modeId == Mode.POPN_9K.id) {
+			return Mode.POPN_9K;
+		}
+		for (Mode m : Mode.values()) {
+			if (m.id == modeId) {
+				return m;
+			}
+		}
+		return null;
+	}
+
+	private static boolean isSameChart(SongData song, SongData resourceSong, BMSModel resourceModel) {
+		if (song == null || resourceModel == null) {
+			return false;
+		}
+		final String songSha = nonEmpty(song.getSha256());
+		if (songSha != null) {
+			final String modelSha = nonEmpty(resourceModel.getSHA256());
+			if (modelSha != null) {
+				return songSha.equalsIgnoreCase(modelSha);
+			}
+			final String resSha = resourceSong != null ? nonEmpty(resourceSong.getSha256()) : null;
+			if (resSha != null) {
+				return songSha.equalsIgnoreCase(resSha);
+			}
+		}
+		final String songMd5 = nonEmpty(song.getMd5());
+		if (songMd5 != null) {
+			final String modelMd5 = nonEmpty(resourceModel.getMD5());
+			if (modelMd5 != null) {
+				return songMd5.equalsIgnoreCase(modelMd5);
+			}
+			final String resMd5 = resourceSong != null ? nonEmpty(resourceSong.getMd5()) : null;
+			if (resMd5 != null) {
+				return songMd5.equalsIgnoreCase(resMd5);
+			}
+		}
+		final String songPath = nonEmpty(song.getPath());
+		if (songPath != null) {
+			final String modelPath = nonEmpty(resourceModel.getPath());
+			if (modelPath != null) {
+				return samePath(songPath, modelPath);
+			}
+			final String resPath = resourceSong != null ? nonEmpty(resourceSong.getPath()) : null;
+			if (resPath != null) {
+				return samePath(songPath, resPath);
+			}
+		}
+		return false;
+	}
+
+	private static String nonEmpty(String value) {
+		return value != null && !value.isEmpty() ? value : null;
+	}
+
+	private static boolean samePath(String a, String b) {
+		return a.equalsIgnoreCase(b)
+				|| a.replace('\\', '/').equalsIgnoreCase(b.replace('\\', '/'));
 	}
 
 	public boolean isDoublePlayMode() {
@@ -1510,18 +1595,6 @@ public final class RandomTrainerMenuController {
 		} catch (RuntimeException ignored) {
 			return null;
 		}
-	}
-
-	private static Mode modeFromId(int modeId) {
-		if (modeId <= 0) {
-			return null;
-		}
-		for (Mode m : Mode.values()) {
-			if (m.id == modeId) {
-				return m;
-			}
-		}
-		return null;
 	}
 
 	private static boolean hasRestrictedCourseConstraint(CourseData course) {

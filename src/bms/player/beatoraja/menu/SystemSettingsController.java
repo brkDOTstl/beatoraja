@@ -33,38 +33,38 @@ import bms.player.beatoraja.preview.PreviewGuard;
 public final class SystemSettingsController {
 
 	public enum Tab {
-		DISPLAY("显示"),
-		AUDIO("音频"),
-		INPUT("输入与按键"),
-		PERFORMANCE("性能与 BGA");
+		DISPLAY("sys.tab.display"),
+		AUDIO("sys.tab.audio"),
+		INPUT("sys.tab.input"),
+		PERFORMANCE("sys.tab.performance");
 
-		private final String label;
+		private final String labelKey;
 
-		Tab(String label) {
-			this.label = label;
+		Tab(String labelKey) {
+			this.labelKey = labelKey;
 		}
 
 		public String label() {
-			return label;
+			return MenuI18n.t(labelKey);
 		}
 	}
 
 	public enum Timing {
-		IMMEDIATE("即时生效"),
-		NEXT_VOICE("后续发声生效"),
-		NEXT_SONG("下首生效"),
-		NEXT_SCREEN("下个界面生效"),
-		RESTART_REQUIRED("需重启生效"),
-		READ_ONLY("只读 · 启动参数");
+		IMMEDIATE("sys.timing.immediate"),
+		NEXT_VOICE("sys.timing.nextVoice"),
+		NEXT_SONG("sys.timing.nextSong"),
+		NEXT_SCREEN("sys.timing.nextScreen"),
+		RESTART_REQUIRED("sys.timing.restart"),
+		READ_ONLY("sys.timing.readOnly");
 
-		private final String label;
+		private final String labelKey;
 
-		Timing(String label) {
-			this.label = label;
+		Timing(String labelKey) {
+			this.labelKey = labelKey;
 		}
 
 		public String label() {
-			return label;
+			return MenuI18n.t(labelKey);
 		}
 	}
 
@@ -132,7 +132,11 @@ public final class SystemSettingsController {
 	public static final int[] SIMULTANEOUS_SOURCES_PRESETS = { 64, 128, 256, 512, 1024 };
 	public static final float VOLUME_STEP = 0.05f;
 	public static final int MAX_FPS_FINE_STEP = 10;
-	public static final String AUTO_DEVICE_LABEL = "默认设备 (Auto)";
+	public static final String AUTO_DEVICE_LABEL = "Default (Auto)";
+
+	public static String autoDeviceLabel() {
+		return MenuI18n.t("sys.device.auto");
+	}
 
 	private static final String NOTE_SMOOTHING_PROPERTY = "beatoraja.notePositionSmoothing";
 
@@ -203,12 +207,12 @@ public final class SystemSettingsController {
 		if (blockedByPreview()) return false;
 		final Config config = main.getConfig();
 		if (config == null) {
-			setStatus("系统配置未就绪", true);
+			setStatus(MenuI18n.t("sys.status.notReady"), true);
 			return false;
 		}
 		final PendingSystemConfig pending = main.getPendingSystemConfig();
 		if (!pending.hasAnyPending(config)) {
-			setStatus("当前没有待重启生效的系统改动", false);
+			setStatus(MenuI18n.t("sys.status.noPending"), false);
 			return false;
 		}
 		final PendingSystemConfig.Snapshot before = pending.snapshot();
@@ -216,11 +220,11 @@ public final class SystemSettingsController {
 		final String err = main.persistSystemConfigWithResult();
 		if (err != null) {
 			pending.restore(before);
-			setStatus("撤销待重启改动失败：" + err, true);
+			setStatus(MenuI18n.tf("sys.status.revertFailed", err), true);
 			dirty = true;
 			return false;
 		}
-		setStatus("已撤销所有待重启的系统设置改动", false);
+		setStatus(MenuI18n.t("sys.status.reverted"), false);
 		dirty = true;
 		return true;
 	}
@@ -232,7 +236,7 @@ public final class SystemSettingsController {
 	public boolean openKeyConfiguration() {
 		if (blockedByPreview()) return false;
 		if (!canOpenKeyConfiguration()) {
-			setStatus("游玩中不可进入按键配置，请先退回选曲界面", true);
+			setStatus(MenuI18n.t("sys.status.keyConfigInPlay"), true);
 			dirty = true;
 			return false;
 		}
@@ -272,34 +276,34 @@ public final class SystemSettingsController {
 				&& effMode != DisplayMode.BORDERLESS;
 		final Timing modeTiming = (modePending || !canLiveToggle) ? Timing.RESTART_REQUIRED : Timing.IMMEDIATE;
 		final String modeHint = inPlay
-				? "游玩中修改显示模式将暂存并在重启后生效"
+				? MenuI18n.t("sys.row.displayModeHintPlay")
 				: (config.getDisplaymode() == DisplayMode.BORDERLESS || effMode == DisplayMode.BORDERLESS
-						? "无边框模式需重启生效；窗口/全屏间支持即时切换"
-						: "窗口与全屏可即时切换，无边框需重启生效");
+						? MenuI18n.t("sys.row.displayModeHintBorderless")
+						: MenuI18n.t("sys.row.displayModeHintLive"));
 		rows.add(new SettingRow(
 				SettingId.DISPLAY_MODE, Tab.DISPLAY, RowKind.CHOICE,
-				"显示模式", PendingSystemConfig.formatDisplayMode(effMode),
+				MenuI18n.t("sys.row.displayMode"), PendingSystemConfig.formatDisplayMode(effMode),
 				modeTiming, true, modePending, modeHint));
 
 		final Resolution effRes = pending.effectiveResolution(config);
 		rows.add(new SettingRow(
 				SettingId.RESOLUTION, Tab.DISPLAY, RowKind.CHOICE,
-				"分辨率", PendingSystemConfig.formatResolution(effRes),
+				MenuI18n.t("sys.row.resolution"), PendingSystemConfig.formatResolution(effRes),
 				Timing.RESTART_REQUIRED, true, pending.hasPendingResolution(config),
-				"修改后仅写入下次启动配置，不扰动当前画面与鼠标映射"));
+				MenuI18n.t("sys.row.resolutionHint")));
 
 		rows.add(new SettingRow(
 				SettingId.VSYNC, Tab.DISPLAY, RowKind.TOGGLE,
-				"垂直同步 (VSync)", config.isVsync() ? "开" : "关",
+				MenuI18n.t("sys.row.vsync"), MenuI18n.t(config.isVsync() ? "common.on" : "common.off"),
 				Timing.IMMEDIATE, true, false,
-				"即时生效，自动同步前台帧率上限"));
+				MenuI18n.t("sys.row.vsyncHint")));
 
 		final int fps = config.getMaxFramePerSecond();
 		rows.add(new SettingRow(
 				SettingId.MAX_FPS, Tab.DISPLAY, RowKind.STEPPER,
-				"最大帧率 (Max FPS)", fps <= 0 ? "无上限 (0)" : fps + " FPS",
+				MenuI18n.t("sys.row.maxFps"), fps <= 0 ? MenuI18n.t("sys.fps.unlimited") : fps + " FPS",
 				Timing.IMMEDIATE, true, false,
-				"←/→ 切换预设档位，微调 ±10 FPS（0 = 无上限）"));
+				MenuI18n.t("sys.row.maxFpsHint")));
 		return rows;
 	}
 
@@ -309,26 +313,26 @@ public final class SystemSettingsController {
 
 		rows.add(new SettingRow(
 				SettingId.SYSTEM_VOLUME, Tab.AUDIO, RowKind.STEPPER,
-				"系统音效音量", formatPercent(audio.getSystemvolume()),
+				MenuI18n.t("sys.row.sysVol"), formatPercent(audio.getSystemvolume()),
 				Timing.IMMEDIATE, true, false,
-				"选曲预览音乐与系统提示音量（非主音量）"));
+				MenuI18n.t("sys.row.sysVolHint")));
 		rows.add(new SettingRow(
 				SettingId.KEY_VOLUME, Tab.AUDIO, RowKind.STEPPER,
-				"按键音量", formatPercent(audio.getKeyvolume()),
+				MenuI18n.t("sys.row.keyVol"), formatPercent(audio.getKeyvolume()),
 				Timing.NEXT_VOICE, true, false,
-				"游玩按键音音量，后续新触发的按键音立即生效"));
+				MenuI18n.t("sys.row.keyVolHint")));
 		rows.add(new SettingRow(
 				SettingId.BG_VOLUME, Tab.AUDIO, RowKind.STEPPER,
-				"背景音量", formatPercent(audio.getBgvolume()),
+				MenuI18n.t("sys.row.bgVol"), formatPercent(audio.getBgvolume()),
 				Timing.NEXT_VOICE, true, false,
-				"谱面 BGM 轨道音量，后续新触发的背景音立即生效"));
+				MenuI18n.t("sys.row.bgVolHint")));
 
 		final DriverType effDriver = pending.effectiveAudioDriver(config);
 		rows.add(new SettingRow(
 				SettingId.AUDIO_DRIVER, Tab.AUDIO, RowKind.CHOICE,
-				"音频驱动", effDriver.name(),
+				MenuI18n.t("sys.row.audioDriver"), effDriver.name(),
 				Timing.RESTART_REQUIRED, true, pending.hasPendingAudioDriver(config),
-				"OpenAL / PortAudio / AudioDevice（需重启生效）"));
+				MenuI18n.t("sys.row.audioDriverHint")));
 
 		final boolean portAudioSelected = effDriver == DriverType.PortAudio;
 		final boolean livePortAudio = audio.getDriver() == DriverType.PortAudio;
@@ -336,41 +340,41 @@ public final class SystemSettingsController {
 		final String deviceText;
 		final String deviceHint;
 		if (!portAudioSelected) {
-			deviceText = "仅 PortAudio 可选";
-			deviceHint = "将音频驱动切换为 PortAudio 后可选择输出设备";
+			deviceText = MenuI18n.t("sys.row.audioDeviceOnlyPa");
+			deviceHint = MenuI18n.t("sys.row.audioDeviceOnlyPaHint");
 		} else if (!livePortAudio) {
-			deviceText = effDevice != null ? effDevice : AUTO_DEVICE_LABEL;
-			deviceHint = "重启切至 PortAudio 后可选具体设备（当前可重置为默认设备）";
+			deviceText = effDevice != null ? effDevice : autoDeviceLabel();
+			deviceHint = MenuI18n.t("sys.row.audioDeviceRestartHint");
 		} else {
-			deviceText = effDevice != null ? effDevice : AUTO_DEVICE_LABEL;
+			deviceText = effDevice != null ? effDevice : autoDeviceLabel();
 			deviceHint = portAudioProbeError != null
-					? "设备探测不可用：" + portAudioProbeError
-					: "选择 PortAudio 输出设备（需重启生效）";
+					? MenuI18n.tf("sys.row.audioDeviceProbeErr", portAudioProbeError)
+					: MenuI18n.t("sys.row.audioDeviceHint");
 		}
 		rows.add(new SettingRow(
 				SettingId.AUDIO_DEVICE, Tab.AUDIO, RowKind.CHOICE,
-				"音频输出设备", deviceText,
+				MenuI18n.t("sys.row.audioDevice"), deviceText,
 				Timing.RESTART_REQUIRED, portAudioSelected, pending.hasPendingAudioDriverName(config),
 				deviceHint));
 
 		final int effSr = pending.effectiveSampleRate(config);
 		rows.add(new SettingRow(
 				SettingId.AUDIO_SAMPLE_RATE, Tab.AUDIO, RowKind.CHOICE,
-				"采样率", effSr <= 0 ? "自动 (Auto)" : effSr + " Hz",
+				MenuI18n.t("sys.row.sampleRate"), effSr <= 0 ? MenuI18n.t("sys.sr.auto") : effSr + " Hz",
 				Timing.RESTART_REQUIRED, true, pending.hasPendingSampleRate(config),
-				"0 = 自动跟随设备采样率（需重启生效）"));
+				MenuI18n.t("sys.row.sampleRateHint")));
 
 		rows.add(new SettingRow(
 				SettingId.AUDIO_BUFFER_SIZE, Tab.AUDIO, RowKind.CHOICE,
-				"音频缓冲大小", String.valueOf(pending.effectiveDeviceBufferSize(config)),
+				MenuI18n.t("sys.row.bufferSize"), String.valueOf(pending.effectiveDeviceBufferSize(config)),
 				Timing.RESTART_REQUIRED, true, pending.hasPendingDeviceBufferSize(config),
-				"越小延迟越低，过小可能爆音（需重启生效）"));
+				MenuI18n.t("sys.row.bufferSizeHint")));
 
 		rows.add(new SettingRow(
 				SettingId.AUDIO_SIMULTANEOUS_SOURCES, Tab.AUDIO, RowKind.CHOICE,
-				"同时发声数", String.valueOf(pending.effectiveDeviceSimultaneousSources(config)),
+				MenuI18n.t("sys.row.sources"), String.valueOf(pending.effectiveDeviceSimultaneousSources(config)),
 				Timing.RESTART_REQUIRED, true, pending.hasPendingDeviceSimultaneousSources(config),
-				"最大同时混音通道数（需重启生效）"));
+				MenuI18n.t("sys.row.sourcesHint")));
 		return rows;
 	}
 
@@ -379,68 +383,70 @@ public final class SystemSettingsController {
 		final boolean canKeyCfg = canOpenKeyConfiguration();
 		rows.add(new SettingRow(
 				SettingId.OPEN_KEY_CONFIG, Tab.INPUT, RowKind.ACTION,
-				"按键配置 (KeyConfig)", canKeyCfg ? "进入配置 >" : "游玩中不可用",
+				MenuI18n.t("sys.row.keyConfig"),
+				MenuI18n.t(canKeyCfg ? "sys.row.keyConfigOpen" : "sys.row.keyConfigInPlay"),
 				Timing.IMMEDIATE, canKeyCfg, false,
-				canKeyCfg ? "打开原生按键与控制器映射界面" : "请先退回选曲界面再修改按键映射"));
+				MenuI18n.t(canKeyCfg ? "sys.row.keyConfigHint" : "sys.row.keyConfigInPlayHint")));
 
 		final ControllerBackend effBackend = pending.effectiveControllerBackend(config);
 		rows.add(new SettingRow(
 				SettingId.CONTROLLER_BACKEND, Tab.INPUT, RowKind.CHOICE,
-				"控制器后端", effBackend.name(),
+				MenuI18n.t("sys.row.controller"), effBackend.name(),
 				Timing.RESTART_REQUIRED, true, pending.hasPendingControllerBackend(config),
-				"JINPUT / SDL / SDL_RAW / SDL_RAW_ASYNC / SDL_ASYNC（需重启生效）"));
+				MenuI18n.t("sys.row.controllerHint")));
 
 		rows.add(new SettingRow(
 				SettingId.ANALOG_SCROLL, Tab.INPUT, RowKind.TOGGLE,
-				"模拟转盘滚动", pending.effectiveAnalogScroll(config) ? "开" : "关",
+				MenuI18n.t("sys.row.analogScroll"),
+				MenuI18n.t(pending.effectiveAnalogScroll(config) ? "common.on" : "common.off"),
 				Timing.RESTART_REQUIRED, true, pending.hasPendingAnalogScroll(config),
-				"选曲与挡板使用模拟转盘连续滚动（需重启生效）"));
+				MenuI18n.t("sys.row.analogScrollHint")));
 
 		rows.add(new SettingRow(
 				SettingId.ANALOG_TICKS_PER_SCROLL, Tab.INPUT, RowKind.STEPPER,
-				"模拟滚动步进", String.valueOf(pending.effectiveAnalogTicksPerScroll(config)),
+				MenuI18n.t("sys.row.analogTicks"), String.valueOf(pending.effectiveAnalogTicksPerScroll(config)),
 				Timing.RESTART_REQUIRED, true, pending.hasPendingAnalogTicksPerScroll(config),
-				"每格滚动所需的模拟刻度数（1..1000，需重启生效）"));
+				MenuI18n.t("sys.row.analogTicksHint")));
 
 		rows.add(new SettingRow(
 				SettingId.SCROLL_DURATION_LOW, Tab.INPUT, RowKind.STEPPER,
-				"选曲首段滚动间隔", pending.effectiveScrollDurationLow(config) + " ms",
+				MenuI18n.t("sys.row.scrollLow"), pending.effectiveScrollDurationLow(config) + " ms",
 				Timing.RESTART_REQUIRED, true, pending.hasPendingScrollDurationLow(config),
-				"按住方向键开始连发前的延迟（2..1000 ms，需重启生效）"));
+				MenuI18n.t("sys.row.scrollLowHint")));
 
 		rows.add(new SettingRow(
 				SettingId.SCROLL_DURATION_HIGH, Tab.INPUT, RowKind.STEPPER,
-				"选曲连续滚动间隔", pending.effectiveScrollDurationHigh(config) + " ms",
+				MenuI18n.t("sys.row.scrollHigh"), pending.effectiveScrollDurationHigh(config) + " ms",
 				Timing.RESTART_REQUIRED, true, pending.hasPendingScrollDurationHigh(config),
-				"连发期间每格滚动的间隔（1..1000 ms，需重启生效）"));
+				MenuI18n.t("sys.row.scrollHighHint")));
 
 		rows.add(new SettingRow(
 				SettingId.IME_BRIDGE_ENABLED, Tab.INPUT, RowKind.TOGGLE,
-				"系统输入法桥接 (IME)", config.isImeBridgeEnabled() ? "开" : "关",
+				MenuI18n.t("sys.row.ime"), MenuI18n.t(config.isImeBridgeEnabled() ? "common.on" : "common.off"),
 				Timing.NEXT_SCREEN, true, false,
-				"文本输入框激活时自动桥接系统输入法"));
+				MenuI18n.t("sys.row.imeHint")));
 
 		// Read-only JVM launch diagnostic properties
 		rows.add(new SettingRow(
 				SettingId.DIAG_RAW_KEYBOARD, Tab.INPUT, RowKind.INFO,
-				"Raw Keyboard (" + WindowsRawKeyboard.ENABLED_PROPERTY + ")",
+				MenuI18n.t("sys.row.diagRawKeyboard"),
 				formatJvmProp(WindowsRawKeyboard.ENABLED_PROPERTY, "false"),
-				Timing.READ_ONLY, false, false, "通过启动参数 -D 控制"));
+				Timing.READ_ONLY, false, false, MenuI18n.t("sys.row.diagJvmHint")));
 		rows.add(new SettingRow(
 				SettingId.DIAG_WASAPI_MODE, Tab.INPUT, RowKind.INFO,
-				"WASAPI 模式 (" + WasapiConfig.MODE_PROPERTY + ")",
-				formatJvmProp(WasapiConfig.MODE_PROPERTY, "默认"),
-				Timing.READ_ONLY, false, false, "通过启动参数 -D 控制"));
+				MenuI18n.t("sys.row.diagWasapiMode"),
+				formatJvmProp(WasapiConfig.MODE_PROPERTY, MenuI18n.t("common.default")),
+				Timing.READ_ONLY, false, false, MenuI18n.t("sys.row.diagJvmHint")));
 		rows.add(new SettingRow(
 				SettingId.DIAG_WASAPI_BUFFER, Tab.INPUT, RowKind.INFO,
-				"WASAPI 缓冲 (" + WasapiConfig.BUFFER_FRAMES_PROPERTY + ")",
-				formatJvmProp(WasapiConfig.BUFFER_FRAMES_PROPERTY, "默认"),
-				Timing.READ_ONLY, false, false, "通过启动参数 -D 控制"));
+				MenuI18n.t("sys.row.diagWasapiBuf"),
+				formatJvmProp(WasapiConfig.BUFFER_FRAMES_PROPERTY, MenuI18n.t("common.default")),
+				Timing.READ_ONLY, false, false, MenuI18n.t("sys.row.diagJvmHint")));
 		rows.add(new SettingRow(
 				SettingId.DIAG_NOTE_SMOOTHING, Tab.INPUT, RowKind.INFO,
-				"平滑覆盖参数 (" + NOTE_SMOOTHING_PROPERTY + ")",
-				formatJvmProp(NOTE_SMOOTHING_PROPERTY, "未设置"),
-				Timing.READ_ONLY, false, false, "非空时会覆盖下方音符位置平滑开关"));
+				MenuI18n.t("sys.row.diagSmooth"),
+				formatJvmProp(NOTE_SMOOTHING_PROPERTY, MenuI18n.t("common.notSet")),
+				Timing.READ_ONLY, false, false, MenuI18n.t("sys.row.diagSmoothHint")));
 		return rows;
 	}
 
@@ -449,59 +455,60 @@ public final class SystemSettingsController {
 		final PerformanceHudMode hud = main.getPerformanceHudMode();
 		rows.add(new SettingRow(
 				SettingId.PERFORMANCE_HUD_MODE, Tab.PERFORMANCE, RowKind.CHOICE,
-				"性能监控显示", hud.label(),
+				MenuI18n.t("sys.row.perfHud"), hud.label(),
 				Timing.IMMEDIATE, true, false,
-				"零分配左上角监控（与 F1 快捷键联动）"));
+				MenuI18n.t("sys.row.perfHudHint")));
 
 		rows.add(new SettingRow(
 				SettingId.BGA_MODE, Tab.PERFORMANCE, RowKind.CHOICE,
-				"BGA 显示", formatBgaMode(config.getBga()),
+				MenuI18n.t("sys.row.bgaMode"), formatBgaMode(config.getBga()),
 				Timing.NEXT_SONG, true, false,
-				"ON / AUTO / OFF（下次载入谱面生效）"));
+				MenuI18n.t("sys.row.bgaModeHint")));
 
 		rows.add(new SettingRow(
 				SettingId.BGA_EXPAND, Tab.PERFORMANCE, RowKind.CHOICE,
-				"BGA 缩放模式", formatBgaExpand(config.getBgaExpand()),
+				MenuI18n.t("sys.row.bgaExpand"), formatBgaExpand(config.getBgaExpand()),
 				Timing.NEXT_SCREEN, true, false,
-				"全屏拉伸 / 保持比例 / 原始尺寸（下次载入皮肤生效）"));
+				MenuI18n.t("sys.row.bgaExpandHint")));
 
 		rows.add(new SettingRow(
 				SettingId.BGA_FRAMESKIP, Tab.PERFORMANCE, RowKind.STEPPER,
-				"BGA 视频跳帧", String.valueOf(config.getFrameskip()),
+				MenuI18n.t("sys.row.bgaFrameskip"), String.valueOf(config.getFrameskip()),
 				Timing.NEXT_SONG, true, false,
-				"0..10，仅影响视频解码帧步进（下次载入谱面生效）"));
+				MenuI18n.t("sys.row.bgaFrameskipHint")));
 
 		final String smoothingProp = System.getProperty(NOTE_SMOOTHING_PROPERTY);
 		final boolean propOverrides = smoothingProp != null;
 		rows.add(new SettingRow(
 				SettingId.NOTE_POSITION_SMOOTHING, Tab.PERFORMANCE, RowKind.TOGGLE,
-				"音符位置平滑",
+				MenuI18n.t("sys.row.noteSmoothing"),
 				propOverrides
-						? (config.isNotePositionSmoothingEnabled() ? "开" : "关") + "（启动参数锁定）"
-						: (config.isNotePositionSmoothing() ? "开" : "关"),
+						? MenuI18n.tf("sys.row.noteSmoothingLocked",
+								MenuI18n.t(config.isNotePositionSmoothingEnabled() ? "common.on" : "common.off"))
+						: MenuI18n.t(config.isNotePositionSmoothing() ? "common.on" : "common.off"),
 				propOverrides ? Timing.READ_ONLY : Timing.NEXT_SONG,
 				!propOverrides, false,
 				propOverrides
-						? "当前已被 -D" + NOTE_SMOOTHING_PROPERTY + "=" + smoothingProp + " 覆盖"
-						: "平滑帧间音符滚动抖动（下首谱面生效）"));
+						? MenuI18n.tf("sys.row.noteSmoothingLockedHint", NOTE_SMOOTHING_PROPERTY, smoothingProp)
+						: MenuI18n.t("sys.row.noteSmoothingHint")));
 
 		rows.add(new SettingRow(
 				SettingId.SONG_PREVIEW, Tab.PERFORMANCE, RowKind.CHOICE,
-				"选曲预览音乐", formatSongPreview(config.getSongPreview()),
+				MenuI18n.t("sys.row.songPreview"), formatSongPreview(config.getSongPreview()),
 				Timing.IMMEDIATE, true, false,
-				"关闭 / 播放一次 / 循环播放"));
+				MenuI18n.t("sys.row.songPreviewHint")));
 
 		rows.add(new SettingRow(
 				SettingId.FOLDER_LAMP, Tab.PERFORMANCE, RowKind.TOGGLE,
-				"文件夹灯柱显示", config.isFolderlamp() ? "开" : "关",
+				MenuI18n.t("sys.row.folderLamp"), MenuI18n.t(config.isFolderlamp() ? "common.on" : "common.off"),
 				Timing.IMMEDIATE, true, false,
-				"选曲界面文件夹过关分布统计"));
+				MenuI18n.t("sys.row.folderLampHint")));
 
 		rows.add(new SettingRow(
 				SettingId.MEMORY_DIAGNOSTICS, Tab.PERFORMANCE, RowKind.TOGGLE,
-				"内存诊断日志", config.isMemoryDiagnostics() ? "开" : "关",
+				MenuI18n.t("sys.row.memDiag"), MenuI18n.t(config.isMemoryDiagnostics() ? "common.on" : "common.off"),
 				Timing.IMMEDIATE, true, false,
-				"在界面切换时记录低频资源占用摘要"));
+				MenuI18n.t("sys.row.memDiagHint")));
 		return rows;
 	}
 
@@ -521,7 +528,7 @@ public final class SystemSettingsController {
 		if (blockedByPreview()) return false;
 		final Config config = main.getConfig();
 		if (config == null) {
-			setStatus("系统配置未就绪", true);
+			setStatus(MenuI18n.t("sys.status.notReady"), true);
 			return false;
 		}
 		final PendingSystemConfig pending = main.getPendingSystemConfig();
@@ -620,7 +627,7 @@ public final class SystemSettingsController {
 				dirty = true;
 				return false;
 			}
-			setStatus("显示模式已切换为 " + PendingSystemConfig.formatDisplayMode(targetMode), false);
+			setStatus(MenuI18n.tf("sys.status.displaySwitched", PendingSystemConfig.formatDisplayMode(targetMode)), false);
 			dirty = true;
 			return true;
 		}
@@ -631,13 +638,13 @@ public final class SystemSettingsController {
 		final String err = main.persistSystemConfigWithResult();
 		if (err != null) {
 			pending.restore(before);
-			setStatus("保存显示模式失败：" + err, true);
+			setStatus(MenuI18n.tf("sys.status.saveDisplayFailed", err), true);
 			dirty = true;
 			return false;
 		}
 		setStatus(pending.hasPendingDisplaymode(config)
-				? "显示模式已设为 " + PendingSystemConfig.formatDisplayMode(targetMode) + "（重启后生效）"
-				: "显示模式保持为 " + PendingSystemConfig.formatDisplayMode(targetMode), false);
+				? MenuI18n.tf("sys.status.displayStaged", PendingSystemConfig.formatDisplayMode(targetMode))
+				: MenuI18n.tf("sys.status.displayKept", PendingSystemConfig.formatDisplayMode(targetMode)), false);
 		dirty = true;
 		return true;
 	}
@@ -652,13 +659,13 @@ public final class SystemSettingsController {
 		final String err = main.persistSystemConfigWithResult();
 		if (err != null) {
 			pending.restore(before);
-			setStatus("保存分辨率失败：" + err, true);
+			setStatus(MenuI18n.tf("sys.status.saveResFailed", err), true);
 			dirty = true;
 			return false;
 		}
 		setStatus(pending.hasPendingResolution(config)
-				? "分辨率已设为 " + PendingSystemConfig.formatResolution(target) + "（重启后生效）"
-				: "分辨率保持为 " + PendingSystemConfig.formatResolution(target), false);
+				? MenuI18n.tf("sys.status.resStaged", PendingSystemConfig.formatResolution(target))
+				: MenuI18n.tf("sys.status.resKept", PendingSystemConfig.formatResolution(target)), false);
 		dirty = true;
 		return true;
 	}
@@ -667,11 +674,11 @@ public final class SystemSettingsController {
 		if (blockedByPreview()) return false;
 		final String err = main.applyVsyncLive(enabled);
 		if (err != null) {
-			setStatus("保存垂直同步设置失败：" + err, true);
+			setStatus(MenuI18n.tf("sys.status.saveVsyncFailed", err), true);
 			dirty = true;
 			return false;
 		}
-		setStatus("垂直同步 (VSync) = " + (enabled ? "开" : "关"), false);
+		setStatus(MenuI18n.tf("sys.status.vsyncSet", MenuI18n.t(enabled ? "common.on" : "common.off")), false);
 		dirty = true;
 		return true;
 	}
@@ -681,11 +688,11 @@ public final class SystemSettingsController {
 		final int clamped = Math.max(Config.MAX_FPS_MIN, Math.min(Config.MAX_FPS_MAX, maxFps));
 		final String err = main.applyMaxFpsLive(clamped);
 		if (err != null) {
-			setStatus("保存最大帧率失败：" + err, true);
+			setStatus(MenuI18n.tf("sys.status.saveFpsFailed", err), true);
 			dirty = true;
 			return false;
 		}
-		setStatus("最大帧率 = " + (clamped <= 0 ? "无上限 (0)" : clamped + " FPS"), false);
+		setStatus(MenuI18n.tf("sys.status.fpsSet", clamped <= 0 ? MenuI18n.t("sys.fps.unlimited") : clamped + " FPS"), false);
 		dirty = true;
 		return true;
 	}
@@ -701,11 +708,11 @@ public final class SystemSettingsController {
 		final String err = main.persistSystemConfigWithResult();
 		if (err != null) {
 			audio.setSystemvolume(prev);
-			setStatus("保存系统音效音量失败：" + err, true);
+			setStatus(MenuI18n.tf("sys.status.saveSysVolFailed", err), true);
 			dirty = true;
 			return false;
 		}
-		setStatus("系统音效音量 = " + formatPercent(clamped), false);
+		setStatus(MenuI18n.tf("sys.status.sysVolSet", formatPercent(clamped)), false);
 		dirty = true;
 		return true;
 	}
@@ -721,11 +728,11 @@ public final class SystemSettingsController {
 		final String err = main.persistSystemConfigWithResult();
 		if (err != null) {
 			audio.setKeyvolume(prev);
-			setStatus("保存按键音量失败：" + err, true);
+			setStatus(MenuI18n.tf("sys.status.saveKeyVolFailed", err), true);
 			dirty = true;
 			return false;
 		}
-		setStatus("按键音量 = " + formatPercent(clamped) + "（后续发声生效）", false);
+		setStatus(MenuI18n.tf("sys.status.keyVolSet", formatPercent(clamped)), false);
 		dirty = true;
 		return true;
 	}
@@ -741,11 +748,11 @@ public final class SystemSettingsController {
 		final String err = main.persistSystemConfigWithResult();
 		if (err != null) {
 			audio.setBgvolume(prev);
-			setStatus("保存背景音量失败：" + err, true);
+			setStatus(MenuI18n.tf("sys.status.saveBgVolFailed", err), true);
 			dirty = true;
 			return false;
 		}
-		setStatus("背景音量 = " + formatPercent(clamped) + "（后续发声生效）", false);
+		setStatus(MenuI18n.tf("sys.status.bgVolSet", formatPercent(clamped)), false);
 		dirty = true;
 		return true;
 	}
@@ -760,12 +767,13 @@ public final class SystemSettingsController {
 		final String err = main.persistSystemConfigWithResult();
 		if (err != null) {
 			pending.restore(before);
-			setStatus("保存音频驱动失败：" + err, true);
+			setStatus(MenuI18n.tf("sys.status.saveDriverFailed", err), true);
 			dirty = true;
 			return false;
 		}
-		setStatus("音频驱动已设为 " + driver.name()
-				+ (pending.hasPendingAudioDriver(config) ? "（重启后生效）" : ""), false);
+		setStatus(MenuI18n.tf(
+				pending.hasPendingAudioDriver(config) ? "sys.status.driverStaged" : "sys.status.driverSet",
+				driver.name()), false);
 		dirty = true;
 		return true;
 	}
@@ -829,13 +837,13 @@ public final class SystemSettingsController {
 		}
 		if (choices.size() <= 1) {
 			if (!livePortAudio) {
-				setStatus("重启切至 PortAudio 后可选具体设备", false);
+				setStatus(MenuI18n.t("sys.status.portAudioRestart"), false);
 			} else if (main.isInActivePlay() && !portAudioProbeAttempted) {
-				setStatus("游玩中不探测音频设备列表，请返回选曲界面选择", false);
+				setStatus(MenuI18n.t("sys.status.portAudioInPlay"), false);
 			} else {
 				setStatus(portAudioProbeError != null
-						? "PortAudio 设备不可用：" + portAudioProbeError
-						: "未检测到额外的 PortAudio 输出设备", true);
+						? MenuI18n.tf("sys.status.portAudioError", portAudioProbeError)
+						: MenuI18n.t("sys.status.portAudioNone"), true);
 			}
 			dirty = true;
 			return false;
@@ -855,13 +863,14 @@ public final class SystemSettingsController {
 		final String err = main.persistSystemConfigWithResult();
 		if (err != null) {
 			pending.restore(before);
-			setStatus("保存音频输出设备失败：" + err, true);
+			setStatus(MenuI18n.tf("sys.status.saveDeviceFailed", err), true);
 			dirty = true;
 			return false;
 		}
-		final String label = (driverName != null && !driverName.isBlank()) ? driverName : AUTO_DEVICE_LABEL;
-		setStatus("音频输出设备已设为 " + label
-				+ (pending.hasPendingAudioDriverName(config) ? "（重启后生效）" : ""), false);
+		final String label = (driverName != null && !driverName.isBlank()) ? driverName : autoDeviceLabel();
+		setStatus(MenuI18n.tf(
+				pending.hasPendingAudioDriverName(config) ? "sys.status.deviceStaged" : "sys.status.deviceSet",
+				label), false);
 		dirty = true;
 		return true;
 	}
@@ -876,13 +885,14 @@ public final class SystemSettingsController {
 		final String err = main.persistSystemConfigWithResult();
 		if (err != null) {
 			pending.restore(before);
-			setStatus("保存采样率失败：" + err, true);
+			setStatus(MenuI18n.tf("sys.status.saveSrFailed", err), true);
 			dirty = true;
 			return false;
 		}
 		final int eff = pending.effectiveSampleRate(config);
-		setStatus("采样率已设为 " + (eff <= 0 ? "自动 (Auto)" : eff + " Hz")
-				+ (pending.hasPendingSampleRate(config) ? "（重启后生效）" : ""), false);
+		setStatus(MenuI18n.tf(
+				pending.hasPendingSampleRate(config) ? "sys.status.srStaged" : "sys.status.srSet",
+				eff <= 0 ? MenuI18n.t("sys.sr.auto") : eff + " Hz"), false);
 		dirty = true;
 		return true;
 	}
@@ -897,12 +907,13 @@ public final class SystemSettingsController {
 		final String err = main.persistSystemConfigWithResult();
 		if (err != null) {
 			pending.restore(before);
-			setStatus("保存音频缓冲大小失败：" + err, true);
+			setStatus(MenuI18n.tf("sys.status.saveBufFailed", err), true);
 			dirty = true;
 			return false;
 		}
-		setStatus("音频缓冲大小已设为 " + pending.effectiveDeviceBufferSize(config)
-				+ (pending.hasPendingDeviceBufferSize(config) ? "（重启后生效）" : ""), false);
+		setStatus(MenuI18n.tf(
+				pending.hasPendingDeviceBufferSize(config) ? "sys.status.bufStaged" : "sys.status.bufSet",
+				pending.effectiveDeviceBufferSize(config)), false);
 		dirty = true;
 		return true;
 	}
@@ -917,12 +928,13 @@ public final class SystemSettingsController {
 		final String err = main.persistSystemConfigWithResult();
 		if (err != null) {
 			pending.restore(before);
-			setStatus("保存同时发声数失败：" + err, true);
+			setStatus(MenuI18n.tf("sys.status.saveSrcFailed", err), true);
 			dirty = true;
 			return false;
 		}
-		setStatus("同时发声数已设为 " + pending.effectiveDeviceSimultaneousSources(config)
-				+ (pending.hasPendingDeviceSimultaneousSources(config) ? "（重启后生效）" : ""), false);
+		setStatus(MenuI18n.tf(
+				pending.hasPendingDeviceSimultaneousSources(config) ? "sys.status.srcStaged" : "sys.status.srcSet",
+				pending.effectiveDeviceSimultaneousSources(config)), false);
 		dirty = true;
 		return true;
 	}
@@ -937,12 +949,13 @@ public final class SystemSettingsController {
 		final String err = main.persistSystemConfigWithResult();
 		if (err != null) {
 			pending.restore(before);
-			setStatus("保存控制器后端失败：" + err, true);
+			setStatus(MenuI18n.tf("sys.status.saveCtrlFailed", err), true);
 			dirty = true;
 			return false;
 		}
-		setStatus("控制器后端已设为 " + backend.name()
-				+ (pending.hasPendingControllerBackend(config) ? "（重启后生效）" : ""), false);
+		setStatus(MenuI18n.tf(
+				pending.hasPendingControllerBackend(config) ? "sys.status.ctrlStaged" : "sys.status.ctrlSet",
+				backend.name()), false);
 		dirty = true;
 		return true;
 	}
@@ -957,12 +970,13 @@ public final class SystemSettingsController {
 		final String err = main.persistSystemConfigWithResult();
 		if (err != null) {
 			pending.restore(before);
-			setStatus("保存模拟转盘滚动失败：" + err, true);
+			setStatus(MenuI18n.tf("sys.status.saveAnalogFailed", err), true);
 			dirty = true;
 			return false;
 		}
-		setStatus("模拟转盘滚动 = " + (enabled ? "开" : "关")
-				+ (pending.hasPendingAnalogScroll(config) ? "（重启后生效）" : ""), false);
+		setStatus(MenuI18n.tf(
+				pending.hasPendingAnalogScroll(config) ? "sys.status.analogStaged" : "sys.status.analogSet",
+				MenuI18n.t(enabled ? "common.on" : "common.off")), false);
 		dirty = true;
 		return true;
 	}
@@ -977,12 +991,13 @@ public final class SystemSettingsController {
 		final String err = main.persistSystemConfigWithResult();
 		if (err != null) {
 			pending.restore(before);
-			setStatus("保存模拟滚动步进失败：" + err, true);
+			setStatus(MenuI18n.tf("sys.status.saveTicksFailed", err), true);
 			dirty = true;
 			return false;
 		}
-		setStatus("模拟滚动步进 = " + pending.effectiveAnalogTicksPerScroll(config)
-				+ (pending.hasPendingAnalogTicksPerScroll(config) ? "（重启后生效）" : ""), false);
+		setStatus(MenuI18n.tf(
+				pending.hasPendingAnalogTicksPerScroll(config) ? "sys.status.ticksStaged" : "sys.status.ticksSet",
+				pending.effectiveAnalogTicksPerScroll(config)), false);
 		dirty = true;
 		return true;
 	}
@@ -997,12 +1012,13 @@ public final class SystemSettingsController {
 		final String err = main.persistSystemConfigWithResult();
 		if (err != null) {
 			pending.restore(before);
-			setStatus("保存选曲首段滚动间隔失败：" + err, true);
+			setStatus(MenuI18n.tf("sys.status.saveScrollLowFailed", err), true);
 			dirty = true;
 			return false;
 		}
-		setStatus("选曲首段滚动间隔 = " + pending.effectiveScrollDurationLow(config) + " ms"
-				+ (pending.hasPendingScrollDurationLow(config) ? "（重启后生效）" : ""), false);
+		setStatus(MenuI18n.tf(
+				pending.hasPendingScrollDurationLow(config) ? "sys.status.scrollLowStaged" : "sys.status.scrollLowSet",
+				pending.effectiveScrollDurationLow(config)), false);
 		dirty = true;
 		return true;
 	}
@@ -1017,12 +1033,13 @@ public final class SystemSettingsController {
 		final String err = main.persistSystemConfigWithResult();
 		if (err != null) {
 			pending.restore(before);
-			setStatus("保存选曲连续滚动间隔失败：" + err, true);
+			setStatus(MenuI18n.tf("sys.status.saveScrollHighFailed", err), true);
 			dirty = true;
 			return false;
 		}
-		setStatus("选曲连续滚动间隔 = " + pending.effectiveScrollDurationHigh(config) + " ms"
-				+ (pending.hasPendingScrollDurationHigh(config) ? "（重启后生效）" : ""), false);
+		setStatus(MenuI18n.tf(
+				pending.hasPendingScrollDurationHigh(config) ? "sys.status.scrollHighStaged" : "sys.status.scrollHighSet",
+				pending.effectiveScrollDurationHigh(config)), false);
 		dirty = true;
 		return true;
 	}
@@ -1036,11 +1053,11 @@ public final class SystemSettingsController {
 		final String err = main.persistSystemConfigWithResult();
 		if (err != null) {
 			config.setImeBridgeEnabled(prev);
-			setStatus("保存输入法桥接设置失败：" + err, true);
+			setStatus(MenuI18n.tf("sys.status.saveImeFailed", err), true);
 			dirty = true;
 			return false;
 		}
-		setStatus("系统输入法桥接 (IME) = " + (enabled ? "开" : "关") + "（下个界面生效）", false);
+		setStatus(MenuI18n.tf("sys.status.imeSet", MenuI18n.t(enabled ? "common.on" : "common.off")), false);
 		dirty = true;
 		return true;
 	}
@@ -1049,7 +1066,7 @@ public final class SystemSettingsController {
 		if (blockedByPreview()) return false;
 		if (mode == null) return false;
 		main.setPerformanceHudMode(mode);
-		setStatus("性能监控显示 = " + mode.label(), false);
+		setStatus(MenuI18n.tf("sys.status.hudSet", mode.label()), false);
 		dirty = true;
 		return true;
 	}
@@ -1064,11 +1081,11 @@ public final class SystemSettingsController {
 		final String err = main.persistSystemConfigWithResult();
 		if (err != null) {
 			config.setBga(prev);
-			setStatus("保存 BGA 设置失败：" + err, true);
+			setStatus(MenuI18n.tf("sys.status.saveBgaFailed", err), true);
 			dirty = true;
 			return false;
 		}
-		setStatus("BGA 显示 = " + formatBgaMode(clamped) + "（下首生效）", false);
+		setStatus(MenuI18n.tf("sys.status.bgaSet", formatBgaMode(clamped)), false);
 		dirty = true;
 		return true;
 	}
@@ -1083,11 +1100,11 @@ public final class SystemSettingsController {
 		final String err = main.persistSystemConfigWithResult();
 		if (err != null) {
 			config.setBgaExpand(prev);
-			setStatus("保存 BGA 缩放模式失败：" + err, true);
+			setStatus(MenuI18n.tf("sys.status.saveBgaExpFailed", err), true);
 			dirty = true;
 			return false;
 		}
-		setStatus("BGA 缩放模式 = " + formatBgaExpand(clamped) + "（下个界面生效）", false);
+		setStatus(MenuI18n.tf("sys.status.bgaExpSet", formatBgaExpand(clamped)), false);
 		dirty = true;
 		return true;
 	}
@@ -1102,11 +1119,11 @@ public final class SystemSettingsController {
 		final String err = main.persistSystemConfigWithResult();
 		if (err != null) {
 			config.setFrameskip(prev);
-			setStatus("保存 BGA 跳帧设置失败：" + err, true);
+			setStatus(MenuI18n.tf("sys.status.saveFrameskipFailed", err), true);
 			dirty = true;
 			return false;
 		}
-		setStatus("BGA 视频跳帧 = " + clamped + "（下首生效）", false);
+		setStatus(MenuI18n.tf("sys.status.frameskipSet", clamped), false);
 		dirty = true;
 		return true;
 	}
@@ -1116,7 +1133,7 @@ public final class SystemSettingsController {
 		final Config config = main.getConfig();
 		if (config == null) return false;
 		if (System.getProperty(NOTE_SMOOTHING_PROPERTY) != null) {
-			setStatus("音符位置平滑已由启动参数 -D" + NOTE_SMOOTHING_PROPERTY + " 锁定", true);
+			setStatus(MenuI18n.tf("sys.status.smoothLocked", NOTE_SMOOTHING_PROPERTY), true);
 			dirty = true;
 			return false;
 		}
@@ -1125,11 +1142,11 @@ public final class SystemSettingsController {
 		final String err = main.persistSystemConfigWithResult();
 		if (err != null) {
 			config.setNotePositionSmoothing(prev);
-			setStatus("保存音符位置平滑失败：" + err, true);
+			setStatus(MenuI18n.tf("sys.status.saveSmoothFailed", err), true);
 			dirty = true;
 			return false;
 		}
-		setStatus("音符位置平滑 = " + (enabled ? "开" : "关") + "（下首生效）", false);
+		setStatus(MenuI18n.tf("sys.status.smoothSet", MenuI18n.t(enabled ? "common.on" : "common.off")), false);
 		dirty = true;
 		return true;
 	}
@@ -1143,11 +1160,11 @@ public final class SystemSettingsController {
 		final String err = main.persistSystemConfigWithResult();
 		if (err != null) {
 			config.setSongPreview(prev);
-			setStatus("保存选曲预览设置失败：" + err, true);
+			setStatus(MenuI18n.tf("sys.status.savePreviewFailed", err), true);
 			dirty = true;
 			return false;
 		}
-		setStatus("选曲预览音乐 = " + formatSongPreview(preview), false);
+		setStatus(MenuI18n.tf("sys.status.previewSet", formatSongPreview(preview)), false);
 		dirty = true;
 		return true;
 	}
@@ -1161,11 +1178,11 @@ public final class SystemSettingsController {
 		final String err = main.persistSystemConfigWithResult();
 		if (err != null) {
 			config.setFolderlamp(prev);
-			setStatus("保存文件夹灯柱设置失败：" + err, true);
+			setStatus(MenuI18n.tf("sys.status.saveLampFailed", err), true);
 			dirty = true;
 			return false;
 		}
-		setStatus("文件夹灯柱显示 = " + (enabled ? "开" : "关"), false);
+		setStatus(MenuI18n.tf("sys.status.lampSet", MenuI18n.t(enabled ? "common.on" : "common.off")), false);
 		dirty = true;
 		return true;
 	}
@@ -1179,11 +1196,11 @@ public final class SystemSettingsController {
 		final String err = main.persistSystemConfigWithResult();
 		if (err != null) {
 			config.setMemoryDiagnostics(prev);
-			setStatus("保存内存诊断设置失败：" + err, true);
+			setStatus(MenuI18n.tf("sys.status.saveMemDiagFailed", err), true);
 			dirty = true;
 			return false;
 		}
-		setStatus("内存诊断日志 = " + (enabled ? "开" : "关"), false);
+		setStatus(MenuI18n.tf("sys.status.memDiagSet", MenuI18n.t(enabled ? "common.on" : "common.off")), false);
 		dirty = true;
 		return true;
 	}
@@ -1192,7 +1209,7 @@ public final class SystemSettingsController {
 
 	private boolean blockedByPreview() {
 		if (PreviewGuard.blocks("system settings")) {
-			setStatus("预览模式下禁止修改系统设置", true);
+			setStatus(MenuI18n.t("sys.status.previewBlocked"), true);
 			dirty = true;
 			return true;
 		}
@@ -1222,28 +1239,28 @@ public final class SystemSettingsController {
 
 	private static String formatBgaMode(int bga) {
 		return switch (bga) {
-			case Config.BGA_ON -> "开启 (ON)";
-			case Config.BGA_AUTO -> "仅自动播放 (AUTO)";
-			case Config.BGA_OFF -> "关闭 (OFF)";
+			case Config.BGA_ON -> MenuI18n.t("sys.bga.on");
+			case Config.BGA_AUTO -> MenuI18n.t("sys.bga.auto");
+			case Config.BGA_OFF -> MenuI18n.t("sys.bga.off");
 			default -> String.valueOf(bga);
 		};
 	}
 
 	private static String formatBgaExpand(int expand) {
 		return switch (expand) {
-			case Config.BGAEXPAND_FULL -> "全屏拉伸";
-			case Config.BGAEXPAND_KEEP_ASPECT_RATIO -> "保持比例";
-			case Config.BGAEXPAND_OFF -> "原始尺寸";
+			case Config.BGAEXPAND_FULL -> MenuI18n.t("sys.bgaExpand.full");
+			case Config.BGAEXPAND_KEEP_ASPECT_RATIO -> MenuI18n.t("sys.bgaExpand.keep");
+			case Config.BGAEXPAND_OFF -> MenuI18n.t("sys.bgaExpand.off");
 			default -> String.valueOf(expand);
 		};
 	}
 
 	private static String formatSongPreview(SongPreview preview) {
-		if (preview == null) return "循环播放";
+		if (preview == null) return MenuI18n.t("sys.preview.loop");
 		return switch (preview) {
-			case NONE -> "关闭";
-			case ONCE -> "播放一次";
-			case LOOP -> "循环播放";
+			case NONE -> MenuI18n.t("sys.preview.none");
+			case ONCE -> MenuI18n.t("sys.preview.once");
+			case LOOP -> MenuI18n.t("sys.preview.loop");
 		};
 	}
 

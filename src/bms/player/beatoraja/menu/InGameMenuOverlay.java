@@ -3,6 +3,7 @@ package bms.player.beatoraja.menu;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -89,6 +90,8 @@ public final class InGameMenuOverlay implements Disposable {
 			MenuInputMode menuInputMode,
 			boolean draggable,
 			boolean lightTheme,
+			MenuI18n.UiLanguage uiLanguage,
+			String menuLangPref,
 			String selectedModId,
 			long modSessionEpoch,
 			int modCount,
@@ -113,6 +116,8 @@ public final class InGameMenuOverlay implements Disposable {
 				MenuInputMode inputMode,
 				boolean draggable,
 				boolean lightTheme,
+				MenuI18n.UiLanguage uiLanguage,
+				String menuLangPref,
 				String selectedModId,
 				long modSessionEpoch) {
 			return this.view == view
@@ -130,6 +135,8 @@ public final class InGameMenuOverlay implements Disposable {
 					&& this.menuInputMode == inputMode
 					&& this.draggable == draggable
 					&& this.lightTheme == lightTheme
+					&& this.uiLanguage == uiLanguage
+					&& Objects.equals(this.menuLangPref, menuLangPref)
 					&& Objects.equals(this.selectedModId, selectedModId)
 					&& this.modSessionEpoch == modSessionEpoch;
 		}
@@ -153,6 +160,7 @@ public final class InGameMenuOverlay implements Disposable {
 	private final GlyphLayout hudGlyphLayout = new GlyphLayout();
 	private final Vector2 tmpScrollCoords = new Vector2();
 	private final String[] abortLabels = new String[101];
+	private MenuI18n.UiLanguage abortLabelsLanguage;
 
 	private final List<Runnable> inPlaceUpdaters = new ArrayList<>();
 	private ScrollPane activeScrollPane;
@@ -176,6 +184,7 @@ public final class InGameMenuOverlay implements Disposable {
 	public InGameMenuOverlay(MainController main, InGameMenuController controller) {
 		this.main = Objects.requireNonNull(main, "main");
 		this.controller = Objects.requireNonNull(controller, "controller");
+		MenuI18n.syncActive(controller.getEffectiveUiLanguage());
 		stage = new Stage(new ScreenViewport());
 		stage.addCaptureListener(new InputListener() {
 			@Override
@@ -380,6 +389,12 @@ public final class InGameMenuOverlay implements Disposable {
 	/** The abort hint uses the game's hold tracker, including custom thresholds. */
 	public void drawEscAbortProgress(float progress, long abortDurationMs) {
 		if (disposed || Gdx.graphics == null || !(progress > 0f)) return;
+		final MenuI18n.UiLanguage lang = controller.getEffectiveUiLanguage();
+		MenuI18n.syncActive(lang);
+		if (abortLabelsLanguage != lang) {
+			Arrays.fill(abortLabels, null);
+			abortLabelsLanguage = lang;
+		}
 		applyActiveTheme(controller.isLightMenuTheme());
 		int w = Gdx.graphics.getWidth(), h = Gdx.graphics.getHeight();
 		float scale = displayScale(w, h);
@@ -392,7 +407,7 @@ public final class InGameMenuOverlay implements Disposable {
 		Batch batch = stage.getBatch();
 		batch.setProjectionMatrix(hudProjection.setToOrtho2D(0, 0, w, h));
 		int percent = Math.round(fraction * 100);
-		if (abortLabels[percent] == null) abortLabels[percent] = "长按 ESC 中止本局    " + percent + "%";
+		if (abortLabels[percent] == null) abortLabels[percent] = MenuI18n.tf(lang, "ui.abort.progress", percent);
 		BitmapFont font = theme.small;
 		batch.begin();
 		try {
@@ -431,6 +446,8 @@ public final class InGameMenuOverlay implements Disposable {
 			MenuInputMode inputMode,
 			boolean draggable,
 			boolean lightTheme,
+			MenuI18n.UiLanguage uiLanguage,
+			String menuLangPref,
 			String selectedModId,
 			long modSessionEpoch) {
 		final boolean isRt = view == InGameMenuController.View.RANDOM_TRAINER && rt != null;
@@ -461,6 +478,8 @@ public final class InGameMenuOverlay implements Disposable {
 				inputMode,
 				draggable,
 				lightTheme,
+				uiLanguage,
+				menuLangPref,
 				selectedModId,
 				modSessionEpoch,
 				modCount,
@@ -476,6 +495,9 @@ public final class InGameMenuOverlay implements Disposable {
 		if (menuState == null || !menuState.isOpen()) {
 			return;
 		}
+		final MenuI18n.UiLanguage uiLanguage = controller.getEffectiveUiLanguage();
+		MenuI18n.syncActive(uiLanguage);
+		final String menuLangPref = controller.getMenuLanguage();
 		final boolean dirty = controller.consumeDirty();
 		final boolean focusChanged = controller.consumeFocusChanged();
 
@@ -515,14 +537,14 @@ public final class InGameMenuOverlay implements Disposable {
 				&& lastBuiltScreen == currentScreen
 				&& lastStructuralKey.matchesLightweight(
 						view, sysTab, rtMode, rtSide, visualDeckSide, rtArr, rtScratch, rtGroup, rtLock,
-						playMode, stageW, stageH, inputMode, draggable, lightTheme,
+						playMode, stageW, stageH, inputMode, draggable, lightTheme, uiLanguage, menuLangPref,
 						selectedModId, modSessionEpoch)) {
 			return;
 		}
 
 		final StructuralKey key = computeStructuralKey(
 				view, sys, sysTab, rt, rtMode, rtSide, visualDeckSide, rtArr, rtScratch, rtGroup, rtLock,
-				playMode, stageW, stageH, inputMode, draggable, lightTheme,
+				playMode, stageW, stageH, inputMode, draggable, lightTheme, uiLanguage, menuLangPref,
 				selectedModId, modSessionEpoch);
 
 		if (!force && lastBuiltScreen == currentScreen && key.equals(lastStructuralKey)) {
@@ -770,7 +792,7 @@ public final class InGameMenuOverlay implements Disposable {
 
 		// 1. Overview (View.ROOT)
 		addSidebarNavItem(navList, innerW, btnH, compact,
-				"概览", "NAV_ROOT", Symbol.HOME, true,
+				MenuI18n.t("ui.nav.overview"), "NAV_ROOT", Symbol.HOME, true,
 				InGameMenuController.View.ROOT, null,
 				() -> controller.openView(InGameMenuController.View.ROOT));
 
@@ -782,7 +804,15 @@ public final class InGameMenuOverlay implements Disposable {
 				continue;
 			}
 			final String label = switch (a.id()) {
-				case PRESETS -> "自定义预设";
+				case PLAY_SETTINGS -> MenuI18n.t("ui.nav.playSettings");
+				case RANDOM_TRAINER -> MenuI18n.t("ui.nav.randomTrainer");
+				case SKIN_SETTINGS -> MenuI18n.t("ui.nav.skinSettings");
+				case HOTKEY_SETTINGS -> MenuI18n.t("ui.nav.hotkeySettings");
+				case PRESETS -> MenuI18n.t("ui.nav.presets");
+				case SYSTEM_SETTINGS -> MenuI18n.t("ui.nav.systemSettings");
+				case PLAYER_PROFILE -> MenuI18n.t("ui.nav.playerProfile");
+				case LIBRARY -> MenuI18n.t("ui.nav.library");
+				case MODS -> MenuI18n.t("ui.nav.mods");
 				default -> a.label();
 			};
 			final Symbol symbol = symbolForRootAction(a.id());
@@ -935,7 +965,7 @@ public final class InGameMenuOverlay implements Disposable {
 		final Table copy = new Table();
 		copy.left();
 		final String titleText = root
-				? (key.menuInputMode() == MenuInputMode.LIVE_PLAY_MENU ? "游戏菜单" : controller.getScreenTitle())
+				? (key.menuInputMode() == MenuInputMode.LIVE_PLAY_MENU ? MenuI18n.t("ui.header.inPlay") : controller.getScreenTitle())
 				: key.view().title();
 		final Label titleLbl = truncate(titleText, theme.title);
 		final Label subLbl = truncate("", theme.faint);
@@ -944,7 +974,8 @@ public final class InGameMenuOverlay implements Disposable {
 		h.add(copy).growX().minWidth(0f).padRight(8f);
 
 		final boolean isLight = theme.mode == MenuTheme.PaletteMode.LIGHT;
-		final TextButton themeBtn = button(isLight ? "暗色" : "亮色", theme.quiet, controller::toggleMenuTheme, true);
+		final TextButton themeBtn = button(MenuI18n.t(isLight ? "ui.theme.dark" : "ui.theme.light"),
+				theme.quiet, controller::toggleMenuTheme, true);
 		themeBtn.setName("MENU_THEME_TOGGLE");
 		final Label themeBtnLbl = themeBtn.getLabel();
 		themeBtn.clearChildren();
@@ -954,10 +985,10 @@ public final class InGameMenuOverlay implements Disposable {
 		h.add(themeBtn).height(32f).spaceRight(6f);
 
 		if (!root) {
-			h.add(symbolButton(Symbol.BACK, "返回菜单", () -> controller.openView(InGameMenuController.View.ROOT)))
+			h.add(symbolButton(Symbol.BACK, "MENU_BACK", () -> controller.openView(InGameMenuController.View.ROOT)))
 					.size(32f).spaceRight(6f);
 		}
-		h.add(symbolButton(Symbol.CLOSE, "关闭菜单", controller::closeMenu)).size(32f);
+		h.add(symbolButton(Symbol.CLOSE, "MENU_CLOSE", controller::closeMenu)).size(32f);
 
 		inPlaceUpdaters.add(() -> {
 			final String player = controller.getActivePlayerId();
@@ -965,10 +996,10 @@ public final class InGameMenuOverlay implements Disposable {
 			String info;
 			boolean highlight = false;
 			if (key.view() == InGameMenuController.View.RANDOM_TRAINER) {
-				info = modeLabel(m) + "  ·  " + player + "  ·  下一局 / 重开生效";
+				info = MenuI18n.tf("ui.header.rtSub", modeLabel(m), player);
 			} else if (key.view() == InGameMenuController.View.MODS) {
-				info = modeLabel(m) + "  ·  " + player
-						+ (controller.getSelectedModId() != null ? "  ·  MOD 详情" : "  ·  内置 MOD 扩展");
+				info = MenuI18n.tf(controller.getSelectedModId() != null ? "ui.header.modDetailSub" : "ui.header.modListSub",
+						modeLabel(m), player);
 			} else {
 				info = modeLabel(m) + "  ·  " + player;
 				final boolean pendingSwitch = controller.isPendingRestartSwitch();
@@ -977,11 +1008,11 @@ public final class InGameMenuOverlay implements Disposable {
 						&& sys != null && sys.hasPendingRestartSettings();
 				highlight = pendingSwitch || pendingSys;
 				if (pendingSwitch && pendingSys) {
-					info += "  →  " + controller.getPendingPlayerSwitchId() + " · 含待重启设置";
+					info += "  " + MenuI18n.tf("ui.header.pendingBoth", controller.getPendingPlayerSwitchId());
 				} else if (pendingSwitch) {
-					info += "  →  " + controller.getPendingPlayerSwitchId() + " · 重启生效";
+					info += "  " + MenuI18n.tf("ui.header.pendingPlayer", controller.getPendingPlayerSwitchId());
 				} else if (pendingSys) {
-					info += "  ·  有待重启系统设置";
+					info += "  " + MenuI18n.t("ui.header.pendingSys");
 				}
 			}
 			subLbl.setText(info);
@@ -1006,8 +1037,8 @@ public final class InGameMenuOverlay implements Disposable {
 
 		if (view == InGameMenuController.View.RANDOM_TRAINER && rt != null && !rt.previewProvenance().localScoreEligible()) {
 			kind = 1;
-			msg = "训练 · 不计分 / 不存回放 / 禁 IR";
-			btnLabel = "恢复默认训练";
+			msg = MenuI18n.t("ui.alert.training");
+			btnLabel = MenuI18n.t("ui.alert.resetTraining");
 			btnName = "RT_BANNER_RESET_TRAINING";
 			btnAction = () -> {
 				rt.resetTraining();
@@ -1017,9 +1048,9 @@ public final class InGameMenuOverlay implements Disposable {
 			kind = 1;
 			List<String> pendingItems = sys.getPendingRestartSummary();
 			msg = pendingItems.isEmpty()
-					? "部分系统设置将在下次重启后生效"
-					: pendingItems.size() + " 项待重启：" + String.join(" / ", pendingItems);
-			btnLabel = "撤销待重启";
+					? MenuI18n.t("ui.alert.pendingSysGeneric")
+					: MenuI18n.tf("ui.alert.pendingSysCount", pendingItems.size(), String.join(" / ", pendingItems));
+			btnLabel = MenuI18n.t("ui.alert.revertPending");
 			btnName = "SYS_REVERT_PENDING";
 			btnAction = () -> {
 				sys.revertPendingRestartSettings();
@@ -1027,8 +1058,8 @@ public final class InGameMenuOverlay implements Disposable {
 			};
 		} else if (view == InGameMenuController.View.PLAYER_PROFILE && controller.isPendingRestartSwitch()) {
 			kind = 1;
-			msg = controller.getActivePlayerId() + "  →  " + controller.getPendingPlayerSwitchId() + "  重启后生效";
-			btnLabel = "取消待切换";
+			msg = MenuI18n.tf("ui.alert.pendingPlayer", controller.getActivePlayerId(), controller.getPendingPlayerSwitchId());
+			btnLabel = MenuI18n.t("ui.alert.cancelSwitch");
 			btnName = "PROFILE_CANCEL_SWITCH";
 			btnAction = controller::cancelPendingSwitch;
 		} else if (view == InGameMenuController.View.MODS && modInlineStatus != null && !modInlineStatus.isBlank()) {
@@ -1051,13 +1082,13 @@ public final class InGameMenuOverlay implements Disposable {
 				msg = status;
 			} else if (view == InGameMenuController.View.RANDOM_TRAINER && rt != null) {
 				kind = 0;
-				msg = "下一局 / 重开生效";
+				msg = MenuI18n.t("ui.alert.rtIdle");
 			} else if (view == InGameMenuController.View.MODS) {
 				kind = 0;
-				msg = controller.getSelectedModId() != null ? "MOD 详情" : "MOD 扩展";
+				msg = MenuI18n.t(controller.getSelectedModId() != null ? "ui.alert.modDetailIdle" : "ui.alert.modListIdle");
 			} else {
 				kind = 0;
-				msg = "自动保存";
+				msg = MenuI18n.t("ui.alert.autoSave");
 			}
 		}
 
@@ -1102,10 +1133,10 @@ public final class InGameMenuOverlay implements Disposable {
 		footer.left();
 		if (key.menuInputMode() == MenuInputMode.LIVE_PLAY_MENU) {
 			footer.add(theme.icon(Symbol.SOUND, theme.cAccent)).size(16f).spaceRight(6f);
-			footer.add(new Label("乐曲播放中 · 打歌按键不受影响", theme.accent));
+			footer.add(new Label(MenuI18n.t("ui.footer.livePlay"), theme.accent));
 			footer.add().expandX();
 			footer.add(theme.badge("ESC", theme.secondary, theme.keycap));
-			footer.add(new Label("返回", theme.secondary)).padLeft(6f);
+			footer.add(new Label(MenuI18n.t("ui.footer.back"), theme.secondary)).padLeft(6f);
 		} else {
 			final Label navBadgeLbl = new Label("↑ ↓", theme.secondary);
 			final Table navBadge = new Table();
@@ -1113,19 +1144,19 @@ public final class InGameMenuOverlay implements Disposable {
 			navBadge.pad(2f, 6f, 2f, 6f);
 			navBadge.add(navBadgeLbl);
 			navBadge.setTouchable(Touchable.disabled);
-			final Label navHintLbl = new Label("选择", theme.faint);
+			final Label navHintLbl = new Label(MenuI18n.t("ui.footer.select"), theme.faint);
 			footer.add(navBadge);
 			footer.add(navHintLbl).padLeft(6f);
 			footer.add().expandX();
-			footer.add(theme.badge("白键", theme.secondary, theme.keycap));
-			footer.add(new Label("确认", theme.faint)).padLeft(5f).spaceRight(10f);
-			footer.add(theme.badge("黑键", theme.secondary, theme.keycap));
-			footer.add(new Label("返回", theme.faint)).padLeft(5f);
+			footer.add(theme.badge(MenuI18n.t("ui.footer.whiteKey"), theme.secondary, theme.keycap));
+			footer.add(new Label(MenuI18n.t("ui.footer.confirm"), theme.faint)).padLeft(5f).spaceRight(10f);
+			footer.add(theme.badge(MenuI18n.t("ui.footer.blackKey"), theme.secondary, theme.keycap));
+			footer.add(new Label(MenuI18n.t("ui.footer.back"), theme.faint)).padLeft(5f);
 
 			inPlaceUpdaters.add(() -> {
 				final boolean adj = controller.isAdjustMode();
 				navBadgeLbl.setText(adj ? "← →" : "↑ ↓");
-				navHintLbl.setText(adj ? "调节" : "选择");
+				navHintLbl.setText(MenuI18n.t(adj ? "ui.footer.adjust" : "ui.footer.select"));
 			});
 		}
 		return footer;
@@ -1153,7 +1184,7 @@ public final class InGameMenuOverlay implements Disposable {
 			final boolean isLeave = a.id() == InGameMenuController.RootActionId.QUIT_GAME
 					|| a.id() == InGameMenuController.RootActionId.ABORT_PLAY;
 			final String label = switch (a.id()) {
-				case ABORT_PLAY -> "返回选曲";
+				case ABORT_PLAY -> MenuI18n.t("ui.root.abortShort");
 				default -> a.label();
 			};
 			final TextButton btn = button(label, isResume ? theme.primary : (isLeave ? leaveRow : theme.action),
@@ -1172,7 +1203,7 @@ public final class InGameMenuOverlay implements Disposable {
 			if (isResume) {
 				btn.add(theme.badge("ESC", new Label.LabelStyle(theme.small, theme.cOnAccent), activeStrip)).padLeft(6f);
 			} else if (a.id() == InGameMenuController.RootActionId.ABORT_PLAY) {
-				btn.add(new Label("长按 ESC", theme.faint)).padLeft(6f);
+				btn.add(new Label(MenuI18n.t("menu.root.holdEsc"), theme.faint)).padLeft(6f);
 			}
 			actionCol.add(btn).growX().minWidth(0f).height(isResume ? (tight ? 40f : 46f) : (tight ? 34f : 38f))
 					.spaceBottom(6f).row();
@@ -1205,22 +1236,22 @@ public final class InGameMenuOverlay implements Disposable {
 
 		// 2. Real-time Read-only Status Summary Cards (2x2 wide, 1-column compact, 3 lines each)
 		final Table grid = new Table();
-		final Table cardPlay = buildSummaryCard("速度与视野", Symbol.MIXER, theme.cAccent, compact);
+		final Table cardPlay = buildSummaryCard(MenuI18n.t("ui.root.card.play"), Symbol.MIXER, theme.cAccent, compact);
 		final Label playLine1 = cardLine(cardPlay, theme.normal);
 		final Label playLine2 = cardLine(cardPlay, theme.secondary);
 		final Label playLine3 = cardLine(cardPlay, theme.faint);
 
-		final Table cardTrainer = buildSummaryCard("排键与训练", Symbol.RANDOM, theme.cAccent, compact);
+		final Table cardTrainer = buildSummaryCard(MenuI18n.t("ui.root.card.trainer"), Symbol.RANDOM, theme.cAccent, compact);
 		final Label trainerLine1 = cardLine(cardTrainer, theme.normal);
 		final Label trainerLine2 = cardLine(cardTrainer, theme.secondary);
 		final Label trainerLine3 = cardLine(cardTrainer, theme.faint);
 
-		final Table cardSystem = buildSummaryCard("显示与音频", Symbol.SYSTEM, theme.cAccent, compact);
+		final Table cardSystem = buildSummaryCard(MenuI18n.t("ui.root.card.system"), Symbol.SYSTEM, theme.cAccent, compact);
 		final Label sysLine1 = cardLine(cardSystem, theme.normal);
 		final Label sysLine2 = cardLine(cardSystem, theme.secondary);
 		final Label sysLine3 = cardLine(cardSystem, theme.faint);
 
-		final Table cardProfile = buildSummaryCard("档案与预设", Symbol.USER, theme.cAccent, compact);
+		final Table cardProfile = buildSummaryCard(MenuI18n.t("ui.root.card.profile"), Symbol.USER, theme.cAccent, compact);
 		final Label profLine1 = cardLine(cardProfile, theme.normal);
 		final Label profLine2 = cardLine(cardProfile, theme.secondary);
 		final Label profLine3 = cardLine(cardProfile, theme.faint);
@@ -1247,8 +1278,8 @@ public final class InGameMenuOverlay implements Disposable {
 			final String lift = findSettingFormatted(playRows, PlaySettingKey.LIFT, "-");
 			final String hidden = findSettingFormatted(playRows, PlaySettingKey.HIDDEN, "-");
 			playLine1.setText(modeLabel(controller.getActiveMode()) + "  ·  HI-SPEED " + hs);
-			playLine2.setText("绿数字 " + dur + "  ·  HS-FIX " + fixHs);
-			playLine3.setText("遮挡 " + lc + "  ·  LIFT " + lift + "  ·  HIDDEN " + hidden);
+			playLine2.setText(MenuI18n.tf("ui.root.playLine2", dur, fixHs));
+			playLine3.setText(MenuI18n.tf("ui.root.playLine3", lc, lift, hidden));
 
 			final RandomTrainerMenuController rt = controller.getRandomTrainerMenuController();
 			if (rt != null) {
@@ -1261,9 +1292,13 @@ public final class InGameMenuOverlay implements Disposable {
 					trainerLine1.setText(modeLabel(rt.getActiveMode()) + "  ·  1P " + rt.getSideSummary(0));
 					trainerLine2.setText("2P: " + rt.getSideSummary(1));
 				}
-				trainerLine3.setText("变速 " + rtc.getTrainingSpeedPercent() + "% · 判定 "
-						+ RandomTrainerMenuController.formatJudgeRank(rtc.getTrainingJudgeRank())
-						+ " · " + (!prov.localScoreEligible() ? "训练隔离" : (prov.irUploadEligible() ? "允许 IR" : "禁 IR")));
+				final String irTag = MenuI18n.t(!prov.localScoreEligible()
+						? "ui.root.ir.training"
+						: (prov.irUploadEligible() ? "ui.root.ir.allow" : "ui.root.ir.block"));
+				trainerLine3.setText(MenuI18n.tf("ui.root.trainerLine3",
+						rtc.getTrainingSpeedPercent(),
+						RandomTrainerMenuController.formatJudgeRank(rtc.getTrainingJudgeRank()),
+						irTag));
 				trainerLine3.setStyle(!prov.localScoreEligible() ? theme.hint : theme.faint);
 			}
 
@@ -1276,12 +1311,14 @@ public final class InGameMenuOverlay implements Disposable {
 				final int bgVol = ac != null ? Math.round(ac.getBgvolume() * 100f) : 50;
 				final String resStr = cfg.getResolution() != null
 						? (cfg.getResolution().width + "x" + cfg.getResolution().height) : "-";
-				final String fps = cfg.getMaxFramePerSecond() <= 0 ? "不限" : cfg.getMaxFramePerSecond() + " FPS";
+				final String fps = cfg.getMaxFramePerSecond() <= 0
+						? MenuI18n.t("ui.root.fpsUnlimited")
+						: cfg.getMaxFramePerSecond() + " FPS";
 				sysLine1.setText(cfg.getDisplaymode().name() + "  ·  " + resStr + "  ·  " + fps);
-				sysLine2.setText("系统 " + sysVol + "%  ·  按键 " + keyVol + "%  ·  背景 " + bgVol + "%");
+				sysLine2.setText(MenuI18n.tf("ui.root.sysVolLine", sysVol, keyVol, bgVol));
 				final boolean hasPending = sys != null && sys.hasPendingRestartSettings();
-				sysLine3.setText("VSync " + (cfg.isVsync() ? "开" : "关")
-						+ (hasPending ? "  ·  有待重启设置" : "  ·  配置已同步"));
+				sysLine3.setText("VSync " + MenuI18n.t(cfg.isVsync() ? "common.on" : "common.off")
+						+ "  " + MenuI18n.t(hasPending ? "ui.root.sysPending" : "ui.root.sysSynced"));
 				sysLine3.setStyle(hasPending ? theme.hint : theme.faint);
 			}
 
@@ -1289,14 +1326,14 @@ public final class InGameMenuOverlay implements Disposable {
 			for (var p : controller.getPresetRows()) {
 				if (!p.empty()) savedPresets++;
 			}
-			profLine1.setText("当前玩家 " + controller.getActivePlayerId() + "  ·  预设 " + savedPresets + "/3");
+			profLine1.setText(MenuI18n.tf("ui.root.profLine1", controller.getActivePlayerId(), savedPresets));
 			final String skinPath = controller.getActiveSkinPath();
-			profLine2.setText("皮肤 " + shortSkinLabel(skinPath));
+			profLine2.setText(MenuI18n.tf("ui.root.profLine2", shortSkinLabel(skinPath)));
 			if (controller.isPendingRestartSwitch()) {
-				profLine3.setText("待切换 → " + controller.getPendingPlayerSwitchId() + "（重启生效）");
+				profLine3.setText(MenuI18n.tf("ui.root.profPending", controller.getPendingPlayerSwitchId()));
 				profLine3.setStyle(theme.hint);
 			} else {
-				profLine3.setText("自动保存");
+				profLine3.setText(MenuI18n.t("ui.alert.autoSave"));
 				profLine3.setStyle(theme.faint);
 			}
 		});
@@ -1304,7 +1341,7 @@ public final class InGameMenuOverlay implements Disposable {
 
 	private static String shortSkinLabel(String skinPath) {
 		if (skinPath == null || skinPath.isBlank()) {
-			return "默认皮肤";
+			return MenuI18n.t("ui.root.defaultSkin");
 		}
 		final String normalized = skinPath.replace('\\', '/');
 		final int slash = normalized.lastIndexOf('/');
@@ -1385,7 +1422,7 @@ public final class InGameMenuOverlay implements Disposable {
 				btn.setDisabled(!cur.enabled());
 				icon.setColor(!cur.enabled() ? theme.cMuted : (focused ? theme.cAccent : theme.cSoft));
 				final String hText = (cur.hint() != null && !cur.hint().isBlank())
-						? cur.hint() : (!cur.enabled() ? "暂不可用" : "");
+						? cur.hint() : (!cur.enabled() ? MenuI18n.t("ui.library.unavailable") : "");
 				hint.setText(hText);
 				hint.setStyle(cur.enabled() ? (focused ? theme.accent : theme.secondary) : theme.faint);
 				if (focused) focusedScrollTarget = card;
@@ -1416,22 +1453,22 @@ public final class InGameMenuOverlay implements Disposable {
 					.size(28f, ctrlH);
 		}
 		line1.add().expandX();
-		line1.add(new Label("单皮肤覆盖", theme.secondary)).padRight(6f);
+		line1.add(new Label(MenuI18n.t("ui.play.skinOverride"), theme.secondary)).padRight(6f);
 		final MenuWidgets.ToggleSwitch skinToggle = new MenuWidgets.ToggleSwitch(
 				theme, controller.isSkinOverrideEnabled(), next -> controller.setSkinOverrideEnabled(next));
 		skinToggle.setName("PLAY_SKIN_OVERRIDE");
 		line1.add(skinToggle).padRight(8f);
-		final TextButton undoAllBtn = button("撤销本局", theme.quiet, controller::undoAllSession, true);
+		final TextButton undoAllBtn = button(MenuI18n.t("ui.play.undoAll"), theme.quiet, controller::undoAllSession, true);
 		line1.add(undoAllBtn).height(ctrlH);
 		controls.add(line1).growX().row();
 
 		final Table line2 = new Table();
 		line2.left();
-		line2.add(new Label("默认保存", theme.faint)).spaceRight(5f);
+		line2.add(new Label(MenuI18n.t("ui.play.defaultSave"), theme.faint)).spaceRight(5f);
 		final TextButton saveTargetBtn = button("", theme.quiet, () -> controller.cycleDefaultSaveTarget(1), true);
 		saveTargetBtn.getLabel().setEllipsis(true);
 		line2.add(saveTargetBtn).height(ctrlH).minWidth(0f).spaceRight(10f);
-		line2.add(new Label("编辑目标", theme.faint)).spaceRight(5f);
+		line2.add(new Label(MenuI18n.t("ui.play.editTarget"), theme.faint)).spaceRight(5f);
 		final TextButton editTargetBtn = button("", theme.focusAction, () -> controller.cycleExplicitEditTarget(1), true);
 		editTargetBtn.getLabel().setEllipsis(true);
 		line2.add(editTargetBtn).height(ctrlH).minWidth(0f);
@@ -1475,15 +1512,15 @@ public final class InGameMenuOverlay implements Disposable {
 		final Label badgeLbl = truncate("", theme.faint);
 		final Table badgeBox = new Table();
 		badgeBox.setBackground(theme.keycap);
-		badgeBox.pad(2f, 6f, 2f, 6f);
+		badgeBox.pad(2f, compact ? 4f : 6f, 2f, compact ? 4f : 6f);
 		badgeBox.add(badgeLbl).minWidth(0f);
 		badgeBox.setTouchable(Touchable.disabled);
 
 		final Table resetBox = new Table();
-		resetBox.defaults().height(24f).spaceRight(4f);
-		final TextButton undoBtn = button("撤销", theme.quiet, () -> controller.undoSession(key), true);
-		final TextButton followBtn = button("跟随", theme.link, () -> controller.resetToInherit(key), true);
-		final TextButton defBtn = button("默认", theme.link, () -> controller.resetToDefault(key), true);
+		resetBox.defaults().height(24f).spaceRight(compact ? 2f : 4f);
+		final TextButton undoBtn = button(MenuI18n.t("ui.play.undo"), theme.quiet, () -> controller.undoSession(key), true);
+		final TextButton followBtn = button(MenuI18n.t("ui.play.follow"), theme.link, () -> controller.resetToInherit(key), true);
+		final TextButton defBtn = button(MenuI18n.t("ui.play.default"), theme.link, () -> controller.resetToDefault(key), true);
 		resetBox.add(undoBtn);
 		resetBox.add(followBtn);
 		resetBox.add(defBtn).spaceRight(0f);
@@ -1496,8 +1533,8 @@ public final class InGameMenuOverlay implements Disposable {
 		if (compact) {
 			final Table top = new Table();
 			top.left();
-			top.add(nameLbl).growX().minWidth(0f).left().padRight(6f);
-			top.add(badgeBox).padRight(6f);
+			top.add(nameLbl).growX().minWidth(0f).left().padRight(4f);
+			top.add(badgeBox).padRight(4f);
 			top.add(resetBox).right();
 			item.add(top).growX().minWidth(0f).row();
 			item.add(controlHolder).growX().minWidth(0f).padTop(5f).row();
@@ -1524,10 +1561,11 @@ public final class InGameMenuOverlay implements Disposable {
 			final Label.LabelStyle pillStyle;
 			if (!editable) {
 				pillText = controller.getExplicitEditTarget() == SettingTier.SKIN && key.allows(SettingTier.SKIN)
-						? "需开单皮肤" : "仅支持" + InGameMenuController.allowedTiersLabel(key);
+						? MenuI18n.t("ui.play.needSkinOverride")
+						: MenuI18n.tf("ui.play.onlyTiers", InGameMenuController.allowedTiersLabel(key));
 				pillStyle = theme.hint;
 			} else {
-				pillText = InGameMenuController.tierLabel(row.sourceTier()) + " · "
+				pillText = InGameMenuController.tierLabel(row.sourceTier()) + (compact ? "·" : " · ")
 						+ shortTimingLabel(row.applyTiming());
 				pillStyle = row.hasSessionOverride() ? theme.hint : theme.faint;
 			}
@@ -1581,10 +1619,10 @@ public final class InGameMenuOverlay implements Disposable {
 		}
 		if (key == PlaySettingKey.NOTE_VISIBILITY && !compact) {
 			final List<MenuWidgets.SegmentedBar.Option<Integer>> opts = List.of(
-					new MenuWidgets.SegmentedBar.Option<>(0, "全显", "PLAY_VIS_0"),
-					new MenuWidgets.SegmentedBar.Option<>(1, "隐普", "PLAY_VIS_1"),
-					new MenuWidgets.SegmentedBar.Option<>(2, "隐长", "PLAY_VIS_2"),
-					new MenuWidgets.SegmentedBar.Option<>(3, "全隐", "PLAY_VIS_3"));
+					new MenuWidgets.SegmentedBar.Option<>(0, MenuI18n.t("ui.play.noteVis.all"), "PLAY_VIS_0"),
+					new MenuWidgets.SegmentedBar.Option<>(1, MenuI18n.t("ui.play.noteVis.hideNormal"), "PLAY_VIS_1"),
+					new MenuWidgets.SegmentedBar.Option<>(2, MenuI18n.t("ui.play.noteVis.hideLn"), "PLAY_VIS_2"),
+					new MenuWidgets.SegmentedBar.Option<>(3, MenuI18n.t("ui.play.noteVis.hideAll"), "PLAY_VIS_3"));
 			final int initVal = initial.effectiveValue() instanceof Number n ? n.intValue() : 0;
 			final MenuWidgets.SegmentedBar<Integer> bar = new MenuWidgets.SegmentedBar<>(
 					theme, opts, initVal, h - 2f, v -> controller.setSettingValue(key, v));
@@ -1673,9 +1711,9 @@ public final class InGameMenuOverlay implements Disposable {
 	private static String shortTimingLabel(ApplyTiming timing) {
 		if (timing == null) return "";
 		return switch (timing) {
-			case IMMEDIATE -> "立即";
-			case NEXT_PLAY -> "下局";
-			case RESTART -> "重启";
+			case IMMEDIATE -> MenuI18n.t("ui.play.timing.immediate");
+			case NEXT_PLAY -> MenuI18n.t("ui.play.timing.nextPlay");
+			case RESTART -> MenuI18n.t("ui.play.timing.restart");
 		};
 	}
 
@@ -1684,7 +1722,7 @@ public final class InGameMenuOverlay implements Disposable {
 	private void buildRandomTrainerBody(Table content, float contentW, boolean compact) {
 		final RandomTrainerMenuController rt = controller.getRandomTrainerMenuController();
 		if (rt == null) {
-			content.add(new Label("随机与训练未就绪", theme.faint)).row();
+			content.add(new Label(MenuI18n.t("rt.ui.notReady"), theme.faint)).row();
 			return;
 		}
 		final RandomTrainerConfig rtc = rt.getConfig();
@@ -1714,17 +1752,17 @@ public final class InGameMenuOverlay implements Disposable {
 			final PlayProvenance prov = rt.previewProvenance();
 			final boolean restricted = rt.isRestrictedCourseContext();
 			if (!prov.localScoreEligible()) {
-				provLine.setText("训练 · 不计分 / 不存回放 / 禁 IR");
+				provLine.setText(MenuI18n.t("rt.ui.prov.training"));
 				provLine.setStyle(theme.error);
 			} else if (prov.source() == PlayProvenance.Source.ASSIST_MODIFIER) {
-				provLine.setText("辅助 (RANDOM+) · 仅亮辅助灯 / 不计 EX 分 / 禁 IR");
+				provLine.setText(MenuI18n.t("rt.ui.prov.assist"));
 				provLine.setStyle(theme.hint);
 			} else {
-				provLine.setText((prov.isManualMarked() ? "手排" : "正常")
-						+ (prov.irUploadEligible() ? " · 允许 IR" : " · 禁 IR"));
+				provLine.setText(MenuI18n.t(prov.isManualMarked() ? "rt.ui.prov.manual" : "rt.ui.prov.normal")
+						+ " " + MenuI18n.t(prov.irUploadEligible() ? "rt.ui.prov.irAllow" : "rt.ui.prov.irBlock"));
 				provLine.setStyle(prov.irUploadEligible() ? theme.accent : theme.hint);
 			}
-			danLine.setText(restricted ? "受限段位 · 已抑制自排" : "");
+			danLine.setText(restricted ? MenuI18n.t("rt.ui.danRestricted") : "");
 			danLine.setStyle(restricted ? theme.hint : theme.faint);
 		});
 
@@ -1748,7 +1786,8 @@ public final class InGameMenuOverlay implements Disposable {
 		} else {
 			sideBar = null;
 			final Label spLbl = truncate(
-					"当前模式: " + modeLabel(activeMode) + (PlaySide.supports(activeMode) ? " · " + visualSideLabel : ""),
+					MenuI18n.tf("rt.ui.modeLabel", modeLabel(activeMode))
+							+ (PlaySide.supports(activeMode) ? " · " + visualSideLabel : ""),
 					theme.secondary);
 			sideRow.add(spLbl).growX().minWidth(0f).left();
 		}
@@ -1794,46 +1833,48 @@ public final class InGameMenuOverlay implements Disposable {
 			tbHeader.add(codeBox).growX().minWidth(0f).height(27f).spaceRight(compact ? 6f : 10f);
 		}
 
-		final TextButton tbNormalBtn = button("正", theme.tbModeIdle, () -> {
+		final float tbBtnW = (!compact && MenuI18n.getActive() == MenuI18n.UiLanguage.EN) ? 34f : 30f;
+
+		final TextButton tbNormalBtn = button(MenuI18n.t("rt.ui.tb.normal"), theme.tbModeIdle, () -> {
 			rt.applyToolboxNormal(side);
 			controller.markDirty();
 		}, true);
 		tbNormalBtn.setName("RT_PRESET_IDENTITY");
 		tbNormalBtn.pad(0f);
 
-		final TextButton tbMirrorBtn = button("鏡", theme.tbModeIdle, () -> {
+		final TextButton tbMirrorBtn = button(MenuI18n.t("rt.ui.tb.mirror"), theme.tbModeIdle, () -> {
 			rt.applyToolboxMirror(side);
 			controller.markDirty();
 		}, true);
 		tbMirrorBtn.setName("RT_PRESET_MIRROR");
 		tbMirrorBtn.pad(0f);
 
-		final TextButton tbRandomBtn = button("乱", theme.tbModeIdle, () -> {
+		final TextButton tbRandomBtn = button(MenuI18n.t("rt.ui.tb.random"), theme.tbModeIdle, () -> {
 			rt.applyToolboxRandom(side);
 			controller.markDirty();
 		}, true);
 		tbRandomBtn.setName("RT_MODE_OFF");
 		tbRandomBtn.pad(0f);
 
-		final TextButton tbGroupBtn = button("組", theme.tbModeIdle, () -> {
+		final TextButton tbGroupBtn = button(MenuI18n.t("rt.ui.tb.group"), theme.tbModeIdle, () -> {
 			rt.toggleToolboxGroup(side);
 			controller.markDirty();
 		}, true);
 		tbGroupBtn.setName("RT_TB_GROUP");
 		tbGroupBtn.pad(0f);
 
-		final TextButton tbLockBtn = button("鎖", theme.tbModeIdle, () -> {
+		final TextButton tbLockBtn = button(MenuI18n.t("rt.ui.tb.lock"), theme.tbModeIdle, () -> {
 			rt.toggleToolboxLockRandom(side);
 			controller.markDirty();
 		}, true);
 		tbLockBtn.setName("RT_TB_LOCK");
 		tbLockBtn.pad(0f);
 
-		tbHeader.add(tbNormalBtn).size(30f, 27f).spaceRight(3f);
-		tbHeader.add(tbMirrorBtn).size(30f, 27f).spaceRight(3f);
-		tbHeader.add(tbRandomBtn).size(30f, 27f).spaceRight(3f);
-		tbHeader.add(tbGroupBtn).size(30f, 27f).spaceRight(3f);
-		tbHeader.add(tbLockBtn).size(30f, 27f);
+		tbHeader.add(tbNormalBtn).size(tbBtnW, 27f).spaceRight(3f);
+		tbHeader.add(tbMirrorBtn).size(tbBtnW, 27f).spaceRight(3f);
+		tbHeader.add(tbRandomBtn).size(tbBtnW, 27f).spaceRight(3f);
+		tbHeader.add(tbGroupBtn).size(tbBtnW, 27f).spaceRight(3f);
+		tbHeader.add(tbLockBtn).size(tbBtnW, 27f);
 		keyWell.add(tbHeader).growX().minWidth(0f).padBottom(6f).row();
 
 		// 3b. Fixed 1-line terse active state/warning cue (0px height jump!)
@@ -1843,7 +1884,7 @@ public final class InGameMenuOverlay implements Disposable {
 
 		// 3c. Optional stored-length mismatch notice
 		if (rt.isStoredFixedLanesLengthMismatch(side)) {
-			final Label mismatch = new Label("原排列轨数不匹配", theme.hint);
+			final Label mismatch = new Label(MenuI18n.t("rt.ui.mismatch"), theme.hint);
 			mismatch.setWrap(true);
 			keyWell.add(mismatch).growX().minWidth(0f).left().padBottom(6f).row();
 		}
@@ -1874,28 +1915,28 @@ public final class InGameMenuOverlay implements Disposable {
 		utilityCard.pad(8f, 10f, 8f, 10f);
 
 		final Table utilRow = new Table();
-		final TextButton shiftLeftBtn = button("左移", theme.quiet, () -> {
+		final TextButton shiftLeftBtn = button(MenuI18n.t("rt.ui.shiftLeft"), theme.quiet, () -> {
 			rt.applyShiftPreset(side, 1);
 			controller.markDirty();
 		}, true);
 		shiftLeftBtn.setName("RT_PRESET_SHIFT_LEFT");
 		shiftLeftBtn.getLabel().setEllipsis(true);
 
-		final TextButton shiftRightBtn = button("右移", theme.quiet, () -> {
+		final TextButton shiftRightBtn = button(MenuI18n.t("rt.ui.shiftRight"), theme.quiet, () -> {
 			rt.applyShiftPreset(side, -1);
 			controller.markDirty();
 		}, true);
 		shiftRightBtn.setName("RT_PRESET_SHIFT_RIGHT");
 		shiftRightBtn.getLabel().setEllipsis(true);
 
-		final TextButton randomOnceBtn = button("随机一版", theme.primary, () -> {
+		final TextButton randomOnceBtn = button(MenuI18n.t("rt.ui.randomOnce"), theme.primary, () -> {
 			rt.applyRandomPreset(side);
 			controller.markDirty();
 		}, true);
 		randomOnceBtn.setName("RT_PRESET_RANDOM");
 		randomOnceBtn.getLabel().setEllipsis(true);
 
-		final TextButton fromReplayBtn = button("提取回放", theme.quiet, () -> {
+		final TextButton fromReplayBtn = button(MenuI18n.t("rt.ui.fromReplay"), theme.quiet, () -> {
 			rt.extractFromCurrentReplay(side);
 			controller.markDirty();
 		}, true);
@@ -1909,14 +1950,14 @@ public final class InGameMenuOverlay implements Disposable {
 		utilityCard.add(utilRow).growX().minWidth(0f).padBottom(6f).row();
 
 		// Mode quick-access strip (RT_MODE_MANUAL_FIXED / RT_MODE_CONSTRAINED_RANDOM) + RT_INCLUDE_SCRATCH toggle
-		final TextButton manualModeBtn = button(compact ? "固定排列" : "固定排列 (手排)", theme.quiet, () -> {
+		final TextButton manualModeBtn = button(MenuI18n.t(compact ? "rt.ui.modeManual" : "rt.ui.modeManualWide"), theme.quiet, () -> {
 			rt.setArrangementMode(side, RandomTrainerConfig.ArrangementMode.MANUAL_FIXED);
 			controller.markDirty();
 		}, true);
 		manualModeBtn.setName("RT_MODE_MANUAL_FIXED");
 		manualModeBtn.getLabel().setEllipsis(true);
 
-		final TextButton constrainedModeBtn = button(compact ? "条件随机" : "条件随机 (约束)", theme.quiet, () -> {
+		final TextButton constrainedModeBtn = button(MenuI18n.t(compact ? "rt.ui.modeConstrained" : "rt.ui.modeConstrainedWide"), theme.quiet, () -> {
 			rt.setArrangementMode(side, RandomTrainerConfig.ArrangementMode.CONSTRAINED_RANDOM);
 			controller.markDirty();
 		}, true);
@@ -1926,7 +1967,7 @@ public final class InGameMenuOverlay implements Disposable {
 		final Table scratchRow = new Table();
 		scratchRow.setBackground(theme.row);
 		scratchRow.pad(5f, 8f, 5f, 8f);
-		final Label scratchLbl = truncate("含皿 (RANDOM+)", theme.normal);
+		final Label scratchLbl = truncate(MenuI18n.t("rt.ui.scratch"), theme.normal);
 		final MenuWidgets.ToggleSwitch scratchSwitch = new MenuWidgets.ToggleSwitch(
 				theme, rtc.isIncludeScratch(),
 				next -> {
@@ -1955,7 +1996,7 @@ public final class InGameMenuOverlay implements Disposable {
 		// Recent-10 1-Click Lock Chips
 		final List<int[]> recent = rt.getRecentPatterns(side);
 		if (!recent.isEmpty()) {
-			utilityCard.add(new Label("最近排列", theme.faint)).left().padTop(8f).padBottom(4f).row();
+			utilityCard.add(new Label(MenuI18n.t("rt.ui.recent"), theme.faint)).left().padTop(8f).padBottom(4f).row();
 			final int recentPerRow = compact ? 2 : 4;
 			final Table recentGrid = new Table();
 			for (int i = 0; i < recent.size(); i++) {
@@ -1963,7 +2004,7 @@ public final class InGameMenuOverlay implements Disposable {
 				final int[] pat = recent.get(i);
 				final boolean matchLen = pat != null && pat.length == laneCount;
 				final String digits = RandomTrainerConfig.formatLaneDigits(pat);
-				final String text = matchLen ? digits : digits + " (" + (pat != null ? pat.length : 0) + "轨)";
+				final String text = matchLen ? digits : MenuI18n.tf("rt.ui.recentLanes", digits, pat != null ? pat.length : 0);
 				final TextButton recBtn = button(text, theme.quiet, () -> {
 					rt.lockRecentPattern(side, rIdx);
 					controller.markDirty();
@@ -2026,19 +2067,19 @@ public final class InGameMenuOverlay implements Disposable {
 			final String cueText;
 			final Label.LabelStyle cueStyle;
 			if (needsRandomHint) {
-				cueText = "需选 RANDOM 生效";
+				cueText = MenuI18n.t("rt.ui.cue.needRandom");
 				cueStyle = theme.hint;
 			} else if (lckOn && curCfg.isPendingManualOnce(side)) {
-				cueText = "下局固定本次排键";
+				cueText = MenuI18n.t("rt.ui.cue.nextPlayFixed");
 				cueStyle = theme.accent;
 			} else if (rt.getSelectedSwapSlot() >= 0) {
-				cueText = "交换中: #" + (rt.getSelectedSwapSlot() + 1);
+				cueText = MenuI18n.tf("rt.ui.cue.swapping", rt.getSelectedSwapSlot() + 1);
 				cueStyle = theme.hint;
 			} else if (lckOn) {
-				cueText = "已锁 " + lockCount + "/" + lanes.length;
+				cueText = MenuI18n.tf("rt.ui.cue.lockedCount", lockCount, lanes.length);
 				cueStyle = theme.accent;
 			} else if (grpOn) {
-				cueText = "組";
+				cueText = MenuI18n.t("rt.ui.cue.group");
 				cueStyle = theme.accent;
 			} else {
 				cueText = "";
@@ -2072,12 +2113,12 @@ public final class InGameMenuOverlay implements Disposable {
 			if (scFoc) focusedScrollTarget = scratchRow;
 		});
 
-		// 5. Constrained Random Section (Toolbox preview strip for 組/鎖, full constraint controls for legacy CONSTRAINED_RANDOM)
+		// 5. Constrained Random Section (Toolbox preview strip for GRP/LCK, full constraint controls for legacy CONSTRAINED_RANDOM)
 		if (sideMode == RandomTrainerConfig.ArrangementMode.CONSTRAINED_RANDOM) {
 			final boolean toolboxConstrained = groupActive || lockActive;
-			addSectionHeading(content, toolboxConstrained
-					? sideLabel + " 约束示例"
-					: sideLabel + " 条件随机约束");
+			addSectionHeading(content, MenuI18n.tf(
+					toolboxConstrained ? "rt.ui.heading.sample" : "rt.ui.heading.constrained",
+					sideLabel));
 			final Table constrainedCard = new Table();
 			constrainedCard.setBackground(theme.cardBg);
 			constrainedCard.pad(8f, 10f, 8f, 10f);
@@ -2095,7 +2136,7 @@ public final class InGameMenuOverlay implements Disposable {
 				sameColorRow = new Table();
 				sameColorRow.setBackground(theme.row);
 				sameColorRow.pad(6f, 10f, 6f, 8f);
-				scLbl = truncate("同色随机", theme.normal);
+				scLbl = truncate(MenuI18n.t("rt.ui.sameColor"), theme.normal);
 				scSwitch = new MenuWidgets.ToggleSwitch(
 						theme, rtc.isSameColor(side),
 						next -> {
@@ -2111,7 +2152,7 @@ public final class InGameMenuOverlay implements Disposable {
 				maxOrigRow = new Table();
 				maxOrigRow.setBackground(theme.row);
 				maxOrigRow.pad(6f, 10f, 6f, 8f);
-				moLbl = truncate("原位上限", theme.normal);
+				moLbl = truncate(MenuI18n.t("rt.ui.maxOrig"), theme.normal);
 				final Table moControls = new Table();
 				moControls.defaults().spaceRight(4f);
 				final TextButton moMinus = button("-", theme.miniIconBtn, () -> {
@@ -2155,13 +2196,13 @@ public final class InGameMenuOverlay implements Disposable {
 			final Table previewRow = new Table();
 			previewRow.pad(4f, 6f, 4f, 6f);
 			final Label previewLbl = truncate("", theme.accent);
-			final TextButton rerollBtn = button("换一版示例", theme.quiet, () -> {
+			final TextButton rerollBtn = button(MenuI18n.t("rt.ui.reroll"), theme.quiet, () -> {
 				rt.rerollConstrainedPreview();
 				controller.markDirty();
 			}, true);
 			rerollBtn.setName("RT_REROLL_PREVIEW");
 			rerollBtn.getLabel().setEllipsis(true);
-			final TextButton clearLocksBtn = button("清空本侧锁轨", theme.quiet, () -> {
+			final TextButton clearLocksBtn = button(MenuI18n.t("rt.ui.clearLocks"), theme.quiet, () -> {
 				rt.clearLockedPositions(side);
 				controller.markDirty();
 			}, true);
@@ -2214,11 +2255,11 @@ public final class InGameMenuOverlay implements Disposable {
 				clearLocksBtn.setDisabled(lockedCount == 0);
 				final int[] sample = rt.previewConstrainedPermutation(side);
 				if (sample != null) {
-					previewLbl.setText("示例: " + RandomTrainerConfig.formatLaneDigits(sample));
+					previewLbl.setText(MenuI18n.tf("rt.ui.samplePrefix", RandomTrainerConfig.formatLaneDigits(sample)));
 					previewLbl.setStyle(theme.accent);
 					rerollBtn.setDisabled(false);
 				} else {
-					previewLbl.setText("约束无解");
+					previewLbl.setText(MenuI18n.t("rt.ui.infeasible"));
 					previewLbl.setStyle(theme.error);
 					rerollBtn.setDisabled(true);
 				}
@@ -2226,11 +2267,11 @@ public final class InGameMenuOverlay implements Disposable {
 		}
 
 		// 6. Training Section (SmoothSlider for Speed + Stepper for Judge Rank)
-		addSectionHeading(content, "训练模式");
+		addSectionHeading(content, MenuI18n.t("rt.ui.heading.training"));
 		final Table speedRow = new Table();
 		speedRow.setBackground(theme.row);
 		speedRow.pad(7f, 10f, 7f, 8f);
-		final Label speedLbl = truncate("训练变速", theme.normal);
+		final Label speedLbl = truncate(MenuI18n.t("rt.ui.speed"), theme.normal);
 		final MenuWidgets.SmoothSlider speedSlider = new MenuWidgets.SmoothSlider(
 				theme,
 				RandomTrainerConfig.SPEED_MIN, RandomTrainerConfig.SPEED_MAX, 5f,
@@ -2250,7 +2291,7 @@ public final class InGameMenuOverlay implements Disposable {
 					controller.markDirty();
 				});
 		speedSlider.setTrackName("RT_SPEED_TRACK");
-		final TextButton speedResetBtn = button("还原100%", theme.quiet, () -> {
+		final TextButton speedResetBtn = button(MenuI18n.t("rt.ui.speedReset"), theme.quiet, () -> {
 			rt.setTrainingSpeedPercent(RandomTrainerConfig.SPEED_DEFAULT);
 			controller.markDirty();
 		}, true);
@@ -2269,7 +2310,7 @@ public final class InGameMenuOverlay implements Disposable {
 		final Table judgeRow = new Table();
 		judgeRow.setBackground(theme.row);
 		judgeRow.pad(7f, 10f, 7f, 8f);
-		final Label judgeLbl = truncate("训练判定", theme.normal);
+		final Label judgeLbl = truncate(MenuI18n.t("rt.ui.judge"), theme.normal);
 		final Table judgeControls = new Table();
 		judgeControls.defaults().spaceRight(4f);
 		final TextButton judgeMinus = button("-", theme.miniIconBtn, () -> {
@@ -2313,44 +2354,48 @@ public final class InGameMenuOverlay implements Disposable {
 		});
 
 		// 5. IR & Training Policy Section (3 ToggleSwitch rows with short status capsules)
-		addSectionHeading(content, "IR 与训练隔离策略");
+		addSectionHeading(content, MenuI18n.t("rt.ui.heading.irPolicy"));
 		buildRtPolicyToggleRow(content, rt,
-				"固定排列 IR 上传", "RT_MANUAL_IR", RandomTrainerMenuController.RowId.MANUAL_IR_POLICY,
+				MenuI18n.t("rt.ui.manualIr"), "RT_MANUAL_IR", RandomTrainerMenuController.RowId.MANUAL_IR_POLICY,
 				() -> rt.getConfig().getEffectiveManualIrPolicy() == RandomTrainerConfig.ManualIrPolicy.ALLOW_IR,
 				checked -> { rt.toggleManualIrPolicy(); controller.markDirty(); },
-				checked -> checked ? (!rt.previewProvenance().irUploadEligible() ? "本局禁用" : "允许 IR") : "禁 IR",
+				checked -> MenuI18n.t(checked
+						? (!rt.previewProvenance().irUploadEligible() ? "rt.ui.ir.disabledThisPlay" : "rt.ui.ir.allowed")
+						: "rt.ui.ir.blocked"),
 				checked -> checked ? (!rt.previewProvenance().irUploadEligible() ? theme.hint : theme.accent) : theme.hint);
 
 		buildRtPolicyToggleRow(content, rt,
-				"条件随机 IR 上传", "RT_CONSTRAINED_IR", RandomTrainerMenuController.RowId.CONSTRAINED_IR_POLICY,
+				MenuI18n.t("rt.ui.constrainedIr"), "RT_CONSTRAINED_IR", RandomTrainerMenuController.RowId.CONSTRAINED_IR_POLICY,
 				() -> rt.getConfig().getEffectiveConstrainedIrPolicy() == RandomTrainerConfig.ManualIrPolicy.ALLOW_IR,
 				checked -> { rt.toggleConstrainedIrPolicy(); controller.markDirty(); },
-				checked -> checked ? (!rt.previewProvenance().irUploadEligible() ? "本局禁用" : "允许 IR") : "禁 IR",
+				checked -> MenuI18n.t(checked
+						? (!rt.previewProvenance().irUploadEligible() ? "rt.ui.ir.disabledThisPlay" : "rt.ui.ir.allowed")
+						: "rt.ui.ir.blocked"),
 				checked -> checked ? (!rt.previewProvenance().irUploadEligible() ? theme.hint : theme.accent) : theme.hint);
 
 		buildRtPolicyToggleRow(content, rt,
-				"条件随机视为训练", "RT_CONSTRAINED_TRAINING", RandomTrainerMenuController.RowId.CONSTRAINED_AS_TRAINING,
+				MenuI18n.t("rt.ui.constrainedTraining"), "RT_CONSTRAINED_TRAINING", RandomTrainerMenuController.RowId.CONSTRAINED_AS_TRAINING,
 				() -> rt.getConfig().isConstrainedTreatedAsTraining(),
 				checked -> { rt.toggleConstrainedAsTraining(); controller.markDirty(); },
-				checked -> checked ? "训练隔离" : "正常计分",
+				checked -> MenuI18n.t(checked ? "rt.ui.policy.training" : "rt.ui.policy.ranked"),
 				checked -> checked ? theme.error : theme.faint);
 
 		// 6. Bottom Reset Strip
 		final Table resetRow = new Table();
 		resetRow.pad(6f, 4f, 2f, 4f);
-		final TextButton resetSideBtn = button("重置当前侧", theme.quiet, () -> {
+		final TextButton resetSideBtn = button(MenuI18n.t("rt.ui.resetSide"), theme.quiet, () -> {
 			rt.resetSide(side);
 			controller.markDirty();
 		}, true);
 		resetSideBtn.setName("RT_RESET_SIDE");
 		resetSideBtn.getLabel().setEllipsis(true);
-		final TextButton resetTrainBtn = button("重置训练项", theme.quiet, () -> {
+		final TextButton resetTrainBtn = button(MenuI18n.t("rt.ui.resetTraining"), theme.quiet, () -> {
 			rt.resetTraining();
 			controller.markDirty();
 		}, true);
 		resetTrainBtn.setName("RT_RESET_TRAINING");
 		resetTrainBtn.getLabel().setEllipsis(true);
-		final TextButton resetAllBtn = button("恢复全部默认", theme.danger, () -> {
+		final TextButton resetAllBtn = button(MenuI18n.t("rt.ui.resetAll"), theme.danger, () -> {
 			rt.resetAll();
 			controller.markDirty();
 		}, true);
@@ -2473,18 +2518,19 @@ public final class InGameMenuOverlay implements Disposable {
 		final String prefix = s == 0 ? "1P" : "2P";
 		final RandomTrainerConfig.ArrangementMode mode = rt.getArrangementMode(s);
 		if (mode == RandomTrainerConfig.ArrangementMode.OFF) {
-			return prefix + " · 乱";
+			return prefix + " · " + MenuI18n.t("rt.ui.sideBar.random");
 		}
 		if (mode == RandomTrainerConfig.ArrangementMode.MANUAL_FIXED) {
 			if (rt.isStoredFixedLanesLengthMismatch(s)) {
-				return prefix + " · 不匹配";
+				return prefix + " · " + MenuI18n.t("rt.ui.sideBar.mismatch");
 			}
 			final String digits = RandomTrainerConfig.formatLaneDigits(rt.getEffectiveFixedLanes(s));
-			return prefix + " · " + (digits.length() <= 7 ? digits : "固定");
+			return prefix + " · " + (digits.length() <= 7 ? digits : MenuI18n.t("rt.ui.sideBar.fixed"));
 		}
 		final boolean grp = rt.isToolboxGroupActive(s);
 		final boolean lck = rt.isToolboxLockRandomActive(s);
-		final String shortTag = (grp && lck) ? "組+鎖" : (lck ? "鎖" : (grp ? "組" : "条件"));
+		final String shortTag = MenuI18n.t((grp && lck) ? "rt.ui.sideBar.groupLock"
+				: (lck ? "rt.ui.sideBar.lock" : (grp ? "rt.ui.sideBar.group" : "rt.ui.sideBar.constrained")));
 		int lockCount = 0;
 		for (int v : rt.getEffectiveLockedPositions(s)) {
 			if (v >= 0) lockCount++;
@@ -2510,7 +2556,7 @@ public final class InGameMenuOverlay implements Disposable {
 	private void buildSystemSettingsBody(Table content, float contentW, boolean compact) {
 		final SystemSettingsController sys = controller.getSystemSettingsController();
 		if (sys == null) {
-			content.add(new Label("系统设置未就绪", theme.faint)).row();
+			content.add(new Label(MenuI18n.t("sys.ui.notReady"), theme.faint)).row();
 			return;
 		}
 		final float tabH = compact ? 28f : 31f;
@@ -2525,23 +2571,86 @@ public final class InGameMenuOverlay implements Disposable {
 
 		inPlaceUpdaters.add(() -> tabBar.setSelected(sys.getActiveTab()));
 
+		// UI Language 3-way switcher at top of Display tab (persisted to config_player.json only; never touches config_sys.json)
+		final int rowOffset = sys.getActiveTab() == SystemSettingsController.Tab.DISPLAY ? 1 : 0;
+		if (rowOffset > 0) {
+			buildMenuLanguageRow(content, compact);
+		}
+
 		final List<SystemSettingsController.SettingRow> rows = sys.getActiveRows();
 		if (rows.isEmpty()) {
-			content.add(new Label("暂无设置项", theme.faint)).padTop(8f).row();
+			content.add(new Label(MenuI18n.t("sys.ui.empty"), theme.faint)).padTop(8f).row();
 			return;
 		}
 
 		for (int i = 0; i < rows.size(); i++) {
 			final int idx = i;
+			final int focusIdx = i + rowOffset;
 			final SystemSettingsController.SettingRow initial = rows.get(i);
-			buildSystemSettingRow(content, sys, idx, initial, compact);
+			buildSystemSettingRow(content, sys, idx, focusIdx, initial, compact);
 		}
+	}
+
+	private void buildMenuLanguageRow(Table content, boolean compact) {
+		final float h = compact ? 26f : 28f;
+		final Table item = new Table();
+		item.setBackground(theme.row);
+		item.pad(7f, 10f, 7f, 8f);
+
+		final Label nameLbl = truncate(MenuI18n.t("sys.menuLanguage"), theme.normal);
+		final Label autoTagLbl = new Label("", theme.accent);
+		final Label hintLbl = truncate(MenuI18n.t("sys.menuLanguageHint"), theme.faint);
+
+		final MenuWidgets.SegmentedBar<String> langBar = new MenuWidgets.SegmentedBar<>(
+				theme,
+				List.of(
+						new MenuWidgets.SegmentedBar.Option<>("AUTO", "AUTO", "MENU_LANG_AUTO"),
+						new MenuWidgets.SegmentedBar.Option<>("JA", MenuI18n.t("menu.lang.pref.ja"), "MENU_LANG_JA"),
+						new MenuWidgets.SegmentedBar.Option<>("EN", MenuI18n.t("menu.lang.pref.en"), "MENU_LANG_EN")),
+				controller.getMenuLanguage(),
+				h - 2f,
+				pref -> controller.setMenuLanguage(pref));
+
+		if (compact) {
+			final Table top = new Table();
+			top.left();
+			top.add(nameLbl).growX().minWidth(0f).left();
+			top.add(autoTagLbl).right().padLeft(6f);
+			item.add(top).growX().minWidth(0f).row();
+			item.add(langBar).growX().minWidth(0f).padTop(5f).row();
+			item.add(hintLbl).growX().minWidth(0f).left().padTop(3f).row();
+		} else {
+			final Table info = new Table();
+			info.left();
+			final Table titleLine = new Table();
+			titleLine.left();
+			titleLine.add(nameLbl).left();
+			titleLine.add(autoTagLbl).left().padLeft(8f);
+			info.add(titleLine).growX().minWidth(0f).left().row();
+			info.add(hintLbl).growX().minWidth(0f).left().padTop(3f);
+			item.add(info).growX().minWidth(0f);
+			item.add(langBar).width(248f).right().padLeft(10f);
+		}
+		content.add(item).row();
+
+		inPlaceUpdaters.add(() -> {
+			final boolean foc = controller.getFocusedIndex() == 0;
+			item.setBackground(foc ? theme.selected : theme.row);
+			nameLbl.setStyle(foc ? theme.emphasis : theme.normal);
+			final String pref = controller.getMenuLanguage();
+			langBar.setSelected(pref);
+			final boolean isAuto = "AUTO".equals(pref);
+			autoTagLbl.setText(isAuto ? MenuI18n.tf("sys.menuLanguageAutoTag", controller.getEffectiveLanguageTag()) : "");
+			autoTagLbl.setVisible(isAuto);
+			if (foc) focusedScrollTarget = item;
+		});
 	}
 
 	private void buildSystemSettingRow(
 			Table content,
 			SystemSettingsController sys,
 			int idx,
+			int focusIdx,
 			SystemSettingsController.SettingRow initial,
 			boolean compact) {
 		final Table item = new Table();
@@ -2550,7 +2659,7 @@ public final class InGameMenuOverlay implements Disposable {
 
 		final Label nameLbl = truncate(initial.label(), theme.normal);
 		final Label timingLbl = new Label(initial.timing().label(), timingStyle(initial.timing()));
-		final Table pendingBadge = theme.badge("待重启", theme.hint, theme.keycap);
+		final Table pendingBadge = theme.badge(MenuI18n.t("sys.ui.pendingBadge"), theme.hint, theme.keycap);
 		final Label hintLbl = truncate("", theme.faint);
 		final Table metaLine = new Table();
 		metaLine.left();
@@ -2560,7 +2669,7 @@ public final class InGameMenuOverlay implements Disposable {
 
 		final Table ctrlHolder = new Table();
 		final java.util.function.Consumer<SystemSettingsController.SettingRow> ctrlUpdater =
-				createSystemRowControl(ctrlHolder, sys, initial, idx, compact);
+				createSystemRowControl(ctrlHolder, sys, initial, focusIdx, compact);
 
 		final boolean sliderRow = isVolumeSetting(initial.id());
 		if (compact) {
@@ -2587,7 +2696,7 @@ public final class InGameMenuOverlay implements Disposable {
 			final List<SystemSettingsController.SettingRow> curRows = sys.getActiveRows();
 			if (idx >= curRows.size()) return;
 			final SystemSettingsController.SettingRow cur = curRows.get(idx);
-			final boolean foc = controller.getFocusedIndex() == idx;
+			final boolean foc = controller.getFocusedIndex() == focusIdx;
 			item.setBackground(foc ? theme.selected : theme.row);
 			nameLbl.setStyle(foc ? theme.emphasis : theme.normal);
 			timingLbl.setText(cur.timing().label());
@@ -2634,7 +2743,7 @@ public final class InGameMenuOverlay implements Disposable {
 		switch (initial.kind()) {
 			case TOGGLE -> {
 				final MenuWidgets.ToggleSwitch sw = new MenuWidgets.ToggleSwitch(
-						theme, initial.formattedValue().startsWith("开"),
+						theme, isSystemToggleOn(initial.formattedValue()),
 						next -> {
 							sys.activate(id);
 							controller.markDirty();
@@ -2642,7 +2751,7 @@ public final class InGameMenuOverlay implements Disposable {
 				sw.setName("SYS_" + id.name());
 				holder.add(sw).right();
 				return row -> {
-					sw.setChecked(row.formattedValue().startsWith("开"));
+					sw.setChecked(isSystemToggleOn(row.formattedValue()));
 					sw.setDisabled(!row.enabled());
 				};
 			}
@@ -2734,6 +2843,17 @@ public final class InGameMenuOverlay implements Disposable {
 		return row -> {};
 	}
 
+	private static boolean isSystemToggleOn(String formatted) {
+		if (formatted == null || formatted.isEmpty()) {
+			return false;
+		}
+		final String onEn = MenuI18n.t(MenuI18n.UiLanguage.EN, "common.on");
+		final String onJa = MenuI18n.t(MenuI18n.UiLanguage.JA, "common.on");
+		return formatted.equals(onEn) || formatted.equals(onJa)
+				|| formatted.startsWith(onEn + " ") || formatted.startsWith(onJa + " ")
+				|| formatted.startsWith(onEn + "(") || formatted.startsWith(onJa + "(");
+	}
+
 	private static boolean isVolumeSetting(SystemSettingsController.SettingId id) {
 		return id == SystemSettingsController.SettingId.SYSTEM_VOLUME
 				|| id == SystemSettingsController.SettingId.KEY_VOLUME
@@ -2784,7 +2904,7 @@ public final class InGameMenuOverlay implements Disposable {
 		final Table targetRow = new Table();
 		targetRow.setBackground(theme.cardBg);
 		targetRow.pad(8f, 10f, 8f, 10f);
-		targetRow.add(new Label("应用目标层级", theme.secondary)).spaceRight(8f);
+		targetRow.add(new Label(MenuI18n.t("ui.preset.target"), theme.secondary)).spaceRight(8f);
 		final TextButton targetBtn = button("", theme.focusAction, () -> controller.cyclePresetApplyTarget(1), true);
 		targetRow.add(targetBtn).height(28f);
 		targetRow.add().expandX();
@@ -2801,7 +2921,7 @@ public final class InGameMenuOverlay implements Disposable {
 			card.pad(10f, 12f, 10f, 10f);
 
 			final Label nameLbl = truncate(r.name(), theme.normal);
-			final Label sumLbl = truncate(r.empty() ? "尚未保存" : r.summary(), theme.faint);
+			final Label sumLbl = truncate(r.empty() ? MenuI18n.t("ui.preset.empty") : r.summary(), theme.faint);
 			final Table info = new Table();
 			info.left();
 			info.add(nameLbl).growX().minWidth(0f).left().row();
@@ -2809,10 +2929,10 @@ public final class InGameMenuOverlay implements Disposable {
 
 			final Table actions = new Table();
 			actions.defaults().spaceRight(6f).height(28f);
-			final TextButton saveBtn = button("保存当前", theme.quiet, () -> controller.savePreset(r.slot()), true);
-			final TextButton applyBtn = button("应用", theme.focusAction,
+			final TextButton saveBtn = button(MenuI18n.t("ui.preset.save"), theme.quiet, () -> controller.savePreset(r.slot()), true);
+			final TextButton applyBtn = button(MenuI18n.t("ui.preset.apply"), theme.focusAction,
 					() -> controller.applyPreset(r.slot(), controller.getPresetApplyTarget()), true);
-			final TextButton clearBtn = button("清空", theme.danger, () -> controller.clearPreset(r.slot()), true);
+			final TextButton clearBtn = button(MenuI18n.t("ui.preset.clear"), theme.danger, () -> controller.clearPreset(r.slot()), true);
 			actions.add(saveBtn);
 			actions.add(applyBtn);
 			actions.add(clearBtn).spaceRight(0f);
@@ -2830,7 +2950,7 @@ public final class InGameMenuOverlay implements Disposable {
 				card.setBackground(foc ? theme.selected : theme.row);
 				nameLbl.setText(cur.name());
 				nameLbl.setStyle(foc ? theme.emphasis : theme.normal);
-				sumLbl.setText(cur.empty() ? "尚未保存" : cur.summary());
+				sumLbl.setText(cur.empty() ? MenuI18n.t("ui.preset.empty") : cur.summary());
 				applyBtn.setDisabled(cur.empty());
 				clearBtn.setDisabled(cur.empty());
 				if (foc) focusedScrollTarget = card;
@@ -2843,10 +2963,10 @@ public final class InGameMenuOverlay implements Disposable {
 	private void buildPlayerProfileBody(Table content, boolean compact) {
 		final List<String> players = controller.getAvailablePlayerIds();
 		if (players.isEmpty()) {
-			content.add(new Label("没有可用的玩家档案", theme.faint)).row();
+			content.add(new Label(MenuI18n.t("ui.profile.empty"), theme.faint)).row();
 			return;
 		}
-		content.add(truncate("切换玩家将于下次启动生效", theme.secondary)).padBottom(4f).row();
+		content.add(truncate(MenuI18n.t("ui.profile.restartNote"), theme.secondary)).padBottom(4f).row();
 		for (int i = 0; i < players.size(); i++) {
 			final int idx = i;
 			final String id = players.get(i);
@@ -2856,7 +2976,7 @@ public final class InGameMenuOverlay implements Disposable {
 			final Image icon = theme.icon(Symbol.USER, theme.cMuted);
 			final Label nameLbl = truncate(id, theme.normal);
 			final Label statusLbl = new Label("", theme.accent);
-			final TextButton switchBtn = button("切换玩家", theme.quiet, () -> controller.requestSwitchToPlayer(id), true);
+			final TextButton switchBtn = button(MenuI18n.t("ui.profile.switch"), theme.quiet, () -> controller.requestSwitchToPlayer(id), true);
 
 			row.add(icon).size(20f).spaceRight(10f);
 			row.add(nameLbl).growX().minWidth(0f).left();
@@ -2875,7 +2995,7 @@ public final class InGameMenuOverlay implements Disposable {
 				nameLbl.setStyle(foc ? theme.emphasis : theme.normal);
 				if (isPending || isActive) {
 					statusLbl.setVisible(true);
-					statusLbl.setText(isPending ? "下次启动" : "当前玩家");
+					statusLbl.setText(MenuI18n.t(isPending ? "ui.profile.nextLaunch" : "ui.profile.active"));
 					statusLbl.setStyle(isPending ? theme.hint : theme.accent);
 					switchBtn.setVisible(false);
 					switchBtn.setDisabled(true);
@@ -2906,7 +3026,7 @@ public final class InGameMenuOverlay implements Disposable {
 			final Table head = new Table();
 			head.left();
 			head.add(theme.icon(Symbol.PLUG, theme.cMuted)).size(18f).spaceRight(8f);
-			head.add(truncate("暂无已注册 MOD", theme.secondary)).growX().minWidth(0f).left();
+			head.add(truncate(MenuI18n.t("mods.ui.empty"), theme.secondary)).growX().minWidth(0f).left();
 			emptyCard.add(head).growX().minWidth(0f).row();
 			content.add(emptyCard).row();
 			return;
@@ -2932,10 +3052,10 @@ public final class InGameMenuOverlay implements Disposable {
 				subStyle = theme.error;
 			} else if (!hasGroups) {
 				final String fb = mod.fallbackHint();
-				subText = (fb != null && !fb.isBlank()) ? fb : "MOD 自带 UI";
+				subText = (fb != null && !fb.isBlank()) ? fb : MenuI18n.t("mods.ui.fallback");
 				subStyle = theme.secondary;
 			} else {
-				subText = mod.id() + "  ·  " + mod.groups().size() + " 组设置";
+				subText = MenuI18n.tf("mods.ui.groupCount", mod.id(), mod.groups().size());
 				subStyle = theme.faint;
 			}
 			final Label subLbl = truncate(subText, subStyle);
@@ -2949,13 +3069,13 @@ public final class InGameMenuOverlay implements Disposable {
 			card.add(info).growX().minWidth(0f).padRight(8f);
 
 			if (!isError && hasGroups) {
-				final TextButton openBtn = button("打开", theme.focusAction, () -> controller.openModDetail(mod.id()), true);
+				final TextButton openBtn = button(MenuI18n.t("mods.ui.open"), theme.focusAction, () -> controller.openModDetail(mod.id()), true);
 				openBtn.setName("MOD_OPEN_" + mod.id());
 				card.add(openBtn).height(30f).right();
 			} else if (isError) {
-				card.add(theme.badge("错误·只读", theme.error, theme.keycap)).right();
+				card.add(theme.badge(MenuI18n.t("mods.ui.errorReadOnly"), theme.error, theme.keycap)).right();
 			} else {
-				card.add(theme.badge("只读", theme.faint, theme.keycap)).right();
+				card.add(theme.badge(MenuI18n.t("mods.ui.readOnly"), theme.faint, theme.keycap)).right();
 			}
 			content.add(card).row();
 
@@ -2975,8 +3095,8 @@ public final class InGameMenuOverlay implements Disposable {
 			final Table missing = new Table();
 			missing.setBackground(theme.cardBg);
 			missing.pad(14f);
-			missing.add(truncate("MOD 未找到", theme.error)).growX().minWidth(0f).left().padBottom(8f).row();
-			final TextButton back = button("返回列表", theme.quiet, controller::closeModDetail, true);
+			missing.add(truncate(MenuI18n.t("mods.ui.notFound"), theme.error)).growX().minWidth(0f).left().padBottom(8f).row();
+			final TextButton back = button(MenuI18n.t("mods.ui.backList"), theme.quiet, controller::closeModDetail, true);
 			back.setName("MOD_BACK");
 			missing.add(back).height(btnH).left();
 			content.add(missing).row();
@@ -2989,11 +3109,11 @@ public final class InGameMenuOverlay implements Disposable {
 		final Table headerCard = new Table();
 		headerCard.setBackground(theme.cardBg);
 		headerCard.pad(8f, 10f, 8f, 10f);
-		final TextButton backBtn = button("返回列表", theme.quiet, controller::closeModDetail, true);
+		final TextButton backBtn = button(MenuI18n.t("mods.ui.backList"), theme.quiet, controller::closeModDetail, true);
 		backBtn.setName("MOD_BACK");
 		final String ver = (mod.version() != null && !mod.version().isBlank()) ? "  " + mod.version() : "";
 		final Label titleLbl = truncate(mod.name() + ver, theme.emphasis);
-		final TextButton refreshBtn = button("刷新", theme.quiet, () -> {
+		final TextButton refreshBtn = button(MenuI18n.t("mods.ui.refresh"), theme.quiet, () -> {
 			loadOrRefreshModState(mod, controller.getModSessionEpoch(), true);
 			controller.markDirty();
 		}, true);
@@ -3020,7 +3140,7 @@ public final class InGameMenuOverlay implements Disposable {
 			fbCard.pad(12f);
 			final String fb = mod.fallbackHint();
 			final Label msg = new Label(
-					(fb != null && !fb.isBlank()) ? fb : "MOD 自带 UI",
+					(fb != null && !fb.isBlank()) ? fb : MenuI18n.t("mods.ui.fallback"),
 					theme.secondary);
 			msg.setWrap(true);
 			fbCard.add(msg).growX().minWidth(0f).left();
@@ -3049,7 +3169,7 @@ public final class InGameMenuOverlay implements Disposable {
 			modInlineStatus = cachedModState.errorMessage();
 			modInlineStatusError = true;
 		} else if (forceReload) {
-			modInlineStatus = "已刷新 " + mod.name() + " 状态";
+			modInlineStatus = MenuI18n.tf("mods.ui.refreshed", mod.name());
 			modInlineStatusError = false;
 		} else {
 			modInlineStatus = null;
@@ -3079,7 +3199,7 @@ public final class InGameMenuOverlay implements Disposable {
 		cachedModState = new ModMenuRegistry.ModStateSnapshot(
 				nextRev, mergedValues, mergedStatus, res.ok() ? null : res.message());
 		modInlineStatus = (res.message() != null && !res.message().isBlank())
-				? res.message() : (res.ok() ? fallbackOkMsg : "MOD 操作失败");
+				? res.message() : (res.ok() ? fallbackOkMsg : MenuI18n.t("mods.ui.actionFailed"));
 		modInlineStatusError = !res.ok();
 		pendingConfirmActionKey = null;
 		controller.markDirty();
@@ -3119,7 +3239,7 @@ public final class InGameMenuOverlay implements Disposable {
 						theme, init,
 						next -> applyModResult(
 								ModMenuRegistry.safeApplyValue(mod, key, Boolean.valueOf(next), currentModRevision()),
-								item.label() + (next ? " 已开启" : " 已关闭")));
+								MenuI18n.tf(next ? "mods.ui.itemOn" : "mods.ui.itemOff", item.label())));
 				sw.setName("MOD_ITEM_" + key);
 				sw.setDisabled(ro);
 				ctrl.add(sw).right();
@@ -3205,7 +3325,7 @@ public final class InGameMenuOverlay implements Disposable {
 					final MenuWidgets.SegmentedBar<String> bar = new MenuWidgets.SegmentedBar<>(
 							theme, segOpts, initSel, btnH - 2f,
 							v -> applyModResult(ModMenuRegistry.safeApplyValue(mod, key, v, currentModRevision()),
-									item.label() + " 已更新"));
+									MenuI18n.tf("mods.ui.itemUpdated", item.label())));
 					bar.setDisabled(ro);
 					ctrl.add(bar).width(Math.min(270f, opts.size() * 68f)).right();
 					inPlaceUpdaters.add(() -> {
@@ -3266,13 +3386,13 @@ public final class InGameMenuOverlay implements Disposable {
 				final TextButton actionBtn = button(item.label(), ro ? theme.quiet : theme.focusAction, () -> {
 					if (item.confirm() && !key.equals(pendingConfirmActionKey)) {
 						pendingConfirmActionKey = key;
-						modInlineStatus = "再次点击以确认执行：" + item.label();
+						modInlineStatus = MenuI18n.tf("mods.ui.confirmPrompt", item.label());
 						modInlineStatusError = false;
 						controller.markDirty();
 						return;
 					}
 					applyModResult(ModMenuRegistry.safeTriggerAction(mod, key, currentModRevision()),
-							item.label() + " 已执行");
+							MenuI18n.tf("mods.ui.actionDone", item.label()));
 				}, true);
 				actionBtn.setName("MOD_ACTION_" + key);
 				actionBtn.setDisabled(ro);
@@ -3280,7 +3400,7 @@ public final class InGameMenuOverlay implements Disposable {
 				ctrl.add(actionBtn).minWidth(compact ? 96f : 120f).height(btnH).right();
 				inPlaceUpdaters.add(() -> {
 					final boolean armed = item.confirm() && key.equals(pendingConfirmActionKey);
-					actionBtn.setText(armed ? "确认执行" : item.label());
+					actionBtn.setText(armed ? MenuI18n.t("mods.ui.confirmBtn") : item.label());
 					actionBtn.setStyle(ro ? theme.quiet : (armed ? theme.danger : theme.focusAction));
 					actionBtn.setDisabled(ro);
 				});

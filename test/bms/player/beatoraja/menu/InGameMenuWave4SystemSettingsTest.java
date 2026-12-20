@@ -82,6 +82,8 @@ import bms.player.beatoraja.song.SongData;
  *   <li>Unified ESC menu integration ({@link RootActionId#SYSTEM_SETTINGS} across Select/Play/Result,
  *       {@code LIVE_PLAY_MENU} 0 {@code setOverlayInput(true)} / 0 LN drop, strict 1-layer BACK/ESC,
  *       tab navigation, and {@code consumeDirty()} forwarding).</li>
+ *   <li>Phase 7F.1 ({@code #825}) Display-tab UI Language keyboard/controller focus slot 0,
+ *       wrapping, {@code DISPLAY_MODE} offset 1, and non-Display tab invariance.</li>
  * </ol>
  */
 public final class InGameMenuWave4SystemSettingsTest {
@@ -94,11 +96,13 @@ public final class InGameMenuWave4SystemSettingsTest {
 		testSection3PreviewGuardStrictIsolation();
 		testSection4HonestTimingLiveApplyClampingPortAudioHudAndKeyConfig();
 		testSection5EscMenuIntegrationLivePlayZeroLnDropAndDirtyForwarding();
+		testSection6DisplayTabMenuLanguageKeyboardNavAndIsolation();
 		System.out.println("InGameMenuWave4SystemSettingsTest PASSED (" + passedSections
-				+ "/5 sections: Config.writeWithResult unknown-key preservation & safety, "
+				+ "/6 sections: Config.writeWithResult unknown-key preservation & safety, "
 				+ "PendingSystemConfig isolation & SkyA->SkyB interop & I/O rollback, "
 				+ "PreviewGuard strict isolation, honest timing/live apply/PortAudio/HUD/KeyConfig, "
-				+ "ESC menu integration + LIVE_PLAY_MENU 0-LN-drop + consumeDirty forwarding)");
+				+ "ESC menu integration + LIVE_PLAY_MENU 0-LN-drop + consumeDirty forwarding, "
+				+ "7F.1 #825 Display-tab UI Language keyboard/controller nav & focus slot 0)");
 	}
 
 	// ---- Section 1 -----------------------------------------------------------------------------
@@ -405,7 +409,7 @@ public final class InGameMenuWave4SystemSettingsTest {
 			SettingRow resRowQuad = findRow(sys.getRows(Tab.DISPLAY), SettingId.RESOLUTION);
 			checkEq("1280x960 (QUADVGA)", resRowQuad.formattedValue(),
 					"DISPLAY tab RESOLUTION row formats QUADVGA width-first");
-			check(sys.getPendingRestartSummary().contains("分辨率 → 1280x960 (QUADVGA)"),
+			check(sys.getPendingRestartSummary().contains(MenuI18n.tf("sys.pending.resolution", "1280x960 (QUADVGA)")),
 					"PendingSystemConfig.describePendingChanges formats QUADVGA width-first: " + sys.getPendingRestartSummary());
 			check(sys.getStatusMessage() != null && sys.getStatusMessage().contains("1280x960 (QUADVGA)"),
 					"setResolution status message formats QUADVGA width-first: " + sys.getStatusMessage());
@@ -619,12 +623,12 @@ public final class InGameMenuWave4SystemSettingsTest {
 					"pending displaymode == FULLSCREEN during STATE_PLAY");
 			check(sys.revertPendingRestartSettings(), "cleanup pending displaymode");
 
-			// C. Volumes: SYSTEM_VOLUME label "系统音效音量" + IMMEDIATE; KEY_VOLUME / BG_VOLUME NEXT_VOICE; [0..1] clamp
+			// C. Volumes: SYSTEM_VOLUME localized label + IMMEDIATE; KEY_VOLUME / BG_VOLUME NEXT_VOICE; [0..1] clamp
 			List<SettingRow> audioRows = sys.getRows(Tab.AUDIO);
 			SettingRow sysVolRow = findRow(audioRows, SettingId.SYSTEM_VOLUME);
 			SettingRow keyVolRow = findRow(audioRows, SettingId.KEY_VOLUME);
 			SettingRow bgVolRow = findRow(audioRows, SettingId.BG_VOLUME);
-			checkEq("系统音效音量", sysVolRow.label(), "SYSTEM_VOLUME label is 系统音效音量");
+			checkEq(MenuI18n.t("sys.row.sysVol"), sysVolRow.label(), "SYSTEM_VOLUME label matches MenuI18n sys.row.sysVol");
 			checkEq(Timing.IMMEDIATE, sysVolRow.timing(), "SYSTEM_VOLUME is IMMEDIATE");
 			checkEq(Timing.NEXT_VOICE, keyVolRow.timing(), "KEY_VOLUME is NEXT_VOICE");
 			checkEq(Timing.NEXT_VOICE, bgVolRow.timing(), "BG_VOLUME is NEXT_VOICE");
@@ -846,6 +850,106 @@ public final class InGameMenuWave4SystemSettingsTest {
 				realInput.dispose();
 			}
 			Gdx.input = previousGdxInput;
+			deleteRecursively(tempDir);
+		}
+	}
+
+	// ---- Section 6 (#825 Display-tab UI Language keyboard/controller nav) ----------------------
+
+	private static void testSection6DisplayTabMenuLanguageKeyboardNavAndIsolation() throws Exception {
+		Path tempDir = Files.createTempDirectory("wave4-sec6-langnav-");
+		try {
+			Wave4Fixture fx = new Wave4Fixture(tempDir, "LangNavUser");
+			InGameMenuController menu = fx.menuController;
+			SystemSettingsController sys = fx.sys;
+
+			set(fx.main, MainController.class, "current", fx.selector);
+			fx.menuState.openModal(false);
+			check(menu.executeRootAction(RootActionId.SYSTEM_SETTINGS), "open SYSTEM_SETTINGS");
+			checkEq(Tab.DISPLAY, sys.getActiveTab(), "SYSTEM_SETTINGS opens on Tab.DISPLAY");
+			checkEq(0, menu.getFocusedIndex(), "#825: Tab.DISPLAY starts at focusedIndex == 0 (UI Language row)");
+			checkEq("AUTO", menu.getMenuLanguage(), "initial menuLanguage == AUTO");
+
+			check(Config.writeWithResult(fx.sysConfigPath, fx.config) == null, "seed config_sys.json");
+			byte[] sysBytesBefore = Files.readAllBytes(fx.sysConfigPath);
+
+			// RIGHT cycles AUTO -> JA -> EN -> AUTO; focusedIndex STAYS 0 after every language change!
+			menu.handleNavAction(InGameMenuState.PrePlayNavAction.RIGHT);
+			checkEq("JA", menu.getMenuLanguage(), "#825 RIGHT #1: AUTO -> JA");
+			checkEq(0, menu.getFocusedIndex(), "#825 focusedIndex stays 0 after AUTO -> JA");
+
+			menu.handleNavAction(InGameMenuState.PrePlayNavAction.RIGHT);
+			checkEq("EN", menu.getMenuLanguage(), "#825 RIGHT #2: JA -> EN");
+			checkEq(0, menu.getFocusedIndex(), "#825 focusedIndex stays 0 after JA -> EN");
+
+			menu.handleNavAction(InGameMenuState.PrePlayNavAction.RIGHT);
+			checkEq("AUTO", menu.getMenuLanguage(), "#825 RIGHT #3: EN -> AUTO");
+			checkEq(0, menu.getFocusedIndex(), "#825 focusedIndex stays 0 after EN -> AUTO");
+
+			// LEFT reverses AUTO -> EN -> JA; focusedIndex STAYS 0!
+			menu.handleNavAction(InGameMenuState.PrePlayNavAction.LEFT);
+			checkEq("EN", menu.getMenuLanguage(), "#825 LEFT #1: AUTO -> EN");
+			checkEq(0, menu.getFocusedIndex(), "#825 focusedIndex stays 0 after AUTO -> EN");
+
+			menu.handleNavAction(InGameMenuState.PrePlayNavAction.LEFT);
+			checkEq("JA", menu.getMenuLanguage(), "#825 LEFT #2: EN -> JA");
+			checkEq(0, menu.getFocusedIndex(), "#825 focusedIndex stays 0 after EN -> JA");
+
+			// CONFIRM cycles via cycleMenuLanguage() (JA -> EN -> AUTO) keeping focusedIndex == 0!
+			menu.handleNavAction(InGameMenuState.PrePlayNavAction.CONFIRM);
+			checkEq("EN", menu.getMenuLanguage(), "#825 CONFIRM #1: JA -> EN");
+			checkEq(0, menu.getFocusedIndex(), "#825 focusedIndex stays 0 after CONFIRM #1");
+			menu.handleNavAction(InGameMenuState.PrePlayNavAction.CONFIRM);
+			checkEq("AUTO", menu.getMenuLanguage(), "#825 CONFIRM #2: EN -> AUTO");
+			checkEq(0, menu.getFocusedIndex(), "#825 focusedIndex stays 0 after CONFIRM #2");
+
+			// Zero bytes changed on config_sys.json!
+			check(Arrays.equals(sysBytesBefore, Files.readAllBytes(fx.sysConfigPath)),
+					"#825: UI Language cycling NEVER modifies config_sys.json");
+
+			// UP from 0 wraps to last row (rows.size()), DOWN wraps back to 0
+			List<SettingRow> displayRows = sys.getActiveRows();
+			check(!displayRows.isEmpty() && displayRows.get(0).id() == SettingId.DISPLAY_MODE,
+					"Display tab row 0 is DISPLAY_MODE");
+			menu.handleNavAction(InGameMenuState.PrePlayNavAction.UP);
+			checkEq(displayRows.size(), menu.getFocusedIndex(), "#825 UP from 0 wraps to rows.size()");
+			menu.handleNavAction(InGameMenuState.PrePlayNavAction.DOWN);
+			checkEq(0, menu.getFocusedIndex(), "#825 DOWN from rows.size() wraps back to 0");
+
+			// DOWN from 0 advances to focusedIndex == 1 (DISPLAY_MODE), RIGHT steps DISPLAY_MODE, UP returns to 0!
+			menu.handleNavAction(InGameMenuState.PrePlayNavAction.DOWN);
+			checkEq(1, menu.getFocusedIndex(), "#825 DOWN from 0 -> focusedIndex == 1 (DISPLAY_MODE)");
+			DisplayMode dmBefore = fx.main.getPendingSystemConfig().effectiveDisplaymode(fx.config);
+			menu.handleNavAction(InGameMenuState.PrePlayNavAction.RIGHT);
+			DisplayMode dmAfter = fx.main.getPendingSystemConfig().effectiveDisplaymode(fx.config);
+			check(dmAfter != dmBefore, "#825 RIGHT at focusedIndex 1 steps DISPLAY_MODE (" + dmBefore + " -> " + dmAfter + ")");
+			checkEq("AUTO", menu.getMenuLanguage(), "stepping DISPLAY_MODE does not alter menuLanguage");
+			menu.handleNavAction(InGameMenuState.PrePlayNavAction.UP);
+			checkEq(0, menu.getFocusedIndex(), "#825 UP from 1 returns to focusedIndex == 0");
+
+			// Switching to AUDIO / INPUT / PERFORMANCE keeps focusedIndex == 0 mapped to sys.getActiveRows().get(0)!
+			for (Tab otherTab : new Tab[] { Tab.AUDIO, Tab.INPUT, Tab.PERFORMANCE }) {
+				menu.selectSystemSettingsTab(otherTab);
+				checkEq(0, menu.getFocusedIndex(), otherTab + " starts at focusedIndex == 0");
+				List<SettingRow> tabRows = sys.getActiveRows();
+				check(!tabRows.isEmpty(), otherTab + " has active rows");
+				menu.handleNavAction(InGameMenuState.PrePlayNavAction.UP);
+				checkEq(tabRows.size() - 1, menu.getFocusedIndex(),
+						"#825 " + otherTab + " has offset 0 (UP from 0 wraps to rows.size() - 1)");
+				menu.handleNavAction(InGameMenuState.PrePlayNavAction.DOWN);
+				checkEq(0, menu.getFocusedIndex(), otherTab + " wraps back to 0");
+			}
+			// Verify AUDIO tab focusedIndex 0 steps SYSTEM_VOLUME (sys.getActiveRows().get(0)), NOT menuLanguage!
+			menu.selectSystemSettingsTab(Tab.AUDIO);
+			checkEq(SettingId.SYSTEM_VOLUME, sys.getActiveRows().get(0).id(), "AUDIO row 0 is SYSTEM_VOLUME");
+			float volBefore = fx.config.getAudioConfig().getSystemvolume();
+			menu.handleNavAction(InGameMenuState.PrePlayNavAction.RIGHT);
+			float volAfter = fx.config.getAudioConfig().getSystemvolume();
+			check(Math.abs(volAfter - volBefore) > 0.001f, "#825 AUDIO focusedIndex 0 steps SYSTEM_VOLUME");
+			checkEq("AUTO", menu.getMenuLanguage(), "AUDIO tab never mutates menuLanguage");
+
+			passedSections++;
+		} finally {
 			deleteRecursively(tempDir);
 		}
 	}

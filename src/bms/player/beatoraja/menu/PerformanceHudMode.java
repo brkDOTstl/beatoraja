@@ -5,20 +5,20 @@ package bms.player.beatoraja.menu;
  * with zero per-frame heap allocations.
  */
 public enum PerformanceHudMode {
-	OFF("关闭"),
-	FPS("FPS"),
-	DETAILED("详细 (FPS / 帧耗时 / 堆内存)");
+	OFF("perf.hud.off"),
+	FPS("perf.hud.fps"),
+	DETAILED("perf.hud.detailed");
 
 	private static final PerformanceHudMode[] VALUES = values();
 
-	private final String label;
+	private final String labelKey;
 
-	PerformanceHudMode(String label) {
-		this.label = label;
+	PerformanceHudMode(String labelKey) {
+		this.labelKey = labelKey;
 	}
 
 	public String label() {
-		return label;
+		return MenuI18n.t(labelKey);
 	}
 
 	public boolean isVisible() {

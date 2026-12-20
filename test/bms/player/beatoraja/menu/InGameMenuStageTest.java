@@ -5,6 +5,7 @@ import static bms.player.beatoraja.input.KeyboardQueueTestSupport.set;
 
 import java.io.IOException;
 import java.lang.reflect.Method;
+import java.nio.ByteBuffer;
 import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -23,6 +24,7 @@ import com.badlogic.gdx.backends.lwjgl3.Lwjgl3ApplicationConfiguration;
 import com.badlogic.gdx.files.FileHandle;
 import com.badlogic.gdx.graphics.GL20;
 import com.badlogic.gdx.graphics.PixmapIO;
+import com.badlogic.gdx.graphics.glutils.FrameBuffer;
 import com.badlogic.gdx.math.Vector2;
 import com.badlogic.gdx.math.Rectangle;
 import com.badlogic.gdx.graphics.Color;
@@ -66,16 +68,24 @@ import bms.player.beatoraja.skin.SkinType;
  * Exercises real Scene2D layout and stage hits. No player files, window focus or sound device.
  */
 public final class InGameMenuStageTest extends ApplicationAdapter {
+	private final int targetWidth;
+	private final int targetHeight;
 	private final Path screenshotDir;
 	private InGameMenuOverlay overlay;
 	private InGameMenuController controller;
 	private Stage stage;
 
 	public InGameMenuStageTest() {
-		this(null);
+		this(640, 480, null);
 	}
 
 	public InGameMenuStageTest(Path screenshotDir) {
+		this(640, 480, screenshotDir);
+	}
+
+	public InGameMenuStageTest(int targetWidth, int targetHeight, Path screenshotDir) {
+		this.targetWidth = targetWidth;
+		this.targetHeight = targetHeight;
 		this.screenshotDir = screenshotDir;
 	}
 
@@ -88,7 +98,7 @@ public final class InGameMenuStageTest extends ApplicationAdapter {
 		config.setInitialVisible(false);
 		config.disableAudio(true);
 		config.setWindowedMode(width, height);
-		new Lwjgl3Application(new InGameMenuStageTest(screenshotDir), config);
+		new Lwjgl3Application(new InGameMenuStageTest(width, height, screenshotDir), config);
 		System.out.println("InGameMenuStageTest OK " + width + "x" + height
 				+ (screenshotDir != null ? " (screenshots -> " + screenshotDir + ")" : ""));
 	}
@@ -133,19 +143,25 @@ public final class InGameMenuStageTest extends ApplicationAdapter {
 			set(main, MainController.class, "current", select);
 			SkinSettingsController skins = new SkinSettingsController(main, () -> List.of(header), i -> null);
 			controller = new InGameMenuController(main, skins);
+			controller.setMenuLanguage("EN"); // Deterministic baseline regardless of host Locale.getDefault()
 			registerStageDemoMod(controller.getModMenuRegistry());
 			state.setModeChangeListener(controller::onMenuModeChanged);
 			overlay = new InGameMenuOverlay(main, controller);
+			overlay.resize(targetWidth, targetHeight);
 			stage = overlay.stage();
 			main.setInGameMenuHooks(stage, overlay::draw, controller::handleNavAction);
 			state.openModal(false);
 			overlay.draw();
-			check(count("游玩设置") == 1 && count("随机与训练") == 1 && count("皮肤设置") == 1 && count("系统设置") == 1,
-					"duplicate or missing menu entries");
-			captureScreenshot("dark-01-root-dashboard.png");
-			click("游玩设置");
+			check(findVisibleByName("PLAY_SETTINGS") != null
+					&& findVisibleByName("RANDOM_TRAINER") != null
+					&& findVisibleByName("SKIN_SETTINGS") != null
+					&& findVisibleByName("SYSTEM_SETTINGS") != null,
+					"missing primary sidebar menu entries");
+			verifyZeroClippedSidebarNavButtons("EN:ROOT");
+			captureScreenshot("en-dark-01-root-dashboard.png");
+			clickByName("PLAY_SETTINGS");
 			check(controller.getCurrentView() == InGameMenuController.View.PLAY_SETTINGS, "settings click");
-			captureScreenshot("dark-02-play-settings.png");
+			captureScreenshot("en-dark-02-play-settings.png");
 
 			// Phase 7F: SmoothSlider continuous drag on PLAY_SLIDER_HISPEED (instance survives drag without rebuild!)
 			checkPlayHispeedSliderDrag(main);
@@ -173,13 +189,13 @@ public final class InGameMenuStageTest extends ApplicationAdapter {
 					"ESC skipped a layer");
 
 			// Phase 7F: Dual-column 1-click direct cross-view switching without returning through ROOT!
-			click("随机与训练");
+			clickByName("RANDOM_TRAINER");
 			check(controller.getCurrentView() == InGameMenuController.View.RANDOM_TRAINER, "1-click PLAY -> RANDOM_TRAINER");
 			checkNoClippedButtonsOrMissingGlyphs("DIRECT_SWITCH:RANDOM_TRAINER");
-			click("系统设置");
+			clickByName("SYSTEM_SETTINGS");
 			check(controller.getCurrentView() == InGameMenuController.View.SYSTEM_SETTINGS, "1-click RANDOM_TRAINER -> SYSTEM_SETTINGS");
 			checkNoClippedButtonsOrMissingGlyphs("DIRECT_SWITCH:SYSTEM_SETTINGS");
-			click("自定义预设");
+			clickByName("PRESETS");
 			check(controller.getCurrentView() == InGameMenuController.View.PRESETS, "1-click SYSTEM_SETTINGS -> PRESETS");
 			checkNoClippedButtonsOrMissingGlyphs("DIRECT_SWITCH:PRESETS");
 			controller.handleBackAction();
@@ -187,25 +203,25 @@ public final class InGameMenuStageTest extends ApplicationAdapter {
 			check(controller.getCurrentView() == InGameMenuController.View.ROOT && state.isOpen(),
 					"single Back from direct-switched view returns to ROOT");
 
-			// Wave 4: View.SYSTEM_SETTINGS across all 4 tabs + pending-restart banner (0 clipped buttons, 0 missing CJK glyphs)
+			// Wave 4 + 7F.1: View.SYSTEM_SETTINGS across all 4 tabs + UI Language mouse/keyboard + pending-restart banner
 			checkSystemSettingsStage(main, state);
 
-			// Phase 7B-2 + 7F v2: View.RANDOM_TRAINER (#690, #780, #792, #793, #701/#703/#716 24K piano, SC/RANDOM+, Dark PNGs)
+			// Phase 7B-2 + 7F v2 + 7F.1: View.RANDOM_TRAINER (#690, #780, #792, #793, #701/#703/#716 24K piano, SC/RANDOM+, EN/JA toolbox)
 			checkRandomTrainerStage(main, state, stageModel, select);
 
-			// Phase 7F v2: View.MODS list/detail + 1-layer ESC + Dual Theme (E Light) scroll preservation & Light PNGs!
-			checkModsAndLightThemeStage(main, state, stageModel, skins);
+			// Phase 7F v2 + 7F.1: View.MODS, EN/JA live switch scroll/state preservation, Light cGold #B45309, HotkeyMenuOverlay EN check, & EN/JA Dark+Light PNGs!
+			checkModsAndDualLocaleThemeStage(main, state, stageModel, skins);
 
-			click("皮肤设置");
+			clickByName("SKIN_SETTINGS");
 			check(state.isDraggablePanelActive(), "missing floating skin panel");
-			captureScreenshot("dark-10-skin-settings-floating.png");
+			captureScreenshot("en-dark-10-skin-settings-floating.png");
 			float oldX = skins.getPanelX(), oldY = skins.getPanelY();
 			Vector2 from = stage.stageToScreenCoordinates(new Vector2(oldX + 72, oldY + skins.getPanelHeight() - 24));
 			check(stage.touchDown((int)from.x, (int)from.y, 0, 0), "title not draggable");
 			stage.touchDragged((int)from.x + 76, (int)from.y + 22, 0);
 			stage.touchUp((int)from.x + 76, (int)from.y + 22, 0, 0);
 			check(skins.getPanelX() > oldX && skins.getPanelY() < oldY, "panel did not move");
-			click("返回菜单");
+			clickByName("SKIN_BACK");
 			check(controller.getCurrentView() == InGameMenuController.View.ROOT && state.isOpen(), "bad return");
 			state.close();
 
@@ -214,7 +230,7 @@ public final class InGameMenuStageTest extends ApplicationAdapter {
 			overlay.draw();
 			check(state.isLivePlayMenu(), "LIVE_PLAY_MENU open on Stage");
 			checkNoClippedButtonsOrMissingGlyphs("LIVE_PLAY_MENU:ROOT");
-			click("随机与训练");
+			clickByName("RANDOM_TRAINER");
 			check(controller.getCurrentView() == InGameMenuController.View.RANDOM_TRAINER, "LIVE_PLAY_MENU -> RANDOM_TRAINER");
 			checkNoClippedButtonsOrMissingGlyphs("LIVE_PLAY_MENU:RANDOM_TRAINER");
 			main.toggleInGameMenu();
@@ -240,59 +256,101 @@ public final class InGameMenuStageTest extends ApplicationAdapter {
 	}
 
 	private void checkSystemSettingsStage(MainController main, InGameMenuState state) {
-		click("系统设置");
+		clickByName("SYSTEM_SETTINGS");
 		check(controller.getCurrentView() == InGameMenuController.View.SYSTEM_SETTINGS, "system settings click");
 		check(!state.isDraggablePanelActive(), "system settings must remain centered");
 		SystemSettingsController sys = main.getSystemSettingsController();
+
+		// 7F.1 Display tab UI Language mouse clicks (MENU_LANG_JA / MENU_LANG_EN / MENU_LANG_AUTO) + row 0 focus highlight!
+		check(sys.getActiveTab() == SystemSettingsController.Tab.DISPLAY, "starts on DISPLAY tab");
+		check(controller.getFocusedIndex() == 0, "DISPLAY tab starts with focusedIndex == 0 (UI Language row)");
+		Actor langAutoBtn = scrollIntoView("MENU_LANG_AUTO");
+		check(langAutoBtn != null && findVisibleByName("MENU_LANG_JA") != null && findVisibleByName("MENU_LANG_EN") != null,
+				"MENU_LANG_AUTO/JA/EN buttons visible on DISPLAY tab");
+		// Verify row 0 (UI Language row) has theme.selected highlight when focusedIndex == 0!
+		com.badlogic.gdx.scenes.scene2d.ui.Table langRowTable = findAncestorTableWithBackground(langAutoBtn, overlay.theme().selected);
+		check(langRowTable != null, "#825: UI Language row must highlight with theme.selected when focusedIndex == 0");
+
+		clickByNameScrolled("MENU_LANG_JA");
+		check("JA".equals(controller.getMenuLanguage()) && controller.getEffectiveUiLanguage() == MenuI18n.UiLanguage.JA,
+				"MENU_LANG_JA click switched to JA");
+		verifyZeroClippedSidebarNavButtons("JA:SYSTEM_SETTINGS");
+		checkNoClippedButtonsOrMissingGlyphs("SYSTEM_SETTINGS:JA_DISPLAY");
+
+		clickByNameScrolled("MENU_LANG_EN");
+		check("EN".equals(controller.getMenuLanguage()) && controller.getEffectiveUiLanguage() == MenuI18n.UiLanguage.EN,
+				"MENU_LANG_EN click switched to EN");
+		verifyZeroClippedSidebarNavButtons("EN:SYSTEM_SETTINGS");
+
+		// Keyboard RIGHT on row 0 cycles EN -> AUTO -> JA -> EN while keeping focusedIndex == 0 and row highlight!
+		controller.handleNavAction(InGameMenuState.PrePlayNavAction.RIGHT);
+		overlay.draw();
+		check("AUTO".equals(controller.getMenuLanguage()) && controller.getFocusedIndex() == 0,
+				"#825 keyboard RIGHT EN -> AUTO keeps focusedIndex == 0");
+		controller.handleNavAction(InGameMenuState.PrePlayNavAction.RIGHT);
+		overlay.draw();
+		check("JA".equals(controller.getMenuLanguage()) && controller.getFocusedIndex() == 0,
+				"#825 keyboard RIGHT AUTO -> JA keeps focusedIndex == 0");
+		controller.handleNavAction(InGameMenuState.PrePlayNavAction.RIGHT);
+		overlay.draw();
+		check("EN".equals(controller.getMenuLanguage()) && controller.getFocusedIndex() == 0,
+				"#825 keyboard RIGHT JA -> EN keeps focusedIndex == 0");
+		check(findAncestorTableWithBackground(findVisibleByName("MENU_LANG_EN"), overlay.theme().selected) != null,
+				"#825 UI Language row retains theme.selected highlight after keyboard cycling");
+
 		Resolution altRes = main.getConfig().getResolution() == Resolution.FULLHD ? Resolution.HD : Resolution.FULLHD;
 		check(sys.setResolution(altRes), "stage pending restart resolution for banner verification");
 		controller.markDirty();
 		overlay.draw();
-		check(count("撤销待重启") == 1, "pending-restart banner revert button must be visible");
+		check(findVisibleByName("SYS_REVERT_PENDING") != null, "pending-restart banner revert button must be visible");
 
 		for (SystemSettingsController.Tab tab : SystemSettingsController.Tab.values()) {
 			clickByName("SYSTEM_TAB_" + tab.name());
 			check(sys.getActiveTab() == tab, "active tab switched to " + tab);
-			check(count("撤销待重启") == 1, "pending-restart banner stays visible on tab " + tab);
+			check(findVisibleByName("SYS_REVERT_PENDING") != null, "pending-restart banner stays visible on tab " + tab);
 			checkNoClippedButtonsOrMissingGlyphs("SYSTEM_SETTINGS:" + tab.name());
 		}
 
-		click("撤销待重启");
-		check(!sys.hasPendingRestartSettings(), "clicking 撤销待重启 clears pending restart settings");
-		check(count("撤销待重启") == 0, "pending-restart banner dismissed after revert");
+		clickByName("SYS_REVERT_PENDING");
+		check(!sys.hasPendingRestartSettings(), "clicking SYS_REVERT_PENDING clears pending restart settings");
+		check(findVisibleByName("SYS_REVERT_PENDING") == null, "pending-restart banner dismissed after revert");
 		checkNoClippedButtonsOrMissingGlyphs("SYSTEM_SETTINGS:reverted");
 
-		clickByName("SYSTEM_TAB_AUDIO");
-		check(sys.getActiveTab() == SystemSettingsController.Tab.AUDIO, "switched to AUDIO tab for screenshot");
-		checkNoClippedButtonsOrMissingGlyphs("SYSTEM_SETTINGS:AUDIO_CLEAN");
-		captureScreenshot("dark-09-system-settings.png");
+		clickByName("SYSTEM_TAB_DISPLAY");
+		checkNoClippedButtonsOrMissingGlyphs("SYSTEM_SETTINGS:DISPLAY_CLEAN");
+		captureScreenshot("en-dark-09-system-settings.png");
 
-		clickByName("返回菜单");
+		clickByName("MENU_BACK");
 		check(controller.getCurrentView() == InGameMenuController.View.ROOT && state.isOpen(),
 				"header back button returns from SYSTEM_SETTINGS to ROOT");
 	}
 
 	private void checkRandomTrainerStage(MainController main, InGameMenuState state, BMSModel stageModel, MusicSelector select) throws Exception {
-		click("随机与训练");
+		clickByName("RANDOM_TRAINER");
 		check(controller.getCurrentView() == InGameMenuController.View.RANDOM_TRAINER, "random trainer click");
 		check(!state.isDraggablePanelActive(), "random trainer must remain centered");
 		checkNoClippedButtonsOrMissingGlyphs("RANDOM_TRAINER:initial");
 
-		// Explicitly verify all 5 Toolbox CJK glyphs (正 鏡 乱 組 鎖) are rendered with real font glyphs!
-		for (String[] tbBtn : new String[][] {
+		// Verify EN Toolbox 5 buttons show STD / MIR / RAN / GRP / LCK unclipped!
+		verifyToolboxModeButtons("EN", new String[][] {
+				{ "RT_PRESET_IDENTITY", "STD" },
+				{ "RT_PRESET_MIRROR", "MIR" },
+				{ "RT_MODE_OFF", "RAN" },
+				{ "RT_TB_GROUP", "GRP" },
+				{ "RT_TB_LOCK", "LCK" }
+		});
+		// Also switch briefly to JA and verify all 5 Toolbox CJK glyphs (正 鏡 乱 組 鎖) unclipped, then back to EN!
+		controller.setMenuLanguage("JA");
+		overlay.draw();
+		verifyToolboxModeButtons("JA", new String[][] {
 				{ "RT_PRESET_IDENTITY", "正" },
 				{ "RT_PRESET_MIRROR", "鏡" },
 				{ "RT_MODE_OFF", "乱" },
 				{ "RT_TB_GROUP", "組" },
 				{ "RT_TB_LOCK", "鎖" }
-		}) {
-			Actor a = findVisibleByName(tbBtn[0]);
-			check(a instanceof TextButton, "missing toolbox button " + tbBtn[0]);
-			TextButton b = (TextButton) a;
-			check(b.getText().toString().contains(tbBtn[1]),
-					tbBtn[0] + " expected glyph '" + tbBtn[1] + "' got '" + b.getText() + "'");
-			checkFontGlyphs(b.getLabel().getStyle().font, tbBtn[1], "toolbox " + tbBtn[0]);
-		}
+		});
+		controller.setMenuLanguage("EN");
+		overlay.draw();
 
 		RandomTrainerMenuController rt = controller.getRandomTrainerMenuController();
 
@@ -321,7 +379,7 @@ public final class InGameMenuStageTest extends ApplicationAdapter {
 		verifyKeyDeckVisualOrderMatches("DARK_7K_3617425", new int[] { 2, 5, 0, 6, 3, 1, 4 });
 		scrollToTop();
 		checkNoClippedButtonsOrMissingGlyphs("RANDOM_TRAINER:7K_3617425");
-		captureScreenshot("dark-03-rt-7k-3617425.png");
+		captureScreenshot("en-dark-03-rt-7k-3617425.png");
 
 		// D2 #780: Locked-key drag on real Stage (pin slot 1='6', drag slot 1->5 keeps lock; clean tap toggles once; cancelTouchFocus fires no click!)
 		int prevRandomOpt = main.getPlayerConfig().getRandom();
@@ -373,7 +431,7 @@ public final class InGameMenuStageTest extends ApplicationAdapter {
 		verifyKeyDeckVisualOrderMatches("FRAME1_AFTER_RT_TB_GROUP", new int[] { 2, 5, 0, 6, 3, 1, 4 });
 		scrollToTop();
 		checkNoClippedButtonsOrMissingGlyphs("RANDOM_TRAINER:7K_LOCK_GROUP");
-		captureScreenshot("dark-04-rt-7k-lock-group.png");
+		captureScreenshot("en-dark-04-rt-7k-lock-group.png");
 		main.getPlayerConfig().setRandom(prevRandomOpt);
 
 		// SC / RANDOM+ (#693/#700/#712/#713) verification on BEAT_7K (P1 & P2), BEAT_5K (P1), and ASSIST_MODIFIER badge!
@@ -395,14 +453,15 @@ public final class InGameMenuStageTest extends ApplicationAdapter {
 		Label codeBox7kP1 = (Label) findVisibleByName("RT_CODE_BOX");
 		check("SC,1,2,3,4,5,6,7".equals(codeBox7kP1.getText().toString().trim()),
 				"7K P1 RT_CODE_BOX expected SC,1,2,3,4,5,6,7 got " + codeBox7kP1.getText());
-		// Verify ASSIST_MODIFIER provenance badge displays "辅助 (RANDOM+)" & "仅亮辅助灯" (NOT "正常计分")!
-		Label provBadge = findVisibleLabelContaining("辅助 (RANDOM+)");
-		check(provBadge != null, "ASSIST_MODIFIER provenance badge must show '辅助 (RANDOM+)'");
+		// Verify ASSIST_MODIFIER provenance badge displays localized RANDOM+ assist text (NOT normal/ranked)!
+		String expectedAssistBadge = MenuI18n.t("rt.ui.prov.assist");
+		Label provBadge = findVisibleLabelContaining(expectedAssistBadge);
+		check(provBadge != null, "ASSIST_MODIFIER provenance badge must show '" + expectedAssistBadge + "'");
 		String provText = provBadge.getText().toString();
-		check(provText.contains("仅亮辅助灯") && !provText.contains("正常计分"),
-				"ASSIST_MODIFIER badge must show '仅亮辅助灯' and NOT '正常计分' (got: " + provText + ")");
+		check(provText.contains("RANDOM+") && !provText.contains(MenuI18n.t("rt.ui.policy.ranked")),
+				"ASSIST_MODIFIER badge must show RANDOM+ assist and NOT ranked (got: " + provText + ")");
 		checkNoClippedButtonsOrMissingGlyphs("RANDOM_TRAINER:7K_SC_P1");
-		captureScreenshot("dark-05-rt-7k-sc.png");
+		captureScreenshot("en-dark-05-rt-7k-sc.png");
 
 		// 5K P1 RT_CODE_BOX -> SC,1,2,3,4,5
 		stageModel.setMode(Mode.BEAT_5K);
@@ -450,10 +509,10 @@ public final class InGameMenuStageTest extends ApplicationAdapter {
 		// 3) Training isolation banner & recovery + RT_SPEED_TRACK continuous drag
 		clickByNameScrolled("RT_SPEED_MINUS");
 		check(main.getPlayerConfig().getRandomTrainer().getTrainingSpeedPercent() == 95, "stage speed stepped to 95%");
-		check(count("恢复默认训练") == 1, "training banner visible at 95% speed");
+		check(findVisibleByName("RT_BANNER_RESET_TRAINING") != null, "training banner visible at 95% speed");
 		checkNoClippedButtonsOrMissingGlyphs("RANDOM_TRAINER:TRAINING_SPEED_BANNER");
 		clickByNameScrolled("RT_BANNER_RESET_TRAINING");
-		check(count("恢复默认训练") == 0, "training banner dismissed after RT_BANNER_RESET_TRAINING");
+		check(findVisibleByName("RT_BANNER_RESET_TRAINING") == null, "training banner dismissed after RT_BANNER_RESET_TRAINING");
 		check(main.getPlayerConfig().getRandomTrainer().getTrainingSpeedPercent() == 100, "speed restored to 100%");
 
 		Actor speedTrackBefore = scrollIntoView("RT_SPEED_TRACK");
@@ -468,10 +527,10 @@ public final class InGameMenuStageTest extends ApplicationAdapter {
 				"speed restored to 100% after slider drag");
 
 		clickByNameScrolled("RT_CONSTRAINED_TRAINING");
-		check(count("恢复默认训练") == 1, "training banner visible for constrainedAsTraining");
+		check(findVisibleByName("RT_BANNER_RESET_TRAINING") != null, "training banner visible for constrainedAsTraining");
 		checkNoClippedButtonsOrMissingGlyphs("RANDOM_TRAINER:CONSTRAINED_TRAINING_BANNER");
 		clickByNameScrolled("RT_BANNER_RESET_TRAINING");
-		check(count("恢复默认训练") == 0, "training banner dismissed after clearing constrainedAsTraining");
+		check(findVisibleByName("RT_BANNER_RESET_TRAINING") == null, "training banner dismissed after clearing constrainedAsTraining");
 
 		// 4) DP (BEAT_14K) 2P + #792 compact non-overlapping DP sideBar + D2 #690 zero-jump consecutive speed-down!
 		stageModel.setMode(Mode.BEAT_14K);
@@ -511,7 +570,7 @@ public final class InGameMenuStageTest extends ApplicationAdapter {
 		check(stage.touchUp((int) screenCenter.x, (int) screenCenter.y, 0, 0), "#690 click 1 up");
 		overlay.draw();
 		check(main.getPlayerConfig().getRandomTrainer().getTrainingSpeedPercent() == 95, "#690 click 1 -> 95%");
-		check(count("恢复默认训练") == 1, "#690 alertBar training reset visible");
+		check(findVisibleByName("RT_BANNER_RESET_TRAINING") != null, "#690 alertBar training reset visible");
 		float scrollAfter1 = rtScroll.getScrollY();
 		float stageYAfter1 = speedMinusBefore.localToStageCoordinates(
 				new Vector2(speedMinusBefore.getWidth() / 2f, speedMinusBefore.getHeight() / 2f)).y;
@@ -550,7 +609,7 @@ public final class InGameMenuStageTest extends ApplicationAdapter {
 		scrollToTop();
 		checkNoClippedButtonsOrMissingGlyphs("RANDOM_TRAINER:24K_PIANO");
 		verify24kPianoLayoutMorphingAndVerticalDrag(rt);
-		captureScreenshot("dark-06-rt-24k-piano.png");
+		captureScreenshot("en-dark-06-rt-24k-piano.png");
 
 		// 24K + includeScratch=true -> RT_CODE_BOX starts with WU,WD,
 		clickByNameScrolled("RT_INCLUDE_SCRATCH");
@@ -568,7 +627,7 @@ public final class InGameMenuStageTest extends ApplicationAdapter {
 		check(main.getPlayerConfig().getRandomTrainer().isDefaultInactive(), "RT_RESET_ALL restored default inactive");
 		checkNoClippedButtonsOrMissingGlyphs("RANDOM_TRAINER:RESET_ALL");
 
-		clickByName("返回菜单");
+		clickByName("MENU_BACK");
 		check(controller.getCurrentView() == InGameMenuController.View.ROOT && state.isOpen(),
 				"header back button returns from RANDOM_TRAINER to ROOT");
 	}
@@ -709,80 +768,119 @@ public final class InGameMenuStageTest extends ApplicationAdapter {
 		scrollToTop();
 	}
 
-	private void checkModsAndLightThemeStage(
-			MainController main, InGameMenuState state, BMSModel stageModel, SkinSettingsController skins) {
-		// 1) View.MODS list -> open detail -> capture Dark PNGs -> 1-layer ESC peel (detail -> MODS -> ROOT)
-		click("MOD / 插件");
+	private void checkModsAndDualLocaleThemeStage(
+			MainController main, InGameMenuState state, BMSModel stageModel, SkinSettingsController skins) throws Exception {
+		// 1) View.MODS list -> open detail -> capture EN Dark PNGs -> live EN <-> JA preserves selectedModId -> 1-layer ESC peel
+		clickByName("MODS");
 		check(controller.getCurrentView() == InGameMenuController.View.MODS, "clicked View.MODS");
-		checkNoClippedButtonsOrMissingGlyphs("MODS:DARK_LIST");
-		captureScreenshot("dark-07-mods-list.png");
+		checkNoClippedButtonsOrMissingGlyphs("MODS:EN_DARK_LIST");
+		captureScreenshot("en-dark-07-mods-list.png");
 
 		clickByNameScrolled("MOD_OPEN_stage.demo");
 		check("stage.demo".equals(controller.getSelectedModId()), "opened stage.demo detail");
-		checkNoClippedButtonsOrMissingGlyphs("MODS:DARK_DETAIL");
-		captureScreenshot("dark-08-mods-detail.png");
+		checkNoClippedButtonsOrMissingGlyphs("MODS:EN_DARK_DETAIL");
+		captureScreenshot("en-dark-08-mods-detail.png");
 
-		// 1-layer ESC peel: detail -> MODS list -> ROOT
+		// Live language switch EN -> JA -> EN preserves selectedModId & View.MODS!
+		controller.setMenuLanguage("JA");
+		overlay.draw();
+		check(controller.getCurrentView() == InGameMenuController.View.MODS && "stage.demo".equals(controller.getSelectedModId()),
+				"live language switch preserves View.MODS and selectedModId");
+		controller.setMenuLanguage("EN");
+		overlay.draw();
+
+		// 1-layer ESC peel: detail -> MODS list
 		main.toggleInGameMenu();
 		overlay.draw();
 		check(controller.getCurrentView() == InGameMenuController.View.MODS && controller.getSelectedModId() == null,
 				"ESC #1 from MOD detail returns to View.MODS list");
 
-		// 2) Toggle Dark (F) -> Light (E) via MENU_THEME_TOGGLE and verify scrollY preservation + capture ALL 10 Light PNGs!
-		click("游玩设置");
+		// 2) Live EN -> JA language switch on PLAY_SETTINGS preserves scrollY (0.0px jump!), view, focus, key-order & locks!
+		RandomTrainerMenuController rt = controller.getRandomTrainerMenuController();
+		check(rt.applyLaneDigits(0, "3617425"), "seed 3617425 before live lang/theme switch");
+		check(rt.toggleToolboxLockRandom(0), "arm 鎖 before live lang/theme switch");
+		check(rt.toggleLockAtSlot(0, 1), "lock slot 1='6' before live lang/theme switch");
+
+		clickByName("PLAY_SETTINGS");
 		for (int i = 0; i < 8; i++) {
 			controller.handleNavAction(InGameMenuState.PrePlayNavAction.DOWN);
 			overlay.draw();
 		}
 		ScrollPane playScroll = (ScrollPane) stage.getScrollFocus();
-		float scrollBeforeTheme = playScroll.getScrollY();
-		check(scrollBeforeTheme > 0f, "PLAY_SETTINGS scrolled before theme toggle");
+		float scrollBeforeLang = playScroll.getScrollY();
+		int focusBeforeLang = controller.getFocusedIndex();
+		check(scrollBeforeLang > 0f, "PLAY_SETTINGS scrolled before live language switch");
+		controller.setMenuLanguage("JA");
+		overlay.draw();
+		ScrollPane playScrollAfterLang = (ScrollPane) stage.getScrollFocus();
+		check(Math.abs(playScrollAfterLang.getScrollY() - scrollBeforeLang) < 0.5f,
+				"live EN -> JA switch preserved PLAY_SETTINGS scrollY (before=" + scrollBeforeLang
+						+ ", after=" + playScrollAfterLang.getScrollY() + ")");
+		check(controller.getCurrentView() == InGameMenuController.View.PLAY_SETTINGS
+				&& controller.getFocusedIndex() == focusBeforeLang,
+				"live EN -> JA switch preserved view and focus");
+		check("3617425".equals(RandomTrainerConfig.formatLaneDigits(rt.getEffectiveFixedLanes(0)))
+				&& rt.getEffectiveLockedPositions(0)[1] == 5,
+				"live EN -> JA switch preserved key-order and locks");
+		verifyZeroClippedSidebarNavButtons("JA:PLAY_SETTINGS");
+		checkNoClippedButtonsOrMissingGlyphs("JA_DARK:PLAY_SETTINGS");
+
+		// Switch back to EN & toggle Dark (F) -> Light (E) via MENU_THEME_TOGGLE; verify Light cGold == #B45309!
+		controller.setMenuLanguage("EN");
+		overlay.draw();
+		float scrollBeforeTheme = ((ScrollPane) stage.getScrollFocus()).getScrollY();
 		clickByName("MENU_THEME_TOGGLE");
 		check(controller.isLightMenuTheme(), "MENU_THEME_TOGGLE switched to E Light theme");
+		Color expectedLightGold = Color.valueOf("B45309");
+		Color actualLightGold = overlay.theme().cGold;
+		check(Math.abs(actualLightGold.r - expectedLightGold.r) < 0.01f
+				&& Math.abs(actualLightGold.g - expectedLightGold.g) < 0.01f
+				&& Math.abs(actualLightGold.b - expectedLightGold.b) < 0.01f,
+				"Light theme MenuTheme.cGold must equal #B45309, got " + actualLightGold);
 		ScrollPane playScrollAfter = (ScrollPane) stage.getScrollFocus();
 		check(Math.abs(playScrollAfter.getScrollY() - scrollBeforeTheme) < 1.5f,
 				"theme toggle preserved PLAY_SETTINGS scrollY (before=" + scrollBeforeTheme
 						+ ", after=" + playScrollAfter.getScrollY() + ")");
 		scrollToTop();
-		checkNoClippedButtonsOrMissingGlyphs("LIGHT:PLAY_SETTINGS");
-		captureScreenshot("light-02-play-settings.png");
+		checkNoClippedButtonsOrMissingGlyphs("EN_LIGHT:PLAY_SETTINGS");
+		captureScreenshot("en-light-02-play-settings.png");
 
-		// Light Root
-		clickByName("返回菜单");
-		check(controller.getCurrentView() == InGameMenuController.View.ROOT, "returned to Light ROOT");
-		checkNoClippedButtonsOrMissingGlyphs("LIGHT:ROOT");
-		captureScreenshot("light-01-root-dashboard.png");
+		// EN Light Root
+		clickByName("MENU_BACK");
+		check(controller.getCurrentView() == InGameMenuController.View.ROOT, "returned to EN Light ROOT");
+		verifyZeroClippedSidebarNavButtons("EN_LIGHT:ROOT");
+		checkNoClippedButtonsOrMissingGlyphs("EN_LIGHT:ROOT");
+		captureScreenshot("en-light-01-root-dashboard.png");
 
-		// Light Random Trainer: 7K 3617425, 7K 鎖+組, 7K+SC, 24K Piano
-		click("随机与训练");
-		RandomTrainerMenuController rt = controller.getRandomTrainerMenuController();
+		// EN Light Random Trainer: 7K 3617425, 7K LCK+GRP, 7K+SC, 24K Piano
+		clickByName("RANDOM_TRAINER");
 		stageModel.setMode(Mode.BEAT_7K);
 		overlay.draw();
-		check(rt.applyLaneDigits(0, "3617425"), "light 7K 3617425");
+		check(rt.applyLaneDigits(0, "3617425"), "en-light 7K 3617425");
 		overlay.draw();
 		settleActiveKeyDeck();
-		verifyKeyDeckVisualOrderMatches("LIGHT_FRAME1_7K_3617425", new int[] { 2, 5, 0, 6, 3, 1, 4 });
+		verifyKeyDeckVisualOrderMatches("EN_LIGHT_7K_3617425", new int[] { 2, 5, 0, 6, 3, 1, 4 });
 		scrollToTop();
-		checkNoClippedButtonsOrMissingGlyphs("LIGHT:RT_7K_3617425");
-		captureScreenshot("light-03-rt-7k-3617425.png");
+		checkNoClippedButtonsOrMissingGlyphs("EN_LIGHT:RT_7K_3617425");
+		captureScreenshot("en-light-03-rt-7k-3617425.png");
 
 		int prevLightRandom = main.getPlayerConfig().getRandom();
-		main.getPlayerConfig().setRandom(2); // RANDOM active for clean active 組+鎖 screenshot (#805)
+		main.getPlayerConfig().setRandom(2);
 		clickByNameScrolled("RT_TB_LOCK");
 		clickByNameScrolled("RT_LANE_1");
 		clickByNameScrolled("RT_TB_GROUP");
-		verifyKeyDeckVisualOrderMatches("LIGHT_FRAME1_7K_LOCK_GROUP", new int[] { 2, 5, 0, 6, 3, 1, 4 });
+		verifyKeyDeckVisualOrderMatches("EN_LIGHT_7K_LOCK_GROUP", new int[] { 2, 5, 0, 6, 3, 1, 4 });
 		scrollToTop();
-		checkNoClippedButtonsOrMissingGlyphs("LIGHT:RT_7K_LOCK_GROUP");
-		captureScreenshot("light-04-rt-7k-lock-group.png");
+		checkNoClippedButtonsOrMissingGlyphs("EN_LIGHT:RT_7K_LOCK_GROUP");
+		captureScreenshot("en-light-04-rt-7k-lock-group.png");
 		main.getPlayerConfig().setRandom(prevLightRandom);
 
 		clickByNameScrolled("RT_PRESET_IDENTITY");
 		clickByNameScrolled("RT_INCLUDE_SCRATCH");
 		settleActiveKeyDeck();
 		scrollToTop();
-		checkNoClippedButtonsOrMissingGlyphs("LIGHT:RT_7K_SC");
-		captureScreenshot("light-05-rt-7k-sc.png");
+		checkNoClippedButtonsOrMissingGlyphs("EN_LIGHT:RT_7K_SC");
+		captureScreenshot("en-light-05-rt-7k-sc.png");
 		clickByNameScrolled("RT_INCLUDE_SCRATCH");
 
 		stageModel.setMode(Mode.KEYBOARD_24K);
@@ -790,38 +888,178 @@ public final class InGameMenuStageTest extends ApplicationAdapter {
 		clickByNameScrolled("RT_PRESET_IDENTITY");
 		settleActiveKeyDeck();
 		scrollToTop();
-		checkNoClippedButtonsOrMissingGlyphs("LIGHT:RT_24K_PIANO");
-		captureScreenshot("light-06-rt-24k-piano.png");
+		checkNoClippedButtonsOrMissingGlyphs("EN_LIGHT:RT_24K_PIANO");
+		captureScreenshot("en-light-06-rt-24k-piano.png");
 
 		stageModel.setMode(Mode.BEAT_7K);
 		overlay.draw();
 		clickByNameScrolled("RT_RESET_ALL");
 
-		// Light MODS list + detail
-		click("MOD / 插件");
-		checkNoClippedButtonsOrMissingGlyphs("LIGHT:MODS_LIST");
-		captureScreenshot("light-07-mods-list.png");
+		// EN Light MODS list + detail, System Settings, Floating Skin Panel
+		clickByName("MODS");
+		checkNoClippedButtonsOrMissingGlyphs("EN_LIGHT:MODS_LIST");
+		captureScreenshot("en-light-07-mods-list.png");
 		clickByNameScrolled("MOD_OPEN_stage.demo");
-		checkNoClippedButtonsOrMissingGlyphs("LIGHT:MODS_DETAIL");
-		captureScreenshot("light-08-mods-detail.png");
+		checkNoClippedButtonsOrMissingGlyphs("EN_LIGHT:MODS_DETAIL");
+		captureScreenshot("en-light-08-mods-detail.png");
 
-		// Light System Settings
-		click("系统设置");
-		clickByName("SYSTEM_TAB_AUDIO");
-		checkNoClippedButtonsOrMissingGlyphs("LIGHT:SYSTEM_SETTINGS");
-		captureScreenshot("light-09-system-settings.png");
+		clickByName("SYSTEM_SETTINGS");
+		clickByName("SYSTEM_TAB_DISPLAY");
+		checkNoClippedButtonsOrMissingGlyphs("EN_LIGHT:SYSTEM_SETTINGS");
+		captureScreenshot("en-light-09-system-settings.png");
 
-		// Light Floating Skin Panel
-		clickByName("返回菜单");
-		click("皮肤设置");
-		check(state.isDraggablePanelActive(), "light floating skin panel active");
-		captureScreenshot("light-10-skin-settings-floating.png");
-		click("返回菜单");
-		check(controller.getCurrentView() == InGameMenuController.View.ROOT, "returned from light skin panel to ROOT");
+		clickByName("MENU_BACK");
+		clickByName("SKIN_SETTINGS");
+		check(state.isDraggablePanelActive(), "en-light floating skin panel active");
+		captureScreenshot("en-light-10-skin-settings-floating.png");
+		clickByName("SKIN_BACK");
+		check(controller.getCurrentView() == InGameMenuController.View.ROOT, "returned from en-light skin panel to ROOT");
 
-		// Switch back to F Dark before remaining stage checks
+		// 3) JA Light & JA Dark captures + full zero-clipped sidebar & glyph verification!
+		controller.setMenuLanguage("JA");
+		overlay.draw();
+		verifyZeroClippedSidebarNavButtons("JA_LIGHT:ROOT");
+		checkNoClippedButtonsOrMissingGlyphs("JA_LIGHT:ROOT");
+		captureScreenshot("ja-light-01-root-dashboard.png");
+
+		clickByName("SYSTEM_SETTINGS");
+		clickByName("SYSTEM_TAB_DISPLAY");
+		checkNoClippedButtonsOrMissingGlyphs("JA_LIGHT:SYSTEM_SETTINGS");
+		captureScreenshot("ja-light-09-system-settings.png");
+
+		clickByName("RANDOM_TRAINER");
+		check(rt.applyLaneDigits(0, "3617425"), "ja-light 7K 3617425");
+		main.getPlayerConfig().setRandom(2);
+		clickByNameScrolled("RT_TB_LOCK");
+		clickByNameScrolled("RT_LANE_1");
+		clickByNameScrolled("RT_TB_GROUP");
+		scrollToTop();
+		checkNoClippedButtonsOrMissingGlyphs("JA_LIGHT:RT_7K_LOCK_GROUP");
+		captureScreenshot("ja-light-04-rt-7k-lock-group.png");
+
+		// Switch JA Light -> JA Dark
 		clickByName("MENU_THEME_TOGGLE");
-		check(!controller.isLightMenuTheme(), "restored F Dark theme");
+		check(!controller.isLightMenuTheme(), "switched to JA Dark");
+		scrollToTop();
+		checkNoClippedButtonsOrMissingGlyphs("JA_DARK:RT_7K_LOCK_GROUP");
+		captureScreenshot("ja-dark-04-rt-7k-lock-group.png");
+		main.getPlayerConfig().setRandom(prevLightRandom);
+		clickByNameScrolled("RT_RESET_ALL");
+
+		clickByName("SYSTEM_SETTINGS");
+		clickByName("SYSTEM_TAB_DISPLAY");
+		checkNoClippedButtonsOrMissingGlyphs("JA_DARK:SYSTEM_SETTINGS");
+		captureScreenshot("ja-dark-09-system-settings.png");
+
+		clickByName("MENU_BACK");
+		verifyZeroClippedSidebarNavButtons("JA_DARK:ROOT");
+		checkNoClippedButtonsOrMissingGlyphs("JA_DARK:ROOT");
+		captureScreenshot("ja-dark-01-root-dashboard.png");
+
+		// 4) HotkeyMenuOverlay visual tab: 0 Chinese characters in EN (CoreVisualSettings.Tune localized!)
+		controller.setMenuLanguage("EN");
+		overlay.draw();
+		HotkeyMenuController hkCtrl = new HotkeyMenuController(main);
+		HotkeyMenuOverlay hkOverlay = new HotkeyMenuOverlay(main, hkCtrl, overlay);
+		try {
+			hkOverlay.resize(targetWidth, targetHeight);
+			set(main, MainController.class, "hotkeyMenuOpen", true);
+			hkCtrl.setActiveTab(HotkeyMenuController.Tab.VISUAL);
+			hkOverlay.draw();
+			List<Actor> hkVisible = new ArrayList<>();
+			addVisible(hkOverlay.stage().getRoot(), hkVisible);
+			int checkedTuneLabels = 0;
+			for (Actor a : hkVisible) {
+				String txt = null;
+				if (a instanceof Label l && l.getText() != null) {
+					txt = l.getText().toString();
+				} else if (a instanceof TextButton b && b.getText() != null) {
+					txt = b.getText().toString();
+				}
+				if (txt != null && !txt.isEmpty()) {
+					check(!containsCjkOrKana(txt),
+							"HotkeyMenuOverlay EN visual tab must have 0 Chinese/CJK characters, got: " + txt);
+					for (CoreVisualSettings.Tune tune : CoreVisualSettings.Tune.values()) {
+						if (txt.equals(MenuI18n.t(MenuI18n.UiLanguage.EN, "hotkey.tune." + tune.name()))) {
+							checkedTuneLabels++;
+						}
+					}
+				}
+			}
+			check(checkedTuneLabels >= CoreVisualSettings.Tune.values().length,
+					"HotkeyMenuOverlay EN visual tab must render all " + CoreVisualSettings.Tune.values().length
+							+ " localized CoreVisualSettings.Tune labels (found " + checkedTuneLabels + ")");
+		} finally {
+			set(main, MainController.class, "hotkeyMenuOpen", false);
+			hkOverlay.dispose();
+		}
+	}
+
+	private void verifyZeroClippedSidebarNavButtons(String ctx) {
+		String[] navNames = {
+				"NAV_ROOT", "PLAY_SETTINGS", "RANDOM_TRAINER", "SKIN_SETTINGS",
+				"HOTKEY_SETTINGS", "PRESETS", "SYSTEM_SETTINGS", "PLAYER_PROFILE", "LIBRARY", "MODS"
+		};
+		int checked = 0;
+		for (String name : navNames) {
+			Actor a = findVisibleByName(name);
+			if (!(a instanceof TextButton btn)) {
+				continue;
+			}
+			checked++;
+			float left = btn.localToStageCoordinates(new Vector2(0f, 0f)).x;
+			float right = btn.localToStageCoordinates(new Vector2(btn.getWidth(), 0f)).x;
+			check(left >= -1f && right <= stage.getWidth() + 1f,
+					ctx + " clipped sidebar button " + name + " [" + left + ", " + right + "] stageW=" + stage.getWidth());
+			Label lbl = btn.getLabel();
+			if (lbl != null) {
+				float prefW = lbl.getPrefWidth();
+				float actualW = lbl.getWidth();
+				check(prefW <= actualW + 0.5f,
+						ctx + " sidebar nav '" + name + "' label '" + lbl.getText()
+								+ "' clipped: prefWidth=" + prefW + " > width=" + actualW);
+			}
+		}
+		check(checked >= 5, ctx + ": expected at least 5 visible sidebar nav buttons, found " + checked);
+	}
+
+	private void verifyToolboxModeButtons(String langCtx, String[][] expected) {
+		for (String[] tbBtn : expected) {
+			Actor a = findVisibleByName(tbBtn[0]);
+			check(a instanceof TextButton, langCtx + " missing toolbox button " + tbBtn[0]);
+			TextButton b = (TextButton) a;
+			check(b.getText().toString().trim().equals(tbBtn[1]),
+					langCtx + " " + tbBtn[0] + " expected '" + tbBtn[1] + "' got '" + b.getText() + "'");
+			checkFontGlyphs(b.getLabel().getStyle().font, tbBtn[1], langCtx + " toolbox " + tbBtn[0]);
+			Label lbl = b.getLabel();
+			check(lbl.getPrefWidth() <= b.getWidth() + 0.5f,
+					langCtx + " toolbox button " + tbBtn[0] + " ('" + tbBtn[1] + "') clipped: prefW="
+							+ lbl.getPrefWidth() + " > btnW=" + b.getWidth());
+		}
+	}
+
+	private static com.badlogic.gdx.scenes.scene2d.ui.Table findAncestorTableWithBackground(
+			Actor actor, com.badlogic.gdx.scenes.scene2d.utils.Drawable targetBg) {
+		for (Actor p = actor; p != null; p = p.getParent()) {
+			if (p instanceof com.badlogic.gdx.scenes.scene2d.ui.Table t && t.getBackground() == targetBg) {
+				return t;
+			}
+		}
+		return null;
+	}
+
+	private static boolean containsCjkOrKana(String text) {
+		if (text == null) return false;
+		for (int i = 0; i < text.length(); i++) {
+			char ch = text.charAt(i);
+			if ((ch >= '\u3040' && ch <= '\u30FF')
+					|| (ch >= '\u3400' && ch <= '\u4DBF')
+					|| (ch >= '\u4E00' && ch <= '\u9FFF')
+					|| (ch >= '\uF900' && ch <= '\uFAFF')) {
+				return true;
+			}
+		}
+		return false;
 	}
 
 	private void settleActiveKeyDeck() {
@@ -867,7 +1105,7 @@ public final class InGameMenuStageTest extends ApplicationAdapter {
 		vals.put("opacity", 0.85d);
 		vals.put("preset", "clean");
 		final Map<String, ModMenuRegistry.StatusValue> stats = new LinkedHashMap<>();
-		stats.put("state", new ModMenuRegistry.StatusValue("就绪", ModMenuRegistry.StatusTone.ACCENT));
+		stats.put("state", new ModMenuRegistry.StatusValue("Ready", ModMenuRegistry.StatusTone.ACCENT));
 		final AtomicInteger rev = new AtomicInteger(1);
 		ModMenuRegistry.ModBackend backend = new ModMenuRegistry.ModBackend() {
 			@Override public ModMenuRegistry.ModStateSnapshot readState() {
@@ -882,16 +1120,16 @@ public final class InGameMenuStageTest extends ApplicationAdapter {
 			}
 		};
 		List<ModMenuRegistry.ModItem> items = List.of(
-				new ModMenuRegistry.ModItem("overlay", ModMenuRegistry.ItemType.TOGGLE, "启用显示", "", 0, 1, 1, "", List.of(), false, false, "IMMEDIATE"),
-				new ModMenuRegistry.ModItem("opacity", ModMenuRegistry.ItemType.SLIDER, "透明度", "", 0.0, 1.0, 0.05, "", List.of(), false, false, "IMMEDIATE"),
-				new ModMenuRegistry.ModItem("preset", ModMenuRegistry.ItemType.SELECT, "外观方案", "", 0, 0, 0, "",
-						List.of(new ModMenuRegistry.SelectOption("clean", "简洁"), new ModMenuRegistry.SelectOption("full", "完整")),
+				new ModMenuRegistry.ModItem("overlay", ModMenuRegistry.ItemType.TOGGLE, "Enable HUD", "", 0, 1, 1, "", List.of(), false, false, "IMMEDIATE"),
+				new ModMenuRegistry.ModItem("opacity", ModMenuRegistry.ItemType.SLIDER, "Opacity", "", 0.0, 1.0, 0.05, "", List.of(), false, false, "IMMEDIATE"),
+				new ModMenuRegistry.ModItem("preset", ModMenuRegistry.ItemType.SELECT, "Layout", "", 0, 0, 0, "",
+						List.of(new ModMenuRegistry.SelectOption("clean", "Clean"), new ModMenuRegistry.SelectOption("full", "Full")),
 						false, false, "NEXT_PLAY"),
-				new ModMenuRegistry.ModItem("state", ModMenuRegistry.ItemType.STATUS, "运行状态", "", 0, 0, 0, "", List.of(), true, false, ""),
-				new ModMenuRegistry.ModItem("reload", ModMenuRegistry.ItemType.ACTION, "重载配置", "", 0, 0, 0, "", List.of(), false, false, "IMMEDIATE"));
+				new ModMenuRegistry.ModItem("state", ModMenuRegistry.ItemType.STATUS, "Status", "", 0, 0, 0, "", List.of(), true, false, ""),
+				new ModMenuRegistry.ModItem("reload", ModMenuRegistry.ItemType.ACTION, "Reload Config", "", 0, 0, 0, "", List.of(), false, false, "IMMEDIATE"));
 		registry.register(new ModMenuRegistry.RegisteredMod(
-				"stage.demo", "Demo HUD 插件", "1.2.0", "独立面板",
-				List.of(new ModMenuRegistry.ModGroup("g1", "核心设置", items)), backend, null));
+				"stage.demo", "Demo HUD Mod", "1.2.0", "Standalone panel",
+				List.of(new ModMenuRegistry.ModGroup("g1", "Core Settings", items)), backend, null));
 	}
 
 	private void checkPlayHispeedSliderDrag(MainController main) {
@@ -963,29 +1201,79 @@ public final class InGameMenuStageTest extends ApplicationAdapter {
 		}
 		try {
 			Files.createDirectories(screenshotDir);
-			if (controller.isLightMenuTheme()) {
-				Gdx.gl.glClearColor(0.88f, 0.91f, 0.95f, 1f);
-			} else {
-				Gdx.gl.glClearColor(0.04f, 0.06f, 0.10f, 1f);
-			}
-			Gdx.gl.glClear(GL20.GL_COLOR_BUFFER_BIT);
-			overlay.draw();
-			int w = Gdx.graphics.getBackBufferWidth();
-			int h = Gdx.graphics.getBackBufferHeight();
-			Pixmap raw = Pixmap.createFromFrameBuffer(0, 0, w, h);
-			Pixmap flipped = new Pixmap(w, h, raw.getFormat());
-			try {
-				for (int y = 0; y < h; y++) {
-					flipped.drawPixmap(raw, 0, y, 0, h - 1 - y, w, 1);
+			int backW = Gdx.graphics.getBackBufferWidth();
+			int backH = Gdx.graphics.getBackBufferHeight();
+			boolean useFbo = backW != targetWidth || backH != targetHeight;
+			Pixmap raw;
+			if (useFbo) {
+				overlay.resize(targetWidth, targetHeight);
+				invokeRebuildIfNeeded(overlay);
+				FrameBuffer fbo = new FrameBuffer(Pixmap.Format.RGBA8888, targetWidth, targetHeight, false);
+				try {
+					fbo.begin();
+					Gdx.gl.glViewport(0, 0, targetWidth, targetHeight);
+					clearBackdropForTheme();
+					stage.getViewport().apply();
+					stage.act(0f);
+					stage.draw();
+					raw = Pixmap.createFromFrameBuffer(0, 0, targetWidth, targetHeight);
+				} finally {
+					fbo.end();
+					fbo.dispose();
+					Gdx.gl.glViewport(0, 0, backW, backH);
+					overlay.resize(backW, backH);
+					overlay.draw();
 				}
-				PixmapIO.writePNG(new FileHandle(screenshotDir.resolve(filename).toFile()), flipped);
+			} else {
+				overlay.resize(targetWidth, targetHeight);
+				clearBackdropForTheme();
+				overlay.draw();
+				raw = Pixmap.createFromFrameBuffer(0, 0, targetWidth, targetHeight);
+			}
+			Pixmap flipped = new Pixmap(targetWidth, targetHeight, raw.getFormat());
+			Path outFile = screenshotDir.resolve(filename);
+			try {
+				for (int y = 0; y < targetHeight; y++) {
+					flipped.drawPixmap(raw, 0, y, 0, targetHeight - 1 - y, targetWidth, 1);
+				}
+				PixmapIO.writePNG(new FileHandle(outFile.toFile()), flipped);
 			} finally {
 				raw.dispose();
 				flipped.dispose();
 			}
-		} catch (IOException e) {
+			assertPngIhdrDimensions(outFile, targetWidth, targetHeight);
+		} catch (Exception e) {
 			throw new AssertionError("Failed to write screenshot " + filename, e);
 		}
+	}
+
+	private void clearBackdropForTheme() {
+		if (controller.isLightMenuTheme()) {
+			Gdx.gl.glClearColor(0.88f, 0.91f, 0.95f, 1f);
+		} else {
+			Gdx.gl.glClearColor(0.04f, 0.06f, 0.10f, 1f);
+		}
+		Gdx.gl.glClear(GL20.GL_COLOR_BUFFER_BIT);
+	}
+
+	private static void invokeRebuildIfNeeded(InGameMenuOverlay ov) throws Exception {
+		Method m = InGameMenuOverlay.class.getDeclaredMethod("rebuildIfNeeded", boolean.class);
+		m.setAccessible(true);
+		m.invoke(ov, false);
+	}
+
+	private static void assertPngIhdrDimensions(Path pngPath, int expectedW, int expectedH) throws IOException {
+		byte[] bytes = Files.readAllBytes(pngPath);
+		check(bytes.length >= 24, "PNG too small: " + pngPath);
+		// PNG magic (8 bytes) + IHDR length (4 bytes) + "IHDR" (4 bytes) -> width @ 16..19, height @ 20..23
+		check(bytes[0] == (byte) 0x89 && bytes[1] == 'P' && bytes[2] == 'N' && bytes[3] == 'G'
+				&& bytes[12] == 'I' && bytes[13] == 'H' && bytes[14] == 'D' && bytes[15] == 'R',
+				"Invalid PNG IHDR header: " + pngPath);
+		int actualW = ByteBuffer.wrap(bytes, 16, 4).getInt();
+		int actualH = ByteBuffer.wrap(bytes, 20, 4).getInt();
+		check(actualW == expectedW && actualH == expectedH,
+				"PNG IHDR mismatch for " + pngPath.getFileName() + ": expected=" + expectedW + "x" + expectedH
+						+ ", actual=" + actualW + "x" + actualH);
 	}
 
 	private Actor findVisibleByName(String name) {

@@ -37,18 +37,18 @@ import bms.player.beatoraja.skin.SkinType;
 public final class HotkeyMenuController {
 
 	public enum Tab {
-		VISUAL("画面"),
-		PLAY_TUNING("判定与挡板"),
-		HOTKEYS("快捷键");
+		VISUAL("hotkey.tab.visual"),
+		PLAY_TUNING("hotkey.tab.playTuning"),
+		HOTKEYS("hotkey.tab.hotkeys");
 
-		private final String label;
+		private final String labelKey;
 
-		Tab(String label) {
-			this.label = label;
+		Tab(String labelKey) {
+			this.labelKey = labelKey;
 		}
 
 		public String label() {
-			return label;
+			return MenuI18n.t(labelKey);
 		}
 	}
 
@@ -161,7 +161,7 @@ public final class HotkeyMenuController {
 	}
 
 	public void saveHotkeyChange() {
-		if (!persistPlayerConfig("快捷键设置已保存")) {
+		if (!persistPlayerConfig(MenuI18n.t("hotkey.status.saved"))) {
 			// The menu or state transition that flushes this change can also clear the digit hint.
 			if (main.getMessageRenderer() != null) {
 				main.getMessageRenderer().addMessage(statusMessage, 3500, Color.ORANGE, 0);
@@ -317,7 +317,7 @@ public final class HotkeyMenuController {
 		final CoreVisualSettings s = getCoreVisualSettings();
 		s.setBombAlpha(alpha);
 		dirty = true;
-		return persistPlayerConfig(String.format(Locale.ROOT, "爆炸特效透明度 (BOMB Alpha) = %.0f%%", s.getBombAlpha() * 100f));
+		return persistPlayerConfig(MenuI18n.tf("hotkey.status.bombAlpha", s.getBombAlpha() * 100f));
 	}
 
 	public boolean stepBombScale(int steps) {
@@ -332,7 +332,7 @@ public final class HotkeyMenuController {
 		final CoreVisualSettings s = getCoreVisualSettings();
 		s.setBombScale(scale);
 		dirty = true;
-		return persistPlayerConfig(String.format(Locale.ROOT, "爆炸特效大小 (BOMB Scale) = %.0f%%", s.getBombScale() * 100f));
+		return persistPlayerConfig(MenuI18n.tf("hotkey.status.bombScale", s.getBombScale() * 100f));
 	}
 
 	public boolean stepHoldAlpha(int steps) {
@@ -347,7 +347,7 @@ public final class HotkeyMenuController {
 		final CoreVisualSettings s = getCoreVisualSettings();
 		s.setHoldAlpha(alpha);
 		dirty = true;
-		return persistPlayerConfig(String.format(Locale.ROOT, "长条特效透明度 (HOLD Alpha，独立于 BOMB) = %.0f%%", s.getHoldAlpha() * 100f));
+		return persistPlayerConfig(MenuI18n.tf("hotkey.status.holdAlpha", s.getHoldAlpha() * 100f));
 	}
 
 	public boolean stepHoldScale(int steps) {
@@ -362,7 +362,7 @@ public final class HotkeyMenuController {
 		final CoreVisualSettings s = getCoreVisualSettings();
 		s.setHoldScale(scale);
 		dirty = true;
-		return persistPlayerConfig(String.format(Locale.ROOT, "长条特效大小 (HOLD Scale，独立于 BOMB) = %.0f%%", s.getHoldScale() * 100f));
+		return persistPlayerConfig(MenuI18n.tf("hotkey.status.holdScale", s.getHoldScale() * 100f));
 	}
 
 	public boolean stepLaneCoverAlpha(int steps) {
@@ -377,7 +377,7 @@ public final class HotkeyMenuController {
 		final CoreVisualSettings s = getCoreVisualSettings();
 		s.setLaneCoverAlpha(alpha);
 		dirty = true;
-		return persistPlayerConfig(String.format(Locale.ROOT, "半透明遮挡 (Lane Cover Alpha) = %.0f%%", s.getLaneCoverAlpha() * 100f));
+		return persistPlayerConfig(MenuI18n.tf("hotkey.status.coverAlpha", s.getLaneCoverAlpha() * 100f));
 	}
 
 	public boolean toggleTranslucentLaneCover() {
@@ -394,7 +394,7 @@ public final class HotkeyMenuController {
 		final CoreVisualSettings s = getCoreVisualSettings();
 		s.setNoBlink(enabled);
 		dirty = true;
-		return persistPlayerConfig("NO BLINK (关闭判定闪烁) = " + (enabled ? "开" : "关"));
+		return persistPlayerConfig(MenuI18n.tf("hotkey.status.noBlink", MenuI18n.t(enabled ? "common.on" : "common.off")));
 	}
 
 	public boolean togglePgreatFix() {
@@ -405,14 +405,14 @@ public final class HotkeyMenuController {
 		final CoreVisualSettings s = getCoreVisualSettings();
 		s.setPgreatFix(enabled);
 		dirty = true;
-		return persistPlayerConfig("PGREAT FIX (固定 PGREAT 显示) = " + (enabled ? "开" : "关"));
+		return persistPlayerConfig(MenuI18n.tf("hotkey.status.pgreatFix", MenuI18n.t(enabled ? "common.on" : "common.off")));
 	}
 
 	public boolean resetVisualDefaults() {
 		final CoreVisualSettings s = getCoreVisualSettings();
 		s.resetToDefaults();
 		dirty = true;
-		return persistPlayerConfig("已恢复核心视觉默认设置");
+		return persistPlayerConfig(MenuI18n.t("hotkey.status.visualReset"));
 	}
 
 	// ---- Section 2: Play Tuning & Auto Judge Calibration (Single Backing Storage) --------------
@@ -465,7 +465,7 @@ public final class HotkeyMenuController {
 		resolver.set(PlaySettingKey.JUDGETIMING, next, SettingTier.GLOBAL, getActiveMode(), getActiveSkinPath());
 		dirty = true;
 		final String formatted = (next > 0 ? "+" : "") + next + " ms";
-		return persistPlayerConfig("判定偏移 (JUDGETIMING) = " + formatted);
+		return persistPlayerConfig(MenuI18n.tf("hotkey.status.judgeTiming", formatted));
 	}
 
 	public boolean isAutoJudgeTimingEnabled() {
@@ -496,7 +496,7 @@ public final class HotkeyMenuController {
 		clearTimingWindow();
 		resolver.set(PlaySettingKey.AUTO_JUDGETIMING, enabled, SettingTier.GLOBAL, getActiveMode(), getActiveSkinPath());
 		dirty = true;
-		return persistPlayerConfig("自动判定校准 = " + (enabled ? "开" : "关"));
+		return persistPlayerConfig(MenuI18n.tf("hotkey.status.autoJudge", MenuI18n.t(enabled ? "common.on" : "common.off")));
 	}
 
 	public int getAutoJudgeCalibrationMode() {
@@ -506,10 +506,10 @@ public final class HotkeyMenuController {
 
 	public String getAutoJudgeCalibrationModeLabel() {
 		return switch (getAutoJudgeCalibrationMode()) {
-			case PlayerConfig.AUTO_JUDGE_CALIBRATION_OFF -> "关闭";
-			case PlayerConfig.AUTO_JUDGE_CALIBRATION_BEATORAJA -> "Beatoraja 原版";
-			case PlayerConfig.AUTO_JUDGE_CALIBRATION_LR2 -> "LR2";
-			default -> "IIDX 风格（近似）";
+			case PlayerConfig.AUTO_JUDGE_CALIBRATION_OFF -> MenuI18n.t("hotkey.cal.off");
+			case PlayerConfig.AUTO_JUDGE_CALIBRATION_BEATORAJA -> MenuI18n.t("hotkey.cal.beatoraja");
+			case PlayerConfig.AUTO_JUDGE_CALIBRATION_LR2 -> MenuI18n.t("hotkey.cal.lr2");
+			default -> MenuI18n.t("hotkey.cal.iidx");
 		};
 	}
 
@@ -542,7 +542,7 @@ public final class HotkeyMenuController {
 		player.setAutoJudgeCalibrationMode(mode);
 		clearTimingWindow();
 		dirty = true;
-		return persistPlayerConfig("自动校准算法 = " + getAutoJudgeCalibrationModeLabel());
+		return persistPlayerConfig(MenuI18n.tf("hotkey.status.calMode", getAutoJudgeCalibrationModeLabel()));
 	}
 
 	public CalibratorStatus getCalibratorStatus() {
@@ -553,23 +553,22 @@ public final class HotkeyMenuController {
 				final int samples = cal.getSampleCount();
 				final double mean = cal.getLastMeanOffsetMs();
 				final int delta = cal.getTotalAppliedDeltaMs();
-				final String summary = String.format(Locale.ROOT,
-						"样本 %d | 均差 %+.1fms | 累计 %+dms", samples, mean, delta);
+				final String summary = MenuI18n.tf("hotkey.cal.summary", samples, mean, delta);
 				return new CalibratorStatus(true, samples, mean, delta, summary);
 			}
 		}
-		return new CalibratorStatus(false, 0, 0.0, 0, "未在游玩中（进入谱面后实时统计）");
+		return new CalibratorStatus(false, 0, 0.0, 0, MenuI18n.t("hotkey.cal.idle"));
 	}
 
 	public boolean resetAutoJudgeCalibrator() {
 		final MainState current = main.getCurrentState();
 		if (current instanceof BMSPlayer play && play.getAutoJudgeCalibrator() != null) {
 			play.getAutoJudgeCalibrator().reset();
-			setStatus("已重置本局自动判定校准统计", false);
+			setStatus(MenuI18n.t("hotkey.status.calReset"), false);
 			dirty = true;
 			return true;
 		}
-		setStatus("当前未在游玩中，无需重置校准器", false);
+		setStatus(MenuI18n.t("hotkey.status.calNotPlaying"), false);
 		dirty = true;
 		return false;
 	}
@@ -584,8 +583,9 @@ public final class HotkeyMenuController {
 	}
 
 	public boolean toggleLaneCover() {
-		return writePlayKey(PlaySettingKey.ENABLE_LANECOVER, !isLaneCoverEnabled(),
-				"SUDDEN+ (遮挡帘) = " + (!isLaneCoverEnabled() ? "开" : "关"));
+		final boolean next = !isLaneCoverEnabled();
+		return writePlayKey(PlaySettingKey.ENABLE_LANECOVER, next,
+				MenuI18n.tf("hotkey.status.suddenToggle", MenuI18n.t(next ? "common.on" : "common.off")));
 	}
 
 	public boolean stepLaneCover(int deltaPercent) {
@@ -594,7 +594,7 @@ public final class HotkeyMenuController {
 		}
 		final float next = round3(Math.max(0f, Math.min(1f, getLaneCover() + deltaPercent * 0.01f)));
 		return writePlayKey(PlaySettingKey.LANECOVER, next,
-				String.format(Locale.ROOT, "SUDDEN+ (遮挡帘) = %.1f%%", next * 100f));
+				MenuI18n.tf("hotkey.status.suddenVal", next * 100f));
 	}
 
 	public boolean isLiftEnabled() {
@@ -607,8 +607,9 @@ public final class HotkeyMenuController {
 	}
 
 	public boolean toggleLift() {
-		return writePlayKey(PlaySettingKey.ENABLE_LIFT, !isLiftEnabled(),
-				"LIFT (判定线抬高) = " + (!isLiftEnabled() ? "开" : "关"));
+		final boolean next = !isLiftEnabled();
+		return writePlayKey(PlaySettingKey.ENABLE_LIFT, next,
+				MenuI18n.tf("hotkey.status.liftToggle", MenuI18n.t(next ? "common.on" : "common.off")));
 	}
 
 	public boolean stepLift(int deltaPercent) {
@@ -617,7 +618,7 @@ public final class HotkeyMenuController {
 		}
 		final float next = round3(Math.max(0f, Math.min(1f, getLift() + deltaPercent * 0.01f)));
 		return writePlayKey(PlaySettingKey.LIFT, next,
-				String.format(Locale.ROOT, "LIFT (判定线抬高) = %.1f%%", next * 100f));
+				MenuI18n.tf("hotkey.status.liftVal", next * 100f));
 	}
 
 	public boolean isHiddenEnabled() {
@@ -630,8 +631,9 @@ public final class HotkeyMenuController {
 	}
 
 	public boolean toggleHidden() {
-		return writePlayKey(PlaySettingKey.ENABLE_HIDDEN, !isHiddenEnabled(),
-				"HIDDEN (底部隐藏) = " + (!isHiddenEnabled() ? "开" : "关"));
+		final boolean next = !isHiddenEnabled();
+		return writePlayKey(PlaySettingKey.ENABLE_HIDDEN, next,
+				MenuI18n.tf("hotkey.status.hiddenToggle", MenuI18n.t(next ? "common.on" : "common.off")));
 	}
 
 	public boolean stepHidden(int deltaPercent) {
@@ -640,7 +642,7 @@ public final class HotkeyMenuController {
 		}
 		final float next = round3(Math.max(0f, Math.min(1f, getHidden() + deltaPercent * 0.01f)));
 		return writePlayKey(PlaySettingKey.HIDDEN, next,
-				String.format(Locale.ROOT, "HIDDEN (底部隐藏) = %.1f%%", next * 100f));
+				MenuI18n.tf("hotkey.status.hiddenVal", next * 100f));
 	}
 
 	// ---- Section 3: Configurable In-Play Digit Hotkeys (1-7 / 8-9 / 0) -------------------------
@@ -669,7 +671,7 @@ public final class HotkeyMenuController {
 	public boolean setPlayHotkeysEnabled(boolean enabled) {
 		getPlayHotkeys().setEnabled(enabled);
 		dirty = true;
-		return persistPlayerConfig("游玩数字热键总开关 = " + (enabled ? "开" : "关"));
+		return persistPlayerConfig(MenuI18n.tf("hotkey.status.masterToggle", MenuI18n.t(enabled ? "common.on" : "common.off")));
 	}
 
 	public List<HotkeySlotRow> getHotkeySlotRows() {
@@ -678,7 +680,7 @@ public final class HotkeyMenuController {
 		for (int digit : DISPLAY_DIGIT_ORDER) {
 			final PlayHotkeyAction action = cfg.getAction(digit);
 			final String conflict = detectConflictBadge(digit);
-			rows.add(new HotkeySlotRow(digit, "数字键 " + digit, action, action.label(), conflict));
+			rows.add(new HotkeySlotRow(digit, MenuI18n.tf("hotkey.slot.digit", digit), action, action.label(), conflict));
 		}
 		return rows;
 	}
@@ -707,13 +709,13 @@ public final class HotkeyMenuController {
 		final PlayHotkeyAction effective = action != null ? action : PlayHotkeyAction.NONE;
 		getPlayHotkeys().setAction(digit, effective);
 		dirty = true;
-		return persistPlayerConfig("数字键 " + digit + " → " + effective.label());
+		return persistPlayerConfig(MenuI18n.tf("hotkey.status.slotMapped", digit, effective.label()));
 	}
 
 	public boolean resetHotkeysToDefaults() {
 		getPlayHotkeys().resetToDefaults();
 		dirty = true;
-		return persistPlayerConfig("已恢复默认游玩热键 (1-7 / 8-9 / 0)");
+		return persistPlayerConfig(MenuI18n.t("hotkey.status.resetDefaults"));
 	}
 
 	// ---- Floating Draggable Panel Geometry -----------------------------------------------------
@@ -777,7 +779,7 @@ public final class HotkeyMenuController {
 	private boolean writePlayKey(PlaySettingKey key, Object value, String successMessage) {
 		final PlayerConfig player = main.getPlayerConfig();
 		if (player == null) {
-			setStatus("玩家配置未就绪", true);
+			setStatus(MenuI18n.t("common.playerNotReady"), true);
 			dirty = true;
 			return false;
 		}
@@ -797,7 +799,7 @@ public final class HotkeyMenuController {
 		if (target.isPersistent()) {
 			return persistPlayerConfig(successMessage);
 		}
-		setStatus(successMessage + "（本局临时）", false);
+		setStatus(MenuI18n.tf("hotkey.status.sessionSuffix", successMessage), false);
 		return true;
 	}
 
@@ -805,7 +807,7 @@ public final class HotkeyMenuController {
 		final int keycode = Input.Keys.NUM_0 + digit;
 		final BMSPlayerInputProcessor input = main.getInputProcessor();
 		if (input != null && input.isActivePlayKey(keycode, false)) {
-			return "与游玩键位冲突";
+			return MenuI18n.t("hotkey.conflict.playKey");
 		}
 		final PlayerConfig player = main.getPlayerConfig();
 		if (player != null) {
@@ -813,13 +815,13 @@ public final class HotkeyMenuController {
 			if (pmc != null && pmc.getKeyboardConfig() != null) {
 				final PlayModeConfig.KeyboardConfig kb = pmc.getKeyboardConfig();
 				if (kb.getStart() == keycode || kb.getSelect() == keycode || kb.getFunction() == keycode) {
-					return "与游玩控制键冲突";
+					return MenuI18n.t("hotkey.conflict.controlKey");
 				}
 				final int[] keys = kb.getKeyAssign();
 				if (keys != null) {
 					for (int k : keys) {
 						if (k == keycode) {
-							return "与游玩键位冲突";
+							return MenuI18n.t("hotkey.conflict.playKey");
 						}
 					}
 				}
@@ -827,13 +829,13 @@ public final class HotkeyMenuController {
 		}
 		if (digit >= 1 && digit <= 4) {
 			if (input != null && input.isReplaySpeedKeysActive()) {
-				return "回放倍速优先";
+				return MenuI18n.t("hotkey.conflict.replaySpeed");
 			}
 			final PlayerResource resource = main.getPlayerResource();
 			if (main.getCurrentState() instanceof BMSPlayer && resource != null && resource.getPlayMode() != null) {
 				final BMSPlayerMode.Mode m = resource.getPlayMode().mode;
 				if (m == BMSPlayerMode.Mode.AUTOPLAY || m == BMSPlayerMode.Mode.REPLAY) {
-					return "回放倍速优先";
+					return MenuI18n.t("hotkey.conflict.replaySpeed");
 				}
 			}
 		}
@@ -844,16 +846,16 @@ public final class HotkeyMenuController {
 		final Config config = main.getConfig();
 		final PlayerConfig player = main.getPlayerConfig();
 		if (config == null || player == null) {
-			setStatus("玩家配置未就绪，无法保存", true);
+			setStatus(MenuI18n.t("common.playerNotReady"), true);
 			return false;
 		}
 		if (PreviewGuard.blocks("player config write")) {
-			setStatus(successMessage + "（预览模式不写盘）", false);
+			setStatus(MenuI18n.tf("hotkey.status.previewSuffix", successMessage), false);
 			return true;
 		}
 		final boolean saved = PlayerConfig.writeWithResult(config.getPlayerpath(), player);
 		if (!saved) {
-			setStatus("保存玩家配置失败，请检查 config_player.json 写入权限", true);
+			setStatus(MenuI18n.t("hotkey.status.saveFailed"), true);
 			return false;
 		}
 		setStatus(successMessage, false);

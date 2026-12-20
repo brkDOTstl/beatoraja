@@ -809,7 +809,7 @@ public final class RandomTrainerMenuControllerTest {
 			// Physical ESC #1 cancels swap selection and STAYS in View.RANDOM_TRAINER at layer depth 2!
 			fx.main.toggleInGameMenu();
 			checkEq(-1, rt.getSelectedSwapSlot(), "#514: physical ESC #1 cancels swap selection");
-			checkEq("已取消轨道交换选择", rt.getStatusMessage(),
+			checkEq(MenuI18n.t("rt.status.swapCancelled"), rt.getStatusMessage(),
 					"#656: physical ESC swap cancel updates status message (no stale selected-slot hint)");
 			check(!rt.isStatusError(), "#656: swap cancel status is non-error");
 			checkEq(View.RANDOM_TRAINER, menu.getCurrentView(), "#514: stays in View.RANDOM_TRAINER");

@@ -3,19 +3,27 @@ package bms.player.beatoraja.menu;
 import static bms.player.beatoraja.input.KeyboardQueueTestSupport.allocate;
 import static bms.player.beatoraja.input.KeyboardQueueTestSupport.set;
 
+import java.awt.Font;
+import java.io.InputStream;
+import java.io.InputStreamReader;
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.FileTime;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Properties;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.regex.Pattern;
 
 import com.badlogic.gdx.Gdx;
 import com.badlogic.gdx.Input;
@@ -72,6 +80,7 @@ import bms.player.beatoraja.select.MusicSelector;
 import bms.player.beatoraja.select.bar.Bar;
 import bms.player.beatoraja.select.bar.GradeBar;
 import bms.player.beatoraja.select.bar.SongBar;
+import bms.player.beatoraja.skin.CoreVisualSettings;
 import bms.player.beatoraja.skin.SkinHeader;
 import bms.player.beatoraja.skin.SkinType;
 import bms.player.beatoraja.song.SongData;
@@ -96,6 +105,8 @@ import bms.player.beatoraja.song.SongData;
  *   <li>Procedural refresh-rate-synced motion ({@code 60/120/144/165/240/360 Hz}) on {@link MenuWidgets.KeyDeckWidget}
  *       and {@link MenuWidgets.ToggleSwitch}.</li>
  *   <li>Terse UI copy verification ({@code #695–#697}/{@code #783}, zero tutorial walls).</li>
+ *   <li>Phase 7F.1 ({@code T746}) {@link MenuI18n} locale matrix, {@code PlayerConfig.menuLanguage} persistence
+ *       (profile-only, {@link PreviewGuard}, rollback), and EN/JA bundle + {@code VL-Gothic-Regular.ttf} integrity.</li>
  * </ol>
  */
 public final class MenuRedesignInteractionTest {
@@ -111,15 +122,17 @@ public final class MenuRedesignInteractionTest {
 		testSection6ModsExtensionSeamEscPeelAndIsolation();
 		testSection7ProceduralRefreshRateSyncedMotion();
 		testSection8TerseUiZeroTutorialWalls();
+		testSection9MenuI18nLocaleMatrixPersistenceAndBundleIntegrity();
 		System.out.println("MenuRedesignInteractionTest PASSED (" + passedSections
-				+ "/8 sections: setSettingValue 4-tier/clamp/no-op/PreviewGuard/disk-error/live-sync, "
+				+ "/9 sections: setSettingValue 4-tier/clamp/no-op/PreviewGuard/disk-error/live-sync, "
 				+ "dual-column 1-click direct switch & single-layer ESC, "
 				+ "LIVE_PLAY_MENU 0-LN-drop & swap-cancel ESC priority, "
 				+ "D2 #693 POPN_9K/POPN_5K mode resolution matrix, "
 				+ "E Light/F Dark dual theme persistence/rollback/state preservation, "
 				+ "View.MODS extension seam/1-layer ESC/duplicate & throwing isolation, "
 				+ "procedural 60..360Hz motion convergence, "
-				+ "terse UI zero tutorial walls)");
+				+ "terse UI zero tutorial walls, "
+				+ "7F.1 MenuI18n locale matrix/persistence/bundle & VL-Gothic glyph integrity)");
 	}
 
 	// ============================================================================================
@@ -221,8 +234,11 @@ public final class MenuRedesignInteractionTest {
 			check(!menu.setSettingValue(PlaySettingKey.HISPEED, 6.5f),
 					"setSettingValue returns false when disk write fails");
 			check(menu.isStatusError(), "disk write failure flags isStatusError() == true");
-			check(menu.getStatusMessage().contains("保存到磁盘失败"),
-					"disk write failure sets clear error message: " + menu.getStatusMessage());
+			String expectedFail = MenuI18n.tf("menu.play.valueSaveFailed",
+					InGameMenuController.labelFor(PlaySettingKey.HISPEED),
+					InGameMenuController.formatSettingValue(PlaySettingKey.HISPEED, 6.5f));
+			checkEq(expectedFail, menu.getStatusMessage(),
+					"disk write failure sets localized error message");
 			check(Arrays.equals(diskBeforeFail, Files.readAllBytes(fx.playerConfigPath)),
 					"disk write failure leaves original config_player.json bytes untouched");
 			fx.config.setPlayerpath(fx.playersDir.toString());
@@ -789,6 +805,205 @@ public final class MenuRedesignInteractionTest {
 		} finally {
 			TestFiles.deleteTree(tempDir);
 		}
+	}
+
+	// ============================================================================================
+	// Section 9: Phase 7F.1 (T746) MenuI18n Locale Matrix, Persistence, & Bundle + Font Integrity
+	// ============================================================================================
+
+	private static void testSection9MenuI18nLocaleMatrixPersistenceAndBundleIntegrity() throws Exception {
+		final MenuI18n.UiLanguage savedActive = MenuI18n.getActive();
+		Path tempDir = Files.createTempDirectory("phase7f1-sec9-i18n-");
+		try {
+			// 9A. MenuI18n.resolve(...) full locale matrix
+			for (Locale jaLocale : new Locale[] {
+					Locale.forLanguageTag("ja"),
+					Locale.JAPAN,
+					Locale.forLanguageTag("ja-Jpan-JP")
+			}) {
+				checkEq(MenuI18n.UiLanguage.JA, MenuI18n.resolve("AUTO", jaLocale),
+						"AUTO + " + jaLocale.toLanguageTag() + " -> JA");
+			}
+			for (Locale enFallback : new Locale[] {
+					Locale.SIMPLIFIED_CHINESE,
+					Locale.TRADITIONAL_CHINESE,
+					Locale.forLanguageTag("zh-Hans-CN"),
+					Locale.ENGLISH,
+					Locale.US,
+					Locale.KOREA,
+					Locale.FRANCE,
+					Locale.ROOT,
+					null
+			}) {
+				checkEq(MenuI18n.UiLanguage.EN, MenuI18n.resolve("AUTO", enFallback),
+						"AUTO + " + (enFallback != null ? enFallback.toLanguageTag() : "null") + " -> EN");
+			}
+			// Explicit JA / EN override system locale
+			checkEq(MenuI18n.UiLanguage.JA, MenuI18n.resolve("JA", Locale.US), "explicit JA overrides en_US");
+			checkEq(MenuI18n.UiLanguage.JA, MenuI18n.resolve("ja", Locale.SIMPLIFIED_CHINESE), "case-insensitive ja overrides zh_CN");
+			checkEq(MenuI18n.UiLanguage.EN, MenuI18n.resolve("EN", Locale.JAPAN), "explicit EN overrides ja_JP");
+			checkEq(MenuI18n.UiLanguage.EN, MenuI18n.resolve("en", Locale.forLanguageTag("ja-Jpan-JP")), "case-insensitive en overrides ja-Jpan-JP");
+
+			// null / invalid / legacy JSON defaults to "AUTO"
+			checkEq(MenuI18n.LanguagePref.AUTO, MenuI18n.LanguagePref.fromConfig(null), "null -> AUTO");
+			checkEq(MenuI18n.LanguagePref.AUTO, MenuI18n.LanguagePref.fromConfig(""), "empty -> AUTO");
+			checkEq(MenuI18n.LanguagePref.AUTO, MenuI18n.LanguagePref.fromConfig("zh_CN"), "unknown -> AUTO");
+			checkEq(MenuI18n.LanguagePref.AUTO, MenuI18n.LanguagePref.fromConfig("fr"), "fr -> AUTO");
+			Json json = new Json();
+			PlayerConfig legacy = json.fromJson(PlayerConfig.class, "{}");
+			legacy.validate();
+			checkEq("AUTO", legacy.getMenuLanguage(), "legacy/missing PlayerConfig defaults menuLanguage to AUTO");
+
+			// 9B. PlayerConfig.menuLanguage persistence: profile-only (0 config_sys.json mutation), PreviewGuard, rollback
+			try (Fixture fx = new Fixture(tempDir, "LangUser")) {
+				Path sysConfigPath = tempDir.resolve("config_sys.json");
+				Config.writeWithResult(sysConfigPath, fx.config);
+				byte[] sysBytesBefore = Files.readAllBytes(sysConfigPath);
+				FileTime sysMtimeBefore = Files.getLastModifiedTime(sysConfigPath);
+
+				InGameMenuController menu = fx.menuController;
+				menu.setSystemLocaleSupplier(() -> Locale.US);
+				checkEq("AUTO", menu.getMenuLanguage(), "initial menuLanguage == AUTO");
+				checkEq(MenuI18n.UiLanguage.EN, menu.getEffectiveUiLanguage(), "AUTO + en_US -> EN");
+
+				// AUTO -> JA -> EN -> AUTO writes ONLY config_player.json
+				check(menu.setMenuLanguage("JA"), "setMenuLanguage(JA) succeeds");
+				checkEq("JA", menu.getMenuLanguage(), "in-memory menuLanguage == JA");
+				checkEq(MenuI18n.UiLanguage.JA, menu.getEffectiveUiLanguage(), "effective == JA");
+				checkEq(MenuI18n.UiLanguage.JA, MenuI18n.getActive(), "MenuI18n.active synced to JA");
+				PlayerConfig reloadedJa = PlayerConfig.readPlayerConfig(
+						fx.playersDir.toString(), "LangUser", ControllerBackend.JINPUT);
+				checkEq("JA", reloadedJa.getMenuLanguage(), "JA persisted to config_player.json");
+
+				check(menu.setMenuLanguage("EN"), "setMenuLanguage(EN) succeeds");
+				checkEq("EN", menu.getMenuLanguage(), "in-memory menuLanguage == EN");
+				checkEq(MenuI18n.UiLanguage.EN, MenuI18n.getActive(), "MenuI18n.active synced to EN");
+				PlayerConfig reloadedEn = PlayerConfig.readPlayerConfig(
+						fx.playersDir.toString(), "LangUser", ControllerBackend.JINPUT);
+				checkEq("EN", reloadedEn.getMenuLanguage(), "EN persisted to config_player.json");
+
+				// Zero bytes & zero mtime change to config_sys.json!
+				check(Arrays.equals(sysBytesBefore, Files.readAllBytes(sysConfigPath)),
+						"setMenuLanguage never mutates config_sys.json bytes");
+				checkEq(sysMtimeBefore, Files.getLastModifiedTime(sysConfigPath),
+						"setMenuLanguage never touches config_sys.json mtime");
+
+				// PreviewGuard blocks menuLanguage writes
+				byte[] playerBytesBeforePreview = Files.readAllBytes(fx.playerConfigPath);
+				PreviewSandbox sandbox = new PreviewSandbox();
+				AtomicBoolean previewOk = new AtomicBoolean(true);
+				PreviewGuard.run(sandbox, () -> previewOk.set(menu.setMenuLanguage("JA")));
+				check(!previewOk.get(), "PreviewGuard blocks setMenuLanguage");
+				checkEq("EN", menu.getMenuLanguage(), "PreviewGuard leaves menuLanguage unchanged");
+				check(sandbox.blockedCount("menu language") >= 1, "PreviewGuard recorded blocked menu language write");
+				check(Arrays.equals(playerBytesBeforePreview, Files.readAllBytes(fx.playerConfigPath)),
+						"PreviewGuard leaves config_player.json untouched");
+
+				// Disk-write failure rolls back in-memory menuLanguage & MenuI18n.active!
+				Path blocker = tempDir.resolve("lang-disk-blocker");
+				Files.writeString(blocker, "blocked", StandardCharsets.UTF_8);
+				String origPlayerPath = fx.config.getPlayerpath();
+				fx.config.setPlayerpath(blocker.toString());
+				byte[] playerBytesBeforeFail = Files.readAllBytes(fx.playerConfigPath);
+				check(!menu.setMenuLanguage("JA"), "setMenuLanguage returns false on disk write failure");
+				checkEq("EN", menu.getMenuLanguage(), "disk failure rolls back menuLanguage to EN");
+				checkEq(MenuI18n.UiLanguage.EN, MenuI18n.getActive(), "disk failure rolls back MenuI18n.active to EN");
+				check(menu.isStatusError(), "disk failure sets statusError");
+				check(Arrays.equals(playerBytesBeforeFail, Files.readAllBytes(fx.playerConfigPath)),
+						"disk failure leaves config_player.json untouched");
+
+				// Restore path & verify AUTO with ja_JP system locale resolves to JA
+				fx.config.setPlayerpath(origPlayerPath);
+				menu.setSystemLocaleSupplier(() -> Locale.JAPAN);
+				check(menu.setMenuLanguage("AUTO"), "setMenuLanguage(AUTO) succeeds");
+				checkEq(MenuI18n.UiLanguage.JA, menu.getEffectiveUiLanguage(), "AUTO + ja_JP -> JA");
+			}
+
+			// 9C. Resource Bundle Integrity + VL-Gothic-Regular.ttf Glyph Check + CoreVisualSettings.Tune Parity
+			Properties enProps = loadUtf8Properties("resources/InGameMenu.properties");
+			Properties jaProps = loadUtf8Properties("resources/InGameMenu_ja.properties");
+			Set<String> enKeys = enProps.stringPropertyNames();
+			Set<String> jaKeys = jaProps.stringPropertyNames();
+			checkEq(enKeys, jaKeys, "EN and JA resource bundles must have 100% key parity");
+			check(enKeys.size() == 811, "expected 811 i18n keys in both bundles, got " + enKeys.size());
+
+			Path vlGothicPath = Path.of("font", "VL-Gothic-Regular.ttf");
+			check(Files.isRegularFile(vlGothicPath), "font/VL-Gothic-Regular.ttf must exist in repo");
+			Font vlGothic = Font.createFont(Font.TRUETYPE_FONT, vlGothicPath.toFile());
+
+			Pattern otherFormatSpec = Pattern.compile("%(?!%)[\\-+# 0,(]*\\d*(?:\\.\\d+)?[a-zA-Z]");
+			for (String key : enKeys) {
+				String enVal = enProps.getProperty(key);
+				String jaVal = jaProps.getProperty(key);
+				check(enVal != null && !enVal.isBlank(), "EN key must be non-blank: " + key);
+				check(jaVal != null && !jaVal.isBlank(), "JA key must be non-blank: " + key);
+
+				// Zero stray %% in parameterless keys (values without any other format specifier)
+				if (enVal.contains("%%")) {
+					check(otherFormatSpec.matcher(enVal).find(),
+							"EN parameterless key contains stray %% (will render literally in t()): " + key + "=" + enVal);
+				}
+				if (jaVal.contains("%%")) {
+					check(otherFormatSpec.matcher(jaVal).find(),
+							"JA parameterless key contains stray %% (will render literally in t()): " + key + "=" + jaVal);
+				}
+
+				// Zero CJK in EN bundle except menu.lang.pref.ja=日本語
+				if ("menu.lang.pref.ja".equals(key)) {
+					checkEq("日本語", enVal, "menu.lang.pref.ja must be 日本語");
+				} else {
+					check(!containsCjkOrKana(enVal), "EN bundle key must not contain CJK/Kana: " + key + "=" + enVal);
+				}
+
+				// Zero missing VL-Gothic-Regular.ttf glyphs across ALL EN and JA strings!
+				int badEn = vlGothic.canDisplayUpTo(enVal);
+				check(badEn == -1, "VL-Gothic missing glyph in EN key " + key + " at index " + badEn
+						+ " (char='" + (badEn >= 0 ? enVal.charAt(badEn) : ' ') + "'): " + enVal);
+				int badJa = vlGothic.canDisplayUpTo(jaVal);
+				check(badJa == -1, "VL-Gothic missing glyph in JA key " + key + " at index " + badJa
+						+ " (char='" + (badJa >= 0 ? jaVal.charAt(badJa) : ' ') + "'): " + jaVal);
+			}
+
+			// Every CoreVisualSettings.Tune constant maps to hotkey.tune.<NAME> in BOTH EN and JA with 0 Chinese in EN!
+			for (CoreVisualSettings.Tune tune : CoreVisualSettings.Tune.values()) {
+				String tuneKey = "hotkey.tune." + tune.name();
+				check(enKeys.contains(tuneKey) && jaKeys.contains(tuneKey),
+						"missing bundle key for CoreVisualSettings.Tune: " + tuneKey);
+				String enTuneVal = MenuI18n.t(MenuI18n.UiLanguage.EN, tuneKey);
+				check(!enTuneVal.equals(tuneKey) && !enTuneVal.isBlank() && !containsCjkOrKana(enTuneVal),
+						"EN hotkey.tune." + tune.name() + " must be clean non-CJK: " + enTuneVal);
+			}
+
+			passedSections++;
+		} finally {
+			MenuI18n.syncActive(savedActive);
+			TestFiles.deleteTree(tempDir);
+		}
+	}
+
+	private static Properties loadUtf8Properties(String resourcePath) throws Exception {
+		try (InputStream in = MenuI18n.class.getClassLoader().getResourceAsStream(resourcePath)) {
+			check(in != null, "classpath resource missing: " + resourcePath);
+			Properties props = new Properties();
+			try (InputStreamReader reader = new InputStreamReader(in, StandardCharsets.UTF_8)) {
+				props.load(reader);
+			}
+			return props;
+		}
+	}
+
+	private static boolean containsCjkOrKana(String text) {
+		if (text == null) return false;
+		for (int i = 0; i < text.length(); i++) {
+			char ch = text.charAt(i);
+			if ((ch >= '\u3040' && ch <= '\u30FF')
+					|| (ch >= '\u3400' && ch <= '\u4DBF')
+					|| (ch >= '\u4E00' && ch <= '\u9FFF')
+					|| (ch >= '\uF900' && ch <= '\uFAFF')) {
+				return true;
+			}
+		}
+		return false;
 	}
 
 	private static RegisteredMod makeSampleMod(String id, String name, AtomicInteger actionCount) {

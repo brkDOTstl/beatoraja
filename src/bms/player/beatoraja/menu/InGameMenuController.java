@@ -5,6 +5,7 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
+import java.util.function.Supplier;
 
 import com.badlogic.gdx.graphics.Color;
 
@@ -59,22 +60,22 @@ public final class InGameMenuController {
 			Mode.KEYBOARD_24K_DOUBLE);
 
 	public enum View {
-		ROOT(null, "主菜单"),
-		PLAY_SETTINGS(SUBLAYER_PLAY_SETTINGS, "游玩设置"),
-		RANDOM_TRAINER(SUBLAYER_RANDOM_TRAINER, "随机与训练"),
-		SKIN_SETTINGS(SUBLAYER_SKIN_SETTINGS, "皮肤设置"),
-		PRESETS(SUBLAYER_PRESETS, "自定义预设"),
-		SYSTEM_SETTINGS(SUBLAYER_SYSTEM_SETTINGS, "系统设置"),
-		PLAYER_PROFILE(SUBLAYER_PLAYER_PROFILE, "切换玩家"),
-		LIBRARY(SUBLAYER_LIBRARY, "曲库与工具"),
-		MODS(SUBLAYER_MODS, "MOD / 插件");
+		ROOT(null, "menu.view.root"),
+		PLAY_SETTINGS(SUBLAYER_PLAY_SETTINGS, "menu.view.playSettings"),
+		RANDOM_TRAINER(SUBLAYER_RANDOM_TRAINER, "menu.view.randomTrainer"),
+		SKIN_SETTINGS(SUBLAYER_SKIN_SETTINGS, "menu.view.skinSettings"),
+		PRESETS(SUBLAYER_PRESETS, "menu.view.presets"),
+		SYSTEM_SETTINGS(SUBLAYER_SYSTEM_SETTINGS, "menu.view.systemSettings"),
+		PLAYER_PROFILE(SUBLAYER_PLAYER_PROFILE, "menu.view.playerProfile"),
+		LIBRARY(SUBLAYER_LIBRARY, "menu.view.library"),
+		MODS(SUBLAYER_MODS, "menu.view.mods");
 
 		private final String subLayerId;
-		private final String title;
+		private final String titleKey;
 
-		View(String subLayerId, String title) {
+		View(String subLayerId, String titleKey) {
 			this.subLayerId = subLayerId;
-			this.title = title;
+			this.titleKey = titleKey;
 		}
 
 		public String subLayerId() {
@@ -82,7 +83,7 @@ public final class InGameMenuController {
 		}
 
 		public String title() {
-			return title;
+			return MenuI18n.t(titleKey);
 		}
 
 		public static View fromSubLayerId(String id) {
@@ -129,7 +130,7 @@ public final class InGameMenuController {
 	}
 
 	public enum SettingGroup {
-		SPEED_AND_COVER("速度与遮挡", List.of(
+		SPEED_AND_COVER("menu.play.group.speedCover", List.of(
 				PlaySettingKey.HISPEED,
 				PlaySettingKey.DURATION,
 				PlaySettingKey.FIX_HISPEED,
@@ -144,26 +145,26 @@ public final class InGameMenuController {
 				PlaySettingKey.CONSTANT_FADEIN_TIME,
 				PlaySettingKey.NOTE_VISIBILITY,
 				PlaySettingKey.HISPEED_AUTO_ADJUST)),
-		JUDGE_AND_TIMING("判定与时间", List.of(
+		JUDGE_AND_TIMING("menu.play.group.judgeTiming", List.of(
 				PlaySettingKey.JUDGETIMING,
 				PlaySettingKey.AUTO_JUDGETIMING)),
-		CONTROLS_AND_ABORT("操作与中止", List.of(
+		CONTROLS_AND_ABORT("menu.play.group.controlsAbort", List.of(
 				PlaySettingKey.ESC_ABORT_PRESS_DURATION,
 				PlaySettingKey.LANECOVER_MARGIN_LOW,
 				PlaySettingKey.LANECOVER_MARGIN_HIGH,
 				PlaySettingKey.LANECOVER_SWITCH_DURATION,
 				PlaySettingKey.ANALOG_SCRATCH_HISPEED));
 
-		private final String label;
+		private final String labelKey;
 		private final List<PlaySettingKey> keys;
 
-		SettingGroup(String label, List<PlaySettingKey> keys) {
-			this.label = label;
+		SettingGroup(String labelKey, List<PlaySettingKey> keys) {
+			this.labelKey = labelKey;
 			this.keys = keys;
 		}
 
 		public String label() {
-			return label;
+			return MenuI18n.t(labelKey);
 		}
 
 		public List<PlaySettingKey> keys() {
@@ -193,7 +194,9 @@ public final class InGameMenuController {
 	}
 
 	private static final String[] FIX_HISPEED_LABELS = { "OFF", "START BPM", "MAX BPM", "MAIN BPM", "MIN BPM" };
-	private static final String[] NOTE_VISIBILITY_LABELS = { "全部显示", "仅隐藏普通音符", "隐藏长条", "全隐藏" };
+	private static final String[] NOTE_VISIBILITY_KEYS = {
+			"menu.play.noteVis.all", "menu.play.noteVis.hideNormal", "menu.play.noteVis.hideLn", "menu.play.noteVis.hideAll"
+	};
 	private static final SettingTier[] DEFAULT_SAVE_TARGETS = {
 			SettingTier.MODE, SettingTier.SESSION, SettingTier.SKIN
 	};
@@ -221,6 +224,7 @@ public final class InGameMenuController {
 	private String statusMessage = "";
 	private boolean statusError;
 	private boolean dirty = true;
+	private Supplier<Locale> systemLocaleSupplier = Locale::getDefault;
 
 	public InGameMenuController(MainController main) {
 		this(main, new SkinSettingsController(main));
@@ -240,6 +244,7 @@ public final class InGameMenuController {
 			state.setSubLayerPopListener(this::onSubLayerPopped);
 			state.setBackInterceptor(this::consumePendingBackInteraction);
 		}
+		MenuI18n.syncActive(getEffectiveUiLanguage());
 	}
 
 	public SkinSettingsController getSkinSettingsController() {
@@ -298,14 +303,14 @@ public final class InGameMenuController {
 
 	public boolean setLightMenuTheme(boolean light) {
 		if (PreviewGuard.blocks("menu theme")) {
-			setStatus("皮肤预览中不保存设置", true);
+			setStatus(MenuI18n.t("common.previewNoSave"), true);
 			dirty = true;
 			return false;
 		}
 		final PlayerConfig player = main.getPlayerConfig();
 		final Config config = main.getConfig();
 		if (player == null || config == null) {
-			setStatus("玩家配置不可用", true);
+			setStatus(MenuI18n.t("common.playerUnavailable"), true);
 			dirty = true;
 			return false;
 		}
@@ -317,17 +322,82 @@ public final class InGameMenuController {
 		player.setMenuTheme(next);
 		if (!PlayerConfig.writeWithResult(config.getPlayerpath(), player)) {
 			player.setMenuTheme(backup);
-			setStatus("保存菜单主题失败，已还原修改", true);
+			setStatus(MenuI18n.t("menu.theme.saveFailed"), true);
 			dirty = true;
 			return false;
 		}
-		setStatus(light ? "菜单主题已切换为亮色 (Light)" : "菜单主题已切换为暗色 (Dark)", false);
+		setStatus(MenuI18n.t(light ? "menu.theme.switchedLight" : "menu.theme.switchedDark"), false);
 		dirty = true;
 		return true;
 	}
 
 	public boolean toggleMenuTheme() {
 		return setLightMenuTheme(!isLightMenuTheme());
+	}
+
+	public void setSystemLocaleSupplier(Supplier<Locale> supplier) {
+		this.systemLocaleSupplier = supplier != null ? supplier : Locale::getDefault;
+		MenuI18n.syncActive(getEffectiveUiLanguage());
+		dirty = true;
+	}
+
+	public String getMenuLanguage() {
+		final PlayerConfig player = main.getPlayerConfig();
+		return player != null ? player.getMenuLanguage() : MenuI18n.LanguagePref.AUTO.name();
+	}
+
+	public MenuI18n.UiLanguage getEffectiveUiLanguage() {
+		final Locale sys = systemLocaleSupplier != null ? systemLocaleSupplier.get() : Locale.getDefault();
+		return MenuI18n.resolve(getMenuLanguage(), sys);
+	}
+
+	public String getEffectiveLanguageTag() {
+		return getEffectiveUiLanguage().tag();
+	}
+
+	public boolean setMenuLanguage(String pref) {
+		if (PreviewGuard.blocks("menu language")) {
+			setStatus(MenuI18n.t("common.previewNoSave"), true);
+			dirty = true;
+			return false;
+		}
+		final PlayerConfig player = main.getPlayerConfig();
+		final Config config = main.getConfig();
+		if (player == null || config == null) {
+			setStatus(MenuI18n.t("common.playerUnavailable"), true);
+			dirty = true;
+			return false;
+		}
+		final String backup = player.getMenuLanguage();
+		final String next = MenuI18n.LanguagePref.fromConfig(pref).name();
+		if (backup.equals(next)) {
+			MenuI18n.syncActive(getEffectiveUiLanguage());
+			return false;
+		}
+		player.setMenuLanguage(next);
+		if (!PlayerConfig.writeWithResult(config.getPlayerpath(), player)) {
+			player.setMenuLanguage(backup);
+			MenuI18n.syncActive(getEffectiveUiLanguage());
+			setStatus(MenuI18n.t("menu.lang.saveFailed"), true);
+			dirty = true;
+			return false;
+		}
+		MenuI18n.syncActive(getEffectiveUiLanguage());
+		setStatus(MenuI18n.tf("menu.lang.switched", MenuI18n.t("menu.lang.pref." + next.toLowerCase(Locale.ROOT))), false);
+		dirty = true;
+		return true;
+	}
+
+	public boolean stepMenuLanguage(int delta) {
+		final MenuI18n.LanguagePref[] values = MenuI18n.LanguagePref.values();
+		final MenuI18n.LanguagePref cur = MenuI18n.LanguagePref.fromConfig(getMenuLanguage());
+		final int step = delta >= 0 ? 1 : -1;
+		final MenuI18n.LanguagePref next = values[Math.floorMod(cur.ordinal() + step, values.length)];
+		return setMenuLanguage(next.name());
+	}
+
+	public boolean cycleMenuLanguage() {
+		return stepMenuLanguage(1);
 	}
 
 	public View getCurrentView() {
@@ -384,6 +454,7 @@ public final class InGameMenuController {
 		focusedIndex = 0;
 		focusChanged = true;
 		if (nextMode != null && nextMode.isOpen()) {
+			MenuI18n.syncActive(getEffectiveUiLanguage());
 			currentView = View.ROOT;
 			syncInitialMode();
 			clearStatus();
@@ -453,6 +524,7 @@ public final class InGameMenuController {
 		if (state == null || !state.isOpen()) {
 			return;
 		}
+		MenuI18n.syncActive(getEffectiveUiLanguage());
 		if (currentView == View.SKIN_SETTINGS && resolved != View.SKIN_SETTINGS
 				&& skinSettingsController.hasUnsavedOffsetEdits()) {
 			skinSettingsController.cancel();
@@ -560,90 +632,91 @@ public final class InGameMenuController {
 		final MainState current = main.getCurrentState();
 		if (current instanceof BMSPlayer play) {
 			return switch (play.getState()) {
-				case BMSPlayer.STATE_PRELOAD, BMSPlayer.STATE_READY -> "开局前菜单";
-				case BMSPlayer.STATE_PRACTICE -> "练习模式菜单";
-				default -> "游玩中菜单";
+				case BMSPlayer.STATE_PRELOAD, BMSPlayer.STATE_READY -> MenuI18n.t("menu.screen.prePlay");
+				case BMSPlayer.STATE_PRACTICE -> MenuI18n.t("menu.screen.practice");
+				default -> MenuI18n.t("menu.screen.inPlay");
 			};
 		}
 		if (current instanceof MusicSelector) {
-			return "选曲菜单";
+			return MenuI18n.t("menu.screen.musicSelect");
 		}
 		if (current instanceof MusicResult) {
-			return "单曲结算菜单";
+			return MenuI18n.t("menu.screen.musicResult");
 		}
 		if (current instanceof CourseResult) {
-			return "段位结算菜单";
+			return MenuI18n.t("menu.screen.courseResult");
 		}
-		return "系统菜单";
+		return MenuI18n.t("menu.screen.system");
 	}
 
 	public List<RootAction> getRootActions() {
 		final MainState current = main.getCurrentState();
 		final List<RootAction> actions = new ArrayList<>();
 		final boolean canSkin = current != null && current.canSwitchSkinFromMenu();
-		final String pendingHint = isPendingRestartSwitch() ? "重启生效: " + getPendingPlayerSwitchId() : "";
+		final String pendingHint = isPendingRestartSwitch()
+				? MenuI18n.tf("menu.root.pendingRestart", getPendingPlayerSwitchId()) : "";
 		final String randomTrainerHint = buildRandomTrainerRootHint();
 		final String modsHint = buildModsRootHint();
 
 		if (current instanceof BMSPlayer play) {
 			final boolean canRestart = play.canRestartFromInGameMenu();
-			actions.add(new RootAction(RootActionId.RESUME, "继续游玩", true, "ESC"));
-			actions.add(new RootAction(RootActionId.RESTART_PLAY, "重新开始本曲", canRestart,
-					canRestart ? "" : "当前模式不支持重开"));
-			actions.add(new RootAction(RootActionId.ABORT_PLAY, "返回选曲 / 结束本局", true, "长按ESC"));
-			actions.add(new RootAction(RootActionId.PLAY_SETTINGS, "游玩设置", true, "4层设置"));
-			actions.add(new RootAction(RootActionId.RANDOM_TRAINER, "随机与训练", true, randomTrainerHint));
-			actions.add(new RootAction(RootActionId.SKIN_SETTINGS, "皮肤设置", canSkin,
-					canSkin ? "可拖动浮窗" : "当前不可切换"));
-			actions.add(new RootAction(RootActionId.HOTKEY_SETTINGS, "快捷键菜单", true, ""));
-			actions.add(new RootAction(RootActionId.PRESETS, "自定义预设 (1-3)", true, ""));
-			actions.add(new RootAction(RootActionId.SYSTEM_SETTINGS, "系统设置", true, "显示、音频、输入设备、性能监控与按键配置"));
-			actions.add(new RootAction(RootActionId.MODS, "MOD / 插件", true, modsHint));
-			actions.add(new RootAction(RootActionId.PLAYER_PROFILE, "切换玩家", true, pendingHint));
+			actions.add(new RootAction(RootActionId.RESUME, MenuI18n.t("menu.root.resumePlay"), true, "ESC"));
+			actions.add(new RootAction(RootActionId.RESTART_PLAY, MenuI18n.t("menu.root.restartPlay"), canRestart,
+					canRestart ? "" : MenuI18n.t("menu.root.restartUnsupported")));
+			actions.add(new RootAction(RootActionId.ABORT_PLAY, MenuI18n.t("menu.root.abortPlay"), true, MenuI18n.t("menu.root.holdEsc")));
+			actions.add(new RootAction(RootActionId.PLAY_SETTINGS, MenuI18n.t("menu.root.playSettings"), true, MenuI18n.t("menu.root.playSettingsHint")));
+			actions.add(new RootAction(RootActionId.RANDOM_TRAINER, MenuI18n.t("menu.root.randomTrainer"), true, randomTrainerHint));
+			actions.add(new RootAction(RootActionId.SKIN_SETTINGS, MenuI18n.t("menu.root.skinSettings"), canSkin,
+					MenuI18n.t(canSkin ? "menu.root.skinDraggable" : "menu.root.skinUnavailable")));
+			actions.add(new RootAction(RootActionId.HOTKEY_SETTINGS, MenuI18n.t("menu.root.hotkeySettings"), true, ""));
+			actions.add(new RootAction(RootActionId.PRESETS, MenuI18n.t("menu.root.presets"), true, ""));
+			actions.add(new RootAction(RootActionId.SYSTEM_SETTINGS, MenuI18n.t("menu.root.systemSettings"), true, MenuI18n.t("menu.root.systemSettingsHint")));
+			actions.add(new RootAction(RootActionId.MODS, MenuI18n.t("menu.root.mods"), true, modsHint));
+			actions.add(new RootAction(RootActionId.PLAYER_PROFILE, MenuI18n.t("menu.root.playerProfile"), true, pendingHint));
 		} else if (current instanceof MusicSelector) {
-			actions.add(new RootAction(RootActionId.RESUME, "继续选曲", true, "ESC"));
-			actions.add(new RootAction(RootActionId.LIBRARY, "曲库与工具", true, "最近游玩 / 反查 / 扫描 / 刷新表"));
-			actions.add(new RootAction(RootActionId.PLAY_SETTINGS, "游玩设置", true, "4层设置"));
-			actions.add(new RootAction(RootActionId.RANDOM_TRAINER, "随机与训练", true, randomTrainerHint));
-			actions.add(new RootAction(RootActionId.SKIN_SETTINGS, "皮肤设置", canSkin,
-					canSkin ? "可拖动浮窗" : "当前不可切换"));
-			actions.add(new RootAction(RootActionId.HOTKEY_SETTINGS, "快捷键菜单", true, ""));
-			actions.add(new RootAction(RootActionId.PRESETS, "自定义预设 (1-3)", true, ""));
-			actions.add(new RootAction(RootActionId.SYSTEM_SETTINGS, "系统设置", true, "显示、音频、输入设备、性能监控与按键配置"));
-			actions.add(new RootAction(RootActionId.MODS, "MOD / 插件", true, modsHint));
-			actions.add(new RootAction(RootActionId.PLAYER_PROFILE, "切换玩家", true, pendingHint));
-			actions.add(new RootAction(RootActionId.QUIT_GAME, "退出游戏", true, ""));
+			actions.add(new RootAction(RootActionId.RESUME, MenuI18n.t("menu.root.resumeSelect"), true, "ESC"));
+			actions.add(new RootAction(RootActionId.LIBRARY, MenuI18n.t("menu.root.library"), true, MenuI18n.t("menu.root.libraryHint")));
+			actions.add(new RootAction(RootActionId.PLAY_SETTINGS, MenuI18n.t("menu.root.playSettings"), true, MenuI18n.t("menu.root.playSettingsHint")));
+			actions.add(new RootAction(RootActionId.RANDOM_TRAINER, MenuI18n.t("menu.root.randomTrainer"), true, randomTrainerHint));
+			actions.add(new RootAction(RootActionId.SKIN_SETTINGS, MenuI18n.t("menu.root.skinSettings"), canSkin,
+					MenuI18n.t(canSkin ? "menu.root.skinDraggable" : "menu.root.skinUnavailable")));
+			actions.add(new RootAction(RootActionId.HOTKEY_SETTINGS, MenuI18n.t("menu.root.hotkeySettings"), true, ""));
+			actions.add(new RootAction(RootActionId.PRESETS, MenuI18n.t("menu.root.presets"), true, ""));
+			actions.add(new RootAction(RootActionId.SYSTEM_SETTINGS, MenuI18n.t("menu.root.systemSettings"), true, MenuI18n.t("menu.root.systemSettingsHint")));
+			actions.add(new RootAction(RootActionId.MODS, MenuI18n.t("menu.root.mods"), true, modsHint));
+			actions.add(new RootAction(RootActionId.PLAYER_PROFILE, MenuI18n.t("menu.root.playerProfile"), true, pendingHint));
+			actions.add(new RootAction(RootActionId.QUIT_GAME, MenuI18n.t("menu.root.quitGame"), true, ""));
 		} else {
-			actions.add(new RootAction(RootActionId.RESUME, "继续结算", true, "ESC"));
-			actions.add(new RootAction(RootActionId.PLAY_SETTINGS, "游玩设置", true, "4层设置"));
-			actions.add(new RootAction(RootActionId.RANDOM_TRAINER, "随机与训练", true, randomTrainerHint));
-			actions.add(new RootAction(RootActionId.SKIN_SETTINGS, "皮肤设置", canSkin,
-					canSkin ? "可拖动浮窗" : "当前不可切换"));
-			actions.add(new RootAction(RootActionId.HOTKEY_SETTINGS, "快捷键菜单", true, ""));
-			actions.add(new RootAction(RootActionId.PRESETS, "自定义预设 (1-3)", true, ""));
-			actions.add(new RootAction(RootActionId.SYSTEM_SETTINGS, "系统设置", true, "显示、音频、输入设备、性能监控与按键配置"));
-			actions.add(new RootAction(RootActionId.MODS, "MOD / 插件", true, modsHint));
-			actions.add(new RootAction(RootActionId.PLAYER_PROFILE, "切换玩家", true, pendingHint));
-			actions.add(new RootAction(RootActionId.QUIT_GAME, "退出游戏", true, ""));
+			actions.add(new RootAction(RootActionId.RESUME, MenuI18n.t("menu.root.resumeResult"), true, "ESC"));
+			actions.add(new RootAction(RootActionId.PLAY_SETTINGS, MenuI18n.t("menu.root.playSettings"), true, MenuI18n.t("menu.root.playSettingsHint")));
+			actions.add(new RootAction(RootActionId.RANDOM_TRAINER, MenuI18n.t("menu.root.randomTrainer"), true, randomTrainerHint));
+			actions.add(new RootAction(RootActionId.SKIN_SETTINGS, MenuI18n.t("menu.root.skinSettings"), canSkin,
+					MenuI18n.t(canSkin ? "menu.root.skinDraggable" : "menu.root.skinUnavailable")));
+			actions.add(new RootAction(RootActionId.HOTKEY_SETTINGS, MenuI18n.t("menu.root.hotkeySettings"), true, ""));
+			actions.add(new RootAction(RootActionId.PRESETS, MenuI18n.t("menu.root.presets"), true, ""));
+			actions.add(new RootAction(RootActionId.SYSTEM_SETTINGS, MenuI18n.t("menu.root.systemSettings"), true, MenuI18n.t("menu.root.systemSettingsHint")));
+			actions.add(new RootAction(RootActionId.MODS, MenuI18n.t("menu.root.mods"), true, modsHint));
+			actions.add(new RootAction(RootActionId.PLAYER_PROFILE, MenuI18n.t("menu.root.playerProfile"), true, pendingHint));
+			actions.add(new RootAction(RootActionId.QUIT_GAME, MenuI18n.t("menu.root.quitGame"), true, ""));
 		}
 		return actions;
 	}
 
 	private String buildModsRootHint() {
 		final int count = modMenuRegistry.getLoadedMods().size();
-		return count > 0 ? "已加载 " + count + " 个扩展" : "未检测到外部插件";
+		return count > 0 ? MenuI18n.tf("menu.root.modsLoaded", count) : MenuI18n.t("menu.root.modsEmpty");
 	}
 
 	private String buildRandomTrainerRootHint() {
 		final PlayProvenance provenance = randomTrainerMenuController.previewProvenance();
 		if (provenance.source() == PlayProvenance.Source.TRAINING) {
-			return "训练中 · 不计成绩";
+			return MenuI18n.t("menu.root.rtTraining");
 		}
 		final RandomTrainerConfig rtc = randomTrainerMenuController.getConfig();
 		if (!rtc.isDefaultInactive() || provenance.source() != PlayProvenance.Source.STANDARD) {
-			return "已启用";
+			return MenuI18n.t("menu.root.rtEnabled");
 		}
-		return "固定/条件随机与变速判定训练";
+		return MenuI18n.t("menu.root.rtHint");
 	}
 
 	public boolean executeRootAction(RootActionId id) {
@@ -661,7 +734,7 @@ public final class InGameMenuController {
 					closeMenu();
 					return play.restartFromInGameMenu();
 				}
-				setStatus("当前模式或状态下无法重新开始本曲", true);
+				setStatus(MenuI18n.t("menu.root.restartFailed"), true);
 				return false;
 			}
 			case ABORT_PLAY -> {
@@ -674,7 +747,7 @@ public final class InGameMenuController {
 			}
 			case LIBRARY -> {
 				if (!(current instanceof MusicSelector)) {
-					setStatus("曲库与工具仅在选曲界面可用", true);
+					setStatus(MenuI18n.t("menu.root.libraryOnlySelect"), true);
 					return false;
 				}
 				openView(View.LIBRARY);
@@ -690,7 +763,7 @@ public final class InGameMenuController {
 			}
 			case SKIN_SETTINGS -> {
 				if (current == null || !current.canSwitchSkinFromMenu()) {
-					setStatus("当前界面无法打开皮肤设置", true);
+					setStatus(MenuI18n.t("menu.root.skinOpenFailed"), true);
 					return false;
 				}
 				openView(View.SKIN_SETTINGS);
@@ -742,32 +815,32 @@ public final class InGameMenuController {
 		final boolean localRefresh = enclosing == null && barManager != null && barManager.canHandleLocalTableUpdate(selected);
 		final boolean canRefreshTable = enclosing != null || localRefresh;
 		final String refreshHint = enclosing != null
-				? (enclosing.getTitle() != null && !enclosing.getTitle().isBlank() ? enclosing.getTitle() : "当前难度表")
-				: (localRefresh ? "本地难度表" : "请先进入或选中难度表");
+				? (enclosing.getTitle() != null && !enclosing.getTitle().isBlank() ? enclosing.getTitle() : MenuI18n.t("menu.library.currentTable"))
+				: (localRefresh ? MenuI18n.t("menu.library.localTable") : MenuI18n.t("menu.library.selectTableFirst"));
 
 		actions.add(new LibraryAction(
 				LibraryActionId.SORT_RECENT_PLAYED,
-				"最近游玩排序",
+				MenuI18n.t("menu.library.sortRecent"),
 				selector != null && player != null,
-				recentActive ? "当前已启用" : "按最近游玩降序"));
+				MenuI18n.t(recentActive ? "menu.library.sortRecentOn" : "menu.library.sortRecentHint")));
 		actions.add(new LibraryAction(
 				LibraryActionId.CYCLE_SORT,
-				"切换排序方式",
+				MenuI18n.t("menu.library.cycleSort"),
 				selector != null && player != null,
 				currentSortId));
 		actions.add(new LibraryAction(
 				LibraryActionId.LOOKUP_TABLES_AND_COURSES,
-				"难度表 / 段位反查",
+				MenuI18n.t("menu.library.lookup"),
 				hasSelectedSong,
-				hasSelectedSong ? "查看所属难度表与段位" : "请先选中谱面"));
+				MenuI18n.t(hasSelectedSong ? "menu.library.lookupHint" : "menu.library.selectSongFirst")));
 		actions.add(new LibraryAction(
 				LibraryActionId.SCAN_ALL_SONGS,
-				"全根增量扫描曲库",
+				MenuI18n.t("menu.library.scanAll"),
 				selector != null,
-				"仅更新有变更的曲目"));
+				MenuI18n.t("menu.library.scanAllHint")));
 		actions.add(new LibraryAction(
 				LibraryActionId.REFRESH_CURRENT_TABLE,
-				"刷新当前难度表",
+				MenuI18n.t("menu.library.refreshTable"),
 				canRefreshTable,
 				refreshHint));
 		return actions;
@@ -778,7 +851,7 @@ public final class InGameMenuController {
 			return false;
 		}
 		if (!(main.getCurrentState() instanceof MusicSelector selector)) {
-			setStatus("曲库与工具仅在选曲界面可用", true);
+			setStatus(MenuI18n.t("menu.root.libraryOnlySelect"), true);
 			dirty = true;
 			return false;
 		}
@@ -794,7 +867,7 @@ public final class InGameMenuController {
 				if (barManager != null) {
 					barManager.updateBar();
 				}
-				setStatus(saved ? "已启用最近游玩排序 (RECENT_PLAYED)" : "已切换为最近游玩排序（保存配置失败）", !saved);
+				setStatus(MenuI18n.t(saved ? "menu.library.recentEnabled" : "menu.library.recentSaveFailed"), !saved);
 				dirty = true;
 				return true;
 			}
@@ -808,14 +881,14 @@ public final class InGameMenuController {
 				if (barManager != null) {
 					barManager.updateBar();
 				}
-				setStatus(saved ? "当前排序：" + nextSort : "当前排序：" + nextSort + "（保存配置失败）", !saved);
+				setStatus(MenuI18n.tf(saved ? "menu.library.sortChanged" : "menu.library.sortSaveFailed", nextSort), !saved);
 				dirty = true;
 				return true;
 			}
 			case LOOKUP_TABLES_AND_COURSES -> {
 				final Bar selected = barManager != null ? barManager.getSelected() : null;
 				if (!(selected instanceof SongBar sb) || sb.getSongData() == null) {
-					setStatus("请先选中一首谱面再反查", true);
+					setStatus(MenuI18n.t("menu.library.lookupNeedSong"), true);
 					dirty = true;
 					return false;
 				}
@@ -834,7 +907,7 @@ public final class InGameMenuController {
 				final boolean localRefresh = enclosing == null && barManager != null
 						&& barManager.canHandleLocalTableUpdate(selected);
 				if (enclosing == null && !localRefresh) {
-					setStatus("请先进入或选中难度表", true);
+					setStatus(MenuI18n.t("menu.library.selectTableFirst"), true);
 					dirty = true;
 					return false;
 				}
@@ -912,7 +985,7 @@ public final class InGameMenuController {
 		final PlayerConfig player = main.getPlayerConfig();
 		final String skinPath = getActiveSkinPath();
 		if (player == null || skinPath == null) {
-			setStatus("当前模式未选择皮肤，无法切换单皮肤覆盖", true);
+			setStatus(MenuI18n.t("menu.play.skinOverrideNoSkin"), true);
 			return false;
 		}
 		final Mode mode = getActiveMode();
@@ -920,13 +993,13 @@ public final class InGameMenuController {
 		if (changed) {
 			refreshLivePlayAll();
 			if (!persistPlayerConfig()) {
-				setStatus("单皮肤覆盖状态已在内存中切换，但保存到磁盘失败（请检查玩家目录权限）", true);
+				setStatus(MenuI18n.t("menu.play.skinOverrideSaveFailed"), true);
 				dirty = true;
 				return false;
 			}
-			setStatus(enabled ? "已开启单皮肤覆盖（仅保存在玩家档案，不改皮肤文件）" : "已关闭单皮肤覆盖（已恢复跟随上级）", false);
+			setStatus(MenuI18n.t(enabled ? "menu.play.skinOverrideEnabled" : "menu.play.skinOverrideDisabled"), false);
 		} else {
-			setStatus(enabled ? "单皮肤覆盖已开启" : "单皮肤覆盖已关闭", false);
+			setStatus(MenuI18n.t(enabled ? "menu.play.skinOverrideAlreadyOn" : "menu.play.skinOverrideAlreadyOff"), false);
 		}
 		dirty = true;
 		return changed;
@@ -943,17 +1016,17 @@ public final class InGameMenuController {
 			return false;
 		}
 		if (target == SettingTier.SKIN && !isSkinOverrideEnabled()) {
-			setStatus("请先开启「单皮肤覆盖开关」，再将默认保存目标设为单皮肤", true);
+			setStatus(MenuI18n.t("menu.play.saveTargetNeedSkin"), true);
 			dirty = true;
 			return false;
 		}
 		player.getHierarchicalSettings().setDefaultSaveTarget(target);
 		if (!persistPlayerConfig()) {
-			setStatus("默认保存目标已修改但保存到磁盘失败（请检查玩家目录权限）", true);
+			setStatus(MenuI18n.t("menu.play.saveTargetSaveFailed"), true);
 			dirty = true;
 			return false;
 		}
-		setStatus("默认保存目标: " + formatDefaultSaveTarget(target), false);
+		setStatus(MenuI18n.tf("menu.play.saveTargetSet", formatDefaultSaveTarget(target)), false);
 		dirty = true;
 		return true;
 	}
@@ -989,7 +1062,7 @@ public final class InGameMenuController {
 		} else {
 			explicitEditTarget = tier;
 		}
-		setStatus("编辑目标层级: " + formatExplicitEditTarget(explicitEditTarget), false);
+		setStatus(MenuI18n.tf("menu.play.editTargetSet", formatExplicitEditTarget(explicitEditTarget)), false);
 		dirty = true;
 	}
 
@@ -1068,8 +1141,8 @@ public final class InGameMenuController {
 		if (changed) {
 			applyLiveIfImmediate(key);
 			if (target.isPersistent() && !persistPlayerConfig()) {
-				setStatus("「" + labelFor(key) + "」已在内存中更新为 " + formatSettingValue(key, resolver.effectiveValue(key, mode, skinPath))
-						+ "，但保存到磁盘失败（请检查玩家目录权限）", true);
+				setStatus(MenuI18n.tf("menu.play.valueSaveFailed", labelFor(key),
+						formatSettingValue(key, resolver.effectiveValue(key, mode, skinPath))), true);
 				dirty = true;
 				return false;
 			}
@@ -1100,8 +1173,8 @@ public final class InGameMenuController {
 		if (changed) {
 			applyLiveIfImmediate(key);
 			if (target.isPersistent() && !persistPlayerConfig()) {
-				setStatus("「" + labelFor(key) + "」已在内存中更新为 " + formatSettingValue(key, resolver.effectiveValue(key, mode, skinPath))
-						+ "，但保存到磁盘失败（请检查玩家目录权限）", true);
+				setStatus(MenuI18n.tf("menu.play.valueSaveFailed", labelFor(key),
+						formatSettingValue(key, resolver.effectiveValue(key, mode, skinPath))), true);
 				dirty = true;
 				return false;
 			}
@@ -1121,9 +1194,9 @@ public final class InGameMenuController {
 		final boolean changed = resolver.undoSession(key, getActiveMode());
 		if (changed) {
 			applyLiveIfImmediate(key);
-			setStatus("已撤销「" + labelFor(key) + "」的本局临时覆盖", false);
+			setStatus(MenuI18n.tf("menu.play.undoSessionDone", labelFor(key)), false);
 		} else {
-			setStatus("「" + labelFor(key) + "」当前无本局临时覆盖", false);
+			setStatus(MenuI18n.tf("menu.play.undoSessionNone", labelFor(key)), false);
 		}
 		dirty = true;
 		return changed;
@@ -1138,9 +1211,9 @@ public final class InGameMenuController {
 		final boolean changed = resolver.undoSession(getActiveMode());
 		if (changed) {
 			refreshLivePlayAll();
-			setStatus("已撤销当前模式的全部本局临时修改", false);
+			setStatus(MenuI18n.t("menu.play.undoAllDone"), false);
 		} else {
-			setStatus("当前无本局临时修改", false);
+			setStatus(MenuI18n.t("menu.play.undoAllNone"), false);
 		}
 		dirty = true;
 		return changed;
@@ -1168,26 +1241,27 @@ public final class InGameMenuController {
 			return false;
 		}
 		if (tierToClear == SettingTier.DEFAULT || !key.allows(tierToClear)) {
-			setStatus("「" + labelFor(key) + "」已处于默认继承状态", false);
+			setStatus(MenuI18n.tf("menu.play.inheritAlreadyDefault", labelFor(key)), false);
 			dirty = true;
 			return false;
 		}
 
 		final boolean changed = resolver.resetToInherit(key, tierToClear, mode, skinPath);
 		if (!changed) {
-			setStatus("「" + labelFor(key) + "」在「" + tierLabel(tierToClear) + "」层无独立覆盖，已在跟随上级", false);
+			setStatus(MenuI18n.tf("menu.play.inheritNoOverride", labelFor(key), tierLabel(tierToClear)), false);
 			dirty = true;
 			return false;
 		}
 		applyLiveIfImmediate(key);
 		if (tierToClear.isPersistent() && !persistPlayerConfig()) {
-			setStatus("「" + labelFor(key) + "」已在内存中恢复跟随，但保存到磁盘失败（请检查玩家目录权限）", true);
+			setStatus(MenuI18n.tf("menu.play.inheritSaveFailed", labelFor(key)), true);
 			dirty = true;
 			return false;
 		}
 		final ResolvedSetting<Object> after = resolver.resolve(key, mode, skinPath);
-		setStatus("「" + labelFor(key) + "」已清除「" + tierLabel(tierToClear) + "」覆盖 → 跟随 "
-				+ tierLabel(after.sourceTier()) + " (" + formatSettingValue(key, after.effectiveValue()) + ")", false);
+		setStatus(MenuI18n.tf("menu.play.inheritDone",
+				labelFor(key), tierLabel(tierToClear), tierLabel(after.sourceTier()),
+				formatSettingValue(key, after.effectiveValue())), false);
 		dirty = true;
 		return true;
 	}
@@ -1212,12 +1286,12 @@ public final class InGameMenuController {
 		resolver.resetToDefault(key, target, mode, skinPath);
 		applyLiveIfImmediate(key);
 		if (target.isPersistent() && !persistPlayerConfig()) {
-			setStatus("「" + labelFor(key) + "」已在内存中恢复默认，但保存到磁盘失败（请检查玩家目录权限）", true);
+			setStatus(MenuI18n.tf("menu.play.defaultSaveFailed", labelFor(key)), true);
 			dirty = true;
 			return false;
 		}
-		setStatus("「" + labelFor(key) + "」已在 " + tierLabel(target) + " 层恢复默认值 ("
-				+ formatSettingValue(key, key.defaultValue()) + ")", false);
+		setStatus(MenuI18n.tf("menu.play.defaultDone",
+				labelFor(key), tierLabel(target), formatSettingValue(key, key.defaultValue())), false);
 		dirty = true;
 		return true;
 	}
@@ -1248,20 +1322,20 @@ public final class InGameMenuController {
 		if (explicitEditTarget == null) {
 			final SettingTier autoTarget = resolved.saveTarget();
 			if (autoTarget == SettingTier.SKIN && (skinPath == null || !isSkinOverrideEnabled())) {
-				setStatus("单皮肤覆盖未开启，请先开启「单皮肤覆盖开关」", true);
+				setStatus(MenuI18n.t("menu.play.needSkinOverride"), true);
 				dirty = true;
 				return null;
 			}
 			return autoTarget;
 		}
 		if (!key.allows(explicitEditTarget)) {
-			setStatus("「" + labelFor(key) + "」不支持写入「" + tierLabel(explicitEditTarget)
-					+ "」层（仅支持：" + allowedTiersLabel(key) + "）", true);
+			setStatus(MenuI18n.tf("menu.play.tierNotAllowed",
+					labelFor(key), tierLabel(explicitEditTarget), allowedTiersLabel(key)), true);
 			dirty = true;
 			return null;
 		}
 		if (explicitEditTarget == SettingTier.SKIN && (skinPath == null || !isSkinOverrideEnabled())) {
-			setStatus("请先开启「单皮肤覆盖开关」，再写入单皮肤层（不改皮肤文件）", true);
+			setStatus(MenuI18n.t("menu.play.needSkinOverrideWrite"), true);
 			dirty = true;
 			return null;
 		}
@@ -1277,7 +1351,7 @@ public final class InGameMenuController {
 	public void setPresetApplyTarget(SettingTier tier) {
 		if (tier != null && tier.isWritable()) {
 			presetApplyTarget = tier;
-			setStatus("预设应用目标层级: " + tierLabel(tier), false);
+			setStatus(MenuI18n.tf("menu.preset.targetSet", tierLabel(tier)), false);
 			dirty = true;
 		}
 	}
@@ -1303,10 +1377,10 @@ public final class InGameMenuController {
 		final HierarchicalSettingsConfig h = player.getHierarchicalSettings();
 		for (int slot = 0; slot < HierarchicalSettingsConfig.PRESET_COUNT; slot++) {
 			final CustomPresetSlot p = h.getPreset(slot);
-			final String displayName = p.getName().isEmpty() ? ("预设 " + (slot + 1)) : p.getName();
+			final String displayName = p.getName().isEmpty() ? MenuI18n.tf("menu.preset.defaultName", slot + 1) : p.getName();
 			final int count = p.getValues().keys().size();
 			final String summary = p.isEmpty()
-					? "空槽位"
+					? MenuI18n.t("menu.preset.empty")
 					: buildPresetSummary(p, count);
 			rows.add(new PresetRow(slot, displayName, p.isEmpty(), count, summary));
 		}
@@ -1316,7 +1390,7 @@ public final class InGameMenuController {
 	private static String buildPresetSummary(CustomPresetSlot slot, int keyCount) {
 		final PlaySettingsLayer values = slot.getValues();
 		final StringBuilder sb = new StringBuilder();
-		sb.append(keyCount).append(" 项");
+		sb.append(MenuI18n.tf("menu.preset.itemCount", keyCount));
 		final Object hs = values.get(PlaySettingKey.HISPEED);
 		final Object dur = values.get(PlaySettingKey.DURATION);
 		final Object lc = values.get(PlaySettingKey.LANECOVER);
@@ -1344,14 +1418,14 @@ public final class InGameMenuController {
 		final Mode mode = getActiveMode();
 		final String name = (customName != null && !customName.isBlank())
 				? customName
-				: ("预设 " + (slot + 1) + " (" + mode.name() + ")");
+				: MenuI18n.tf("menu.preset.defaultNameMode", slot + 1, mode.name());
 		resolver.savePreset(slot, name, mode, getActiveSkinPath());
 		if (!persistPlayerConfig()) {
-			setStatus("预设 " + (slot + 1) + " 已写入内存，但保存到磁盘失败（请检查玩家目录权限）", true);
+			setStatus(MenuI18n.tf("menu.preset.saveFailed", slot + 1), true);
 			dirty = true;
 			return false;
 		}
-		setStatus("已将当前生效设置保存到预设 " + (slot + 1), false);
+		setStatus(MenuI18n.tf("menu.preset.saved", slot + 1), false);
 		dirty = true;
 		return true;
 	}
@@ -1363,24 +1437,24 @@ public final class InGameMenuController {
 		final SettingTier effectiveTarget = (targetTier != null && targetTier.isWritable()) ? targetTier : presetApplyTarget;
 		final String skinPath = getActiveSkinPath();
 		if (effectiveTarget == SettingTier.SKIN && (skinPath == null || !isSkinOverrideEnabled())) {
-			setStatus("应用到单皮肤层前请先开启「单皮肤覆盖开关」", true);
+			setStatus(MenuI18n.t("menu.preset.applyNeedSkin"), true);
 			dirty = true;
 			return false;
 		}
 		final SettingsResolver resolver = main.createSettingsResolver();
 		final boolean applied = resolver.applyPreset(slot, effectiveTarget, getActiveMode(), skinPath);
 		if (!applied) {
-			setStatus("预设 " + (slot + 1) + " 为空，无法应用", true);
+			setStatus(MenuI18n.tf("menu.preset.applyEmpty", slot + 1), true);
 			dirty = true;
 			return false;
 		}
 		refreshLivePlayAll();
 		if (effectiveTarget.isPersistent() && !persistPlayerConfig()) {
-			setStatus("预设 " + (slot + 1) + " 已在内存中生效，但保存到磁盘失败（请检查玩家目录权限）", true);
+			setStatus(MenuI18n.tf("menu.preset.applySaveFailed", slot + 1), true);
 			dirty = true;
 			return false;
 		}
-		setStatus("已将预设 " + (slot + 1) + " 应用到 " + tierLabel(effectiveTarget) + " 层", false);
+		setStatus(MenuI18n.tf("menu.preset.applied", slot + 1, tierLabel(effectiveTarget)), false);
 		dirty = true;
 		return true;
 	}
@@ -1392,11 +1466,11 @@ public final class InGameMenuController {
 		final SettingsResolver resolver = main.createSettingsResolver();
 		resolver.clearPreset(slot);
 		if (!persistPlayerConfig()) {
-			setStatus("预设 " + (slot + 1) + " 已在内存中清空，但保存到磁盘失败（请检查玩家目录权限）", true);
+			setStatus(MenuI18n.tf("menu.preset.clearSaveFailed", slot + 1), true);
 			dirty = true;
 			return false;
 		}
-		setStatus("已清空预设 " + (slot + 1), false);
+		setStatus(MenuI18n.tf("menu.preset.cleared", slot + 1), false);
 		dirty = true;
 		return true;
 	}
@@ -1434,17 +1508,17 @@ public final class InGameMenuController {
 		if (pending == null) {
 			return "";
 		}
-		return "当前玩家: " + getActivePlayerId() + " → 下次启动玩家: " + pending + "（重启游戏后生效）";
+		return MenuI18n.tf("menu.profile.pendingBanner", getActivePlayerId(), pending);
 	}
 
 	/**
 	 * Prepares and stages a switch to {@code targetPlayerId} while keeping the menu open on
-	 * {@link View#PLAYER_PROFILE} so the user immediately sees the「重启生效」banner and Cancel button.
+	 * {@link View#PLAYER_PROFILE} so the user immediately sees the pending-restart banner and Cancel button.
 	 */
 	public PlayerProfileSwitchHelper.CommitResult requestSwitchToPlayer(String targetPlayerId) {
 		final String activeId = getActivePlayerId();
 		if (targetPlayerId == null || targetPlayerId.isEmpty()) {
-			setStatus("请选择有效的玩家档案", true);
+			setStatus(MenuI18n.t("menu.profile.invalidId"), true);
 			dirty = true;
 			return new PlayerProfileSwitchHelper.CommitResult(
 					PlayerProfileSwitchHelper.CommitStatus.FAILED, activeId, getPendingPlayerSwitchId(),
@@ -1458,7 +1532,7 @@ public final class InGameMenuController {
 						activeId, getPendingPlayerSwitchId(),
 						cancelled ? List.of() : List.of("could not cancel pending player switch"));
 			}
-			setStatus("当前已处于玩家档案「" + activeId + "」", false);
+			setStatus(MenuI18n.tf("menu.profile.alreadyActive", activeId), false);
 			dirty = true;
 			return new PlayerProfileSwitchHelper.CommitResult(
 					PlayerProfileSwitchHelper.CommitStatus.APPLIED_IMMEDIATELY, activeId, null, List.of());
@@ -1467,7 +1541,7 @@ public final class InGameMenuController {
 		final PlayerProfileSwitchHelper.SwitchResult prepared = main.preparePlayerProfileSwitch(targetPlayerId);
 		if (!prepared.ok()) {
 			final String reason = String.join("; ", prepared.problems());
-			setStatus("切换玩家失败: " + reason, true);
+			setStatus(MenuI18n.tf("menu.profile.switchFailed", reason), true);
 			dirty = true;
 			return new PlayerProfileSwitchHelper.CommitResult(
 					PlayerProfileSwitchHelper.CommitStatus.FAILED, activeId, getPendingPlayerSwitchId(), prepared.problems());
@@ -1477,14 +1551,14 @@ public final class InGameMenuController {
 		if (result.isSuccess()) {
 			clearModDetailAndBumpEpoch();
 			final String pending = result.pendingPlayerId();
-			setStatus("已预设下次启动切换至「" + pending + "」（重启游戏后生效）", false);
+			setStatus(MenuI18n.tf("menu.profile.staged", pending), false);
 			if (main.getMessageRenderer() != null) {
 				main.getMessageRenderer().addMessage(
-						"下次启动将切换玩家: " + pending + "（重启生效）", 4500, Color.LIME, 1);
+						MenuI18n.tf("menu.profile.stagedToast", pending), 4500, Color.LIME, 1);
 			}
 		} else {
 			final String reason = String.join("; ", result.problems());
-			setStatus("切换玩家失败: " + reason, true);
+			setStatus(MenuI18n.tf("menu.profile.switchFailed", reason), true);
 		}
 		dirty = true;
 		return result;
@@ -1492,19 +1566,19 @@ public final class InGameMenuController {
 
 	public boolean cancelPendingSwitch() {
 		if (!isPendingRestartSwitch()) {
-			setStatus("当前无待生效的玩家切换", false);
+			setStatus(MenuI18n.t("menu.profile.noPending"), false);
 			dirty = true;
 			return true;
 		}
 		final String wasPending = getPendingPlayerSwitchId();
 		final boolean ok = main.cancelPendingPlayerProfileSwitch();
 		if (ok) {
-			setStatus("已取消切换至「" + wasPending + "」，继续保持当前玩家「" + getActivePlayerId() + "」", false);
+			setStatus(MenuI18n.tf("menu.profile.cancelled", wasPending, getActivePlayerId()), false);
 			if (main.getMessageRenderer() != null) {
-				main.getMessageRenderer().addMessage("已取消待生效的玩家切换", 3000, Color.CYAN, 1);
+				main.getMessageRenderer().addMessage(MenuI18n.t("menu.profile.cancelledToast"), 3000, Color.CYAN, 1);
 			}
 		} else {
-			setStatus("取消待切换失败，请检查 config_sys.json 写入权限", true);
+			setStatus(MenuI18n.t("menu.profile.cancelFailed"), true);
 		}
 		dirty = true;
 		return ok;
@@ -1556,7 +1630,7 @@ public final class InGameMenuController {
 				if (selected.enabled()) {
 					executeRootAction(selected.id());
 				} else {
-					setStatus(selected.hint().isEmpty() ? "当前选项不可用" : selected.hint(), true);
+					setStatus(selected.hint().isEmpty() ? MenuI18n.t("common.optionUnavailable") : selected.hint(), true);
 				}
 			}
 			default -> {
@@ -1608,7 +1682,7 @@ public final class InGameMenuController {
 				if (selected.enabled()) {
 					executeLibraryAction(selected.id());
 				} else {
-					setStatus(selected.hint().isEmpty() ? "当前选项不可用" : selected.hint(), true);
+					setStatus(selected.hint().isEmpty() ? MenuI18n.t("common.optionUnavailable") : selected.hint(), true);
 				}
 			}
 			default -> {
@@ -1765,22 +1839,37 @@ public final class InGameMenuController {
 	private void handleSystemSettingsNav(InGameMenuState.PrePlayNavAction action) {
 		final SystemSettingsController sys = main.getSystemSettingsController();
 		final List<SystemSettingsController.SettingRow> rows = sys.getActiveRows();
-		if (rows.isEmpty()) {
+		final boolean hasLangRow = sys.getActiveTab() == SystemSettingsController.Tab.DISPLAY;
+		final int offset = hasLangRow ? 1 : 0;
+		final int total = rows.size() + offset;
+		if (total <= 0) {
 			return;
 		}
-		clampFocus(rows.size());
-		final SystemSettingsController.SettingRow focused = rows.get(focusedIndex);
+		clampFocus(total);
+		if (action == InGameMenuState.PrePlayNavAction.UP) {
+			setAdjustMode(false);
+			focusedIndex = Math.floorMod(focusedIndex - 1, total);
+			focusChanged = true;
+			return;
+		}
+		if (action == InGameMenuState.PrePlayNavAction.DOWN) {
+			setAdjustMode(false);
+			focusedIndex = Math.floorMod(focusedIndex + 1, total);
+			focusChanged = true;
+			return;
+		}
+		if (hasLangRow && focusedIndex == 0) {
+			switch (action) {
+				case LEFT -> stepMenuLanguage(-1);
+				case RIGHT -> stepMenuLanguage(1);
+				case CONFIRM -> cycleMenuLanguage();
+				default -> {
+				}
+			}
+			return;
+		}
+		final SystemSettingsController.SettingRow focused = rows.get(focusedIndex - offset);
 		switch (action) {
-			case UP -> {
-				setAdjustMode(false);
-				focusedIndex = Math.floorMod(focusedIndex - 1, rows.size());
-				focusChanged = true;
-			}
-			case DOWN -> {
-				setAdjustMode(false);
-				focusedIndex = Math.floorMod(focusedIndex + 1, rows.size());
-				focusChanged = true;
-			}
 			case LEFT -> {
 				if (focused.enabled() && (focused.kind() == SystemSettingsController.RowKind.CHOICE
 						|| focused.kind() == SystemSettingsController.RowKind.STEPPER)) {
@@ -1895,7 +1984,7 @@ public final class InGameMenuController {
 			case LANECOVER_MARGIN_HIGH -> roundFloat(((Number) currentValue).floatValue() + dir * 0.005f, 1000f);
 			case LANECOVER_SWITCH_DURATION -> ((Number) currentValue).intValue() + dir * 50;
 			case CONSTANT_FADEIN_TIME -> ((Number) currentValue).intValue() + dir * 10;
-			case NOTE_VISIBILITY -> Math.floorMod(((Number) currentValue).intValue() + dir, NOTE_VISIBILITY_LABELS.length);
+			case NOTE_VISIBILITY -> Math.floorMod(((Number) currentValue).intValue() + dir, NOTE_VISIBILITY_KEYS.length);
 			case JUDGETIMING -> ((Number) currentValue).intValue() + dir;
 			case ESC_ABORT_PRESS_DURATION -> ((Number) currentValue).intValue() + dir * 100;
 			case ENABLE_LANECOVER, ENABLE_LIFT, ENABLE_HIDDEN, CONSTANT, HISPEED_AUTO_ADJUST,
@@ -1909,27 +1998,27 @@ public final class InGameMenuController {
 
 	public static String labelFor(PlaySettingKey key) {
 		return switch (key) {
-			case HISPEED -> "变速倍率 (HI-SPEED)";
-			case DURATION -> "绿数字 (DURATION)";
-			case FIX_HISPEED -> "变速固定方式 (HS-FIX)";
-			case HISPEED_MARGIN -> "变速调整步长";
-			case LANECOVER -> "遮挡帘高度 (LANECOVER)";
-			case ENABLE_LANECOVER -> "启用遮挡帘";
-			case LIFT -> "判定线抬高 (LIFT)";
-			case ENABLE_LIFT -> "启用 LIFT";
-			case HIDDEN -> "底部隐藏 (HIDDEN)";
-			case ENABLE_HIDDEN -> "启用 HIDDEN";
-			case LANECOVER_MARGIN_LOW -> "遮挡微调步长";
-			case LANECOVER_MARGIN_HIGH -> "遮挡快速步长";
-			case LANECOVER_SWITCH_DURATION -> "遮挡加速阈值 (ms)";
-			case CONSTANT -> "恒定流速 (CONSTANT)";
-			case CONSTANT_FADEIN_TIME -> "恒定渐入时间 (ms)";
-			case NOTE_VISIBILITY -> "音符可见模式";
-			case HISPEED_AUTO_ADJUST -> "改遮挡自动调速";
-			case ANALOG_SCRATCH_HISPEED -> "模拟皿调速";
-			case JUDGETIMING -> "判定偏移 (ms)";
-			case AUTO_JUDGETIMING -> "判定偏移自动调整";
-			case ESC_ABORT_PRESS_DURATION -> "长按 ESC 中止时长 (ms)";
+			case HISPEED -> MenuI18n.t("menu.play.key.hispeed");
+			case DURATION -> MenuI18n.t("menu.play.key.duration");
+			case FIX_HISPEED -> MenuI18n.t("menu.play.key.fixHispeed");
+			case HISPEED_MARGIN -> MenuI18n.t("menu.play.key.hispeedMargin");
+			case LANECOVER -> MenuI18n.t("menu.play.key.lanecover");
+			case ENABLE_LANECOVER -> MenuI18n.t("menu.play.key.enableLanecover");
+			case LIFT -> MenuI18n.t("menu.play.key.lift");
+			case ENABLE_LIFT -> MenuI18n.t("menu.play.key.enableLift");
+			case HIDDEN -> MenuI18n.t("menu.play.key.hidden");
+			case ENABLE_HIDDEN -> MenuI18n.t("menu.play.key.enableHidden");
+			case LANECOVER_MARGIN_LOW -> MenuI18n.t("menu.play.key.lanecoverMarginLow");
+			case LANECOVER_MARGIN_HIGH -> MenuI18n.t("menu.play.key.lanecoverMarginHigh");
+			case LANECOVER_SWITCH_DURATION -> MenuI18n.t("menu.play.key.lanecoverSwitchDuration");
+			case CONSTANT -> MenuI18n.t("menu.play.key.constant");
+			case CONSTANT_FADEIN_TIME -> MenuI18n.t("menu.play.key.constantFadein");
+			case NOTE_VISIBILITY -> MenuI18n.t("menu.play.key.noteVisibility");
+			case HISPEED_AUTO_ADJUST -> MenuI18n.t("menu.play.key.hispeedAutoAdjust");
+			case ANALOG_SCRATCH_HISPEED -> MenuI18n.t("menu.play.key.analogScratchHispeed");
+			case JUDGETIMING -> MenuI18n.t("menu.play.key.judgetiming");
+			case AUTO_JUDGETIMING -> MenuI18n.t("menu.play.key.autoJudgetiming");
+			case ESC_ABORT_PRESS_DURATION -> MenuI18n.t("menu.play.key.escAbortDuration");
 		};
 	}
 
@@ -1947,7 +2036,7 @@ public final class InGameMenuController {
 			}
 			case NOTE_VISIBILITY -> {
 				int idx = ((Number) value).intValue();
-				yield idx >= 0 && idx < NOTE_VISIBILITY_LABELS.length ? NOTE_VISIBILITY_LABELS[idx] : String.valueOf(idx);
+				yield idx >= 0 && idx < NOTE_VISIBILITY_KEYS.length ? MenuI18n.t(NOTE_VISIBILITY_KEYS[idx]) : String.valueOf(idx);
 			}
 			case DURATION, LANECOVER_SWITCH_DURATION, CONSTANT_FADEIN_TIME, ESC_ABORT_PRESS_DURATION ->
 					((Number) value).intValue() + " ms";
@@ -1956,7 +2045,7 @@ public final class InGameMenuController {
 				yield (v > 0 ? "+" : "") + v + " ms";
 			}
 			case ENABLE_LANECOVER, ENABLE_LIFT, ENABLE_HIDDEN, CONSTANT, HISPEED_AUTO_ADJUST,
-					ANALOG_SCRATCH_HISPEED, AUTO_JUDGETIMING -> Boolean.TRUE.equals(value) ? "开" : "关";
+					ANALOG_SCRATCH_HISPEED, AUTO_JUDGETIMING -> MenuI18n.t(Boolean.TRUE.equals(value) ? "common.on" : "common.off");
 		};
 	}
 
@@ -1976,14 +2065,14 @@ public final class InGameMenuController {
 
 	public static String tierLabel(SettingTier tier) {
 		if (tier == null) {
-			return "自动";
+			return MenuI18n.t("menu.play.tier.auto");
 		}
 		return switch (tier) {
-			case DEFAULT -> "默认";
-			case GLOBAL -> "全局";
-			case MODE -> "模式";
-			case SKIN -> "单皮肤";
-			case SESSION -> "本局";
+			case DEFAULT -> MenuI18n.t("menu.play.tier.default");
+			case GLOBAL -> MenuI18n.t("menu.play.tier.global");
+			case MODE -> MenuI18n.t("menu.play.tier.mode");
+			case SKIN -> MenuI18n.t("menu.play.tier.skin");
+			case SESSION -> MenuI18n.t("menu.play.tier.session");
 		};
 	}
 
@@ -1992,32 +2081,32 @@ public final class InGameMenuController {
 			return "";
 		}
 		return switch (timing) {
-			case IMMEDIATE -> "立即生效";
-			case NEXT_PLAY -> "下局生效";
-			case RESTART -> "重启生效";
+			case IMMEDIATE -> MenuI18n.t("menu.play.timing.immediate");
+			case NEXT_PLAY -> MenuI18n.t("menu.play.timing.nextPlay");
+			case RESTART -> MenuI18n.t("menu.play.timing.restart");
 		};
 	}
 
 	public static String formatDefaultSaveTarget(SettingTier tier) {
 		if (tier == SettingTier.SESSION) {
-			return "本局临时";
+			return MenuI18n.t("menu.play.saveTarget.session");
 		}
 		if (tier == SettingTier.SKIN) {
-			return "仅当前皮肤";
+			return MenuI18n.t("menu.play.saveTarget.skin");
 		}
-		return "跟随来源";
+		return MenuI18n.t("menu.play.saveTarget.follow");
 	}
 
 	public static String formatExplicitEditTarget(SettingTier tier) {
 		if (tier == null) {
-			return "自动跟随目标";
+			return MenuI18n.t("menu.play.editTarget.auto");
 		}
 		return switch (tier) {
-			case GLOBAL -> "全局";
-			case MODE -> "当前模式";
-			case SKIN -> "单皮肤";
-			case SESSION -> "仅本局";
-			default -> "自动跟随目标";
+			case GLOBAL -> MenuI18n.t("menu.play.editTarget.global");
+			case MODE -> MenuI18n.t("menu.play.editTarget.mode");
+			case SKIN -> MenuI18n.t("menu.play.editTarget.skin");
+			case SESSION -> MenuI18n.t("menu.play.editTarget.session");
+			default -> MenuI18n.t("menu.play.editTarget.auto");
 		};
 	}
 }

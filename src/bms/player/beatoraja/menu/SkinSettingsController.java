@@ -331,7 +331,7 @@ public final class SkinSettingsController {
 		clearStatus();
 
 		if (boundState == null || !boundState.canSwitchSkinFromMenu() || boundSkin == null) {
-			setStatus("当前界面不支持切换或调整皮肤", true);
+			setStatus(MenuI18n.t("skin.status.unsupported"), true);
 			return;
 		}
 
@@ -357,7 +357,7 @@ public final class SkinSettingsController {
 			file.selectedIndex = file.initialIndex;
 		}
 		selectedSkinIndex = activeSkinIndex;
-		setStatus("已撤销未应用的皮肤改动", false);
+		setStatus(MenuI18n.t("skin.status.reverted"), false);
 	}
 
 	/**
@@ -366,7 +366,7 @@ public final class SkinSettingsController {
 	 */
 	public boolean applyLive() {
 		if (boundState == null || !boundState.canSwitchSkinFromMenu()) {
-			setStatus("当前界面无法应用皮肤设置", true);
+			setStatus(MenuI18n.t("skin.status.cannotApply"), true);
 			return false;
 		}
 
@@ -389,18 +389,20 @@ public final class SkinSettingsController {
 			refresh(false);
 			if (persistFailed) {
 				setStatus(switching
-						? ("皮肤已切换为 " + appliedName + "，但保存玩家配置失败（下次启动可能无法保留）")
-						: ("皮肤设置已应用，但保存玩家配置失败（下次启动可能无法保留）"), true);
+						? MenuI18n.tf("skin.status.switchedSaveFailed", appliedName)
+						: MenuI18n.t("skin.status.appliedSaveFailed"), true);
 				return false;
 			}
-			setStatus(switching ? ("已切换皮肤: " + appliedName) : ("已应用皮肤设置: " + appliedName), false);
+			setStatus(switching
+					? MenuI18n.tf("skin.status.switched", appliedName)
+					: MenuI18n.tf("skin.status.applied", appliedName), false);
 			return true;
 		}
 		// Keep previous skin and clean original offsets; reset draft offset values to match restored live offsets.
 		for (MutableOffset offset : offsets) {
 			offset.revertAll();
 		}
-		setStatus(switching ? "切换皮肤失败，已保留原皮肤" : "应用皮肤设置失败，已保留原皮肤", true);
+		setStatus(MenuI18n.t(switching ? "skin.status.switchFailed" : "skin.status.applyFailed"), true);
 		return false;
 	}
 
@@ -442,18 +444,20 @@ public final class SkinSettingsController {
 
 	public String getScreenLabel() {
 		if (boundState instanceof BMSPlayer) {
-			return activeSkinType != null ? ("游玩 (" + activeSkinType.getName() + ")") : "游玩";
+			return activeSkinType != null
+					? MenuI18n.tf("skin.screen.playType", activeSkinType.getName())
+					: MenuI18n.t("skin.screen.play");
 		}
 		if (boundState instanceof MusicSelector) {
-			return "选曲";
+			return MenuI18n.t("skin.screen.select");
 		}
 		if (boundState instanceof MusicResult) {
-			return "单曲结算";
+			return MenuI18n.t("skin.screen.result");
 		}
 		if (boundState instanceof CourseResult) {
-			return "段位结算";
+			return MenuI18n.t("skin.screen.courseResult");
 		}
-		return activeSkinType != null ? activeSkinType.getName() : "皮肤";
+		return activeSkinType != null ? activeSkinType.getName() : MenuI18n.t("skin.screen.default");
 	}
 
 	public String getSideLabel() {
@@ -467,7 +471,7 @@ public final class SkinSettingsController {
 		if (activeSkinPath != null && !activeSkinPath.isEmpty()) {
 			return Path.of(activeSkinPath).getFileName().toString();
 		}
-		return "当前皮肤";
+		return MenuI18n.t("skin.currentFallback");
 	}
 
 	public String getSelectedSkinName() {
@@ -505,7 +509,7 @@ public final class SkinSettingsController {
 	public boolean stepSkin(int direction) {
 		if (availableSkins.size() <= 1 || direction == 0) {
 			if (availableSkins.size() <= 1) {
-				setStatus("当前界面没有其他兼容皮肤", false);
+				setStatus(MenuI18n.t("skin.status.noOtherSkins"), false);
 			}
 			return false;
 		}
@@ -520,9 +524,9 @@ public final class SkinSettingsController {
 		}
 		selectedSkinIndex = index;
 		if (isSwitchingToDifferentSkin()) {
-			setStatus("待切换皮肤: " + getSelectedSkinName() + "（点击「立即应用/切换」生效，将沿用该皮肤的独立设置）", false);
+			setStatus(MenuI18n.tf("skin.status.pendingSwitch", getSelectedSkinName()), false);
 		} else {
-			setStatus("当前皮肤: " + getActiveSkinName(), false);
+			setStatus(MenuI18n.tf("skin.status.currentSkin", getActiveSkinName()), false);
 		}
 		return true;
 	}
@@ -549,7 +553,7 @@ public final class SkinSettingsController {
 				? (delta > 0 ? 0 : opt.labels.size() - 1)
 				: Math.floorMod(opt.selectedIndex + (delta > 0 ? 1 : -1), opt.labels.size());
 		opt.selectedIndex = next;
-		setStatus(opt.name + " = " + opt.currentLabel() + "（点击「立即应用/切换」生效）", false);
+		setStatus(MenuI18n.tf("skin.status.optionChanged", opt.name, opt.currentLabel()), false);
 		return true;
 	}
 
@@ -573,7 +577,7 @@ public final class SkinSettingsController {
 				? (delta > 0 ? 0 : file.choices.size() - 1)
 				: Math.floorMod(file.selectedIndex + (delta > 0 ? 1 : -1), file.choices.size());
 		file.selectedIndex = next;
-		setStatus(file.name + " = " + file.currentChoice() + "（点击「立即应用/切换」生效）", false);
+		setStatus(MenuI18n.tf("skin.status.optionChanged", file.name, file.currentChoice()), false);
 		return true;
 	}
 
@@ -597,8 +601,8 @@ public final class SkinSettingsController {
 		if (!offset.step(axisIndex, delta)) {
 			return false;
 		}
-		setStatus(offset.definition.name + " " + AXIS_LABELS[axisIndex] + " = " + offset.values[axisIndex]
-				+ "（已实时预览，点击「立即应用/切换」保存）", false);
+		setStatus(MenuI18n.tf("skin.status.offsetPreview",
+				offset.definition.name, AXIS_LABELS[axisIndex], offset.values[axisIndex]), false);
 		return true;
 	}
 
@@ -897,12 +901,12 @@ public final class SkinSettingsController {
 
 	private static String skinDisplayName(SkinHeader header) {
 		if (header == null) {
-			return "当前皮肤";
+			return MenuI18n.t("skin.currentFallback");
 		}
 		if (header.getName() != null && !header.getName().isBlank()) {
 			return header.getName();
 		}
-		return header.getPath() != null ? header.getPath().getFileName().toString() : "当前皮肤";
+		return header.getPath() != null ? header.getPath().getFileName().toString() : MenuI18n.t("skin.currentFallback");
 	}
 
 	private void setStatus(String message, boolean error) {

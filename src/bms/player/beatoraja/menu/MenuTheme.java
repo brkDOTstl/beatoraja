@@ -142,7 +142,7 @@ final class MenuTheme implements Disposable {
 		cText = Color.valueOf(light ? "1E2B3D" : "F1F5F9");
 		cSoft = Color.valueOf(light ? "475A73" : "A8B9CE");
 		cMuted = Color.valueOf(light ? "6E819B" : "72859E");
-		cGold = Color.valueOf(light ? "EAB308" : "FACC15");
+		cGold = Color.valueOf(light ? "B45309" : "F5B731");
 		cDanger = Color.valueOf(light ? "DC2626" : "F87171");
 		cInvalidBg = Color.valueOf(light ? "FEE2E2" : "731F1F");
 		cKeyWhiteFill = Color.valueOf(light ? "FFFFFF" : "F2F6FB");

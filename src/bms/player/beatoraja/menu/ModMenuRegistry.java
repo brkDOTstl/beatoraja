@@ -137,12 +137,12 @@ public final class ModMenuRegistry {
 					final RegisteredMod existing = entries.get(i);
 					if (id.equals(existing.id())) {
 						duplicateFound = true;
-						entries.set(i, downgradeError(existing, "MOD ID 冲突: " + id));
+						entries.set(i, downgradeError(existing, MenuI18n.tf("mod.err.conflict", id)));
 					}
 				}
 			}
 			final RegisteredMod toStore = duplicateFound
-					? downgradeError(validated, "MOD ID 冲突: " + id)
+					? downgradeError(validated, MenuI18n.tf("mod.err.conflict", id))
 					: validated;
 			entries.add(toStore);
 			return toStore;
@@ -186,68 +186,68 @@ public final class ModMenuRegistry {
 
 	public static ModStateSnapshot safeReadState(RegisteredMod mod) {
 		if (mod == null) {
-			return new ModStateSnapshot(null, Map.of(), Map.of(), "MOD 不存在");
+			return new ModStateSnapshot(null, Map.of(), Map.of(), MenuI18n.t("mod.err.notFound"));
 		}
 		if (mod.isReadOnlyError()) {
 			return new ModStateSnapshot(null, Map.of(), Map.of(), mod.conflictOrError());
 		}
 		if (mod.backend() == null) {
-			return new ModStateSnapshot(null, Map.of(), Map.of(), "MOD 后端不可用");
+			return new ModStateSnapshot(null, Map.of(), Map.of(), MenuI18n.t("mod.err.noBackend"));
 		}
 		try {
 			final ModStateSnapshot snapshot = mod.backend().readState();
 			if (snapshot == null) {
-				return new ModStateSnapshot(null, Map.of(), Map.of(), "MOD 返回空状态");
+				return new ModStateSnapshot(null, Map.of(), Map.of(), MenuI18n.t("mod.err.nullState"));
 			}
 			return snapshot;
 		} catch (Throwable t) {
-			return new ModStateSnapshot(null, Map.of(), Map.of(), "MOD 状态读取失败: " + safeMessage(t));
+			return new ModStateSnapshot(null, Map.of(), Map.of(), MenuI18n.tf("mod.err.readFailed", safeMessage(t)));
 		}
 	}
 
 	public static ModActionResult safeApplyValue(
 			RegisteredMod mod, String key, Object value, String expectedRevision) {
 		if (mod == null) {
-			return new ModActionResult(false, null, Map.of(), Map.of(), "MOD 不存在");
+			return new ModActionResult(false, null, Map.of(), Map.of(), MenuI18n.t("mod.err.notFound"));
 		}
 		if (mod.isReadOnlyError()) {
 			return new ModActionResult(false, null, Map.of(), Map.of(), mod.conflictOrError());
 		}
 		if (mod.backend() == null) {
-			return new ModActionResult(false, null, Map.of(), Map.of(), "MOD 后端不可用");
+			return new ModActionResult(false, null, Map.of(), Map.of(), MenuI18n.t("mod.err.noBackend"));
 		}
 		try {
 			final ModActionResult result = mod.backend().applyValue(key, value, expectedRevision);
 			if (result == null) {
-				return new ModActionResult(false, expectedRevision, Map.of(), Map.of(), "MOD 返回空结果");
+				return new ModActionResult(false, expectedRevision, Map.of(), Map.of(), MenuI18n.t("mod.err.nullResult"));
 			}
 			return result;
 		} catch (Throwable t) {
 			return new ModActionResult(false, expectedRevision, Map.of(), Map.of(),
-					"MOD 应用修改失败: " + safeMessage(t));
+					MenuI18n.tf("mod.err.applyFailed", safeMessage(t)));
 		}
 	}
 
 	public static ModActionResult safeTriggerAction(
 			RegisteredMod mod, String key, String expectedRevision) {
 		if (mod == null) {
-			return new ModActionResult(false, null, Map.of(), Map.of(), "MOD 不存在");
+			return new ModActionResult(false, null, Map.of(), Map.of(), MenuI18n.t("mod.err.notFound"));
 		}
 		if (mod.isReadOnlyError()) {
 			return new ModActionResult(false, null, Map.of(), Map.of(), mod.conflictOrError());
 		}
 		if (mod.backend() == null) {
-			return new ModActionResult(false, null, Map.of(), Map.of(), "MOD 后端不可用");
+			return new ModActionResult(false, null, Map.of(), Map.of(), MenuI18n.t("mod.err.noBackend"));
 		}
 		try {
 			final ModActionResult result = mod.backend().triggerAction(key, expectedRevision);
 			if (result == null) {
-				return new ModActionResult(false, expectedRevision, Map.of(), Map.of(), "MOD 返回空结果");
+				return new ModActionResult(false, expectedRevision, Map.of(), Map.of(), MenuI18n.t("mod.err.nullResult"));
 			}
 			return result;
 		} catch (Throwable t) {
 			return new ModActionResult(false, expectedRevision, Map.of(), Map.of(),
-					"MOD 执行动作失败: " + safeMessage(t));
+					MenuI18n.tf("mod.err.actionFailed", safeMessage(t)));
 		}
 	}
 
@@ -256,57 +256,57 @@ public final class ModMenuRegistry {
 			return downgradeError(mod, mod.conflictOrError());
 		}
 		if (mod.id() == null || mod.id().isBlank()) {
-			return downgradeError(mod, "MOD ID 不能为空");
+			return downgradeError(mod, MenuI18n.t("mod.err.emptyId"));
 		}
 		if (mod.name() == null || mod.name().isBlank()) {
-			return downgradeError(mod, "MOD 名称不能为空");
+			return downgradeError(mod, MenuI18n.t("mod.err.emptyName"));
 		}
 		if (mod.backend() == null) {
-			return downgradeError(mod, "MOD 后端未提供");
+			return downgradeError(mod, MenuI18n.t("mod.err.missingBackend"));
 		}
 		final List<ModGroup> groups = mod.groups();
 		if (groups.size() > MAX_GROUPS) {
-			return downgradeError(mod, "MOD 分组数量超出上限 (" + MAX_GROUPS + ")");
+			return downgradeError(mod, MenuI18n.tf("mod.err.tooManyGroups", MAX_GROUPS));
 		}
 		final Set<String> groupIds = new HashSet<>();
 		final Set<String> itemKeys = new HashSet<>();
 		int totalItems = 0;
 		for (ModGroup group : groups) {
 			if (group == null || group.id() == null || group.id().isBlank()) {
-				return downgradeError(mod, "MOD 存在无效分组 ID");
+				return downgradeError(mod, MenuI18n.t("mod.err.invalidGroupId"));
 			}
 			if (!groupIds.add(group.id())) {
-				return downgradeError(mod, "MOD 分组 ID 重复: " + group.id());
+				return downgradeError(mod, MenuI18n.tf("mod.err.duplicateGroupId", group.id()));
 			}
 			for (ModItem item : group.items()) {
 				totalItems++;
 				if (totalItems > MAX_ITEMS) {
-					return downgradeError(mod, "MOD 设置项总数超出上限 (" + MAX_ITEMS + ")");
+					return downgradeError(mod, MenuI18n.tf("mod.err.tooManyItems", MAX_ITEMS));
 				}
 				if (item == null || item.key() == null || item.key().isBlank()) {
-					return downgradeError(mod, "MOD 存在无效设置项键名");
+					return downgradeError(mod, MenuI18n.t("mod.err.invalidItemKey"));
 				}
 				if (item.type() == null) {
-					return downgradeError(mod, "MOD 设置项类型为空: " + item.key());
+					return downgradeError(mod, MenuI18n.tf("mod.err.missingItemType", item.key()));
 				}
 				if (item.label() == null || item.label().isBlank()) {
-					return downgradeError(mod, "MOD 设置项标题为空: " + item.key());
+					return downgradeError(mod, MenuI18n.tf("mod.err.missingItemLabel", item.key()));
 				}
 				if (!itemKeys.add(item.key())) {
-					return downgradeError(mod, "MOD 设置项键名重复: " + item.key());
+					return downgradeError(mod, MenuI18n.tf("mod.err.duplicateItemKey", item.key()));
 				}
 				if (item.type() == ItemType.SELECT) {
 					final List<SelectOption> opts = item.options();
 					if (opts.size() > MAX_SELECT_OPTIONS) {
-						return downgradeError(mod, "SELECT 选项数超出上限 (" + MAX_SELECT_OPTIONS + "): " + item.key());
+						return downgradeError(mod, MenuI18n.tf("mod.err.tooManyOptions", MAX_SELECT_OPTIONS, item.key()));
 					}
 					final Set<String> optValues = new HashSet<>();
 					for (SelectOption opt : opts) {
 						if (opt == null || opt.value() == null || opt.value().isBlank()) {
-							return downgradeError(mod, "SELECT 存在空选项值: " + item.key());
+							return downgradeError(mod, MenuI18n.tf("mod.err.emptyOptionValue", item.key()));
 						}
 						if (!optValues.add(opt.value())) {
-							return downgradeError(mod, "SELECT 选项值重复 (" + opt.value() + "): " + item.key());
+							return downgradeError(mod, MenuI18n.tf("mod.err.duplicateOptionValue", opt.value(), item.key()));
 						}
 					}
 				}

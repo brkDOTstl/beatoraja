@@ -76,6 +76,7 @@ public final class HotkeyMenuOverlay implements Disposable {
 	private final Table contentFrame;
 	private ScrollPane activeScrollPane;
 	private HotkeyMenuController.Tab lastBuiltTab;
+	private MenuI18n.UiLanguage lastBuiltLanguage;
 	private int lastViewportWidth;
 	private int lastViewportHeight;
 	private boolean disposed;
@@ -208,7 +209,8 @@ public final class HotkeyMenuOverlay implements Disposable {
 			controller.markDirty();
 		}
 		final HotkeyMenuController.Tab tab = controller.getActiveTab();
-		if (controller.consumeDirty() || tab != lastBuiltTab) {
+		final MenuI18n.UiLanguage lang = MenuI18n.getActive();
+		if (controller.consumeDirty() || tab != lastBuiltTab || lang != lastBuiltLanguage) {
 			rebuild();
 		}
 		stage.getViewport().apply();
@@ -229,6 +231,7 @@ public final class HotkeyMenuOverlay implements Disposable {
 		final HotkeyMenuController.Tab tab = controller.getActiveTab();
 		final float savedScrollY = (activeScrollPane != null && tab == lastBuiltTab) ? activeScrollPane.getScrollY() : 0f;
 		lastBuiltTab = tab;
+		lastBuiltLanguage = MenuI18n.getActive();
 
 		contentFrame.clearChildren();
 		contentFrame.defaults().growX().spaceBottom(5f);
@@ -239,7 +242,7 @@ public final class HotkeyMenuOverlay implements Disposable {
 		titleBar.pad(6f, 8f, 6f, 6f);
 		titleBar.setTouchable(Touchable.enabled);
 
-		final Label titleLabel = new Label("快捷键菜单（拖动移动）", titleStyle);
+		final Label titleLabel = new Label(MenuI18n.t("hotkey.ui.title"), titleStyle);
 		titleLabel.setEllipsis(true);
 		final Label modeLabel = new Label("[" + controller.getActiveMode().name() + "]", accentStyle);
 		final TextButton closeButton = button("×", compactButtonStyle, controller::closeMenu);
@@ -331,7 +334,7 @@ public final class HotkeyMenuOverlay implements Disposable {
 			statusLabel.setWrap(true);
 			footer.add(statusLabel).growX().left().spaceBottom(3f).row();
 		}
-		final Label hint = new Label("游玩中保持实时判定与长条不断 · 按 ESC 关闭", mutedStyle);
+		final Label hint = new Label(MenuI18n.t("hotkey.ui.footerHint"), mutedStyle);
 		hint.setWrap(true);
 		footer.add(hint).growX().left();
 		contentFrame.add(footer).growX().spaceBottom(0f);
@@ -351,24 +354,24 @@ public final class HotkeyMenuOverlay implements Disposable {
 		final CoreVisualSettings v = controller.getCoreVisualSettings();
 
 		final Table group = sectionTable();
-		group.add(new Label("核心视觉分组（SkinPropertyMapper 自动分组）", accentStyle)).left().row();
+		group.add(new Label(MenuI18n.t("hotkey.ui.visualGroup"), accentStyle)).left().row();
 
-		addSteppedRow(group, "爆炸透明度 (BOMB Alpha)", pct(v.getBombAlpha()),
+		addSteppedRow(group, MenuI18n.t("hotkey.ui.bombAlpha"), pct(v.getBombAlpha()),
 				() -> { controller.stepBombAlpha(-1); rebuild(); },
 				() -> { controller.stepBombAlpha(1); rebuild(); });
-		addSteppedRow(group, "爆炸大小 (BOMB Scale)", pct(v.getBombScale()),
+		addSteppedRow(group, MenuI18n.t("hotkey.ui.bombScale"), pct(v.getBombScale()),
 				() -> { controller.stepBombScale(-1); rebuild(); },
 				() -> { controller.stepBombScale(1); rebuild(); });
-		addSteppedRow(group, "长条透明度 (HOLD，独立)", pct(v.getHoldAlpha()),
+		addSteppedRow(group, MenuI18n.t("hotkey.ui.holdAlpha"), pct(v.getHoldAlpha()),
 				() -> { controller.stepHoldAlpha(-1); rebuild(); },
 				() -> { controller.stepHoldAlpha(1); rebuild(); });
-		addSteppedRow(group, "长条大小 (HOLD，独立)", pct(v.getHoldScale()),
+		addSteppedRow(group, MenuI18n.t("hotkey.ui.holdScale"), pct(v.getHoldScale()),
 				() -> { controller.stepHoldScale(-1); rebuild(); },
 				() -> { controller.stepHoldScale(1); rebuild(); });
 
 		// Translucent lane cover row with quick 50%/100% toggle
 		final Table lcRow = rowTable();
-		final Label lcLabel = new Label("半透明遮挡 (Lane Cover)", bodyStyle);
+		final Label lcLabel = new Label(MenuI18n.t("hotkey.ui.laneCover"), bodyStyle);
 		lcLabel.setEllipsis(true);
 		lcRow.add(lcLabel).growX().left().minWidth(0f).spaceRight(4f);
 		lcRow.add(button("-", compactButtonStyle, () -> { controller.stepLaneCoverAlpha(-1); rebuild(); })).size(24f, 24f);
@@ -382,16 +385,16 @@ public final class HotkeyMenuOverlay implements Disposable {
 		})).size(44f, 24f).padLeft(4f);
 		group.add(lcRow).growX().row();
 
-		addToggleRow(group, "NO BLINK（关闭判定闪烁）", v.isNoBlink(), () -> {
+		addToggleRow(group, MenuI18n.t("hotkey.ui.noBlink"), v.isNoBlink(), () -> {
 			controller.toggleNoBlink();
 			rebuild();
 		});
-		addToggleRow(group, "PGREAT FIX（固定 PGREAT）", v.isPgreatFix(), () -> {
+		addToggleRow(group, MenuI18n.t("hotkey.ui.pgreatFix"), v.isPgreatFix(), () -> {
 			controller.togglePgreatFix();
 			rebuild();
 		});
 
-		group.add(button("恢复核心视觉默认", buttonStyle, () -> {
+		group.add(button(MenuI18n.t("hotkey.ui.resetVisual"), buttonStyle, () -> {
 			controller.resetVisualDefaults();
 			rebuild();
 		})).height(26f).padTop(4f).row();
@@ -401,7 +404,7 @@ public final class HotkeyMenuOverlay implements Disposable {
 
 	private void addVisualTuning(Table group, CoreVisualSettings settings) {
 		for (var tune : CoreVisualSettings.Tune.values()) {
-			addSteppedRow(group, tune.label, tune.format(settings.get(tune)),
+			addSteppedRow(group, MenuI18n.t("hotkey.tune." + tune.name()), tune.format(settings.get(tune)),
 					() -> { controller.stepVisual(tune, -1); rebuild(); },
 					() -> { controller.stepVisual(tune, 1); rebuild(); });
 		}
@@ -409,12 +412,12 @@ public final class HotkeyMenuOverlay implements Disposable {
 
 	private void buildPlayTuningBody(Table body) {
 		final Table judgeGroup = sectionTable();
-		judgeGroup.add(new Label("判定偏移与自动校准（无 ±99ms 上限）", accentStyle)).left().row();
+		judgeGroup.add(new Label(MenuI18n.t("hotkey.ui.judgeGroup"), accentStyle)).left().row();
 
 		final int jt = controller.getJudgeTimingMs();
 		final String jtText = (jt > 0 ? "+" : "") + jt + " ms";
 		final Table jtRow = rowTable();
-		jtRow.add(new Label("判定偏移", bodyStyle)).growX().left();
+		jtRow.add(new Label(MenuI18n.t("hotkey.ui.judgeOffset"), bodyStyle)).growX().left();
 		jtRow.add(button("-5", compactButtonStyle, () -> { controller.stepJudgeTiming(-5); rebuild(); })).size(32f, 24f);
 		jtRow.add(button("-1", compactButtonStyle, () -> { controller.stepJudgeTiming(-1); rebuild(); })).size(28f, 24f);
 		final Label jtVal = new Label(jtText, accentStyle);
@@ -424,13 +427,13 @@ public final class HotkeyMenuOverlay implements Disposable {
 		jtRow.add(button("+5", compactButtonStyle, () -> { controller.stepJudgeTiming(5); rebuild(); })).size(32f, 24f);
 		judgeGroup.add(jtRow).growX().row();
 
-		addToggleRow(judgeGroup, "自动判定校准开关", controller.isAutoJudgeTimingEnabled(), () -> {
+		addToggleRow(judgeGroup, MenuI18n.t("hotkey.ui.autoJudge"), controller.isAutoJudgeTimingEnabled(), () -> {
 			controller.toggleAutoJudgeTiming();
 			rebuild();
 		});
 
 		final Table algoRow = rowTable();
-		algoRow.add(new Label("校准算法", bodyStyle)).growX().left();
+		algoRow.add(new Label(MenuI18n.t("hotkey.ui.calAlgo"), bodyStyle)).growX().left();
 		algoRow.add(button("<", compactButtonStyle, () -> { controller.cycleAutoJudgeCalibrationMode(-1); rebuild(); })).size(24f, 24f);
 		final Label algoVal = new Label(controller.getAutoJudgeCalibrationModeLabel(), bodyStyle);
 		algoVal.setAlignment(Align.center);
@@ -444,17 +447,17 @@ public final class HotkeyMenuOverlay implements Disposable {
 		final Label calLabel = new Label(cal.summary(), cal.available() ? accentStyle : mutedStyle);
 		calLabel.setWrap(true);
 		calRow.add(calLabel).growX().left().spaceRight(6f);
-		final TextButton resetCal = button("重置", compactButtonStyle, () -> {
+		final TextButton resetCal = button(MenuI18n.t("hotkey.ui.reset"), compactButtonStyle, () -> {
 			controller.resetAutoJudgeCalibrator();
 			rebuild();
 		});
 		resetCal.setDisabled(!cal.available());
-		calRow.add(resetCal).size(48f, 24f);
+		calRow.add(resetCal).size(52f, 24f);
 		judgeGroup.add(calRow).growX().row();
 		body.add(judgeGroup).growX().row();
 
 		final Table coverGroup = sectionTable();
-		coverGroup.add(new Label("遮挡快捷微调（与 ESC 菜单共享存储）", accentStyle)).left().row();
+		coverGroup.add(new Label(MenuI18n.t("hotkey.ui.coverGroup"), accentStyle)).left().row();
 		addCoverRow(coverGroup, "SUDDEN+", controller.isLaneCoverEnabled(), controller.getLaneCover(),
 				() -> { controller.toggleLaneCover(); rebuild(); },
 				() -> { controller.stepLaneCover(-1); rebuild(); },
@@ -472,8 +475,8 @@ public final class HotkeyMenuOverlay implements Disposable {
 
 	private void buildHotkeysBody(Table body) {
 		final Table group = sectionTable();
-		group.add(new Label("游玩数字热键配置 (1-7 / 8-9 / 0)", accentStyle)).left().row();
-		addToggleRow(group, "启用游玩数字热键", controller.isPlayHotkeysEnabled(), () -> {
+		group.add(new Label(MenuI18n.t("hotkey.ui.hotkeysGroup"), accentStyle)).left().row();
+		addToggleRow(group, MenuI18n.t("hotkey.ui.enableHotkeys"), controller.isPlayHotkeysEnabled(), () -> {
 			controller.togglePlayHotkeysEnabled();
 			rebuild();
 		});
@@ -482,7 +485,7 @@ public final class HotkeyMenuOverlay implements Disposable {
 			final int digit = row.digit();
 			final Table line = rowTable();
 			final Label keyLbl = new Label(row.keyLabel(), bodyStyle);
-			line.add(keyLbl).width(68f).left();
+			line.add(keyLbl).width(78f).left();
 			line.add(button("<", compactButtonStyle, () -> { controller.stepHotkeyAction(digit, -1); rebuild(); })).size(24f, 24f);
 			final Label actLbl = new Label(row.actionLabel(), row.hasConflict() ? warnStyle : bodyStyle);
 			actLbl.setAlignment(Align.center);
@@ -491,14 +494,14 @@ public final class HotkeyMenuOverlay implements Disposable {
 			line.add(button(">", compactButtonStyle, () -> { controller.stepHotkeyAction(digit, 1); rebuild(); })).size(24f, 24f);
 			if (row.hasConflict()) {
 				line.row();
-				final Label badge = new Label("[!] " + row.conflictBadge() + "（游玩按键/倍速优先）", warnStyle);
+				final Label badge = new Label(MenuI18n.tf("hotkey.ui.conflictNote", row.conflictBadge()), warnStyle);
 				badge.setWrap(true);
 				line.add(badge).colspan(4).growX().left().padTop(2f);
 			}
 			group.add(line).growX().row();
 		}
 
-		group.add(button("恢复默认热键映射", buttonStyle, () -> {
+		group.add(button(MenuI18n.t("hotkey.ui.resetHotkeys"), buttonStyle, () -> {
 			controller.resetHotkeysToDefaults();
 			rebuild();
 		})).height(26f).padTop(4f).row();
@@ -539,7 +542,7 @@ public final class HotkeyMenuOverlay implements Disposable {
 		final Label lbl = new Label(label, bodyStyle);
 		lbl.setEllipsis(true);
 		row.add(lbl).growX().left().minWidth(0f).spaceRight(6f);
-		row.add(button(on ? "开" : "关", on ? primaryButtonStyle : compactButtonStyle, toggle)).size(54f, 24f);
+		row.add(button(MenuI18n.t(on ? "common.on" : "common.off"), on ? primaryButtonStyle : compactButtonStyle, toggle)).size(54f, 24f);
 		parent.add(row).growX().row();
 	}
 
@@ -547,7 +550,7 @@ public final class HotkeyMenuOverlay implements Disposable {
 			Runnable toggle, Runnable dec, Runnable inc) {
 		final Table row = rowTable();
 		row.add(new Label(name, bodyStyle)).width(78f).left();
-		row.add(button(enabled ? "开" : "关", enabled ? primaryButtonStyle : compactButtonStyle, toggle)).size(42f, 24f);
+		row.add(button(MenuI18n.t(enabled ? "common.on" : "common.off"), enabled ? primaryButtonStyle : compactButtonStyle, toggle)).size(46f, 24f);
 		row.add().growX();
 		row.add(button("-", compactButtonStyle, dec)).size(24f, 24f);
 		final Label val = new Label(String.format(Locale.ROOT, "%.1f%%", value * 100f), bodyStyle);

@@ -373,40 +373,43 @@ public final class PendingSystemConfig {
 	public List<String> describePendingChanges(Config live) {
 		final List<String> list = new ArrayList<>();
 		if (hasPendingDisplaymode(live)) {
-			list.add("显示模式 → " + formatDisplayMode(displaymode));
+			list.add(MenuI18n.tf("sys.pending.displayMode", formatDisplayMode(displaymode)));
 		}
 		if (hasPendingResolution(live)) {
-			list.add("分辨率 → " + formatResolution(resolution));
+			list.add(MenuI18n.tf("sys.pending.resolution", formatResolution(resolution)));
 		}
 		if (hasPendingAudioDriver(live)) {
-			list.add("音频驱动 → " + audioDriver.name());
+			list.add(MenuI18n.tf("sys.pending.audioDriver", audioDriver.name()));
 		}
 		if (hasPendingAudioDriverName(live)) {
-			list.add("音频设备 → " + (audioDriverName != null ? audioDriverName : "默认设备 (Auto)"));
+			list.add(MenuI18n.tf("sys.pending.audioDevice",
+					audioDriverName != null ? audioDriverName : MenuI18n.t("sys.device.auto")));
 		}
 		if (hasPendingSampleRate(live)) {
-			list.add("采样率 → " + (sampleRate == 0 ? "自动 (Auto)" : sampleRate + " Hz"));
+			list.add(MenuI18n.tf("sys.pending.sampleRate",
+					sampleRate == 0 ? MenuI18n.t("sys.sr.auto") : sampleRate + " Hz"));
 		}
 		if (hasPendingDeviceBufferSize(live)) {
-			list.add("音频缓冲 → " + deviceBufferSize);
+			list.add(MenuI18n.tf("sys.pending.bufferSize", deviceBufferSize));
 		}
 		if (hasPendingDeviceSimultaneousSources(live)) {
-			list.add("同时发声数 → " + deviceSimultaneousSources);
+			list.add(MenuI18n.tf("sys.pending.sources", deviceSimultaneousSources));
 		}
 		if (hasPendingControllerBackend(live)) {
-			list.add("控制器后端 → " + controllerBackend.name());
+			list.add(MenuI18n.tf("sys.pending.controller", controllerBackend.name()));
 		}
 		if (hasPendingAnalogScroll(live)) {
-			list.add("模拟转盘滚动 → " + (analogScroll ? "开" : "关"));
+			list.add(MenuI18n.tf("sys.pending.analogScroll",
+					MenuI18n.t(analogScroll ? "common.on" : "common.off")));
 		}
 		if (hasPendingAnalogTicksPerScroll(live)) {
-			list.add("模拟滚动步进 → " + analogTicksPerScroll);
+			list.add(MenuI18n.tf("sys.pending.analogTicks", analogTicksPerScroll));
 		}
 		if (hasPendingScrollDurationLow(live)) {
-			list.add("选曲首段滚动间隔 → " + scrolldurationlow + " ms");
+			list.add(MenuI18n.tf("sys.pending.scrollLow", scrolldurationlow));
 		}
 		if (hasPendingScrollDurationHigh(live)) {
-			list.add("选曲连续滚动间隔 → " + scrolldurationhigh + " ms");
+			list.add(MenuI18n.tf("sys.pending.scrollHigh", scrolldurationhigh));
 		}
 		return list;
 	}
@@ -479,16 +482,16 @@ public final class PendingSystemConfig {
 	}
 
 	static String formatResolution(Resolution res) {
-		if (res == null) return "未设置";
+		if (res == null) return MenuI18n.t("common.notSet");
 		return res.width + "x" + res.height + " (" + res.name() + ")";
 	}
 
 	static String formatDisplayMode(Config.DisplayMode mode) {
-		if (mode == null) return "窗口";
+		if (mode == null) return MenuI18n.t("sys.display.window");
 		return switch (mode) {
-			case WINDOW -> "窗口 (WINDOW)";
-			case FULLSCREEN -> "全屏 (FULLSCREEN)";
-			case BORDERLESS -> "无边框窗口 (BORDERLESS)";
+			case WINDOW -> MenuI18n.t("sys.display.windowFull");
+			case FULLSCREEN -> MenuI18n.t("sys.display.fullscreen");
+			case BORDERLESS -> MenuI18n.t("sys.display.borderless");
 		};
 	}
 }

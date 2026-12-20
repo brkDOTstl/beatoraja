@@ -481,8 +481,8 @@ public final class InGameMenuWave2UiAndSkinSwitchTest {
 			check(controller.isPendingRestartSwitch(), "isPendingRestartSwitch() == true");
 			checkEq("bob", controller.getPendingPlayerSwitchId(), "pendingPlayerSwitchId == bob");
 			String banner = controller.getPendingRestartBannerText();
-			check(banner.contains("alice") && banner.contains("bob") && banner.contains("重启"),
-					"banner contains alice, bob, and 重启: " + banner);
+			checkEq(MenuI18n.tf("menu.profile.pendingBanner", "alice", "bob"), banner,
+					"banner matches localized pendingBanner for alice -> bob: " + banner);
 
 			// Live process stays 100% on alice (ZERO bleed, SESSION preserved!)
 			check(main.getPlayerConfig() == alice, "live main.player stays alice");

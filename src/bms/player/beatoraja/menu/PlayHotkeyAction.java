@@ -4,30 +4,30 @@ package bms.player.beatoraja.menu;
  * Configurable in-play digit hotkey actions ({@code 1-7 / 8-9 / 0}).
  */
 public enum PlayHotkeyAction {
-	NONE("无"),
-	TOGGLE_LANECOVER("开关遮挡帘 (SUDDEN+)"),
-	TOGGLE_LIFT("开关判定线抬高 (LIFT)"),
-	TOGGLE_HIDDEN("开关底部隐藏 (HIDDEN)"),
-	TOGGLE_AUTO_JUDGE_CALIBRATION("开关自动判定校准"),
-	CYCLE_TRANSLUCENT_LANECOVER("切换半透明遮挡"),
-	TOGGLE_NO_BLINK("开关 NO BLINK"),
-	TOGGLE_PGREAT_FIX("开关 PGREAT FIX"),
-	JUDGE_TIMING_MINUS("判定偏移 -1ms"),
-	JUDGE_TIMING_PLUS("判定偏移 +1ms"),
-	LIFT_DOWN("LIFT -10"),
-	LIFT_UP("LIFT +10"),
-	LANECOVER_DOWN("SUDDEN+ -10"),
-	LANECOVER_UP("SUDDEN+ +10"),
-	HIDDEN_DOWN("HIDDEN -10"),
-	HIDDEN_UP("HIDDEN +10"),
-	TOGGLE_HOTKEY_MENU("打开或关闭快捷键菜单"),
-	ADJUST_LANE_POSITION("画面位置"),
-	ADJUST_LANE_SCALE("画面缩放"),
-	ADJUST_JUDGE_POSITION("判定字位置"),
-	ADJUST_NOTE_SIZE("音符大小"),
-	CYCLE_DARK("切换 DARK"),
-	ADJUST_BOMB("爆炸特效"),
-	ADJUST_BEAM("键光");
+	NONE("hotkey.action.none"),
+	TOGGLE_LANECOVER("hotkey.action.toggleLanecover"),
+	TOGGLE_LIFT("hotkey.action.toggleLift"),
+	TOGGLE_HIDDEN("hotkey.action.toggleHidden"),
+	TOGGLE_AUTO_JUDGE_CALIBRATION("hotkey.action.toggleAutoJudge"),
+	CYCLE_TRANSLUCENT_LANECOVER("hotkey.action.cycleTranslucent"),
+	TOGGLE_NO_BLINK("hotkey.action.toggleNoBlink"),
+	TOGGLE_PGREAT_FIX("hotkey.action.togglePgreatFix"),
+	JUDGE_TIMING_MINUS("hotkey.action.judgeMinus"),
+	JUDGE_TIMING_PLUS("hotkey.action.judgePlus"),
+	LIFT_DOWN("hotkey.action.liftDown"),
+	LIFT_UP("hotkey.action.liftUp"),
+	LANECOVER_DOWN("hotkey.action.lanecoverDown"),
+	LANECOVER_UP("hotkey.action.lanecoverUp"),
+	HIDDEN_DOWN("hotkey.action.hiddenDown"),
+	HIDDEN_UP("hotkey.action.hiddenUp"),
+	TOGGLE_HOTKEY_MENU("hotkey.action.toggleMenu"),
+	ADJUST_LANE_POSITION("hotkey.action.lanePos"),
+	ADJUST_LANE_SCALE("hotkey.action.laneScale"),
+	ADJUST_JUDGE_POSITION("hotkey.action.judgePos"),
+	ADJUST_NOTE_SIZE("hotkey.action.noteSize"),
+	CYCLE_DARK("hotkey.action.cycleDark"),
+	ADJUST_BOMB("hotkey.action.bomb"),
+	ADJUST_BEAM("hotkey.action.beam");
 
 	public boolean isAdjustment() {
 		return switch (this) {
@@ -37,14 +37,14 @@ public enum PlayHotkeyAction {
 		};
 	}
 
-	private final String label;
+	private final String labelKey;
 
-	PlayHotkeyAction(String label) {
-		this.label = label;
+	PlayHotkeyAction(String labelKey) {
+		this.labelKey = labelKey;
 	}
 
 	public String label() {
-		return label;
+		return MenuI18n.t(labelKey);
 	}
 
 	public static PlayHotkeyAction parse(String name, PlayHotkeyAction fallback) {

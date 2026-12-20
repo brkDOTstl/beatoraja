@@ -29,7 +29,10 @@ import com.badlogic.gdx.utils.Align;
  */
 public final class SkinSettingsPanel {
 
-	private static final String[] AXES = { "水平", "垂直", "宽度", "高度", "旋转", "透明度" };
+	private static final String[] AXIS_KEYS = {
+			"skin.ui.axis.0", "skin.ui.axis.1", "skin.ui.axis.2",
+			"skin.ui.axis.3", "skin.ui.axis.4", "skin.ui.axis.5"
+	};
 	private MenuTheme theme;
 	private final SkinSettingsController controller;
 	private final Runnable onBack, onClose;
@@ -105,7 +108,7 @@ public final class SkinSettingsPanel {
 		titleBar.pad(1f, 0f, 7f, 0f);
 		titleBar.setTouchable(Touchable.enabled);
 		titleBar.add(theme.icon(Symbol.GRIP, theme.cMuted)).size(21f).spaceRight(4f);
-		titleBar.add(truncate("皮肤设置", theme.title)).minWidth(0).growX();
+		titleBar.add(truncate(MenuI18n.t("skin.ui.title"), theme.title)).minWidth(0).growX();
 		Label info = truncate(controller.getScreenLabel() + "  /  " + controller.getSideLabel(), theme.faint);
 		titleBar.add(info).minWidth(0).maxWidth(137f).right().spaceRight(8f);
 		final TextButton closeButton = button("×", theme.quiet, onClose);
@@ -161,9 +164,7 @@ public final class SkinSettingsPanel {
 
 		buildSkinSelectorSection(body);
 		if (controller.isSwitchingToDifferentSkin()) {
-			final Label switchHint = new Label(
-					"切换后使用该皮肤上次保存的选项。",
-					theme.hint);
+			final Label switchHint = new Label(MenuI18n.t("skin.ui.switchHint"), theme.hint);
 			switchHint.setWrap(true);
 			final Table hintBox = new Table();
 			hintBox.setBackground(theme.section);
@@ -185,7 +186,7 @@ public final class SkinSettingsPanel {
 				buildFilesSection(body, fileRows);
 			}
 			if (offsetRows.isEmpty() && optionRows.isEmpty() && fileRows.isEmpty()) {
-				final Label empty = new Label("这套皮肤没有提供可调选项。", theme.secondary);
+				final Label empty = new Label(MenuI18n.t("skin.ui.noOptions"), theme.secondary);
 				empty.setWrap(true);
 				body.add(empty).growX().left().padTop(4f).row();
 			}
@@ -213,16 +214,18 @@ public final class SkinSettingsPanel {
 
 		final Table actions = new Table();
 		actions.defaults().height(36f).spaceRight(7f).growX();
-		actions.add(button(controller.isSwitchingToDifferentSkin() ? "切换皮肤" : "应用设置",
+		actions.add(button(MenuI18n.t(controller.isSwitchingToDifferentSkin() ? "skin.ui.switchSkin" : "skin.ui.apply"),
 				theme.primary, () -> {
 					controller.applyLive();
 					rebuild();
 				}));
-		actions.add(button("撤销改动", theme.quiet, () -> {
+		actions.add(button(MenuI18n.t("skin.ui.revert"), theme.quiet, () -> {
 			controller.cancel();
 			rebuild();
 		}));
-		actions.add(button("返回菜单", theme.quiet, onBack)).spaceRight(0f);
+		final TextButton backBtn = button(MenuI18n.t("skin.ui.back"), theme.quiet, onBack);
+		backBtn.setName("SKIN_BACK");
+		actions.add(backBtn).spaceRight(0f);
 		footer.add(actions).growX().spaceBottom(0f);
 
 		contentFrame.add(footer).growX().spaceBottom(0f);
@@ -261,7 +264,8 @@ public final class SkinSettingsPanel {
 		final int count = controller.getAvailableSkins().size();
 		final int index = controller.getSelectedSkinIndex();
 		final String countSuffix = count > 0 && index >= 0 ? ("    " + (index + 1) + " / " + count) : "";
-		section.add(new Label((controller.isSwitchingToDifferentSkin() ? "待切换" : "当前皮肤") + countSuffix, theme.accent)).colspan(3).left().row();
+		section.add(new Label(MenuI18n.t(controller.isSwitchingToDifferentSkin() ? "skin.ui.pendingSkin" : "skin.ui.currentSkin")
+				+ countSuffix, theme.accent)).colspan(3).left().row();
 
 		final TextButton prev = button("<", theme.quiet, () -> {
 			controller.stepSkin(-1);
@@ -294,7 +298,7 @@ public final class SkinSettingsPanel {
 		section.pad(10f);
 		section.defaults().growX().spaceBottom(4f);
 
-		section.add(new Label("自定义偏移    ·    实时预览", theme.accent)).left().row();
+		section.add(new Label(MenuI18n.t("skin.ui.offsets"), theme.accent)).left().row();
 
 		for (int rowIndex = 0; rowIndex < rows.size(); rowIndex++) {
 			final int rIdx = rowIndex;
@@ -313,7 +317,7 @@ public final class SkinSettingsPanel {
 					continue;
 				}
 				final int axisIdx = axis;
-				final Label axisLabel = new Label(AXES[axis], theme.secondary);
+				final Label axisLabel = new Label(MenuI18n.t(AXIS_KEYS[axis]), theme.secondary);
 				final Label valueLabel = new Label(Integer.toString(row.value(axis)), theme.normal);
 				valueLabel.setAlignment(Align.center);
 
@@ -347,7 +351,7 @@ public final class SkinSettingsPanel {
 		section.pad(10f);
 		section.defaults().growX().spaceBottom(4f);
 
-		section.add(new Label("皮肤选项", theme.accent)).left().row();
+		section.add(new Label(MenuI18n.t("skin.ui.options"), theme.accent)).left().row();
 
 		for (int i = 0; i < rows.size(); i++) {
 			final int rowIndex = i;
@@ -384,7 +388,7 @@ public final class SkinSettingsPanel {
 		section.pad(10f);
 		section.defaults().growX().spaceBottom(4f);
 
-		section.add(new Label("皮肤素材", theme.accent)).left().row();
+		section.add(new Label(MenuI18n.t("skin.ui.files"), theme.accent)).left().row();
 
 		for (int i = 0; i < rows.size(); i++) {
 			final int rowIndex = i;

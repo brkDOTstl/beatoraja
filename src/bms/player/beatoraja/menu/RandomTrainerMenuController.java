@@ -451,7 +451,7 @@ public final class RandomTrainerMenuController {
 					rtc.setFixedLanes(s, identityPermutation(expectedLen));
 				}
 			}
-		}, sideLabel(s) + " 排列模式: " + formatArrangementMode(target));
+		}, MenuI18n.tf("rt.status.modeChanged", sideLabel(s), formatArrangementMode(target)));
 	}
 
 	public boolean cycleArrangementMode(int side, int delta) {
@@ -474,7 +474,7 @@ public final class RandomTrainerMenuController {
 			rtc.setLockRandom(s, false);
 			rtc.setPendingManualOnce(s, false);
 			rtc.setLockedPositions(s, null);
-		}, "已重置 " + sideLabel(s) + " 排列设置");
+		}, MenuI18n.tf("rt.status.resetSide", sideLabel(s)));
 	}
 
 	public boolean resetTraining() {
@@ -482,7 +482,7 @@ public final class RandomTrainerMenuController {
 			rtc.setTrainingSpeedPercent(RandomTrainerConfig.SPEED_DEFAULT);
 			rtc.setTrainingJudgeRank(-1);
 			rtc.setConstrainedAsTraining(null);
-		}, "已重置训练变速、判定与条件随机训练模式");
+		}, MenuI18n.t("rt.status.resetTraining"));
 	}
 
 	public boolean resetAll() {
@@ -510,7 +510,7 @@ public final class RandomTrainerMenuController {
 			rtc.setManualIrPolicy(null);
 			rtc.setConstrainedIrPolicy(null);
 			rtc.setConstrainedAsTraining(null);
-		}, "已恢复随机与训练全部默认设置");
+		}, MenuI18n.t("rt.status.resetAll"));
 	}
 
 	// ---- Toolbox 5-Button Mode, Lock, Drag & Flip ----------------------------------------------
@@ -542,7 +542,7 @@ public final class RandomTrainerMenuController {
 			rtc.setLockedPositions(s, null);
 			rtc.setArrangementMode(s, ArrangementMode.MANUAL_FIXED);
 			rtc.setFixedLanes(s, identity);
-		}, sideLabel(s) + " 正规固定: " + RandomTrainerConfig.formatLaneDigits(identity));
+		}, MenuI18n.tf("rt.status.tbNormal", sideLabel(s), RandomTrainerConfig.formatLaneDigits(identity)));
 	}
 
 	public boolean isToolboxMirrorActive(int side) {
@@ -574,7 +574,7 @@ public final class RandomTrainerMenuController {
 			rtc.setLockedPositions(s, null);
 			rtc.setArrangementMode(s, ArrangementMode.MANUAL_FIXED);
 			rtc.setFixedLanes(s, mirror);
-		}, sideLabel(s) + " 镜像固定: " + RandomTrainerConfig.formatLaneDigits(mirror));
+		}, MenuI18n.tf("rt.status.tbMirror", sideLabel(s), RandomTrainerConfig.formatLaneDigits(mirror)));
 	}
 
 	public boolean isToolboxRandomActive(int side) {
@@ -605,9 +605,7 @@ public final class RandomTrainerMenuController {
 			} else {
 				rtc.setArrangementMode(s, ArrangementMode.OFF);
 			}
-		}, turningOffToManual
-				? sideLabel(s) + " 已切换为手动固定排列"
-				: sideLabel(s) + " 已恢复普通随机 (关闭自定义排键)");
+		}, MenuI18n.tf(turningOffToManual ? "rt.status.tbManual" : "rt.status.tbRandom", sideLabel(s)));
 	}
 
 	public boolean isToolboxGroupActive(int side) {
@@ -639,7 +637,7 @@ public final class RandomTrainerMenuController {
 						? ArrangementMode.CONSTRAINED_RANDOM
 						: ArrangementMode.MANUAL_FIXED);
 			}
-		}, sideLabel(s) + (nextGroup ? " 已开启分组同色随机 (組)" : " 已关闭分组同色随机 (組)"));
+		}, MenuI18n.tf(nextGroup ? "rt.status.tbGroupOn" : "rt.status.tbGroupOff", sideLabel(s)));
 	}
 
 	public boolean isToolboxLockRandomActive(int side) {
@@ -685,7 +683,7 @@ public final class RandomTrainerMenuController {
 						? ArrangementMode.CONSTRAINED_RANDOM
 						: ArrangementMode.MANUAL_FIXED);
 			}
-		}, sideLabel(s) + (nextLock ? " 已开启锁轨随机 (鎖)" : " 已关闭锁轨随机 (鎖)"));
+		}, MenuI18n.tf(nextLock ? "rt.status.tbLockOn" : "rt.status.tbLockOff", sideLabel(s)));
 	}
 
 	public boolean toggleLockAtSlot(int side, int slot) {
@@ -710,8 +708,8 @@ public final class RandomTrainerMenuController {
 		}
 		final int[] toStore = hasAnyLock(locks) ? locks : null;
 		final String msg = unpinning
-				? sideLabel(s) + " 已解除第 " + (slot + 1) + " 轨锁定"
-				: sideLabel(s) + " 已锁定第 " + (slot + 1) + " 轨 (" + getLaneLabel(s, displayed[slot]) + ")";
+				? MenuI18n.tf("rt.status.unlockSlot", sideLabel(s), slot + 1)
+				: MenuI18n.tf("rt.status.lockSlot", sideLabel(s), slot + 1, getLaneLabel(s, displayed[slot]));
 		return mutateAndPersist(rtc -> {
 			if (!FixedLaneShuffleModifier.isValidPermutation(rtc.getFixedLanes(s), laneCount)) {
 				rtc.setFixedLanes(s, displayed);
@@ -727,7 +725,7 @@ public final class RandomTrainerMenuController {
 			return false;
 		}
 		if (PreviewGuard.blocks("random trainer setting")) {
-			setStatus("皮肤预览中不保存设置", true);
+			setStatus(MenuI18n.t("common.previewNoSave"), true);
 			dirty = true;
 			return false;
 		}
@@ -735,7 +733,7 @@ public final class RandomTrainerMenuController {
 		final boolean groupColorOn = isToolboxGroupActive(s);
 		final int[] locks = lockRandomOn ? getEffectiveLockedPositions(s) : null;
 		if (locks != null && fromSlot < locks.length && locks[fromSlot] >= 0) {
-			setStatus("已锁定轨道不可拖动，请先点击解锁", true);
+			setStatus(MenuI18n.t("rt.status.dragLockedRefused"), true);
 			dirty = true;
 			return false;
 		}
@@ -776,8 +774,8 @@ public final class RandomTrainerMenuController {
 		}
 		clearSwapSelectionInternal();
 		final String okMsg = lockRandomOn
-				? "下局使用本排: " + RandomTrainerConfig.formatLaneDigits(next)
-				: sideLabel(s) + " 固定排列: " + RandomTrainerConfig.formatLaneDigits(next);
+				? MenuI18n.tf("rt.status.nextPlayFixed", RandomTrainerConfig.formatLaneDigits(next))
+				: MenuI18n.tf("rt.status.fixedLanes", sideLabel(s), RandomTrainerConfig.formatLaneDigits(next));
 		return mutateAndPersist(rtc -> {
 			ensureExplicitSideModes(rtc);
 			rtc.setFixedLanes(s, next);
@@ -821,8 +819,8 @@ public final class RandomTrainerMenuController {
 		final int[] mirroredLocks = hasAnyLock(mirroredLocksArr) ? mirroredLocksArr : null;
 		clearSwapSelectionInternal();
 		final String okMsg = lockRandomOn
-				? "下局使用本排: " + RandomTrainerConfig.formatLaneDigits(flipped)
-				: sideLabel(s) + " 翻转排列: " + RandomTrainerConfig.formatLaneDigits(flipped);
+				? MenuI18n.tf("rt.status.nextPlayFixed", RandomTrainerConfig.formatLaneDigits(flipped))
+				: MenuI18n.tf("rt.status.flippedLanes", sideLabel(s), RandomTrainerConfig.formatLaneDigits(flipped));
 		return mutateAndPersist(rtc -> {
 			ensureExplicitSideModes(rtc);
 			rtc.setFixedLanes(s, flipped);
@@ -869,7 +867,7 @@ public final class RandomTrainerMenuController {
 		invalidateStaleSwapSelection();
 		if (selectedSwapSlot >= 0) {
 			clearSwapSelectionInternal();
-			setStatus("已取消轨道交换选择", false);
+			setStatus(MenuI18n.t("rt.status.swapCancelled"), false);
 			dirty = true;
 			return true;
 		}
@@ -889,7 +887,7 @@ public final class RandomTrainerMenuController {
 		}
 		if (PreviewGuard.blocks("random trainer setting")) {
 			clearSwapSelectionInternal();
-			setStatus("皮肤预览中不保存设置", true);
+			setStatus(MenuI18n.t("common.previewNoSave"), true);
 			dirty = true;
 			return false;
 		}
@@ -897,13 +895,13 @@ public final class RandomTrainerMenuController {
 			selectedSwapSlot = slot;
 			swapSelectionMode = mode;
 			swapSelectionSide = side;
-			setStatus("已选中第 " + (slot + 1) + " 轨，点击另一轨交换位置", false);
+			setStatus(MenuI18n.tf("rt.status.swapSelected", slot + 1), false);
 			dirty = true;
 			return true;
 		}
 		if (selectedSwapSlot == slot) {
 			clearSwapSelectionInternal();
-			setStatus("已取消轨道交换选择", false);
+			setStatus(MenuI18n.t("rt.status.swapCancelled"), false);
 			dirty = true;
 			return true;
 		}
@@ -917,7 +915,7 @@ public final class RandomTrainerMenuController {
 			ensureExplicitSideModes(rtc);
 			rtc.setArrangementMode(side, ArrangementMode.MANUAL_FIXED);
 			rtc.setFixedLanes(side, perm);
-		}, sideLabel(side) + " 固定排列: " + RandomTrainerConfig.formatLaneDigits(perm));
+		}, MenuI18n.tf("rt.status.fixedLanes", sideLabel(side), RandomTrainerConfig.formatLaneDigits(perm)));
 	}
 
 	public boolean applyLaneDigits(int side, String digits) {
@@ -925,7 +923,7 @@ public final class RandomTrainerMenuController {
 		final int laneCount = getLaneCount(s);
 		final int[] parsed = RandomTrainerConfig.parseLaneDigits(digits, laneCount);
 		if (parsed == null) {
-			setStatus("排列格式无效，请输入 " + laneCount + " 轨不重复排列", true);
+			setStatus(MenuI18n.tf("rt.status.invalidDigits", laneCount), true);
 			dirty = true;
 			return false;
 		}
@@ -937,7 +935,7 @@ public final class RandomTrainerMenuController {
 			rtc.setPendingManualOnce(s, false);
 			rtc.setArrangementMode(s, ArrangementMode.MANUAL_FIXED);
 			rtc.setFixedLanes(s, parsed);
-		}, sideLabel(s) + " 固定排列: " + RandomTrainerConfig.formatLaneDigits(parsed));
+		}, MenuI18n.tf("rt.status.fixedLanes", sideLabel(s), RandomTrainerConfig.formatLaneDigits(parsed)));
 	}
 
 	public boolean applyIdentityPreset(int side) {
@@ -952,7 +950,7 @@ public final class RandomTrainerMenuController {
 			ensureExplicitSideModes(rtc);
 			rtc.setArrangementMode(s, ArrangementMode.MANUAL_FIXED);
 			rtc.setFixedLanes(s, perm);
-		}, sideLabel(s) + " 已设为原排列: " + RandomTrainerConfig.formatLaneDigits(perm));
+		}, MenuI18n.tf("rt.status.presetIdentity", sideLabel(s), RandomTrainerConfig.formatLaneDigits(perm)));
 	}
 
 	public boolean applyMirrorPreset(int side) {
@@ -967,7 +965,7 @@ public final class RandomTrainerMenuController {
 			ensureExplicitSideModes(rtc);
 			rtc.setArrangementMode(s, ArrangementMode.MANUAL_FIXED);
 			rtc.setFixedLanes(s, perm);
-		}, sideLabel(s) + " 已设为镜像排列: " + RandomTrainerConfig.formatLaneDigits(perm));
+		}, MenuI18n.tf("rt.status.presetMirror", sideLabel(s), RandomTrainerConfig.formatLaneDigits(perm)));
 	}
 
 	public boolean applyShiftPreset(int side, int delta) {
@@ -986,7 +984,7 @@ public final class RandomTrainerMenuController {
 			ensureExplicitSideModes(rtc);
 			rtc.setArrangementMode(s, ArrangementMode.MANUAL_FIXED);
 			rtc.setFixedLanes(s, shifted);
-		}, sideLabel(s) + " 排列移位: " + RandomTrainerConfig.formatLaneDigits(shifted));
+		}, MenuI18n.tf("rt.status.presetShift", sideLabel(s), RandomTrainerConfig.formatLaneDigits(shifted)));
 	}
 
 	public boolean applyRandomPreset(int side) {
@@ -1015,7 +1013,7 @@ public final class RandomTrainerMenuController {
 			ensureExplicitSideModes(rtc);
 			rtc.setArrangementMode(s, ArrangementMode.MANUAL_FIXED);
 			rtc.setFixedLanes(s, perm);
-		}, sideLabel(s) + " 已随机生成排列: " + RandomTrainerConfig.formatLaneDigits(perm));
+		}, MenuI18n.tf("rt.status.presetRandom", sideLabel(s), RandomTrainerConfig.formatLaneDigits(perm)));
 	}
 
 	public List<int[]> getRecentPatterns(int side) {
@@ -1027,14 +1025,13 @@ public final class RandomTrainerMenuController {
 		final int laneCount = getLaneCount(s);
 		final List<int[]> recent = getRecentPatterns(s);
 		if (recentIndex < 0 || recentIndex >= recent.size()) {
-			setStatus("最近排列索引无效", true);
+			setStatus(MenuI18n.t("rt.status.recentInvalid"), true);
 			dirty = true;
 			return false;
 		}
 		final int[] pattern = recent.get(recentIndex);
 		if (!FixedLaneShuffleModifier.isValidPermutation(pattern, laneCount)) {
-			setStatus("该历史排列轨数(" + (pattern != null ? pattern.length : 0)
-					+ ")与当前模式(" + laneCount + ")不匹配", true);
+			setStatus(MenuI18n.tf("rt.status.recentMismatch", pattern != null ? pattern.length : 0, laneCount), true);
 			dirty = true;
 			return false;
 		}
@@ -1043,20 +1040,20 @@ public final class RandomTrainerMenuController {
 			ensureExplicitSideModes(rtc);
 			rtc.setArrangementMode(s, ArrangementMode.MANUAL_FIXED);
 			rtc.setFixedLanes(s, pattern);
-		}, sideLabel(s) + " 已锁定历史排列: " + RandomTrainerConfig.formatLaneDigits(pattern));
+		}, MenuI18n.tf("rt.status.recentLocked", sideLabel(s), RandomTrainerConfig.formatLaneDigits(pattern)));
 	}
 
 	public boolean extractFromCurrentReplay(int side) {
 		final int s = normalizeSide(side);
 		final Mode mode = getActiveMode();
 		if (s >= mode.player) {
-			setStatus("当前模式不支持 " + sideLabel(s), true);
+			setStatus(MenuI18n.tf("rt.status.modeNoSide", sideLabel(s)), true);
 			dirty = true;
 			return false;
 		}
 		final ExtractedPermutation extracted = resolveReplayPermutationForCurrentContext(mode, s);
 		if (extracted == null) {
-			setStatus("当前曲目无可用单排列回放（缺档或为逐音随机 S-RAN/H-RAN）", true);
+			setStatus(MenuI18n.t("rt.status.replayUnavailable"), true);
 			dirty = true;
 			return false;
 		}
@@ -1071,8 +1068,8 @@ public final class RandomTrainerMenuController {
 			ensureExplicitSideModes(rtc);
 			rtc.setArrangementMode(s, ArrangementMode.MANUAL_FIXED);
 			rtc.setFixedLanes(s, perm);
-		}, sideLabel(s) + " 已从回放提取排列: " + RandomTrainerConfig.formatLaneDigits(perm)
-				+ (nextScratch ? " (含皿)" : ""));
+		}, MenuI18n.tf(nextScratch ? "rt.status.replayExtractedScratch" : "rt.status.replayExtracted",
+				sideLabel(s), RandomTrainerConfig.formatLaneDigits(perm)));
 	}
 
 	private ExtractedPermutation resolveReplayPermutationForCurrentContext(Mode mode, int side) {
@@ -1170,7 +1167,7 @@ public final class RandomTrainerMenuController {
 			} else {
 				rtc.setIncludeScratch(enabled);
 			}
-		}, enabled ? "已开启含皿排列（将视为辅助，禁止上传 IR）" : "已关闭含皿排列");
+		}, MenuI18n.t(enabled ? "rt.status.scratchOn" : "rt.status.scratchOff"));
 	}
 
 	public boolean toggleIncludeScratch() {
@@ -1186,7 +1183,7 @@ public final class RandomTrainerMenuController {
 		final int s = normalizeSide(side);
 		return mutateAndPersist(
 				rtc -> rtc.setSameColor(s, enabled),
-				sideLabel(s) + (enabled ? " 已开启同色随机" : " 已关闭同色随机"));
+				MenuI18n.tf(enabled ? "rt.status.sameColorOn" : "rt.status.sameColorOff", sideLabel(s)));
 	}
 
 	public int[] getEffectiveLockedPositions(int side) {
@@ -1212,7 +1209,7 @@ public final class RandomTrainerMenuController {
 		final int s = normalizeSide(side);
 		final int laneCount = getLaneCount(s);
 		if (slot < 0 || slot >= laneCount || targetLane < -1 || targetLane >= laneCount) {
-			setStatus("锁轨参数超出当前轨数范围", true);
+			setStatus(MenuI18n.t("rt.status.lockOutOfRange"), true);
 			dirty = true;
 			return false;
 		}
@@ -1220,7 +1217,7 @@ public final class RandomTrainerMenuController {
 		if (targetLane >= 0) {
 			for (int i = 0; i < laneCount; i++) {
 				if (i != slot && locks[i] == targetLane) {
-					setStatus("目标轨道 " + (targetLane + 1) + " 已被第 " + (i + 1) + " 轨锁定", true);
+					setStatus(MenuI18n.tf("rt.status.lockTargetUsed", targetLane + 1, i + 1), true);
 					dirty = true;
 					return false;
 				}
@@ -1229,7 +1226,7 @@ public final class RandomTrainerMenuController {
 			if (currentCfg.isSameColor(s) && !currentCfg.isGroupColor(s) && !currentCfg.isLockRandom(s)) {
 				final int[] colors = getKeyColorGroups(s);
 				if (colors.length == laneCount && colors[targetLane] != colors[slot]) {
-					setStatus("同色模式下无法将第 " + (slot + 1) + " 轨锁定到异色轨道", true);
+					setStatus(MenuI18n.tf("rt.status.lockColorMismatch", slot + 1), true);
 					dirty = true;
 					return false;
 				}
@@ -1238,8 +1235,8 @@ public final class RandomTrainerMenuController {
 		locks[slot] = targetLane;
 		final int[] toStore = hasAnyLock(locks) ? locks : null;
 		final String msg = targetLane < 0
-				? sideLabel(s) + " 已解除第 " + (slot + 1) + " 轨锁定"
-				: sideLabel(s) + " 第 " + (slot + 1) + " 轨锁定为 -> 轨道 " + (targetLane + 1);
+				? MenuI18n.tf("rt.status.unlockSlot", sideLabel(s), slot + 1)
+				: MenuI18n.tf("rt.status.lockSlotTarget", sideLabel(s), slot + 1, targetLane + 1);
 		return mutateAndPersist(rtc -> rtc.setLockedPositions(s, toStore), msg);
 	}
 
@@ -1283,7 +1280,7 @@ public final class RandomTrainerMenuController {
 
 	public boolean clearLockedPositions(int side) {
 		final int s = normalizeSide(side);
-		return mutateAndPersist(rtc -> rtc.setLockedPositions(s, null), sideLabel(s) + " 已清空所有锁轨");
+		return mutateAndPersist(rtc -> rtc.setLockedPositions(s, null), MenuI18n.tf("rt.status.locksCleared", sideLabel(s)));
 	}
 
 	public boolean stepMaxOriginalPositions(int delta) {
@@ -1300,7 +1297,7 @@ public final class RandomTrainerMenuController {
 		final int normalized = maxOriginal < 0 ? -1 : maxOriginal;
 		return mutateAndPersist(
 				rtc -> rtc.setMaxOriginalPositions(normalized),
-				"原位上限: " + formatMaxOriginalPositions(normalized));
+				MenuI18n.tf("rt.status.maxOrigSet", formatMaxOriginalPositions(normalized)));
 	}
 
 	public int[] previewConstrainedPermutation(int side) {
@@ -1353,8 +1350,8 @@ public final class RandomTrainerMenuController {
 		return mutateAndPersist(
 				rtc -> rtc.setTrainingSpeedPercent(clamped),
 				clamped == RandomTrainerConfig.SPEED_DEFAULT
-						? "训练变速: 100%（恢复原速）"
-						: "训练变速: " + clamped + "%（训练模式，不计成绩/回放/IR）");
+						? MenuI18n.t("rt.status.speedDefault")
+						: MenuI18n.tf("rt.status.speedTraining", clamped));
 	}
 
 	public boolean stepTrainingJudgeRank(int delta) {
@@ -1399,13 +1396,13 @@ public final class RandomTrainerMenuController {
 		return mutateAndPersist(
 				rtc -> rtc.setTrainingJudgeRank(normalized),
 				normalized < 0
-						? "训练判定: 默认（跟随谱面）"
-						: "训练判定: " + formatJudgeRank(normalized) + "（训练模式，不计成绩/回放/IR）");
+						? MenuI18n.t("rt.status.judgeDefault")
+						: MenuI18n.tf("rt.status.judgeTraining", formatJudgeRank(normalized)));
 	}
 
 	public static String formatJudgeRank(int rank) {
 		if (rank < 0) {
-			return "默认";
+			return MenuI18n.t("common.default");
 		}
 		return switch (rank) {
 			case 25 -> "VERY HARD (25)";
@@ -1413,7 +1410,7 @@ public final class RandomTrainerMenuController {
 			case 75 -> "NORMAL (75)";
 			case 100 -> "EASY (100)";
 			case 125 -> "VERY EASY (125)";
-			default -> "自定义 (" + rank + ")";
+			default -> MenuI18n.tf("rt.judge.custom", rank);
 		};
 	}
 
@@ -1422,7 +1419,7 @@ public final class RandomTrainerMenuController {
 				? ManualIrPolicy.BLOCK_IR : ManualIrPolicy.ALLOW_IR;
 		return mutateAndPersist(
 				rtc -> rtc.setManualIrPolicy(next),
-				"固定排列 IR 策略: " + formatIrPolicy(next));
+				MenuI18n.tf("rt.status.manualIr", formatIrPolicy(next)));
 	}
 
 	public boolean toggleConstrainedIrPolicy() {
@@ -1430,14 +1427,14 @@ public final class RandomTrainerMenuController {
 				? ManualIrPolicy.BLOCK_IR : ManualIrPolicy.ALLOW_IR;
 		return mutateAndPersist(
 				rtc -> rtc.setConstrainedIrPolicy(next),
-				"条件随机 IR 策略: " + formatIrPolicy(next));
+				MenuI18n.tf("rt.status.constrainedIr", formatIrPolicy(next)));
 	}
 
 	public boolean toggleConstrainedAsTraining() {
 		final boolean next = !getConfig().isConstrainedTreatedAsTraining();
 		return mutateAndPersist(
 				rtc -> rtc.setConstrainedAsTraining(next),
-				next ? "条件随机已设为训练模式（不计成绩/回放/IR）" : "条件随机已恢复正常计分");
+				MenuI18n.t(next ? "rt.status.constrainedTrainOn" : "rt.status.constrainedTrainOff"));
 	}
 
 	public PlayProvenance previewProvenance() {
@@ -1495,40 +1492,40 @@ public final class RandomTrainerMenuController {
 		final RandomTrainerConfig rtc = getConfig();
 		final ArrangementMode mode = rtc.getArrangementMode(s);
 		if (mode == ArrangementMode.OFF) {
-			return "关闭";
+			return MenuI18n.t("rt.summary.off");
 		}
 		if (mode == ArrangementMode.MANUAL_FIXED) {
 			if (isStoredFixedLanesLengthMismatch(s)) {
-				return "固定排列 (轨数不匹配)";
+				return MenuI18n.t("rt.summary.mismatch");
 			}
 			final int[] lanes = getEffectiveFixedLanes(s);
-			return "固定排列 " + RandomTrainerConfig.formatLaneDigits(lanes)
-					+ (rtc.isIncludeScratch() ? " (含皿)" : "");
+			final String digits = RandomTrainerConfig.formatLaneDigits(lanes);
+			return MenuI18n.tf(rtc.isIncludeScratch() ? "rt.summary.fixedScratch" : "rt.summary.fixed", digits);
 		}
 		final List<String> parts = new ArrayList<>();
-		parts.add("每局重抽");
+		parts.add(MenuI18n.t("rt.summary.reroll"));
 		if (rtc.isGroupColor(s)) {
-			parts.add("分组同色(組)");
+			parts.add(MenuI18n.t("rt.summary.groupColor"));
 		} else if (rtc.isSameColor(s)) {
-			parts.add("同色");
+			parts.add(MenuI18n.t("rt.summary.sameColor"));
 		}
 		final int lockCount = countLockedSlots(getEffectiveLockedPositions(s));
 		if (rtc.isLockRandom(s)) {
-			parts.add(lockCount > 0 ? "鎖轨随机·锁" + lockCount + "轨" : "鎖轨随机");
+			parts.add(lockCount > 0 ? MenuI18n.tf("rt.summary.lockRandomCount", lockCount) : MenuI18n.t("rt.summary.lockRandom"));
 		} else if (lockCount > 0) {
-			parts.add("锁" + lockCount + "轨");
+			parts.add(MenuI18n.tf("rt.summary.lockCount", lockCount));
 		}
 		if (rtc.getMaxOriginalPositions() >= 0) {
-			parts.add("原位≤" + rtc.getMaxOriginalPositions());
+			parts.add(MenuI18n.tf("rt.summary.maxOrig", rtc.getMaxOriginalPositions()));
 		}
 		if (rtc.isIncludeScratch()) {
-			parts.add("含皿");
+			parts.add(MenuI18n.t("rt.summary.scratch"));
 		}
 		final boolean toolboxPolicy = rtc.isLockRandom(s) || rtc.isGroupColor(s);
 		if (toolboxPolicy && !isSideOptionRandom(s)) {
-			parts.add("需选RANDOM生效");
+			parts.add(MenuI18n.t("rt.summary.needRandom"));
 		}
-		return "条件随机(" + String.join(" · ", parts) + ")";
+		return MenuI18n.tf("rt.summary.constrained", String.join(" · ", parts));
 	}
 
 	// ---- Navigable Row Model (MODAL Controller/Keyboard) ---------------------------------------
@@ -1544,138 +1541,139 @@ public final class RandomTrainerMenuController {
 
 		rows.add(new NavRow(
 				RowId.SIDE_SWITCH,
-				"编辑侧 (1P / 2P)",
+				MenuI18n.t("rt.row.sideSwitch"),
 				dp ? sideLabel(side) : "1P (SP)",
 				dp ? "1P: " + getSideSummary(0) + " / 2P: " + getSideSummary(1)
-						: "单人模式仅 1P 生效（2P 设置已保留）",
+						: MenuI18n.t("rt.row.sideSwitchSpHint"),
 				dp,
 				dp));
 		rows.add(new NavRow(
 				RowId.ARRANGEMENT_MODE,
-				sideLabel(side) + " 排列模式",
+				MenuI18n.tf("rt.row.arrangementMode", sideLabel(side)),
 				formatArrangementMode(sideMode),
-				"关闭 / 固定排列 / 条件随机",
+				MenuI18n.t("rt.row.arrangementModeHint"),
 				true,
 				true));
 		rows.add(new NavRow(
 				RowId.INCLUDE_SCRATCH,
-				"含皿排列 (Scratch)",
-				rtc.isIncludeScratch() ? "开" : "关",
-				"1P/2P 共用；开启将视为辅助且不上传 IR",
+				MenuI18n.t("rt.row.includeScratch"),
+				MenuI18n.t(rtc.isIncludeScratch() ? "common.on" : "common.off"),
+				MenuI18n.t("rt.row.includeScratchHint"),
 				true,
 				true));
 		rows.add(new NavRow(
 				RowId.PRESET_IDENTITY,
-				"预设: 原排列",
+				MenuI18n.t("rt.row.presetIdentity"),
 				laneCount > 0 ? RandomTrainerConfig.formatLaneDigits(identityPermutation(laneCount)) : "-",
-				"切换为固定排列并重置为原顺序",
+				MenuI18n.t("rt.row.presetIdentityHint"),
 				laneCount > 0,
 				false));
 		rows.add(new NavRow(
 				RowId.PRESET_MIRROR,
-				"预设: 镜像 (MIRROR)",
+				MenuI18n.t("rt.row.presetMirror"),
 				laneCount > 0 ? RandomTrainerConfig.formatLaneDigits(RandomTrainerConfig.mirrorPermutation(laneCount)) : "-",
-				"左右反转当前侧轨道",
+				MenuI18n.t("rt.row.presetMirrorHint"),
 				laneCount > 0,
 				false));
 		rows.add(new NavRow(
 				RowId.PRESET_SHIFT_LEFT,
-				"预设: 左移一轨",
+				MenuI18n.t("rt.row.presetShiftLeft"),
 				"Shift -1",
-				"循环左移当前固定排列",
+				MenuI18n.t("rt.row.presetShiftLeftHint"),
 				laneCount > 1,
 				false));
 		rows.add(new NavRow(
 				RowId.PRESET_SHIFT_RIGHT,
-				"预设: 右移一轨",
+				MenuI18n.t("rt.row.presetShiftRight"),
 				"Shift +1",
-				"循环右移当前固定排列",
+				MenuI18n.t("rt.row.presetShiftRightHint"),
 				laneCount > 1,
 				false));
 		rows.add(new NavRow(
 				RowId.PRESET_RANDOM,
-				"预设: 随机生成一版",
-				"随机固定",
-				"生成非原位固定排列",
+				MenuI18n.t("rt.row.presetRandom"),
+				MenuI18n.t("rt.row.presetRandomVal"),
+				MenuI18n.t("rt.row.presetRandomHint"),
 				laneCount > 1,
 				false));
 		rows.add(new NavRow(
 				RowId.PRESET_FROM_REPLAY,
-				"从当前回放提取排列",
-				"提取",
-				"仅支持单排列回放（不支持 S-RAN/H-RAN）",
+				MenuI18n.t("rt.row.fromReplay"),
+				MenuI18n.t("rt.row.fromReplayVal"),
+				MenuI18n.t("rt.row.fromReplayHint"),
 				laneCount > 0,
 				false));
 		rows.add(new NavRow(
 				RowId.SAME_COLOR,
-				sideLabel(side) + " 同色随机",
-				rtc.isSameColor(side) ? "开" : "关",
-				"仅在相同键色轨道之间互换",
+				MenuI18n.tf("rt.row.sameColor", sideLabel(side)),
+				MenuI18n.t(rtc.isSameColor(side) ? "common.on" : "common.off"),
+				MenuI18n.t("rt.row.sameColorHint"),
 				true,
 				true));
 		rows.add(new NavRow(
 				RowId.MAX_ORIGINAL_POSITIONS,
-				"原位上限",
+				MenuI18n.t("rt.row.maxOrig"),
 				formatMaxOriginalPositions(rtc.getMaxOriginalPositions()),
-				"1P/2P 共用；0 = 完全错排",
+				MenuI18n.t("rt.row.maxOrigHint"),
 				true,
 				true));
 		rows.add(new NavRow(
 				RowId.CLEAR_LOCKS,
-				sideLabel(side) + " 清空锁轨",
-				lockCount > 0 ? "已锁 " + lockCount + " 轨" : "无锁轨",
-				"解除当前侧所有锁定轨道",
+				MenuI18n.tf("rt.row.clearLocks", sideLabel(side)),
+				lockCount > 0 ? MenuI18n.tf("rt.row.clearLocksCount", lockCount) : MenuI18n.t("rt.row.clearLocksNone"),
+				MenuI18n.t("rt.row.clearLocksHint"),
 				lockCount > 0,
 				false));
 		rows.add(new NavRow(
 				RowId.TRAINING_SPEED,
-				"训练变速 (BPM)",
+				MenuI18n.t("rt.row.trainingSpeed"),
 				rtc.getTrainingSpeedPercent() + "%",
-				rtc.getTrainingSpeedPercent() != RandomTrainerConfig.SPEED_DEFAULT
-						? "训练模式 · 不保存成绩/回放/IR" : "100% 原速（标准计分）",
+				MenuI18n.t(rtc.getTrainingSpeedPercent() != RandomTrainerConfig.SPEED_DEFAULT
+						? "rt.row.trainingSpeedActiveHint" : "rt.row.trainingSpeedNormalHint"),
 				true,
 				true));
 		rows.add(new NavRow(
 				RowId.TRAINING_JUDGE_RANK,
-				"训练判定宽严",
+				MenuI18n.t("rt.row.trainingJudge"),
 				formatJudgeRank(rtc.getTrainingJudgeRank()),
-				rtc.getTrainingJudgeRank() >= 0
-						? "训练模式 · 不保存成绩/回放/IR" : "默认跟随谱面判定",
+				MenuI18n.t(rtc.getTrainingJudgeRank() >= 0
+						? "rt.row.trainingSpeedActiveHint" : "rt.row.trainingJudgeNormalHint"),
 				true,
 				true));
 		rows.add(new NavRow(
 				RowId.MANUAL_IR_POLICY,
-				"固定排列 IR 策略",
+				MenuI18n.t("rt.row.manualIr"),
 				formatIrPolicy(rtc.getEffectiveManualIrPolicy()),
-				"可随时切为仅本地保存、不上传 IR",
+				MenuI18n.t("rt.row.irPolicyHint"),
 				true,
 				true));
 		rows.add(new NavRow(
 				RowId.CONSTRAINED_IR_POLICY,
-				"条件随机 IR 策略",
+				MenuI18n.t("rt.row.constrainedIr"),
 				formatIrPolicy(rtc.getEffectiveConstrainedIrPolicy()),
-				"可随时切为仅本地保存、不上传 IR",
+				MenuI18n.t("rt.row.irPolicyHint"),
 				true,
 				true));
 		rows.add(new NavRow(
 				RowId.CONSTRAINED_AS_TRAINING,
-				"条件随机视为训练",
-				rtc.isConstrainedTreatedAsTraining() ? "是（不计成绩）" : "否（正常计分）",
-				"开启后条件随机不计本地成绩/回放/IR",
+				MenuI18n.t("rt.row.constrainedAsTraining"),
+				MenuI18n.t(rtc.isConstrainedTreatedAsTraining()
+						? "rt.row.constrainedAsTrainingOn" : "rt.row.constrainedAsTrainingOff"),
+				MenuI18n.t("rt.row.constrainedAsTrainingHint"),
 				true,
 				true));
 		rows.add(new NavRow(
 				RowId.RESET_SIDE,
-				"重置 " + sideLabel(side) + " 排列",
-				"重置单侧",
-				"仅重置当前侧，保留另一侧与训练设置",
+				MenuI18n.tf("rt.row.resetSide", sideLabel(side)),
+				MenuI18n.t("rt.row.resetSideVal"),
+				MenuI18n.t("rt.row.resetSideHint"),
 				true,
 				false));
 		rows.add(new NavRow(
 				RowId.RESET_TRAINING,
-				"重置训练变速/判定",
-				"恢复默认",
-				"变速 100% / 默认判定 / 关闭条件随机训练模式",
+				MenuI18n.t("rt.row.resetTraining"),
+				MenuI18n.t("rt.row.resetTrainingVal"),
+				MenuI18n.t("rt.row.resetTrainingHint"),
 				rtc.isTrainingActive() || rtc.isConstrainedTreatedAsTraining(),
 				false));
 		final boolean anyModified = !rtc.isDefaultInactive()
@@ -1686,9 +1684,9 @@ public final class RandomTrainerMenuController {
 				|| rtc.getConstrainedAsTraining() != null;
 		rows.add(new NavRow(
 				RowId.RESET_ALL,
-				"恢复全部默认",
-				"全部重置",
-				"关闭双侧排列与训练，保留最近排列历史",
+				MenuI18n.t("rt.row.resetAll"),
+				MenuI18n.t("rt.row.resetAllVal"),
+				MenuI18n.t("rt.row.resetAllHint"),
 				anyModified,
 				false));
 		return rows;
@@ -1759,41 +1757,41 @@ public final class RandomTrainerMenuController {
 
 	public static String formatArrangementMode(ArrangementMode mode) {
 		if (mode == null) {
-			return "关闭";
+			return MenuI18n.t("rt.mode.off");
 		}
 		return switch (mode) {
-			case OFF -> "关闭";
-			case MANUAL_FIXED -> "固定排列";
-			case CONSTRAINED_RANDOM -> "条件随机";
+			case OFF -> MenuI18n.t("rt.mode.off");
+			case MANUAL_FIXED -> MenuI18n.t("rt.mode.manualFixed");
+			case CONSTRAINED_RANDOM -> MenuI18n.t("rt.mode.constrainedRandom");
 		};
 	}
 
 	public static String formatMaxOriginalPositions(int maxOriginal) {
 		if (maxOriginal < 0) {
-			return "不限";
+			return MenuI18n.t("rt.maxOrig.unlimited");
 		}
 		if (maxOriginal == 0) {
-			return "0 (完全错排)";
+			return MenuI18n.t("rt.maxOrig.derangement");
 		}
 		return String.valueOf(maxOriginal);
 	}
 
 	public static String formatIrPolicy(ManualIrPolicy policy) {
-		return policy == ManualIrPolicy.BLOCK_IR ? "禁止上传 IR" : "允许上传 IR";
+		return MenuI18n.t(policy == ManualIrPolicy.BLOCK_IR ? "rt.ir.block" : "rt.ir.allow");
 	}
 
 	// ---- Internal Persistence & Adaptation Helpers ---------------------------------------------
 
 	private boolean mutateAndPersist(Consumer<RandomTrainerConfig> mutator, String okMsg) {
 		if (PreviewGuard.blocks("random trainer setting")) {
-			setStatus("皮肤预览中不保存设置", true);
+			setStatus(MenuI18n.t("common.previewNoSave"), true);
 			dirty = true;
 			return false;
 		}
 		final PlayerConfig player = main.getPlayerConfig();
 		final Config config = main.getConfig();
 		if (player == null || config == null) {
-			setStatus("玩家配置不可用", true);
+			setStatus(MenuI18n.t("common.playerUnavailable"), true);
 			dirty = true;
 			return false;
 		}
@@ -1816,14 +1814,14 @@ public final class RandomTrainerMenuController {
 				&& !isConstrainedFeasibleFor(rtc, evalMode1, 1);
 		if ((nowInfeasible0 && !wasInfeasible0) || (nowInfeasible1 && !wasInfeasible1)) {
 			player.setRandomTrainer(backup);
-			setStatus("当前条件随机约束无解，已取消修改（请调整同色/锁轨/原位上限）", true);
+			setStatus(MenuI18n.t("rt.status.infeasible"), true);
 			dirty = true;
 			return false;
 		}
 
 		if (!PlayerConfig.writeWithResult(config.getPlayerpath(), player)) {
 			player.setRandomTrainer(backup);
-			setStatus("保存玩家配置失败，已还原修改", true);
+			setStatus(MenuI18n.t("common.savePlayerFailed"), true);
 			dirty = true;
 			return false;
 		}

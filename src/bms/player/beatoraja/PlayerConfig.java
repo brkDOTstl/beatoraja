@@ -410,6 +410,7 @@ public final class PlayerConfig {
 	private boolean notifyRequest = false;
 	private int maxRequestCount = 30;
 	private String menuTheme = "DARK";
+	private String menuLanguage = "AUTO";
 
 	public PlayerConfig() {
 		validate();
@@ -1099,6 +1100,27 @@ public final class PlayerConfig {
 		return "LIGHT".equalsIgnoreCase(value) ? "LIGHT" : "DARK";
 	}
 
+	public String getMenuLanguage() {
+		return normalizeMenuLanguage(menuLanguage);
+	}
+
+	public void setMenuLanguage(String menuLanguage) {
+		this.menuLanguage = normalizeMenuLanguage(menuLanguage);
+	}
+
+	private static String normalizeMenuLanguage(String value) {
+		if (value != null) {
+			final String trimmed = value.trim();
+			if ("JA".equalsIgnoreCase(trimmed)) {
+				return "JA";
+			}
+			if ("EN".equalsIgnoreCase(trimmed)) {
+				return "EN";
+			}
+		}
+		return "AUTO";
+	}
+
 	public boolean isGuideSE() {
 		return isGuideSE;
 	}
@@ -1533,6 +1555,7 @@ public final class PlayerConfig {
 		getCoreVisualSettings().validate();
 		getRandomTrainer().validate();
 		menuTheme = normalizeMenuTheme(menuTheme);
+		menuLanguage = normalizeMenuLanguage(menuLanguage);
 		final bms.player.beatoraja.menu.HierarchicalSettingsConfig hs = getHierarchicalSettings();
 		hs.validate();
 		final boolean legacy = hs.getSchemaVersion() == 1;

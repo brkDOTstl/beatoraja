@@ -1151,10 +1151,14 @@ public class BMSPlayer extends MainState {
 			practice.create(model, main.getConfig());
 			state = STATE_PRACTICE;
 		} else {
-			
+			LunaticRave2ScorePace targetPace = null;
 			if(resource.getRivalScoreData() == null || resource.getCourseBMSModels() != null || !resource.getPrimaryScoringSelection().isStandard()) {
-				ScoreData targetScore = TargetProperty.getTargetProperty(config.getTargetid()).getTarget(main, judge.getScoreData());
+				TargetProperty targetProperty = TargetProperty.getTargetProperty(config.getTargetid());
+				ScoreData targetScore = targetProperty.getTarget(main, judge.getScoreData());
 				resource.setTargetScoreData(targetScore);
+				if (resource.getCourseBMSModels() == null && battle2P == null) {
+					targetPace = targetProperty.getTargetPace();
+				}
 			} else {
 				resource.setTargetScoreData(resource.getRivalScoreData());
 			}
@@ -1165,6 +1169,9 @@ public class BMSPlayer extends MainState {
 			getScoreDataProperty().setTargetScore(score.getRuleScore(), score.decodeGhost(),
 					resource.getTargetScoreData() != null ? resource.getTargetScoreData().getRuleScore() : 0, null,
 					judge.getScoreData().getNotes(), judge.getScoreData().getRuleMaxScore());
+			if (targetPace != null) {
+				getScoreDataProperty().setTargetPace(targetPace);
+			}
 			if (battle2P != null) {
 				getScoreDataProperty().updateLiveRivalScore(0);
 			}

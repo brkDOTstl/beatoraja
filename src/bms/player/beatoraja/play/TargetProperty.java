@@ -54,6 +54,15 @@ public abstract class TargetProperty {
      */
     protected final ScoreData targetScore = new ScoreData();
     protected ScoreData scoring;
+    protected LunaticRave2ScorePace targetPace;
+
+    public LunaticRave2ScorePace getTargetPace() {
+        return targetPace;
+    }
+
+    protected boolean isLr2ExScoring() {
+        return scoring != null && scoring.getRule() == BMSPlayerRule.LunaticRave2 && scoring.getNativeScore() < 0;
+    }
 
     public ScoreData getTarget(MainController main, ScoreData scoring) {
         this.scoring = scoring;
@@ -135,6 +144,7 @@ public abstract class TargetProperty {
         targetScore.setPlayer("NO DATA");
         targetScore.setNativeScore(-1);
         targetScore.setNativeMaxScore(-1);
+        targetPace = null;
     }
 
     protected void copyTargetJudgments(ScoreData source, int fallbackNotes) {
@@ -190,10 +200,13 @@ class StaticTargetProperty extends TargetProperty {
     
     private String name;
 
+    private final Integer lr2Rate;
+
     public StaticTargetProperty(String id, String name, float rate) {
     	super(id);
     	this.name = name;
         this.rate = rate;
+        this.lr2Rate = LunaticRave2ScorePace.resolveStaticRate(id);
     }
 
 	@Override
@@ -204,6 +217,17 @@ class StaticTargetProperty extends TargetProperty {
     @Override
     public ScoreData getTarget(MainController main) {
         resetTarget();
+        if (isLr2ExScoring() && lr2Rate != null) {
+            LunaticRave2ScorePace pace = LunaticRave2ScorePace.fromStaticRate(scoring.getNotes(), lr2Rate);
+            if (pace != null) {
+                targetPace = pace;
+                targetScore.setPlayer(getName(main));
+                targetScore.setNotes(scoring.getNotes());
+                targetScore.setEpg(pace.pg());
+                targetScore.setEgr(pace.gr());
+                return targetScore;
+            }
+        }
         int rivalscore = (int)Math.ceil(maximum(main) * rate / 100f);
 		targetScore.setPlayer(getName(main));
 		assignTarget(rivalscore, main);

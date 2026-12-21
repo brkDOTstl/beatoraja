@@ -49,6 +49,7 @@ public class ScoreDataProperty {
      * BATTLE: ライバル(ターゲット)の値として 2P の現在のスコアを出している
      */
     private boolean liveRival = false;
+    private bms.player.beatoraja.play.LunaticRave2ScorePace lr2TargetPace;
 
     /** Clears derived values without replacing the object held by skins. */
     public void clear() {
@@ -59,6 +60,7 @@ public class ScoreDataProperty {
         bestscorerate = nowbestscorerate = nowrate = rate = rivalscorerate = nowrivalscorerate = 0;
         bestGhost = rivalGhost = null;
         useBestGhost = useRivalGhost = liveRival = false;
+        lr2TargetPace = null;
         java.util.Arrays.fill(rank, false);
         java.util.Arrays.fill(nowrank, false);
         java.util.Arrays.fill(bestrank, false);
@@ -128,7 +130,10 @@ public class ScoreDataProperty {
         }
         final int maximum = score != null ? score.getRuleMaxScore() : 0;
         final double progressMaximum = score != null ? score.getRuleProgressMaximum(notes) : 0;
-        if (useRivalGhost) {
+        if (lr2TargetPace != null) {
+            nowrivalscore = lr2TargetPace.scoreAt(notes);
+            nowrivalscorerate = maximum == 0 ? 0 : (float) nowrivalscore / maximum;
+        } else if (useRivalGhost || isLr2UnboundedRivalGhost(score, maximum, totalnotes)) {
             for (int i=previousNotes; i<Math.min(notes, rivalGhost.length); i++) {
                 nowrivalscore += getExScore(rivalGhost[i]);
             }
@@ -137,6 +142,30 @@ public class ScoreDataProperty {
             nowrivalscore = maximum == 0 ? 0 : (int) (rivalscore * progressMaximum / maximum);
             nowrivalscorerate = maximum == 0 ? 0 : (float) nowrivalscore / maximum;
         }
+    }
+
+    private boolean isLr2UnboundedRivalGhost(ScoreData score, int maximum, int totalnotes) {
+        return rivalGhost != null && rivalGhost.length > 0 && score != null
+                && score.getRule() == bms.player.beatoraja.play.BMSPlayerRule.LunaticRave2
+                && score.getNativeScore() < 0 && maximum == totalnotes * 2;
+    }
+
+    public void setTargetPace(bms.player.beatoraja.play.LunaticRave2ScorePace pace) {
+        if (pace == null || liveRival) {
+            return;
+        }
+        this.lr2TargetPace = pace;
+        rivalscore = pace.finalEx();
+        final int max = maximumScore > 0 ? maximumScore : (score != null ? score.getRuleMaxScore() : 0);
+        rivalscorerate = max == 0 ? 0 : (float) rivalscore / max;
+        rivalrateInt = (int)(rivalscorerate * 100);
+        rivalrateAfterDot = ((int)(rivalscorerate * 10000)) % 100;
+        nowrivalscore = pace.scoreAt(previousNotes);
+        nowrivalscorerate = max == 0 ? 0 : (float) nowrivalscore / max;
+    }
+
+    public bms.player.beatoraja.play.LunaticRave2ScorePace getTargetPace() {
+        return lr2TargetPace;
     }
 
     private int getExScore(int judge) {
@@ -152,6 +181,7 @@ public class ScoreDataProperty {
         if (liveRival) {
             return;
         }
+        lr2TargetPace = null;
     	this.rivalscore = rivalscore;
         rivalscorerate = maximumScore == 0 ? 0 : (float) rivalscore / maximumScore;
         rivalrateInt = (int)(rivalscorerate * 100);
@@ -176,6 +206,7 @@ public class ScoreDataProperty {
      */
     public void updateLiveRivalScore(int score) {
         liveRival = true;
+        lr2TargetPace = null;
         rivalscore = nowrivalscore = score;
         rivalscorerate = nowrivalscorerate = maximumScore == 0 ? 0 : (float) score / maximumScore;
         rivalrateInt = (int)(rivalscorerate * 100);
@@ -184,6 +215,7 @@ public class ScoreDataProperty {
 
     public void setTargetScore(int bestscore, int[] bestGhost, int rivalscore, int[] rivalGhost, int totalnotes, int maximumScore) {
         liveRival = false;
+        lr2TargetPace = null;
         this.bestscore = bestscore;
         this.bestGhost = bestGhost;
         this.rivalscore = rivalscore;

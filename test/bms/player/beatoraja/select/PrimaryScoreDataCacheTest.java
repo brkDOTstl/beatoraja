@@ -38,6 +38,8 @@ public final class PrimaryScoreDataCacheTest {
         cache.clear();
         cache.readScoreDatas((s, score) -> check(score.getExscore() == 4, "Bulk song loading uses selected rule"), new SongData[]{song}, 0);
         player.setGauge(AbstractGrooveGauge.EXHARD);
+        check(cache.readScoreData(song, 0).getExscore() == 4, "EXHARD stays on native LR2 best score");
+        player.setGauge(AbstractGrooveGauge.ASSISTEASY);
         check(cache.readScoreData(song, 0).getExscore() == 2, "Unsupported gauge changes cache identity and falls back to beatoraja");
         player.setGauge(AbstractGrooveGauge.NORMAL);
         player.setPrimaryScoringRule(Mode.BEAT_7K, SecondaryScoringRule.LR2);
@@ -63,6 +65,8 @@ public final class PrimaryScoreDataCacheTest {
         holdBar.setScore(null);
         check(!selector.canCompareRival(holdBar), "Native-rule bar cannot show a beatoraja rival lamp");
         player.setGauge(AbstractGrooveGauge.EXHARD);
+        check(!selector.canCompareRival(holdBar), "EXHARD native-rule bar cannot show a beatoraja rival lamp");
+        player.setGauge(AbstractGrooveGauge.ASSISTEASY);
         check(selector.canCompareRival(holdBar), "Fallback bar can show the compatible beatoraja rival lamp");
         player.setGauge(AbstractGrooveGauge.NORMAL);
         check(bms.player.beatoraja.skin.property.StringPropertyFactory.getStringProperty(1011).get(selector).equals("Lunatic Rave 2")
@@ -70,6 +74,11 @@ public final class PrimaryScoreDataCacheTest {
                 && bms.player.beatoraja.skin.property.StringPropertyFactory.getStringProperty(1013).get(selector).equals("Lunatic Rave 2"),
                 "Selection strings expose the planned primary, displayed rule and configured rule");
         player.setGauge(AbstractGrooveGauge.EXHARD);
+        check(bms.player.beatoraja.skin.property.StringPropertyFactory.getStringProperty(1011).get(selector).equals("Lunatic Rave 2")
+                && bms.player.beatoraja.skin.property.StringPropertyFactory.getStringProperty(1012).get(selector).equals("Lunatic Rave 2")
+                && bms.player.beatoraja.skin.property.StringPropertyFactory.getStringProperty(1013).get(selector).equals("Lunatic Rave 2"),
+                "EXHARD selection strings stay on native Lunatic Rave 2");
+        player.setGauge(AbstractGrooveGauge.ASSISTEASY);
         check(bms.player.beatoraja.skin.property.StringPropertyFactory.getStringProperty(1011).get(selector).equals("beatoraja")
                 && bms.player.beatoraja.skin.property.StringPropertyFactory.getStringProperty(1013).get(selector).equals("Lunatic Rave 2"),
                 "Selection rule names follow the same fallback as the score cache");
@@ -78,6 +87,8 @@ public final class PrimaryScoreDataCacheTest {
                 && bms.player.beatoraja.skin.property.IntegerPropertyFactory.getIntegerProperty(bms.player.beatoraja.skin.SkinProperty.NUMBER_MAXSCORE).get(selector) == 4,
                 "Selection skin properties use chart scoring metadata when no best exists");
         player.setGauge(AbstractGrooveGauge.EXHARD);
+        check(cache.scoringInfo(hold, 0).maximumScore() == 4, "EXHARD unplayed scoring metadata stays on LR2");
+        player.setGauge(AbstractGrooveGauge.ASSISTEASY);
         check(cache.scoringInfo(hold, 0).maximumScore() == 4, "Unplayed scoring metadata follows beatoraja fallback");
         manager.currentsongs = new bms.player.beatoraja.select.bar.Bar[]{new bms.player.beatoraja.select.bar.GradeBar(new CourseData())};
         check(bms.player.beatoraja.skin.property.StringPropertyFactory.getStringProperty(1013).get(selector).equals("beatoraja"),

@@ -73,7 +73,9 @@ public final class PrimaryScoringTest {
                         "Always-on beatoraja retains its own RANK 2 judgment: " + rule);
             }
             if (rule == SecondaryScoringRule.LR2) {
-                var fallback = PrimaryScoringSelection.resolve(rule, chart, f.resource, EXHARD);
+                var exhard = PrimaryScoringSelection.resolve(rule, chart, f.resource, EXHARD);
+                check(exhard.effective() == SecondaryScoringRule.LR2 && exhard.reason().isBlank(), "EXHARD resolves to LR2: " + exhard);
+                var fallback = PrimaryScoringSelection.resolve(rule, chart, f.resource, ASSISTEASY);
                 check(fallback.effective() == SecondaryScoringRule.BEATORAJA && !fallback.reason().isBlank(), "Exact unsupported gauge fallback: " + rule);
             }
             f.resource.setPlayMode(BMSPlayerMode.PRACTICE);

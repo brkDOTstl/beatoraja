@@ -555,20 +555,32 @@ public final class Stage2DualSwitchAndReplaySplitTest {
 	}
 
 	private static void verifyLr2FallbackRuntime(Path dir) throws Exception {
-		// (i) EX-HARD gauge fallback
+		// (i) EX-HARD is LR2-native (with sync=true spawning BEATORAJA secondary); ASSISTEASY falls back
 		BMSModel chart = decodeBms(ELIGIBLE_7K_BMS, "exhard.bme");
 		BMSPlayerRule.ChartParameters params = BMSPlayerRule.ChartParameters.fromBms(chart);
 		BMSPlayerRule.validate(chart);
 		for (boolean sync : new boolean[]{false, true}) {
-			var f = new KeyboardJudgeCompatibilityTest.Fixture(chart, true, BMSPlayerRule.Beatoraja_7, params, AbstractGrooveGauge.EXHARD);
+			var fEx = new KeyboardJudgeCompatibilityTest.Fixture(chart, true, BMSPlayerRule.LunaticRave2, params, AbstractGrooveGauge.EXHARD);
+			fEx.playerConfig.setLr2Mode(true);
+			fEx.playerConfig.setSyncScoring(sync);
+			fEx.playerConfig.setGauge(AbstractGrooveGauge.EXHARD);
+			PrimaryScoringSelection exSel = PrimaryScoringSelection.resolve(SecondaryScoringRule.LR2, chart, fEx.resource, AbstractGrooveGauge.EXHARD);
+			check(exSel.requested() == SecondaryScoringRule.LR2 && exSel.effective() == SecondaryScoringRule.LR2 && exSel.reason().isBlank(),
+					"EX-HARD gauge resolves to native LR2: " + exSel);
+			fEx.resource.setPrimaryScoringSelection(exSel);
+			SecondaryJudgingGroup exGroup = SecondaryJudgingGroup.create(fEx.player, chart, fEx.resource, 6_000_000L, AbstractGrooveGauge.EXHARD);
+			check(sync ? (exGroup != null && exGroup.finish(false).stream().anyMatch(r -> r.rule() == SecondaryScoringRule.BEATORAJA)) : exGroup == null,
+					"EX-HARD LR2 secondary group matches sync=" + sync);
+
+			var f = new KeyboardJudgeCompatibilityTest.Fixture(chart, true, BMSPlayerRule.Beatoraja_7, params, AbstractGrooveGauge.ASSISTEASY);
 			f.playerConfig.setLr2Mode(true);
 			f.playerConfig.setSyncScoring(sync);
-			f.playerConfig.setGauge(AbstractGrooveGauge.EXHARD);
-			PrimaryScoringSelection sel = PrimaryScoringSelection.resolve(SecondaryScoringRule.LR2, chart, f.resource, AbstractGrooveGauge.EXHARD);
+			f.playerConfig.setGauge(AbstractGrooveGauge.ASSISTEASY);
+			PrimaryScoringSelection sel = PrimaryScoringSelection.resolve(SecondaryScoringRule.LR2, chart, f.resource, AbstractGrooveGauge.ASSISTEASY);
 			check(sel.requested() == SecondaryScoringRule.LR2 && sel.effective() == SecondaryScoringRule.BEATORAJA && !sel.reason().isBlank(),
-					"EX-HARD gauge falls back to BEATORAJA with reason: " + sel);
+					"ASSIST-EASY gauge falls back to BEATORAJA with reason: " + sel);
 			f.resource.setPrimaryScoringSelection(sel);
-			SecondaryJudgingGroup group = SecondaryJudgingGroup.create(f.player, chart, f.resource, 6_000_000L, AbstractGrooveGauge.EXHARD);
+			SecondaryJudgingGroup group = SecondaryJudgingGroup.create(f.player, chart, f.resource, 6_000_000L, AbstractGrooveGauge.ASSISTEASY);
 			check(group == null, "Fallback chart must produce null SecondaryJudgingGroup (sync=" + sync + ")");
 		}
 
@@ -1156,16 +1168,23 @@ public final class Stage2DualSwitchAndReplaySplitTest {
 			pconfig.setLr2Mode(true);
 			pconfig.setSyncScoring(false);
 
-			// (i) EX-HARD gauge
+			// (i) EX-HARD stays native LR2; ASSIST-EASY falls back to BEATORAJA
 			pconfig.setGauge(AbstractGrooveGauge.EXHARD);
 			cache.clear();
 			PrimaryScoringSelection exHardSel = cache.selectionFor(eligibleSong, 0);
-			check(exHardSel.requested() == SecondaryScoringRule.LR2 && exHardSel.effective() == SecondaryScoringRule.BEATORAJA
-					&& !exHardSel.reason().isBlank(), "EX-HARD fallback selection: " + exHardSel);
+			check(exHardSel.requested() == SecondaryScoringRule.LR2 && exHardSel.effective() == SecondaryScoringRule.LR2
+					&& exHardSel.reason().isBlank(), "EX-HARD stays native LR2: " + exHardSel);
+			check("Lunatic Rave 2".equals(spDetails.get(selector)) && "Lunatic Rave 2".equals(spScoringRule.get(selector)),
+					"EX-HARD StringPropertyFactory stays Lunatic Rave 2: " + spDetails.get(selector));
+			pconfig.setGauge(AbstractGrooveGauge.ASSISTEASY);
+			cache.clear();
+			PrimaryScoringSelection assistSel = cache.selectionFor(eligibleSong, 0);
+			check(assistSel.requested() == SecondaryScoringRule.LR2 && assistSel.effective() == SecondaryScoringRule.BEATORAJA
+					&& !assistSel.reason().isBlank(), "ASSIST-EASY fallback selection: " + assistSel);
 			check(spDetails.get(selector).startsWith("Lunatic Rave 2 → beatoraja")
-					&& spDetails.get(selector).contains(exHardSel.reason())
+					&& spDetails.get(selector).contains(assistSel.reason())
 					&& spScoringRule.get(selector).equals(spDetails.get(selector)),
-					"EX-HARD StringPropertyFactory fallback strings: " + spDetails.get(selector));
+					"ASSIST-EASY StringPropertyFactory fallback strings: " + spDetails.get(selector));
 			pconfig.setGauge(AbstractGrooveGauge.NORMAL);
 			cache.clear();
 
@@ -1267,14 +1286,21 @@ public final class Stage2DualSwitchAndReplaySplitTest {
 			check(undefLnBar.existsReplay(1) && !undefLnBar.existsReplay(3),
 					"BarManager (lr2Mode=ON, lnmode=0): undefLn uses LR2 slot 1");
 
-			// (iii) lr2Mode=ON, gauge=EXHARD -> context changes, falls back to BEATORAJA -> eligibleBar shows slot 0 again!
+			// (iii) lr2Mode=ON, gauge=EXHARD stays on LR2 (slot 2); gauge=ASSISTEASY falls back to BEATORAJA (slot 0)!
 			pconfig.setGauge(AbstractGrooveGauge.EXHARD);
 			int ctxExHard = (int) selectionContext.invoke(cache);
 			check(ctxExHard != ctxLr2, "selectionContext changes when switching gauge to EXHARD");
 			cache.clear();
 			runBarLoader(selector, eligibleBar);
+			check(!eligibleBar.existsReplay(0) && eligibleBar.existsReplay(2),
+					"BarManager (lr2Mode=ON, EXHARD native LR2): slot 0=false, slot 2=true");
+			pconfig.setGauge(AbstractGrooveGauge.ASSISTEASY);
+			int ctxAssist = (int) selectionContext.invoke(cache);
+			check(ctxAssist != ctxLr2 && ctxAssist != ctxExHard, "selectionContext changes when switching gauge to ASSISTEASY");
+			cache.clear();
+			runBarLoader(selector, eligibleBar);
 			check(eligibleBar.existsReplay(0) && !eligibleBar.existsReplay(2),
-					"BarManager (lr2Mode=ON, EXHARD fallback): slot 0=true, slot 2=false");
+					"BarManager (lr2Mode=ON, ASSISTEASY fallback): slot 0=true, slot 2=false");
 
 			// (iv) lr2Mode=ON, gauge=NORMAL, lnmode=1 (CN) -> context changes, undefLnBar falls back to BEATORAJA slot 3!
 			pconfig.setGauge(AbstractGrooveGauge.NORMAL);

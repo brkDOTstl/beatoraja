@@ -23,7 +23,8 @@ public enum SecondaryScoringRule {
 	public boolean supportsGaugeGraph(int gauge) {
 		return switch (this) {
 			case LR2 -> gauge == AbstractGrooveGauge.EASY || gauge == AbstractGrooveGauge.NORMAL
-					|| gauge == AbstractGrooveGauge.HARD || gauge == AbstractGrooveGauge.HAZARD;
+					|| gauge == AbstractGrooveGauge.HARD || gauge == AbstractGrooveGauge.EXHARD
+					|| gauge == AbstractGrooveGauge.HAZARD;
 			default -> gauge >= 0 && gauge < 9;
 		};
 	}

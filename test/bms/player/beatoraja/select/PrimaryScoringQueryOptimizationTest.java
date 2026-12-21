@@ -871,11 +871,18 @@ public final class PrimaryScoringQueryOptimizationTest {
 
         SongData probe = new SongData();
         for (Mode m : Mode.values()) {
-            Mode expected = Arrays.stream(Mode.values()).filter(x -> x.id == m.id).findFirst().orElse(null);
+            Mode expected = m.id == Mode.POPN_9K.id ? Mode.POPN_9K
+                    : Arrays.stream(Mode.values()).filter(x -> x.id == m.id).findFirst().orElse(null);
             probe.setMode(m.id);
             Mode actual = (Mode) modeMethod.invoke(null, probe);
             check(actual == expected, "mode(" + m.id + ") expected " + expected + ", got " + actual);
         }
+        BMSModel model5k = new BMSModel();
+        model5k.setMode(Mode.POPN_5K);
+        model5k.setAllTimeLine(new bms.model.TimeLine[0]);
+        SongData decoded5k = new SongData(model5k, false, false);
+        check(modeMethod.invoke(null, decoded5k) == Mode.POPN_5K,
+                "decoded POPN_5K model must retain POPN_5K instead of indexed mode(9) POPN_9K");
         for (int unknownId : new int[]{-999, 0, 9999}) {
             boolean isKnown = Arrays.stream(Mode.values()).anyMatch(m -> m.id == unknownId);
             if (!isKnown) {
@@ -894,7 +901,8 @@ public final class PrimaryScoringQueryOptimizationTest {
         SongData[] songsByMode = new SongData[allModes.length];
         for (int i = 0; i < allModes.length; i++) {
             final int id = allModes[i].id;
-            expectedByIndex[i] = Arrays.stream(allModes).filter(x -> x.id == id).findFirst().orElse(null);
+            expectedByIndex[i] = id == Mode.POPN_9K.id ? Mode.POPN_9K
+                    : Arrays.stream(allModes).filter(x -> x.id == id).findFirst().orElse(null);
             songsByMode[i] = new SongData();
             songsByMode[i].setMode(id);
         }

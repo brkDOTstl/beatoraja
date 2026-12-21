@@ -91,7 +91,7 @@ public final class MusicResultScoreDisplayTest {
         var rules = new bms.player.beatoraja.play.SecondaryScoringRule[]{
                 bms.player.beatoraja.play.SecondaryScoringRule.LR2,
                 bms.player.beatoraja.play.SecondaryScoringRule.BEATORAJA};
-        int[][] expected = {{3, 5, 1, 2}, {3, 4, 5, 0, 1, 2}};
+        int[][] expected = {{3, 4, 5, 1, 2}, {3, 4, 5, 0, 1, 2}};
         for (int i = 0; i < rules.length; i++) {
             var rule = rules[i];
             resource.setPrimaryScoringSelection(new bms.player.beatoraja.play.PrimaryScoringSelection(rule, rule, ""));

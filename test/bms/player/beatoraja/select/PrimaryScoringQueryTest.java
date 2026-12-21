@@ -42,6 +42,9 @@ public final class PrimaryScoringQueryTest {
         data.writeRuleAttempt(SecondaryScoringRule.LR2, attempt(a, ClearType.Normal, 0, 0, 900, 1000), true);
         check(hashes(cache.querySongs(songs, "score.rule_score * 100.0 / NULLIF(score.rule_max_score, 0) >= 88.88", null)).equals(Set.of(a.getSHA256())), "Native rank SQL uses native score and maximum");
         player.setGauge(AbstractGrooveGauge.EXHARD);
+        check(hashes(cache.querySongs(songs, "score.clear = 6", null)).equals(Set.of(a.getSHA256(), b.getSHA256()))
+                && hashes(cache.querySongs(songs, "score.clear = 5", null)).isEmpty(), "EXHARD stays on native LR2 query");
+        player.setGauge(AbstractGrooveGauge.ASSISTEASY);
         check(hashes(cache.querySongs(songs, "score.clear = 5", null)).equals(Set.of(c.getSHA256())), "Query eligibility follows unsupported-gauge fallback");
         var ln = chart(directory, "ln-mode", "59");
         songs.setSongDatas(new SongData[]{new SongData(ln, false)});

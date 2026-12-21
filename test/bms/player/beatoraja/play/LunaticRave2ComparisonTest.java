@@ -172,7 +172,7 @@ public final class LunaticRave2ComparisonTest {
             if (!(Math.abs(step.reference() - lr2Actual) < 0.0001)) {
                 failures.add(label + ": LunaticRave2 expected " + step.reference() + ", got " + lr2Actual);
             }
-            check(lr2.isFailed() == (type == HARD && step.reference() < 2), label + ": LR2 failure threshold");
+            check(lr2.isFailed() == ((type == HARD || type == EXHARD) && step.reference() < 2), label + ": LR2 failure threshold");
             check(gauge.isFailed() == (step.current() == 0), label + ": standard failure threshold");
         }
     }
@@ -188,7 +188,8 @@ public final class LunaticRave2ComparisonTest {
             check(BMSPlayerRule.select(lr2, model, Mode.BEAT_7K, mode, false, HARD, chart) != lr2, "other play modes");
         }
         check(BMSPlayerRule.select(lr2, model, Mode.BEAT_7K, BMSPlayerMode.PLAY, true, HARD, chart) != lr2, "course");
-        check(BMSPlayerRule.select(lr2, model, Mode.BEAT_7K, BMSPlayerMode.PLAY, false, EXHARD, chart) != lr2, "other gauge");
+        check(BMSPlayerRule.select(lr2, model, Mode.BEAT_7K, BMSPlayerMode.PLAY, false, EXHARD, chart) == lr2, "EXHARD supported");
+        check(BMSPlayerRule.select(lr2, model, Mode.BEAT_7K, BMSPlayerMode.PLAY, false, ASSISTEASY, chart) != lr2, "other gauge");
         check(BMSPlayerRule.select(lr2, model, Mode.BEAT_7K, BMSPlayerMode.PLAY, false, HARD, null) != lr2, "not BMS");
         model.setMode(Mode.BEAT_14K);
         check(BMSPlayerRule.select(lr2, model, Mode.BEAT_7K, BMSPlayerMode.PLAY, false, HARD, chart) != lr2, "DP");

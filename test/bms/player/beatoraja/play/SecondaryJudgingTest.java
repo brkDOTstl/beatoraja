@@ -102,7 +102,7 @@ public final class SecondaryJudgingTest {
     }
 
     private static void checkStartGaugeMapping() throws Exception {
-        for (int[] pair : new int[][]{{EXHARD, HARD}, {ASSISTEASY, EASY}, {HAZARD, HAZARD}}) {
+        for (int[] pair : new int[][]{{EXHARD, EXHARD}, {ASSISTEASY, EASY}, {HAZARD, HAZARD}}) {
             for (int option : new int[]{GAUGEAUTOSHIFT_NONE, GAUGEAUTOSHIFT_SELECT_TO_UNDER}) {
                 var primary = fixture(Beatoraja_7, true, option, 100);
                 primary.playerConfig.setGauge(pair[0]);
@@ -126,7 +126,11 @@ public final class SecondaryJudgingTest {
         gauge.setValue(EASY, 90);
         checkShift(primary, gauge, HAZARD);
         gauge.setValue(HAZARD, 0);
-        checkShift(primary, gauge, HARD); // EXHARD is still at 100.
+        checkShift(primary, gauge, EXHARD);
+        gauge.setValue(EXHARD, 2.0f);
+        checkShift(primary, gauge, EXHARD);
+        gauge.setValue(EXHARD, 1.0f);
+        checkShift(primary, gauge, HARD);
         gauge.setValue(HARD, 1);
         checkShift(primary, gauge, NORMAL);
         gauge.setValue(NORMAL, 20);

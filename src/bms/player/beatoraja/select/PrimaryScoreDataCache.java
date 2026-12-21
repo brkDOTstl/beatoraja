@@ -211,7 +211,17 @@ public final class PrimaryScoreDataCache extends ScoreDataCache {
     public PrimaryScoreDataCache(PlayDataAccessor data, PlayerConfig config) { this.data = data; this.config = config; }
 
     private static Mode mode(SongData song) {
+        if (song == null) {
+            return null;
+        }
         int id = song.getMode();
+        if (id == Mode.POPN_9K.id) {
+            BMSModel model = song.getBMSModel();
+            if (model != null && model.getMode() == Mode.POPN_5K) {
+                return Mode.POPN_5K;
+            }
+            return Mode.POPN_9K;
+        }
         for (Mode mode : MODES) {
             if (mode.id == id) {
                 return mode;
@@ -278,7 +288,8 @@ public final class PrimaryScoreDataCache extends ScoreDataCache {
             boolean keys = mode == Mode.BEAT_5K || mode == Mode.BEAT_7K || mode == Mode.POPN_9K || mode == Mode.BEAT_10K || mode == Mode.BEAT_14K;
             if (!keys) return new PrimaryScoringSelection(SecondaryScoringRule.LR2, SecondaryScoringRule.BEATORAJA, "Unsupported key mode");
             boolean supportedGauge = gauge == AbstractGrooveGauge.NORMAL || gauge == AbstractGrooveGauge.EASY
-                    || gauge == AbstractGrooveGauge.HARD || gauge == AbstractGrooveGauge.HAZARD;
+                    || gauge == AbstractGrooveGauge.HARD || gauge == AbstractGrooveGauge.EXHARD
+                    || gauge == AbstractGrooveGauge.HAZARD;
             if (!supportedGauge) return new PrimaryScoringSelection(SecondaryScoringRule.LR2, SecondaryScoringRule.BEATORAJA, "Unsupported gauge");
             boolean bms = song.getPath() == null
                     || !song.getPath().toLowerCase(java.util.Locale.ROOT).endsWith(".bmson");

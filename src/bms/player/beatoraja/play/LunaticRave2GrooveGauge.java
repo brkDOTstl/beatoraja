@@ -9,7 +9,7 @@ import bms.player.beatoraja.play.GaugeProperty.GaugeElementProperty;
 /** LunaticRave2 single-song gauge rules. Unsupported gauges retain their standard calculation. */
 public final class LunaticRave2GrooveGauge extends AbstractGrooveGauge {
 
-	private static final int[] AUTO_SHIFT_ORDER = {HAZARD, HARD, NORMAL, EASY};
+	private static final int[] AUTO_SHIFT_ORDER = {HAZARD, EXHARD, HARD, NORMAL, EASY};
 
 	LunaticRave2GrooveGauge(BMSModel model, int type, PlayerResource resource) {
 		super(type, createGauges(model, resource));
@@ -18,7 +18,6 @@ public final class LunaticRave2GrooveGauge extends AbstractGrooveGauge {
 	public static int mapBeatorajaGauge(int type) {
 		return switch (type) {
 			case ASSISTEASY -> EASY;
-			case EXHARD -> HARD;
 			default -> type;
 		};
 	}
@@ -44,7 +43,7 @@ public final class LunaticRave2GrooveGauge extends AbstractGrooveGauge {
 			var clearType = ClearType.getClearTypeByGauge(i);
 			double[] changes = rules.gaugeChanges(i, model.getTotalNotes());
 			gauges[i] = changes != null
-					? new LunaticRave2Gauge(properties[i], clearType, changes, i == HARD)
+					? new LunaticRave2Gauge(properties[i], clearType, changes, i == HARD, i == HARD || i == EXHARD)
 					: GrooveGauge.standardGauge(model, properties[i], clearType);
 		}
 		return gauges;
@@ -52,12 +51,15 @@ public final class LunaticRave2GrooveGauge extends AbstractGrooveGauge {
 
 	private static final class LunaticRave2Gauge extends Gauge {
 		private final double[] changes;
-		private final boolean hard;
+		private final boolean lowHealthCorrection;
+		private final boolean failBelowTwo;
 
-		LunaticRave2Gauge(GaugeElementProperty element, ClearType clearType, double[] changes, boolean hard) {
+		LunaticRave2Gauge(GaugeElementProperty element, ClearType clearType, double[] changes,
+				boolean lowHealthCorrection, boolean failBelowTwo) {
 			super(element, clearType);
 			this.changes = changes;
-			this.hard = hard;
+			this.lowHealthCorrection = lowHealthCorrection;
+			this.failBelowTwo = failBelowTwo;
 		}
 
 		@Override
@@ -68,8 +70,8 @@ public final class LunaticRave2GrooveGauge extends AbstractGrooveGauge {
 				return;
 			}
 			double change = changes[judge] * rate;
-			// HARD's low-health correction uses the lower 2% step.
-			if (hard && change < 0 && hp < 32) change *= 0.6;
+			// HARD's low-health correction uses the lower 2% step; EXHARD has no low-health correction.
+			if (lowHealthCorrection && change < 0 && hp < 32) change *= 0.6;
 			setClampedValue(hp + change);
 		}
 
@@ -81,7 +83,7 @@ public final class LunaticRave2GrooveGauge extends AbstractGrooveGauge {
 
 		@Override
 		boolean isFailed() {
-			return hard ? value < 2 : super.isFailed();
+			return failBelowTwo ? value < 2 : super.isFailed();
 		}
 	}
 }

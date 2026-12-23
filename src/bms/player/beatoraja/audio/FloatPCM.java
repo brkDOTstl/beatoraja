@@ -127,12 +127,27 @@ public class FloatPCM extends PCM<float[]> {
 	 * @return トリミングしたPCM
 	 */
 	public FloatPCM slice(long starttime, long duration) {
-		if (duration == 0 || starttime + duration > ((long) this.len) * 1000000 / (sampleRate * channels)) {
-			duration = Math.max(((long) this.len) * 1000000 / (sampleRate * channels) - starttime, 0);
+		if (starttime < 0 || duration < 0 || channels <= 0 || sampleRate <= 0 || this.len <= 0) {
+			return null;
+		}
+		if (starttime > Long.MAX_VALUE / sampleRate) {
+			return null;
+		}
+		final long totalFrames = this.len / channels;
+		final long startFrame = (starttime * sampleRate) / 1_000_000L;
+		if (startFrame >= totalFrames) {
+			return null;
+		}
+		final long remainingFrames = totalFrames - startFrame;
+		final long requestedFrames = (duration == 0 || duration > Long.MAX_VALUE / sampleRate)
+				? remainingFrames
+				: Math.min((duration * sampleRate) / 1_000_000L, remainingFrames);
+		if (requestedFrames <= 0) {
+			return null;
 		}
 
-		final int start = (int) ((starttime * sampleRate / 1000000) * channels);
-		int length = (int) ((duration * sampleRate / 1000000) * channels);
+		final int start = (int) (startFrame * channels);
+		int length = (int) (requestedFrames * channels);
 //		final int orglength = length;
 		while(length > channels) {
 			boolean zero = true;

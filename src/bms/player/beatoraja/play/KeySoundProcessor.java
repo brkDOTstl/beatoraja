@@ -4,7 +4,11 @@ import static bms.player.beatoraja.skin.SkinProperty.TIMER_PLAY;
 
 import java.lang.invoke.MethodHandles;
 import java.lang.invoke.VarHandle;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.concurrent.locks.LockSupport;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.BooleanSupplier;
@@ -316,6 +320,41 @@ public class KeySoundProcessor {
 		}
 	}
 
+	private record PreStartCandidate(Note note, long triggerMicro) {
+	}
+
+	private record ResumedDispatch(Note note, long sourceElapsedUs) {
+	}
+
+	private float safeGlobalPitch() {
+		try {
+			return audio.getGlobalPitch();
+		} catch (NullPointerException e) {
+			return 1.0f;
+		}
+	}
+
+	private long safeNoteDurationMicros(Note note) {
+		try {
+			return audio.getNoteDurationMicros(note);
+		} catch (NullPointerException e) {
+			return 0L;
+		}
+	}
+
+	private static Map<Integer, PreStartCandidate> recordPreStartTrigger(
+			Map<Integer, PreStartCandidate> map, Note note, long triggerMicro) {
+		final int wav = note.getWav();
+		if (wav < 0) {
+			return map;
+		}
+		if (map == null) {
+			map = new LinkedHashMap<>();
+		}
+		map.put(wav, new PreStartCandidate(note, triggerMicro));
+		return map;
+	}
+
 	/**
 	 * BGレーン再生用スレッド
 	 *
@@ -360,22 +399,74 @@ public class KeySoundProcessor {
 			}
 		}
 
+		private List<ResumedDispatch> collectPreStartDispatches(int preStartEndIndex) {
+			if (starttime <= 0L || preStartEndIndex <= 0 || stop) {
+				return List.of();
+			}
+			Map<Integer, PreStartCandidate> lastTriggers = null;
+			for (int i = 0; i < preStartEndIndex; i++) {
+				final long tlMicro = timelines[i].getMicroTime();
+				for (Note bg : timelines[i].getBackGroundNotes()) {
+					if (bg == null) {
+						continue;
+					}
+					lastTriggers = recordPreStartTrigger(lastTriggers, bg, tlMicro);
+					for (Note layer : bg.getLayeredNotes()) {
+						if (layer != null) {
+							lastTriggers = recordPreStartTrigger(lastTriggers, layer, tlMicro);
+						}
+					}
+				}
+			}
+			if (lastTriggers == null || lastTriggers.isEmpty()) {
+				return List.of();
+			}
+			final float gp = safeGlobalPitch();
+			final double pitchScale = (Float.isFinite(gp) && gp > 0f) ? gp : 1.0;
+			List<ResumedDispatch> result = null;
+			for (PreStartCandidate cand : lastTriggers.values()) {
+				if (stop) {
+					return List.of();
+				}
+				final long elapsedChartUs = starttime - cand.triggerMicro();
+				if (elapsedChartUs <= 0L) {
+					continue;
+				}
+				final long assetDurationUs = safeNoteDurationMicros(cand.note());
+				if (assetDurationUs <= 0L) {
+					continue;
+				}
+				final long sourceElapsedUs = Math.round(elapsedChartUs * pitchScale);
+				if (sourceElapsedUs <= 0L || sourceElapsedUs >= assetDurationUs) {
+					continue;
+				}
+				if (result == null) {
+					result = new ArrayList<>();
+				}
+				result.add(new ResumedDispatch(cand.note(), sourceElapsedUs));
+			}
+			return result != null ? result : List.of();
+		}
+
 		@Override
 		public void run() {
 			int p = 0;
 			while (p < timelines.length && timelines[p].getMicroTime() < starttime) {
 				p++;
 			}
+			final List<ResumedDispatch> preStartDispatches = collectPreStartDispatches(p);
+			int preStartIndex = 0;
+			final int preStartCount = preStartDispatches.size();
 			int noteIndex = 0;
 			boolean timelineRecorded = false;
 			final BgmDispatchStats stats = isAudioDiagnosticsEnabled() ? new BgmDispatchStats() : null;
-			if (stop || p >= timelines.length) {
+			if (stop || (preStartIndex >= preStartCount && p >= timelines.length)) {
 				finishStats(stats);
 				return;
 			}
 
 			try (HighResPacer pacer = pacerFactory != null ? pacerFactory.get() : null) {
-				while (!stop && p < timelines.length) {
+				while (!stop && (preStartIndex < preStartCount || p < timelines.length)) {
 					seenClockChangeSeq = clockChangeSeq;
 					final TimerManager.PlayClockSnapshot snapshot = playClockSupplier.get();
 					long time = snapshot.playMicro();
@@ -383,7 +474,50 @@ public class KeySoundProcessor {
 					// BGレーン再生 (never dispatch any BG note early, even after playGate contention/rewind)
 					boolean dispatchedAny = false;
 					boolean rewound = false;
-					while (!stop && p < timelines.length && timelines[p].getMicroTime() <= time) {
+					if (!stop && preStartIndex < preStartCount && starttime <= time) {
+						final float bgVolume = (float) bgVolumeSupplier.getAsDouble();
+						while (preStartIndex < preStartCount) {
+							if (stop) {
+								return;
+							}
+							while (true) {
+								try {
+									playGate.lockInterruptibly();
+									break;
+								} catch (InterruptedException e) {
+									if (stop) {
+										return;
+									}
+								}
+							}
+							try {
+								if (stop) {
+									return;
+								}
+								final TimerManager.PlayClockSnapshot latest = playClockSupplier.get();
+								if (stop) {
+									return;
+								}
+								final long latestTime = latest.playMicro();
+								time = latestTime;
+								if (latestTime < starttime) {
+									rewound = true;
+									break;
+								}
+								final ResumedDispatch dispatch = preStartDispatches.get(preStartIndex);
+								if (audio.playResumed(dispatch.note(), bgVolume, 0, AudioBus.BG, dispatch.sourceElapsedUs())
+										&& stats != null) {
+									stats.recordNote();
+								}
+								preStartIndex++;
+								dispatchedAny = true;
+							} finally {
+								playGate.unlock();
+							}
+						}
+					}
+					while (!stop && !rewound && preStartIndex >= preStartCount
+							&& p < timelines.length && timelines[p].getMicroTime() <= time) {
 						final long targetMicro = timelines[p].getMicroTime();
 						final Note[] bgNotes = timelines[p].getBackGroundNotes();
 						final float bgVolume = (float) bgVolumeSupplier.getAsDouble();
@@ -436,7 +570,7 @@ public class KeySoundProcessor {
 						noteIndex = 0;
 						timelineRecorded = false;
 					}
-					if (stop || p >= timelines.length) {
+					if (stop || (preStartIndex >= preStartCount && p >= timelines.length)) {
 						break;
 					}
 					// Re-read current clock after dispatching a batch or rewinding before waiting.
@@ -459,7 +593,10 @@ public class KeySoundProcessor {
 						continue;
 					}
 
-					final long chartRemainingMicro = safeSubtractPositive(timelines[p].getMicroTime(), time);
+					final long nextTargetMicro = preStartIndex < preStartCount
+							? starttime
+							: timelines[p].getMicroTime();
+					final long chartRemainingMicro = safeSubtractPositive(nextTargetMicro, time);
 					final long wallRemainingNanos = computeWallRemainingNanos(chartRemainingMicro, speed);
 
 					if (snapshot.realtime()) {

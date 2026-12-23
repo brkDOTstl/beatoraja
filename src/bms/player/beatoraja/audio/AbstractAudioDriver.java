@@ -41,6 +41,7 @@ public abstract class AbstractAudioDriver<T> implements AudioDriver {
 	private SliceWav<T>[][] slicesound = new SliceWav[0][0];
 	
 	private T[][] additionalKeySounds = (T[][]) new Object[6][2];
+	private final java.util.concurrent.ConcurrentHashMap<Integer, T> resumedVoices = new java.util.concurrent.ConcurrentHashMap<>();
 	/**
 	 * キー音読み込み進捗状況
 	 */
@@ -559,6 +560,94 @@ public abstract class AbstractAudioDriver<T> implements AudioDriver {
 		return id * 256 + pitch + 128;
 	}
 
+	private T resolveNoteAudio(Note n) {
+		if (n == null) {
+			return null;
+		}
+		final int id = n.getWav();
+		if (id < 0 || id >= wavmap.length) {
+			return null;
+		}
+		final long starttime = n.getMicroStarttime();
+		final long duration = n.getMicroDuration();
+		if (starttime == 0 && duration == 0) {
+			return wavmap[id];
+		}
+		if (id >= slicesound.length || slicesound[id] == null) {
+			return null;
+		}
+		for (SliceWav<T> slice : slicesound[id]) {
+			if (slice != null && slice.starttime == starttime && slice.duration == duration) {
+				return slice.wav;
+			}
+		}
+		return null;
+	}
+
+	@Override
+	public long getNoteDurationMicros(Note n) {
+		final T asset = resolveNoteAudio(n);
+		if (!(asset instanceof PCM<?> pcm)) {
+			return 0L;
+		}
+		if (pcm.channels <= 0 || pcm.sampleRate <= 0 || pcm.len <= 0) {
+			return 0L;
+		}
+		final long pcmDurationUs = ((long) (pcm.len / pcm.channels) * 1_000_000L) / pcm.sampleRate;
+		if (pcmDurationUs <= 0L) {
+			return 0L;
+		}
+		final long noteDurationUs = n.getMicroDuration();
+		if (noteDurationUs > 0L) {
+			final float stretch = getTimeStretchRate();
+			final long logicalDurationUs = (Float.isFinite(stretch) && stretch > 0f && stretch != 1f)
+					? Math.round(noteDurationUs / (double) stretch)
+					: noteDurationUs;
+			if (logicalDurationUs > 0L && logicalDurationUs < pcmDurationUs) {
+				return logicalDurationUs;
+			}
+		}
+		return pcmDurationUs;
+	}
+
+	@Override
+	@SuppressWarnings("unchecked")
+	public boolean playResumed(Note n, float volume, int pitchShift, AudioBus bus, long elapsedMicros) {
+		try {
+			final T asset = resolveNoteAudio(n);
+			if (!(asset instanceof PCM<?> pcm)) {
+				return false;
+			}
+			final int id = n.getWav();
+			final int channel = channel(id, pitchShift);
+			final float pitch = pitchShift != 0 ? (float) Math.pow(2.0, pitchShift / 12.0) : 1.0f;
+			final float effectiveVolume = this.volume * volume;
+			final AudioBus effectiveBus = bus != null ? bus : AudioBus.KEY;
+			if (elapsedMicros <= 0L) {
+				if (!resumedVoices.isEmpty()) {
+					resumedVoices.remove(channel);
+				}
+				playReplacing(asset, channel, effectiveVolume, pitch, effectiveBus);
+				return true;
+			}
+			final long durationUs = getNoteDurationMicros(n);
+			if (durationUs <= 0L || elapsedMicros >= durationUs) {
+				return false;
+			}
+			final PCM<?> tail = pcm.slice(elapsedMicros, 0L);
+			if (tail == null) {
+				return false;
+			}
+			final T tailAsset = (T) tail;
+			resumedVoices.put(channel, tailAsset);
+			playReplacing(tailAsset, channel, effectiveVolume, pitch, effectiveBus);
+			return true;
+		} catch (Exception e) {
+			e.printStackTrace();
+			return false;
+		}
+	}
+
 	private final void play0(Note n, float volume, int pitchShift, AudioBus bus) {
 		try {
 			final int id = n.getWav();
@@ -572,11 +661,17 @@ public abstract class AbstractAudioDriver<T> implements AudioDriver {
 			if (starttime == 0 && duration == 0) {
 				final T wav = (T) wavmap[id];
 				if (wav != null) {
+					if (!resumedVoices.isEmpty()) {
+						resumedVoices.remove(channel);
+					}
 					playReplacing(wav, channel, volume, pitch, bus);
 				}
 			} else {
 				for (SliceWav<T> slice : slicesound[id]) {
 					if (slice.starttime == starttime && slice.duration == duration) {
+						if (!resumedVoices.isEmpty()) {
+							resumedVoices.remove(channel);
+						}
 						playReplacing(slice.wav, channel, volume, pitch, bus);
 						// System.out.println("slice WAV play - ID:" + id +
 						// " start:" + starttime + " duration:" + duration);
@@ -600,6 +695,12 @@ public abstract class AbstractAudioDriver<T> implements AudioDriver {
 				for (SliceWav<T>[] slices : slicesound) {
 					for (SliceWav<T> slice : slices) {
 						stop(slice.wav);
+					}
+				}
+				if (!resumedVoices.isEmpty()) {
+					for (Map.Entry<Integer, T> entry : new ArrayList<>(resumedVoices.entrySet())) {
+						resumedVoices.remove(entry.getKey(), entry.getValue());
+						stop(entry.getValue(), entry.getKey());
 					}
 				}
 			} else {
@@ -632,6 +733,12 @@ public abstract class AbstractAudioDriver<T> implements AudioDriver {
 					stop((T) slice.wav, channel);
 					break;
 				}
+			}
+		}
+		if (!resumedVoices.isEmpty()) {
+			final T resumed = resumedVoices.remove(channel);
+			if (resumed != null) {
+				stop(resumed, channel);
 			}
 		}
 	}
@@ -670,6 +777,12 @@ public abstract class AbstractAudioDriver<T> implements AudioDriver {
 					setVolume((T) slice.wav, channel, volume);
 					break;
 				}
+			}
+		}
+		if (!resumedVoices.isEmpty()) {
+			final T resumed = resumedVoices.get(channel);
+			if (resumed != null) {
+				setVolume(resumed, channel, volume);
 			}
 		}
 	}
@@ -723,6 +836,7 @@ public abstract class AbstractAudioDriver<T> implements AudioDriver {
 			}
 		}
 		soundmap.clear();
+		resumedVoices.clear();
 	}
 
 	/**

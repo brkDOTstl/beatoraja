@@ -154,6 +154,25 @@ public interface AudioDriver extends Disposable {
 		play(n, volume, pitch);
 	}
 
+	/**
+	 * Returns the preloaded playable duration in microseconds of a single non-layered {@link Note}'s
+	 * full or sliced asset, or {@code 0L} when missing, unknown, or unsupported by this driver.
+	 */
+	default long getNoteDurationMicros(Note n) {
+		return 0L;
+	}
+
+	/**
+	 * Plays a single non-layered {@link Note} starting {@code elapsedMicros} into its preloaded
+	 * full or sliced asset, preserving its original WAV/slice lookup key, channel, volume, pitch,
+	 * and bus. Never recurses into {@link Note#getLayeredNotes()}.
+	 *
+	 * @return {@code true} if a voice was dispatched, {@code false} when unsupported, missing, or past end
+	 */
+	default boolean playResumed(Note n, float volume, int pitch, AudioBus bus, long elapsedMicros) {
+		return false;
+	}
+
 	public void play(int judge, boolean fast);
 
 	/**

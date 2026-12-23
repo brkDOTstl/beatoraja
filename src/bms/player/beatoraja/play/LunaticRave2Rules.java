@@ -71,7 +71,7 @@ final class LunaticRave2Rules {
         double recovery = total / Math.max(notes, 1);
         return switch (type) {
             case GrooveGauge.NORMAL -> new double[]{recovery, recovery, recovery / 2, -4, -6, -2};
-            case GrooveGauge.EASY -> new double[]{recovery * 1.2, recovery * 1.2, recovery * 0.6, -3.2, -4.8, -1.6};
+            case GrooveGauge.EASY -> new double[]{recovery * 1.2, recovery * 1.2, recovery / 2 * 1.2, -3.2, -4.800000000000001, -1.6};
             case GrooveGauge.HARD -> {
                 double damage = hardDamageMultiplier(notes);
                 yield new double[]{0.1, 0.1, 0.05, -6 * damage, -10 * damage, -2 * damage};
@@ -86,7 +86,7 @@ final class LunaticRave2Rules {
     }
 
     private double hardDamageMultiplier(int notes) {
-        return Math.max(noteDamage(notes), 10.0 / Math.max(1, (int) ((total - 80) / 16)));
+        return Math.max(noteDamage(notes) * 10, 100.0 / Math.max(1, (int) ((total - 80) / 16))) / 10;
     }
 
     private static double noteDamage(int notes) {

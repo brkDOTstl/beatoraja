@@ -731,7 +731,7 @@ public class MusicSelector extends MainState {
 	}
 
 	public void shutdown() {
-		stopLoading();
+		stopLoading(true);
 		clearScoringRuleNotice();
 		if (folderLampIndex != null) {
 			folderLampIndex.persist(this);
@@ -739,7 +739,7 @@ public class MusicSelector extends MainState {
 		preview.stop();
 	}
 
-	private void stopLoading() {
+	private void stopLoading(boolean recreatePools) {
 		if (manager != null) {
 			manager.suspendLoading();
 		}
@@ -748,8 +748,14 @@ public class MusicSelector extends MainState {
 			images.closeWindow();
 			images = null;
 			imageBars = null;
-			banners = new PixmapResourcePool(resource.getConfig().getBannerPixmapGen());
-			stagefiles = new PixmapResourcePool(resource.getConfig().getStagefilePixmapGen());
+			if (recreatePools) {
+				banners = new PixmapResourcePool(resource.getConfig().getBannerPixmapGen());
+				stagefiles = new PixmapResourcePool(resource.getConfig().getStagefilePixmapGen());
+			} else {
+				// SelectionImages.run() finally block owns disposal of the active pools on closeWindow().
+				banners = null;
+				stagefiles = null;
+			}
 		}
 	}
 
@@ -977,18 +983,38 @@ public class MusicSelector extends MainState {
 		}
 	}
 
+	static int effectiveCourseLnMode(CourseData.CourseDataConstraint[] constraints, int fallbackLnMode) {
+		int lnmode = fallbackLnMode;
+		if (constraints != null) {
+			for (CourseData.CourseDataConstraint c : constraints) {
+				if (c == null) continue;
+				switch (c) {
+					case LN -> lnmode = 0;
+					case CN -> lnmode = 1;
+					case HCN -> lnmode = 2;
+					default -> {}
+				}
+			}
+		}
+		return lnmode;
+	}
+
 	private CourseLoadStatus _readCourse(BMSPlayerMode mode, GradeBar gradeBar) {
 		resource.clear();
 		resource.setPlaySide(getSelectedPlaySide());
 		final SongData[] songs = gradeBar.getSongDatas();
 		final Path[] files = Stream.of(songs).map(song -> Paths.get(song.getPath())).toArray(Path[]::new);
 		if (resource.setCourseBMSFiles(files)) {
+			int random = config.getRandom(), random2 = config.getRandom2();
+			int doubleOption = config.getDoubleoption(), lnmode = config.getLnmode();
+			final CourseData.CourseDataConstraint[] constraints = gradeBar.getCourseData().getConstraint();
+			final int courseLnMode = effectiveCourseLnMode(constraints, lnmode);
 			final var courseRule = bms.player.beatoraja.play.PrimaryScoringSelection.previewCourse(
-					config, gradeBar.getCourseData(), resource.getCourseBMSModels(), config.getLnmode()).effective();
+					config, gradeBar.getCourseData(), resource.getCourseBMSModels(), courseLnMode).effective();
 			if (mode.mode == BMSPlayerMode.Mode.REPLAY) {
 				final var loaded = main.getPlayDataAccessor().inspectReplayData(
-						resource.getCourseBMSModels(), config.getLnmode(), mode.id,
-						gradeBar.getCourseData().getConstraint(), courseRule);
+						resource.getCourseBMSModels(), courseLnMode, mode.id,
+						constraints, courseRule);
 				if (loaded.status() == PlayDataAccessor.ReplayLoadStatus.UNSUPPORTED_RULE) {
 					final String message = bms.player.beatoraja.play.PrimaryScoringSelection.unsupportedReplayMessage(loaded.unsupportedRule());
 					Logger.getGlobal().warning(message + " : course " + gradeBar.getTitle());
@@ -1013,11 +1039,10 @@ public class MusicSelector extends MainState {
 					}
 					return CourseLoadStatus.REJECTED_REPLAY;
 				}
+				config.setLnmode(courseLnMode);
 			}
-			int random = config.getRandom(), random2 = config.getRandom2();
-			int doubleOption = config.getDoubleoption(), lnmode = config.getLnmode();
 			if (mode.mode == BMSPlayerMode.Mode.PLAY || mode.mode == BMSPlayerMode.Mode.AUTOPLAY) {
-				for (CourseData.CourseDataConstraint constraint : gradeBar.getCourseData().getConstraint()) {
+				for (CourseData.CourseDataConstraint constraint : constraints) {
 					switch (constraint) {
 						case CLASS -> {
 							config.setRandom(0);
@@ -1102,7 +1127,7 @@ public class MusicSelector extends MainState {
 	}
 
 	public void dispose() {
-		stopLoading();
+		stopLoading(false);
 		clearScoringRuleNotice();
 		if (folderLampIndex != null) {
 			folderLampIndex.persist(this);
@@ -1110,8 +1135,12 @@ public class MusicSelector extends MainState {
 		manager.dispose();
 		super.dispose();
 		bar.dispose();
-		banners.dispose();
-		stagefiles.dispose();
+		if (banners != null) {
+			banners.dispose();
+		}
+		if (stagefiles != null) {
+			stagefiles.dispose();
+		}
 	}
 
 	/** LR2スキンのパネル数(1 - 7) */

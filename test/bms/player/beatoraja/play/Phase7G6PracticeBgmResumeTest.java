@@ -648,6 +648,15 @@ public final class Phase7G6PracticeBgmResumeTest {
             driver.stop(parent);
             checkFloat(0f, driver.mixFirstSample(1f), "D2 stop-parent-and-child");
 
+            // A3 (#leads #904 P3): if playReplacing throws during playResumed, resumedVoices must stay clean!
+            driver.failPlayReplacing = true;
+            boolean okAfterThrow = driver.playResumed(n1, 1.0f, 0, AudioBus.BG, 1_000_000L);
+            driver.failPlayReplacing = false;
+            check(!okAfterThrow, "playResumed returns false when playReplacing throws");
+            check(driver.resumedVoicesView().isEmpty(),
+                    "playResumed throwing in playReplacing MUST NOT leave stale resumedVoices entry: "
+                            + driver.resumedVoicesView());
+
             // dispose() clears resumedVoices cleanly
             check(driver.playResumed(n1, 1f, 0, AudioBus.BG, 1_500_000L), "re-start resumed n1 before dispose");
             check(!driver.resumedVoicesView().isEmpty(), "resumedVoices non-empty before dispose");

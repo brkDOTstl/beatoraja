@@ -1130,22 +1130,23 @@ public final class BarManager {
 			ln |= courseSongs[j].hasUndefinedLongNote();
 		}
 		CourseDataConstraint[] constraint = gb.getCourseData().getConstraint();
+		int effectiveLnMode = MusicSelector.effectiveCourseLnMode(constraint, lnmode);
 		var selection = bms.player.beatoraja.play.PrimaryScoringSelection.previewCourse(
-				config, gb.getCourseData(), courseSongs, lnmode);
+				config, gb.getCourseData(), courseSongs, effectiveLnMode);
 		if (!selection.isStandard()) {
 			var rule = selection.effective();
-			gb.setScore(pda.readRuleCourseBestReadOnly(rule, hash, ln, lnmode, 0, constraint));
-			gb.setMirrorScore(pda.readRuleCourseBestReadOnly(rule, hash, ln, lnmode, 1, constraint));
-			gb.setRandomScore(pda.readRuleCourseBestReadOnly(rule, hash, ln, lnmode, 2, constraint));
+			gb.setScore(pda.readRuleCourseBestReadOnly(rule, hash, ln, effectiveLnMode, 0, constraint));
+			gb.setMirrorScore(pda.readRuleCourseBestReadOnly(rule, hash, ln, effectiveLnMode, 1, constraint));
+			gb.setRandomScore(pda.readRuleCourseBestReadOnly(rule, hash, ln, effectiveLnMode, 2, constraint));
 			for (int i = 0; i < MusicSelector.REPLAY; i++) {
-				gb.setExistsReplay(i, pda.existsReplayData(hash, ln, lnmode, i, constraint, rule));
+				gb.setExistsReplay(i, pda.existsReplayData(hash, ln, effectiveLnMode, i, constraint, rule));
 			}
 		} else {
-			gb.setScore(pda.readScoreData(hash, ln, lnmode, 0, constraint));
-			gb.setMirrorScore(pda.readScoreData(hash, ln, lnmode, 1, constraint));
-			gb.setRandomScore(pda.readScoreData(hash, ln, lnmode, 2, constraint));
+			gb.setScore(pda.readScoreData(hash, ln, effectiveLnMode, 0, constraint));
+			gb.setMirrorScore(pda.readScoreData(hash, ln, effectiveLnMode, 1, constraint));
+			gb.setRandomScore(pda.readScoreData(hash, ln, effectiveLnMode, 2, constraint));
 			for (int i = 0; i < MusicSelector.REPLAY; i++) {
-				gb.setExistsReplay(i, pda.existsReplayData(hash, ln, lnmode, i, constraint));
+				gb.setExistsReplay(i, pda.existsReplayData(hash, ln, effectiveLnMode, i, constraint));
 			}
 		}
 	}
@@ -1495,7 +1496,6 @@ public final class BarManager {
 		 * データ読み込み対象の選曲バー
 		 */
 		private final Bar[] bars;
-		private final boolean pixmapsOnly;
 		private final BarSorter sorter;
 		private final int pinned;
 		private int loadedLnMode;
@@ -1513,20 +1513,23 @@ public final class BarManager {
 		private final boolean loadedSyncScoring;
 
 		public BarContentsLoaderThread(MusicSelector select, Bar[] bar) {
-			this(select, bar, false);
+			this(select, bar, null, 0);
 		}
 
-		BarContentsLoaderThread(MusicSelector select, Bar[] bar, boolean pixmapsOnly) {
-			this(select, bar, pixmapsOnly, null, 0);
+		BarContentsLoaderThread(MusicSelector select, Bar[] bar, boolean ignoredPixmapsOnly) {
+			this(select, bar, null, 0);
 		}
 
-		BarContentsLoaderThread(MusicSelector select, Bar[] bar, boolean pixmapsOnly, BarSorter sorter, int pinned) {
+		BarContentsLoaderThread(MusicSelector select, Bar[] bar, boolean ignoredPixmapsOnly, BarSorter sorter, int pinned) {
+			this(select, bar, sorter, pinned);
+		}
+
+		private BarContentsLoaderThread(MusicSelector select, Bar[] bar, BarSorter sorter, int pinned) {
 			super("selection-bar-loader");
 			this.sorter = sorter;
 			this.pinned = pinned;
 			this.select = select;
 			this.bars = bar;
-			this.pixmapsOnly = pixmapsOnly;
 			this.rival = select.getRivalScoreDataCache();
 			this.virtualRivalActive = select.isVirtualOppositeRuleRivalActive();
 			this.rivalName = rival != null && select.getRival() != null ? select.getRival().getName() : null;
@@ -1550,7 +1553,7 @@ public final class BarManager {
 
 		@Override
 		public void run() {
-			if (stop || pixmapsOnly) {
+			if (stop) {
 				return;
 			}
 			final MainController main = select.main;

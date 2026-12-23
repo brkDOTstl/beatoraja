@@ -494,17 +494,20 @@ public class MusicResult extends AbstractResult {
 					final boolean standardCourse = resource.getPrimaryScoringSelection().isStandard();
 					if (isCurrentStageCourseFailed()) {
 						if (resource.getCourseScoreData() != null) {
-							// 未達曲のノーツをPOORとして加算
+							// 未達曲のノーツをPOORとして加算（updateScoreDatabase で加算済みなら minbp は重複加算しない）
 							final Array<FloatArray[]> coursegauge = resource.getCourseGauge();
 							final int cg = resource.getCourseBMSModels().length;
 							for (int i = 0; i < cg; i++) {
 								if (coursegauge.size <= i) {
-									resource.getCourseScoreData().setMinbp(resource.getCourseScoreData().getMinbp()
-											+ resource.getCourseBMSModels()[i].getTotalNotes());
+									if (!unplayedCourseMinbpAdded) {
+										resource.getCourseScoreData().setMinbp(resource.getCourseScoreData().getMinbp()
+												+ resource.getCourseBMSModels()[i].getTotalNotes());
+									}
 									resource.getCourseScoreData().setTotalDuration(resource.getCourseScoreData().getTotalDuration()
 											+ 1000000L * resource.getCourseBMSModels()[i].getTotalNotes());
 								}
 							}
+							unplayedCourseMinbpAdded = true;
 							// 不合格リザルト
 							main.changeState(MainStateType.COURSERESULT);
 						} else {
@@ -688,7 +691,10 @@ public class MusicResult extends AbstractResult {
 		}
 	}
 
+	private boolean unplayedCourseMinbpAdded;
+
 	private void updateScoreDatabase() {
+		unplayedCourseMinbpAdded = false;
 		resetResultScore();
 		ScoreData newscore = resource.getScoreData();
 		if (newscore == null) {
@@ -852,16 +858,13 @@ public class MusicResult extends AbstractResult {
 			} else {
 				cscore.setClear(Failed.id);
 
-				boolean b = false;
-				// 残りの曲がある場合はtotalnotesをBPに加算する
-				for (BMSModel m : resource.getCourseBMSModels()) {
-					if (b) {
-						cscore.setMinbp(cscore.getMinbp() + m.getTotalNotes());
-					}
-					if (m == resource.getBMSModel()) {
-						b = true;
-					}
+				// 残りの曲がある場合はtotalnotesをBPに加算する（1回のみ）
+				final BMSModel[] courseModels = resource.getCourseBMSModels();
+				final int currentStage = resource.getCourseIndex();
+				for (int i = currentStage + 1; i < courseModels.length; i++) {
+					cscore.setMinbp(cscore.getMinbp() + courseModels[i].getTotalNotes());
 				}
+				unplayedCourseMinbpAdded = true;
 			}
 			newscore = cscore;
 		}

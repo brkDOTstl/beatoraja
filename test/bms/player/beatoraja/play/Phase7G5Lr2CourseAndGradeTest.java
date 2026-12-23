@@ -409,12 +409,27 @@ public final class Phase7G5Lr2CourseAndGradeTest {
             check(cscore.getMinbp() == 2 + 25,
                     "updateScoreDatabase() adds unplayed stage 2 totalnotes (25) to minbp: expected 27, got " + cscore.getMinbp());
 
-            // Trigger TIMER_FADEOUT past skin.getFadeout() -> render() MUST take failed branch (adds totalDuration, NEVER calls nextCourse())!
+            // Trigger TIMER_FADEOUT past skin.getFadeout() -> render() MUST take failed branch (adds totalDuration, NEVER calls nextCourse(), NEVER double-adds minbp)!
             timer.setMicroTimer(SkinProperty.TIMER_FADEOUT, -5_000_000L);
             mr.render();
             check(res.getCourseIndex() == 0, "nextCourse() was NEVER called (courseIndex stays 0)");
+            check(cscore.getMinbp() == 2 + 25,
+                    "A2: render() MUST NOT double-add unplayed stage 2 notes to minbp: expected 27, got " + cscore.getMinbp());
             check(cscore.getTotalDuration() == 25L * 1_000_000L,
                     "render() took course-failed branch and added unplayed stage 2 totalDuration: " + cscore.getTotalDuration());
+
+            // Also verify real-play re-decoded stage BMSModel (distinct instance from course[0]) still adds unplayed stage 2 notes exactly once!
+            BMSModel s1Redecoded = makeDenseModel(Mode.BEAT_7K, 10, 400.0, "a");
+            set(res, PlayerResource.class, "model", s1Redecoded);
+            res.setCourseScoreData(null);
+            updateDb.invoke(mr);
+            ScoreData cscore2 = res.getCourseScoreData();
+            check(cscore2 != null && cscore2.getMinbp() == 2 + 25,
+                    "A2 re-decoded model: updateScoreDatabase() adds unplayed stage 2 notes once (27), got "
+                            + (cscore2 != null ? cscore2.getMinbp() : null));
+            mr.render();
+            check(cscore2.getMinbp() == 2 + 25 && cscore2.getTotalDuration() == 25L * 1_000_000L,
+                    "A2 re-decoded model: render() keeps minbp=27 and adds totalDuration=25_000_000");
         } finally {
             if (pda != null) pda.close();
             TestFiles.deleteTree(dir);
@@ -880,6 +895,111 @@ public final class Phase7G5Lr2CourseAndGradeTest {
                 var sel2 = PrimaryScoringSelection.resolve(SecondaryScoringRule.LR2, res.getBMSModel(), res, EXHARD);
                 check(sel2.effective() == SecondaryScoringRule.LR2 && sel2.equals(sel1),
                         "stage 2 after nextCourse() resolves identically to LR2: " + sel2);
+            }
+
+            // 4f) A1 (#leads #901 P2): _readCourse(REPLAY) & BarManager under CourseDataConstraint.LN when config.lnmode != 0!
+            {
+                String ulnBms = "#PLAYER 1\n#TITLE ULNStage\n#BPM 120\n#RANK 2\n#TOTAL 300\n#LNTYPE 1\n#WAV01 a.wav\n"
+                        + "#00151:0101\n#00211:01000000\n";
+                Path uln1Path = dir.resolve("uln1.bms");
+                Path uln2Path = dir.resolve("uln2.bms");
+                BMSModel uln1 = decodeFromText(uln1Path, ulnBms, 0);
+                BMSModel uln2 = decodeFromText(uln2Path, ulnBms.replace("ULNStage", "ULNStage2"), 0);
+                check(uln1.containsUndefinedLongNote() && uln2.containsUndefinedLongNote(), "fixture has undefined LN");
+
+                CourseDataConstraint[] lnConstraint = new CourseDataConstraint[]{
+                        CourseDataConstraint.CLASS, CourseDataConstraint.LN};
+                CourseData lnCourse = makeCourse("Lr2LnReplayCourse", lnConstraint);
+                lnCourse.setSong(new SongData[]{toSongData(uln1), toSongData(uln2)});
+
+                // Save LR2 course score + slot 0 replay under effective lnmode=0 (as PLAY + CourseResult does under LN constraint)
+                ScoreData lnSavedScore = new ScoreData(Mode.BEAT_7K);
+                lnSavedScore.setNotes(uln1.getTotalNotes() + uln2.getTotalNotes());
+                lnSavedScore.setPassnotes(lnSavedScore.getNotes());
+                lnSavedScore.setEpg(lnSavedScore.getNotes());
+                lnSavedScore.setMinbp(0);
+                lnSavedScore.setClear(ClearType.ExHard.id);
+                lnSavedScore.setRule(LunaticRave2);
+                check(pda.tryWriteRuleCourseScoreData(SecondaryScoringRule.LR2, lnSavedScore,
+                        new BMSModel[]{uln1, uln2}, 0, 0, lnConstraint, true),
+                        "write LR2 course score under LN constraint (lnmode=0)");
+                ReplayData[] lnReplay = new ReplayData[]{
+                        makeCourseStageReplay(SecondaryScoringRule.LR2.id(), uln1, 101),
+                        makeCourseStageReplay(SecondaryScoringRule.LR2.id(), uln2, 202)
+                };
+                check(pda.wrireReplayData(lnReplay, new BMSModel[]{uln1, uln2}, 0, 0, lnConstraint, SecondaryScoringRule.LR2),
+                        "write LR2 course replay under LN constraint (lnmode=0)");
+
+                // Now select with config.lnmode == 1 (CN) — BarManager & _readCourse(REPLAY_1) must resolve effective lnmode=0!
+                PlayerConfig pc = new PlayerConfig();
+                pc.setLr2Mode(true);
+                pc.setGauge(EXHARD);
+                pc.setLnmode(1);
+
+                GradeBar lnGb = new GradeBar(lnCourse);
+                Method populate = bms.player.beatoraja.select.BarManager.class.getDeclaredMethod(
+                        "populateGradeBarScoresAndReplays", GradeBar.class, PlayDataAccessor.class, PlayerConfig.class, int.class);
+                populate.setAccessible(true);
+                populate.invoke(null, lnGb, pda, pc, 1);
+                check(lnGb.getScore() != null && lnGb.getScore().getClear() == ClearType.ExHard.id,
+                        "A1: BarManager resolves LR2 course score under CourseDataConstraint.LN when config.lnmode=1");
+                check(lnGb.existsReplay(0) && !lnGb.existsReplay(1),
+                        "A1: BarManager resolves LR2 course replay lamp under CourseDataConstraint.LN when config.lnmode=1");
+
+                MainController main = allocate(MainController.class);
+                set(main, MainController.class, "playdata", pda);
+                set(main, MainController.class, "config", cfg);
+                set(main, MainController.class, "player", pc);
+                set(main, MainController.class, "ir", new IRStatus[0]);
+                set(main, MainController.class, "ircache", new RankingDataCache());
+                PlayerResource res = allocate(PlayerResource.class);
+                set(res, PlayerResource.class, "config", cfg);
+                set(res, PlayerResource.class, "pconfig", pc);
+                set(res, PlayerResource.class, "bmsresource", allocate(NoOpBmsResource.class));
+                set(res, PlayerResource.class, "courseReplay", new Array<ReplayData>());
+                set(res, PlayerResource.class, "coursegauge", new Array<FloatArray[]>());
+                set(res, PlayerResource.class, "tablename", "");
+                set(res, PlayerResource.class, "tablelevel", "");
+                set(main, MainController.class, "resource", res);
+
+                var selector = allocate(bms.player.beatoraja.select.MusicSelector.class);
+                set(selector, MainState.class, "main", main);
+                set(selector, MainState.class, "resource", res);
+                set(selector, bms.player.beatoraja.select.MusicSelector.class, "config", pc);
+                Method readCourse = bms.player.beatoraja.select.MusicSelector.class.getDeclaredMethod(
+                        "_readCourse", BMSPlayerMode.class, GradeBar.class);
+                readCourse.setAccessible(true);
+                Object status = readCourse.invoke(selector, BMSPlayerMode.REPLAY_1, lnGb);
+                check("STARTED".equals(String.valueOf(status)),
+                        "A1: _readCourse(REPLAY_1) under CourseDataConstraint.LN with config.lnmode=1 MUST succeed: " + status);
+                check(pc.getLnmode() == 0,
+                        "A1: _readCourse(REPLAY_1) applies effective courseLnMode=0 to config for setBMSFile/BMSPlayer");
+                check(res.getRequestedReplayRule() == SecondaryScoringRule.LR2,
+                        "A1: _readCourse(REPLAY_1) preserves LR2 requestedReplayRule");
+
+                // Rollback check: if setBMSFile fails under REPLAY_1 + CourseDataConstraint.LN, config.lnmode=1 is restored!
+                Path failingPath = dir.resolve("uln_vanishing.bms");
+                BMSModel vanishingModel = decodeFromText(failingPath, ulnBms.replace("ULNStage", "ULNVanish"), 0);
+                CourseData vanishingCourse = new CourseData() {
+                    @Override public CourseDataConstraint[] getConstraint() {
+                        try { Files.deleteIfExists(failingPath); } catch (Exception e) { throw new AssertionError(e); }
+                        return lnConstraint;
+                    }
+                };
+                vanishingCourse.setName("VanishLnReplay");
+                vanishingCourse.setSong(new SongData[]{toSongData(vanishingModel), toSongData(uln2)});
+                ReplayData[] vanishReplay = new ReplayData[]{
+                        makeCourseStageReplay(SecondaryScoringRule.LR2.id(), vanishingModel, 303),
+                        makeCourseStageReplay(SecondaryScoringRule.LR2.id(), uln2, 404)
+                };
+                check(pda.wrireReplayData(vanishReplay, new BMSModel[]{vanishingModel, uln2}, 0, 0, lnConstraint, SecondaryScoringRule.LR2),
+                        "write vanishing LR2 replay under lnmode=0");
+                pc.setLnmode(1);
+                Object failStatus = readCourse.invoke(selector, BMSPlayerMode.REPLAY_1, new GradeBar(vanishingCourse));
+                check("FAILED".equals(String.valueOf(failStatus)),
+                        "A1 rollback: failed first load returns FAILED: " + failStatus);
+                check(pc.getLnmode() == 1,
+                        "A1 rollback: failed REPLAY_1 restores original config.lnmode=1, got " + pc.getLnmode());
             }
         } finally {
             if (pda != null) pda.close();

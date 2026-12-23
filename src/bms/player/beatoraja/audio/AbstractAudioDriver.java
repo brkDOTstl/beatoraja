@@ -14,6 +14,7 @@ import java.util.*;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.logging.Level;
 import java.util.logging.Logger;
 
 import com.badlogic.gdx.utils.*;
@@ -642,11 +643,11 @@ public abstract class AbstractAudioDriver<T> implements AudioDriver {
 				return false;
 			}
 			final T tailAsset = (T) tail;
-			resumedVoices.put(channel, tailAsset);
 			playReplacing(tailAsset, channel, effectiveVolume, pitch, effectiveBus);
+			resumedVoices.put(channel, tailAsset);
 			return true;
 		} catch (Exception e) {
-			e.printStackTrace();
+			Logger.getGlobal().log(Level.WARNING, "Failed to resume note audio: " + n.getWav(), e);
 			return false;
 		}
 	}

@@ -113,6 +113,7 @@ public final class PracticeBgmResumeAudioTestSupport {
         public final List<ResumedPlayCall> resumedPlayCalls = new CopyOnWriteArrayList<>();
         public final AtomicInteger durationQueries = new AtomicInteger();
         public volatile Runnable onBeforePlayResumed;
+        public volatile boolean failPlayReplacing;
 
         public MemPcmDriver(int sampleRate, int mixerSources, int channels) {
             super(1);
@@ -225,6 +226,9 @@ public final class PracticeBgmResumeAudioTestSupport {
 
         @Override
         protected void playReplacing(PCM<?> wav, int channel, float volume, float pitch, AudioBus bus) {
+            if (failPlayReplacing) {
+                throw new IllegalStateException("Simulated playReplacing failure on channel=" + channel);
+            }
             mixerDispatches.add(new MixerDispatch(channel, wav.start, wav.len, volume, pitch, bus, wav));
             if (mix.replace(wav, channel, volume, pitch, false, bus) < 0) {
                 throw new AssertionError("AudioMixer out of slots for channel=" + channel);

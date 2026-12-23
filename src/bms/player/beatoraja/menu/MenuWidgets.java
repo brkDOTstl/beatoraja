@@ -601,6 +601,17 @@ final class MenuWidgets {
 				float height,
 				Consumer<T> onSelect,
 				boolean skewedActive) {
+			this(theme, options, selected, height, onSelect, skewedActive, true);
+		}
+
+		SegmentedBar(
+				MenuTheme theme,
+				List<Option<T>> options,
+				T selected,
+				float height,
+				Consumer<T> onSelect,
+				boolean skewedActive,
+				boolean uniformWidth) {
 			this.theme = Objects.requireNonNull(theme, "theme");
 			this.options = options != null ? List.copyOf(options) : List.of();
 			this.buttons = new ArrayList<>(this.options.size());
@@ -612,15 +623,18 @@ final class MenuWidgets {
 
 			final TextButton.TextButtonStyle activeStyle = activeItemStyle();
 			final float btnHeight = height > 0f ? height : 28f;
+			final float padX = uniformWidth ? (skewedActive ? 10f : 8f) : (skewedActive ? 14f : 10f);
 			for (int i = 0; i < this.options.size(); i++) {
 				final Option<T> opt = this.options.get(i);
 				final boolean active = Objects.equals(opt.value(), selected);
 				final TextButton btn = new TextButton(
 						opt.label() != null ? opt.label() : "",
 						active ? activeStyle : theme.segmentedItem);
-				btn.getLabel().setEllipsis(true);
-				btn.getLabelCell().minWidth(0f);
-				btn.pad(0f, skewedActive ? 10f : 8f, 0f, skewedActive ? 10f : 8f);
+				btn.getLabel().setEllipsis(uniformWidth);
+				if (uniformWidth) {
+					btn.getLabelCell().minWidth(0f);
+				}
+				btn.pad(0f, padX, 0f, padX);
 				btn.setClip(true);
 				if (opt.actorName() != null) {
 					btn.setName(opt.actorName());
@@ -638,8 +652,12 @@ final class MenuWidgets {
 					}
 				});
 				buttons.add(btn);
-				add(btn).uniformX().growX().minWidth(0f).height(btnHeight)
-						.padLeft(i > 0 ? 3f : 0f);
+				if (uniformWidth) {
+					add(btn).uniformX().growX().minWidth(0f).height(btnHeight)
+							.padLeft(i > 0 ? 3f : 0f);
+				} else {
+					add(btn).height(btnHeight).padLeft(i > 0 ? 3f : 0f);
+				}
 			}
 		}
 

@@ -186,7 +186,8 @@ public final class HotkeyMenuOverlay implements Disposable {
 
 	private void clampToViewport(float viewportWidth, float viewportHeight) {
 		final float targetW = Math.min(HotkeyMenuController.DEFAULT_PANEL_WIDTH, Math.max(300f, viewportWidth - 20f));
-		final float targetH = Math.min(HotkeyMenuController.DEFAULT_PANEL_HEIGHT, Math.max(260f, viewportHeight - 20f));
+		final float preferredPanelH = viewportHeight >= 600f ? 520f : HotkeyMenuController.DEFAULT_PANEL_HEIGHT;
+		final float targetH = Math.min(preferredPanelH, Math.max(260f, viewportHeight - 20f));
 		controller.setPanelSize(targetW, targetH);
 		controller.clampToViewport(viewportWidth, viewportHeight);
 		root.setSize(controller.getPanelWidth(), controller.getPanelHeight());
@@ -511,7 +512,7 @@ public final class HotkeyMenuOverlay implements Disposable {
 	private Table rowTable() {
 		final Table t = new Table();
 		t.setBackground(theme.row);
-		t.pad(5f, 4f, 5f, 4f);
+		t.pad(4f, 6f, 4f, 6f);
 		t.defaults().space(4f);
 		return t;
 	}

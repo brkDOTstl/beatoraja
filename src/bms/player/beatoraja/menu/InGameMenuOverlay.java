@@ -175,6 +175,7 @@ public final class InGameMenuOverlay implements Disposable {
 	private final List<Runnable> inPlaceUpdaters = new ArrayList<>();
 	private ScrollPane activeScrollPane;
 	private Table activeContentTable;
+	private Table playJudgeControlsBand;
 	private Table warningBanner;
 	private Cell<Table> warningBannerCell;
 	private Table statusCapsule;
@@ -598,6 +599,7 @@ public final class InGameMenuOverlay implements Disposable {
 			inPlaceUpdaters.clear();
 			activeScrollPane = null;
 			activeContentTable = null;
+			playJudgeControlsBand = null;
 			warningBanner = null;
 			warningBannerCell = null;
 			statusCapsule = null;
@@ -652,6 +654,7 @@ public final class InGameMenuOverlay implements Disposable {
 		activeKeyDeck = null;
 		focusedScrollTarget = null;
 		lastWarningSnapshot = null;
+		playJudgeControlsBand = null;
 		warningBanner = null;
 		warningBannerCell = null;
 		statusCapsule = null;
@@ -1156,11 +1159,14 @@ public final class InGameMenuOverlay implements Disposable {
 		copy.add(titleLbl).growX().minWidth(0f).left().padTop(shortScreen ? 1f : 3f).row();
 		h.add(copy).growX().minWidth(0f).padRight(8f);
 
-		// Right controls: Mode pill bar (ROOT/RANDOM_TRAINER wide) or System 4-Tab pill bar (wide)
+		// Right controls: Mode pill bar (ROOT/RANDOM_TRAINER wide), Play quick-jump pills (PLAY_SETTINGS wide), or System 4-Tab pill bar
 		if (wideSplit && (key.view() == InGameMenuController.View.ROOT
 				|| key.view() == InGameMenuController.View.RANDOM_TRAINER)) {
 			final Table modeBar = buildHeaderModePillBar(key);
 			h.add(modeBar).height(32f).spaceRight(8f);
+		} else if (wideSplit && key.view() == InGameMenuController.View.PLAY_SETTINGS) {
+			final Table playJumpBar = buildPlayQuickJumpBar();
+			h.add(playJumpBar).height(32f).spaceRight(8f);
 		} else if (!compact && key.view() == InGameMenuController.View.SYSTEM_SETTINGS
 				&& controller.getSystemSettingsController() != null) {
 			final SystemSettingsController sys = controller.getSystemSettingsController();
@@ -1170,9 +1176,13 @@ public final class InGameMenuOverlay implements Disposable {
 			}
 			final MenuWidgets.SegmentedBar<SystemSettingsController.Tab> tabBar = new MenuWidgets.SegmentedBar<>(
 					theme, tabOpts, sys.getActiveTab(), 26f,
-					tab -> controller.selectSystemSettingsTab(tab), true);
+					tab -> controller.selectSystemSettingsTab(tab), true, !wideSplit);
 			tabBar.setBackground(theme.pillBarBg);
-			h.add(tabBar).width(wideSplit ? 390f : 272f).height(32f).spaceRight(8f);
+			if (wideSplit) {
+				h.add(tabBar).height(32f).spaceRight(8f);
+			} else {
+				h.add(tabBar).width(272f).height(32f).spaceRight(8f);
+			}
 			inPlaceUpdaters.add(() -> tabBar.setSelected(sys.getActiveTab()));
 		}
 
@@ -1252,6 +1262,69 @@ public final class InGameMenuOverlay implements Disposable {
 				b.setDisabled(locked);
 			}
 		});
+		return pillBar;
+	}
+
+	private Table buildPlayQuickJumpBar() {
+		final int speedCount = InGameMenuController.SettingGroup.SPEED_AND_COVER.keys().size();
+		final int lowerCount = InGameMenuController.SettingGroup.JUDGE_AND_TIMING.keys().size()
+				+ InGameMenuController.SettingGroup.CONTROLS_AND_ABORT.keys().size();
+		final String topLabel = InGameMenuController.SettingGroup.SPEED_AND_COVER.label() + " (" + speedCount + ")";
+		final String botLabel = InGameMenuController.SettingGroup.JUDGE_AND_TIMING.label() + " (" + lowerCount + ")";
+
+		final TextButton topBtn = new TextButton(topLabel, theme.segmentedItemActive);
+		topBtn.pad(0f, 13f, 0f, 13f);
+		topBtn.setClip(true);
+
+		final TextButton botBtn = new TextButton(botLabel, theme.segmentedItem);
+		botBtn.pad(0f, 13f, 0f, 13f);
+		botBtn.setClip(true);
+
+		final Runnable syncActive = () -> {
+			final boolean inLower = activeScrollPane != null && activeScrollPane.getScrollY() > 80f;
+			topBtn.setStyle(inLower ? theme.segmentedItem : theme.segmentedItemActive);
+			botBtn.setStyle(inLower ? theme.segmentedItemActive : theme.segmentedItem);
+		};
+
+		final Table pillBar = new Table() {
+			@Override
+			public void act(float delta) {
+				super.act(delta);
+				syncActive.run();
+			}
+		};
+		pillBar.setBackground(theme.pillBarBg);
+		pillBar.pad(3f);
+
+		topBtn.addListener(new ClickListener() {
+			@Override
+			public void clicked(InputEvent event, float x, float y) {
+				if (activeScrollPane != null) {
+					activeScrollPane.setScrollY(0f);
+					activeScrollPane.updateVisualScroll();
+				}
+				syncActive.run();
+			}
+		});
+		botBtn.addListener(new ClickListener() {
+			@Override
+			public void clicked(InputEvent event, float x, float y) {
+				if (activeScrollPane != null && activeContentTable != null && playJudgeControlsBand != null) {
+					tmpScrollCoords.setZero();
+					playJudgeControlsBand.localToAscendantCoordinates(activeContentTable, tmpScrollCoords);
+					final float targetTop = activeContentTable.getHeight()
+							- (tmpScrollCoords.y + playJudgeControlsBand.getHeight());
+					activeScrollPane.setScrollY(Math.max(0f, Math.min(activeScrollPane.getMaxY(), targetTop)));
+					activeScrollPane.updateVisualScroll();
+				}
+				syncActive.run();
+			}
+		});
+
+		pillBar.add(topBtn).height(26f).spaceRight(3f);
+		pillBar.add(botBtn).height(26f);
+
+		inPlaceUpdaters.add(syncActive);
 		return pillBar;
 	}
 
@@ -1592,7 +1665,7 @@ public final class InGameMenuOverlay implements Disposable {
 			if (rt != null) {
 				final RandomTrainerConfig rtc = rt.getConfig();
 				final PlayProvenance prov = rt.previewProvenance();
-				cardTrainer.kpi1.setText(rt.getSideSummary(0));
+				cardTrainer.kpi1.setText(compactRootSideSummary(rt, 0));
 				cardTrainer.kpi2.setText(rtc.getTrainingSpeedPercent() + "%");
 				cardTrainer.kpi2.setStyle(rtc.getTrainingSpeedPercent() != RandomTrainerConfig.SPEED_DEFAULT
 						? theme.hint : theme.normal);
@@ -1614,7 +1687,7 @@ public final class InGameMenuOverlay implements Disposable {
 					irPillLbl.setStyle(theme.hint);
 				}
 				cardTrainer.meta.setText(rt.isDoublePlayMode()
-						? ("2P " + rt.getSideSummary(1) + " · " + irTag)
+						? ("2P " + compactRootSideSummary(rt, 1) + " · " + irTag)
 						: MenuI18n.tf("ui.root.trainerLine3",
 								rtc.getTrainingSpeedPercent(),
 								RandomTrainerMenuController.formatJudgeRank(rtc.getTrainingJudgeRank()),
@@ -1638,10 +1711,14 @@ public final class InGameMenuOverlay implements Disposable {
 				cardSystem.kpi2.setText(fps);
 				cardSystem.kpi3.setText(keyVol + "% / " + bgVol + "%");
 				final boolean hasPending = sys != null && sys.hasPendingRestartSettings();
+				final String volCompact = MenuI18n.tf("ui.root.sysVolLine", sysVol, keyVol, bgVol)
+						.replace("  \u00B7  ", " \u00B7 ");
+				final String syncCompact = stripLeadingBullet(
+						MenuI18n.t(hasPending ? "ui.root.sysPending" : "ui.root.sysSynced"));
 				cardSystem.meta.setText(cfg.getDisplaymode().name()
 						+ " · VSync " + MenuI18n.t(cfg.isVsync() ? "common.on" : "common.off")
-						+ " · " + MenuI18n.tf("ui.root.sysVolLine", sysVol, keyVol, bgVol)
-						+ " " + MenuI18n.t(hasPending ? "ui.root.sysPending" : "ui.root.sysSynced"));
+						+ " · " + volCompact
+						+ " · " + syncCompact);
 				cardSystem.meta.setStyle(hasPending ? theme.hint : theme.faint);
 			}
 
@@ -1710,6 +1787,29 @@ public final class InGameMenuOverlay implements Disposable {
 		well.add(val).growX().minWidth(0f).left().padTop(2f).row();
 		parent.add(well).uniformX().growX().minWidth(0f).spaceRight(spaceRight ? 6f : 0f);
 		return val;
+	}
+
+	private static String compactRootSideSummary(RandomTrainerMenuController rt, int s) {
+		final RandomTrainerConfig.ArrangementMode mode = rt.getArrangementMode(s);
+		if (mode == RandomTrainerConfig.ArrangementMode.OFF) {
+			return MenuI18n.t("common.off");
+		}
+		if (mode == RandomTrainerConfig.ArrangementMode.MANUAL_FIXED) {
+			if (rt.isStoredFixedLanesLengthMismatch(s)) {
+				return MenuI18n.t("rt.ui.sideBar.mismatch");
+			}
+			final String digits = RandomTrainerConfig.formatLaneDigits(rt.getEffectiveFixedLanes(s));
+			return digits.length() <= 7 ? digits : MenuI18n.t("rt.ui.sideBar.fixed");
+		}
+		final boolean grp = rt.isToolboxGroupActive(s);
+		final boolean lck = rt.isToolboxLockRandomActive(s);
+		final String tag = MenuI18n.t((grp && lck) ? "rt.ui.sideBar.groupLock"
+				: (lck ? "rt.ui.sideBar.lock" : (grp ? "rt.ui.sideBar.group" : "rt.ui.sideBar.constrained")));
+		int lockCount = 0;
+		for (int v : rt.getEffectiveLockedPositions(s)) {
+			if (v >= 0) lockCount++;
+		}
+		return lockCount > 0 ? (tag + " " + lockCount) : tag;
 	}
 
 	private static String shortSkinLabel(String skinPath) {
@@ -1916,6 +2016,7 @@ public final class InGameMenuOverlay implements Disposable {
 			final Table band2 = new Table();
 			band2.add(judgeCard).uniformX().growX().top().fill().minWidth(0f).spaceRight(10f);
 			band2.add(ctrlCard).uniformX().growX().top().fill().minWidth(0f);
+			playJudgeControlsBand = band2;
 			content.add(band2).growX().padTop(18f).row();
 		} else {
 			int idx = 0;
@@ -3561,7 +3662,13 @@ public final class InGameMenuOverlay implements Disposable {
 			boolean singleLineWide) {
 		final Table item = new Table();
 		item.setBackground(theme.row);
-		item.pad(singleLineWide ? 4f : 6f, singleLineWide ? 10f : 6f, singleLineWide ? 4f : 6f, singleLineWide ? 10f : 6f);
+		if (singleLineWide) {
+			item.pad(4f, 10f, 4f, 10f);
+		} else if (twoColCard) {
+			item.pad(5f, 10f, 5f, 10f);
+		} else {
+			item.pad(6f, 6f, 6f, 6f);
+		}
 
 		final Label nameLbl = truncate(initial.label(), theme.normal);
 		final Label timingLbl = new Label(initial.timing().label(), timingStyle(initial.timing()));
@@ -3572,39 +3679,68 @@ public final class InGameMenuOverlay implements Disposable {
 		timingTag.setTouchable(Touchable.disabled);
 
 		final Table pendingBadge = theme.badge(MenuI18n.t("sys.ui.pendingBadge"), theme.hint, theme.tagRestart);
-		final Label hintLbl = truncate("", theme.faint);
-		final Table metaLine = new Table();
-		metaLine.left();
-		metaLine.add(timingTag).left();
-		metaLine.add(pendingBadge).padLeft(5f);
-		metaLine.add(hintLbl).growX().minWidth(0f).left().padLeft(6f);
+		final float pendingBadgeW = pendingBadge.getPrefWidth();
+		final Cell<Table> pendingCell;
+		final boolean twoColWide = twoColCard && !compact;
+		final Label hintLbl;
+		if (twoColWide) {
+			hintLbl = new Label("", theme.faint);
+			hintLbl.setWrap(true);
+			hintLbl.setAlignment(Align.left);
+		} else {
+			hintLbl = truncate("", theme.faint);
+		}
 
 		final Table ctrlHolder = new Table();
 		final java.util.function.Consumer<SystemSettingsController.SettingRow> ctrlUpdater =
 				createSystemRowControl(ctrlHolder, sys, initial, focusIdx, compact, twoColCard);
 
 		final boolean sliderRow = isVolumeSetting(initial.id());
-		if (compact || (twoColCard && sliderRow)) {
+		if (twoColWide) {
+			final Table titleRow = new Table();
+			titleRow.left();
+			titleRow.add(nameLbl).minWidth(0f).left().spaceRight(6f);
+			titleRow.add(timingTag).left();
+			pendingCell = titleRow.add(pendingBadge).width(initial.pendingRestart() ? pendingBadgeW : 0f)
+					.padLeft(initial.pendingRestart() ? 5f : 0f).left();
 			if (sliderRow) {
-				item.add(nameLbl).growX().minWidth(0f).left().row();
+				item.add(titleRow).growX().minWidth(0f).left().row();
 				item.add(ctrlHolder).growX().minWidth(0f).padTop(4f).row();
-				item.add(metaLine).growX().minWidth(0f).left().padTop(3f).row();
+				item.add(hintLbl).growX().minWidth(0f).left().padTop(2f).row();
 			} else {
-				item.add(nameLbl).growX().minWidth(0f).left();
-				item.add(ctrlHolder).right().padLeft(6f).row();
-				item.add(metaLine).colspan(2).growX().minWidth(0f).left().padTop(3f).row();
+				item.add(titleRow).growX().minWidth(0f).left().padRight(8f);
+				item.add(ctrlHolder).right().row();
+				item.add(hintLbl).colspan(2).growX().minWidth(0f).left().padTop(3f).row();
 			}
-		} else if (singleLineWide && !sliderRow) {
-			item.add(nameLbl).left().spaceRight(8f);
-			item.add(metaLine).growX().minWidth(0f).left().padRight(8f);
-			item.add(ctrlHolder).right();
 		} else {
-			final Table info = new Table();
-			info.left();
-			info.add(nameLbl).growX().minWidth(0f).left().row();
-			info.add(metaLine).growX().minWidth(0f).left().padTop(3f);
-			item.add(info).growX().minWidth(0f);
-			item.add(ctrlHolder).right().padLeft(8f);
+			final Table metaLine = new Table();
+			metaLine.left();
+			metaLine.add(timingTag).left();
+			pendingCell = metaLine.add(pendingBadge).width(initial.pendingRestart() ? pendingBadgeW : 0f)
+					.padLeft(initial.pendingRestart() ? 5f : 0f);
+			metaLine.add(hintLbl).growX().minWidth(0f).left().padLeft(6f);
+			if (compact) {
+				if (sliderRow) {
+					item.add(nameLbl).growX().minWidth(0f).left().row();
+					item.add(ctrlHolder).growX().minWidth(0f).padTop(4f).row();
+					item.add(metaLine).growX().minWidth(0f).left().padTop(3f).row();
+				} else {
+					item.add(nameLbl).growX().minWidth(0f).left();
+					item.add(ctrlHolder).right().padLeft(6f).row();
+					item.add(metaLine).colspan(2).growX().minWidth(0f).left().padTop(3f).row();
+				}
+			} else if (singleLineWide && !sliderRow) {
+				item.add(nameLbl).left().spaceRight(8f);
+				item.add(metaLine).growX().minWidth(0f).left().padRight(8f);
+				item.add(ctrlHolder).right();
+			} else {
+				final Table info = new Table();
+				info.left();
+				info.add(nameLbl).growX().minWidth(0f).left().row();
+				info.add(metaLine).growX().minWidth(0f).left().padTop(3f);
+				item.add(info).growX().minWidth(0f);
+				item.add(ctrlHolder).right().padLeft(8f);
+			}
 		}
 		card.add(item).growX().minWidth(0f).row();
 
@@ -3618,7 +3754,12 @@ public final class InGameMenuOverlay implements Disposable {
 			timingLbl.setText(cur.timing().label());
 			timingLbl.setStyle(timingStyle(cur.timing()));
 			timingTag.setBackground(timingTagBg(cur.timing()));
-			pendingBadge.setVisible(cur.pendingRestart());
+			final boolean showPending = cur.pendingRestart();
+			if (pendingBadge.isVisible() != showPending) {
+				pendingBadge.setVisible(showPending);
+				pendingCell.width(showPending ? pendingBadgeW : 0f).padLeft(showPending ? 5f : 0f);
+				pendingBadge.invalidateHierarchy();
+			}
 			hintLbl.setText(cur.hint() != null && !cur.hint().isBlank() ? cur.hint() : "");
 			ctrlUpdater.accept(cur);
 			if (foc) focusedScrollTarget = item;
@@ -3721,7 +3862,7 @@ public final class InGameMenuOverlay implements Disposable {
 					holder.add(coarsePlus).size(28f, h);
 				} else {
 					holder.add(minus).size(26f, h).spaceRight(4f);
-					holder.add(val).width(compact ? 90f : 104f);
+					holder.add(val).width(compact ? 90f : (twoColCard ? 72f : 104f));
 					holder.add(plus).size(26f, h).padLeft(4f);
 				}
 				return row -> {

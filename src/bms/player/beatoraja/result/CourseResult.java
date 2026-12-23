@@ -17,6 +17,7 @@ import bms.player.beatoraja.MainController.IRStatus;
 import bms.player.beatoraja.input.BMSPlayerInputProcessor;
 import bms.player.beatoraja.input.keyboard.KeyBoardInputProcesseor.ControlKeys;
 import bms.player.beatoraja.ir.*;
+import bms.player.beatoraja.play.SecondaryScoringRule;
 import bms.player.beatoraja.play.TargetProperty;
 import bms.player.beatoraja.skin.Skin;
 import bms.player.beatoraja.skin.SkinType;
@@ -54,9 +55,10 @@ public class CourseResult extends AbstractResult {
 	}
 
 	public void create() {
+		final SecondaryScoringRule rule = resource.getPrimaryScoringSelection().effective();
 		for(int i = 0;i < REPLAY_SIZE;i++) {
 			saveReplay[i] = main.getPlayDataAccessor().existsReplayData(resource.getCourseBMSModels(),
-					resource.getPlayerConfig().getLnmode(), i ,resource.getConstraint()) ? ReplayStatus.EXIST : ReplayStatus.NOT_EXIST ;
+					resource.getPlayerConfig().getLnmode(), i, resource.getConstraint(), rule) ? ReplayStatus.EXIST : ReplayStatus.NOT_EXIST ;
 		}
 
 		for(int i = resource.getCourseGauge().size;i < resource.getCourseBMSModels().length;i++) {
@@ -97,11 +99,12 @@ public class CourseResult extends AbstractResult {
 		final PlayerConfig config = resource.getPlayerConfig();
 		final ScoreData newscore = getNewScore();
 
-		ranking = getCourseRankingData();
+		final boolean standardScoring = resource.getPrimaryScoringSelection().isStandard();
+		ranking = standardScoring ? getCourseRankingData() : new RankingData();
 		rankingOffset = 0;
 		final IRStatus[] ir = main.getIRStatus();
-		final boolean canEnqueueIr = newscore != null && resource.getPlayMode().mode == BMSPlayerMode.Mode.PLAY;
-		if (ir.length > 0 && (canEnqueueIr || !irSendStatus.isEmpty())) {
+		final boolean canEnqueueIr = standardScoring && newscore != null && resource.getPlayMode().mode == BMSPlayerMode.Mode.PLAY;
+		if (standardScoring && ir.length > 0 && (canEnqueueIr || !irSendStatus.isEmpty())) {
 			state = STATE_IR_PROCESSING;
 			
 			boolean uln = false;
@@ -117,7 +120,7 @@ public class CourseResult extends AbstractResult {
 			
 			if (canEnqueueIr) {
 				for (IRStatus irc : ir) {
-					boolean send = resource.isUpdateCourseScore() && resource.getCourseData().isRelease()
+					boolean send = standardScoring && resource.isUpdateCourseScore() && resource.getCourseData().isRelease()
 							&& resource.isCourseIrUploadEligible();
 					switch (irc.config.getIrsend()) {
 						case IRConfig.IR_SEND_ALWAYS -> {}
@@ -233,7 +236,7 @@ public class CourseResult extends AbstractResult {
 			boolean ok = false;
 			for (int i = 0; i < property.getAssignLength(); i++) {
 				if (property.getAssign(i) == ResultKeyProperty.ResultKey.CHANGE_GRAPH && inputProcessor.getKeyState(i) && inputProcessor.resetKeyChangedTime(i)) {
-					gaugeType = (gaugeType - 5) % 3 + 6;
+					changeGaugeGraph();
 				} else if (property.getAssign(i) != null && inputProcessor.getKeyState(i) && inputProcessor.resetKeyChangedTime(i)) {
 					ok = true;
 				}
@@ -310,8 +313,11 @@ public class CourseResult extends AbstractResult {
 			random = 1;
 		}
 		final int option = random;
-		oldscore = readPreviousBest(() -> main.getPlayDataAccessor().findScoreData(models,
-				config.getLnmode(), option, resource.getConstraint()));
+		final boolean standard = resource.getPrimaryScoringSelection().isStandard();
+		final SecondaryScoringRule rule = resource.getPrimaryScoringSelection().effective();
+		oldscore = readPreviousBest(() -> standard
+				? main.getPlayDataAccessor().findScoreData(models, config.getLnmode(), option, resource.getConstraint())
+				: main.getPlayDataAccessor().findRuleCourseBest(rule, models, config.getLnmode(), option, resource.getConstraint()));
 
 		getScoreDataProperty().setTargetScore(oldscore.getExscore(), 0, newscore.getNotes());
 		getScoreDataProperty().update(newscore);
@@ -319,9 +325,35 @@ public class CourseResult extends AbstractResult {
 
 		if (!resource.isCourseLocalScoreEligible()) {
 			Logger.getGlobal().info("Training mode active; formal course score database update skipped");
-		} else if (!main.getPlayDataAccessor().tryWriteScoreData(newscore, models, config.getLnmode(),
-				random, resource.getConstraint(), resource.isUpdateCourseScore())) {
+		} else if (!(standard
+				? main.getPlayDataAccessor().tryWriteScoreData(newscore, models, config.getLnmode(),
+						random, resource.getConstraint(), resource.isUpdateCourseScore())
+				: main.getPlayDataAccessor().tryWriteRuleCourseScoreData(rule, newscore, models, config.getLnmode(),
+						random, resource.getConstraint(), resource.isUpdateCourseScore()))) {
 			noticeScoreNotSaved();
+		}
+	}
+
+	private void changeGaugeGraph() {
+		if (resource.getPrimaryScoringSelection().isStandard()) {
+			gaugeType = (gaugeType - 5) % 3 + 6;
+			return;
+		}
+		final SecondaryScoringRule rule = resource.getPrimaryScoringSelection().effective();
+		int gaugeLen = resource.getGrooveGauge() != null ? resource.getGrooveGauge().getGaugeTypeLength() : 9;
+		if (resource.getCourseGauge().size > 0 && resource.getCourseGauge().get(0) != null) {
+			gaugeLen = Math.min(gaugeLen, resource.getCourseGauge().get(0).length);
+		}
+		if (gaugeLen <= 0) {
+			return;
+		}
+		int next = gaugeType;
+		for (int step = 0; step < gaugeLen; step++) {
+			next = (next + 1) % gaugeLen;
+			if (rule.supportsGaugeGraph(next)) {
+				gaugeType = next;
+				return;
+			}
 		}
 	}
 
@@ -365,7 +397,8 @@ public class CourseResult extends AbstractResult {
 					rd[i].gauge = resource.getPlayerConfig().getGauge();
 				}
 				if (main.getPlayDataAccessor().wrireReplayData(rd, resource.getCourseBMSModels(),
-						resource.getPlayerConfig().getLnmode(), index, resource.getConstraint())) {
+						resource.getPlayerConfig().getLnmode(), index, resource.getConstraint(),
+						resource.getPrimaryScoringSelection().effective())) {
 					saveReplay[index] = ReplayStatus.SAVED;
 					main.obsReplaySaved();
 				}

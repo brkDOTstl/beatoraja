@@ -491,8 +491,8 @@ public class MusicResult extends AbstractResult {
 				main.getInputProcessor().resetAllKeyChangedTime();
 
 				if (resource.getCourseBMSModels() != null) {
-					if (resource.getGauge()[resource.getGrooveGauge().getType()]
-							.get(resource.getGauge()[resource.getGrooveGauge().getType()].size - 1) <= 0) {
+					final boolean standardCourse = resource.getPrimaryScoringSelection().isStandard();
+					if (isCurrentStageCourseFailed()) {
 						if (resource.getCourseScoreData() != null) {
 							// 未達曲のノーツをPOORとして加算
 							final Array<FloatArray[]> coursegauge = resource.getCourseGauge();
@@ -512,12 +512,16 @@ public class MusicResult extends AbstractResult {
 							main.changeState(MainStateType.MUSICSELECT);
 						}
 					} else if (resource.nextCourse()) {
-						RankingData songrank = main.getRankingDataCache().get(resource.getSongdata(), main.getPlayerConfig().getLnmode());
-						if(main.getPrimaryIRStatus() != null && songrank == null) {
-							songrank = new RankingData();
-							main.getRankingDataCache().put(resource.getSongdata(), main.getPlayerConfig().getLnmode(), songrank);
+						if (standardCourse) {
+							RankingData songrank = main.getRankingDataCache().get(resource.getSongdata(), main.getPlayerConfig().getLnmode());
+							if(main.getPrimaryIRStatus() != null && songrank == null) {
+								songrank = new RankingData();
+								main.getRankingDataCache().put(resource.getSongdata(), main.getPlayerConfig().getLnmode(), songrank);
+							}
+							resource.setRankingData(songrank);
+						} else {
+							resource.setRankingData(null);
 						}
-						resource.setRankingData(songrank);
 
 						main.changeState(MainStateType.PLAY);
 					} else {
@@ -645,6 +649,22 @@ public class MusicResult extends AbstractResult {
 		}
 	}
 
+	private boolean isCurrentStageCourseFailed() {
+		var grooveGauge = resource.getGrooveGauge();
+		if (grooveGauge == null) {
+			return true;
+		}
+		if (grooveGauge.isFailed()) {
+			return true;
+		}
+		FloatArray[] logs = resource.getGauge();
+		int type = grooveGauge.getType();
+		if (logs == null || type < 0 || type >= logs.length || logs[type] == null || logs[type].size == 0) {
+			return grooveGauge.getValue() <= 0f;
+		}
+		return logs[type].get(logs[type].size - 1) <= 0f;
+	}
+
 	/**
 	 * BATTLE(KEY MODE CONVERT)のプレイの結果か。BATTLE のスコアは保存・IR 送信せず、リプレイは手動でだけ保存する
 	 */
@@ -727,8 +747,16 @@ public class MusicResult extends AbstractResult {
 			}
 			return;
 		}
-		oldscore = readPreviousBest(() -> main.getPlayDataAccessor().findScoreData(resource.getBMSModel(),
-				resource.getPlayerConfig().getLnmode()));
+		oldscore = readPreviousBest(() -> {
+			if (resource.getCourseBMSModels() != null && !resource.getPrimaryScoringSelection().isStandard()) {
+				var stageModel = resource.getBMSModel();
+				int mode = stageModel.containsUndefinedLongNote() ? stageModel.getLntype() : 0;
+				return main.getPlayDataAccessor().findRuleBest(
+						resource.getPrimaryScoringSelection().effective(), stageModel.getSHA256(), mode);
+			}
+			return main.getPlayDataAccessor().findScoreData(resource.getBMSModel(),
+					resource.getPlayerConfig().getLnmode());
+		});
 
 		// BATTLE のターゲットは 2P。ノーツ数は片側の数
 		getScoreDataProperty().setTargetScore(oldscore.getExscore(), resource.getTargetScoreData() != null ? resource.getTargetScoreData().getExscore() : 0,
@@ -796,7 +824,7 @@ public class MusicResult extends AbstractResult {
 			cscore.setMinbp(cscore.getMinbp() + newscore.getMinbp());
 			cscore.setTotalDuration(cscore.getTotalDuration() + newscore.getTotalDuration());
 			cscore.addPlaytime(newscore.getPlaytime());
-			if (resource.getGauge()[resource.getGrooveGauge().getType()].get(resource.getGauge()[resource.getGrooveGauge().getType()].size - 1) > 0) {
+			if (!isCurrentStageCourseFailed()) {
 				if (resource.getAssist() > 0) {
 					if(resource.getAssist() == 1 && cscore.getClear() != ClearType.AssistEasy.id) cscore.setClear(ClearType.LightAssistEasy.id);
 					else cscore.setClear(ClearType.AssistEasy.id);
@@ -842,6 +870,7 @@ public class MusicResult extends AbstractResult {
 			// BATTLE は 1P/2P の対戦なので、SP 譜面のスコア(ランプ・プレイ回数を含む)には残さない
 			Logger.getGlobal().info("BATTLE のため、スコア登録はされません");
 		} else if (resource.getPlayMode().mode == BMSPlayerMode.Mode.PLAY
+				&& resource.getPrimaryScoringSelection().isStandard()
 				&& newscore.getRule() != BMSPlayerRule.LunaticRave2) {
 			if (!resource.getPlayProvenance().localScoreEligible()) {
 				Logger.getGlobal().info("Training mode active; formal score database update skipped");

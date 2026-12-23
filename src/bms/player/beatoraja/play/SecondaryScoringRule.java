@@ -24,7 +24,7 @@ public enum SecondaryScoringRule {
 		return switch (this) {
 			case LR2 -> gauge == AbstractGrooveGauge.EASY || gauge == AbstractGrooveGauge.NORMAL
 					|| gauge == AbstractGrooveGauge.HARD || gauge == AbstractGrooveGauge.EXHARD
-					|| gauge == AbstractGrooveGauge.HAZARD;
+					|| gauge == AbstractGrooveGauge.HAZARD || gauge == AbstractGrooveGauge.CLASS;
 			default -> gauge >= 0 && gauge < 9;
 		};
 	}

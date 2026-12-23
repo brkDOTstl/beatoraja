@@ -37,6 +37,25 @@ public enum BMSPlayerRule {
 
     static BMSPlayerRule select(BMSPlayerRule requested, BMSModel model, Mode originalMode,
                                 BMSPlayerMode playMode, boolean course, int gauge, ChartParameters chart) {
+        return selectInternal(requested, model, originalMode, playMode, course, gauge, chart, false);
+    }
+
+    static BMSPlayerRule selectForCourse(BMSPlayerRule requested, BMSModel model, Mode originalMode,
+                                         BMSPlayerMode playMode, int gauge, ChartParameters chart) {
+        return select(requested, model, originalMode, playMode, false, gauge, chart);
+    }
+
+    static BMSPlayerRule selectForCourse(BMSPlayerRule requested, BMSModel model, Mode originalMode,
+                                         BMSPlayerMode playMode, int gauge, ChartParameters chart,
+                                         boolean forceOrdinaryUndefinedLn) {
+        return forceOrdinaryUndefinedLn
+                ? selectInternal(requested, model, originalMode, playMode, false, gauge, chart, true)
+                : select(requested, model, originalMode, playMode, false, gauge, chart);
+    }
+
+    private static BMSPlayerRule selectInternal(BMSPlayerRule requested, BMSModel model, Mode originalMode,
+                                                BMSPlayerMode playMode, boolean course, int gauge,
+                                                ChartParameters chart, boolean forceOrdinaryUndefinedLn) {
         if (requested == LunaticRave2 && originalMode == model.getMode() && LunaticRave2.supports(originalMode)
                 && playMode != null && playMode.mode == BMSPlayerMode.Mode.PLAY && !course && chart != null
                 && (gauge == GrooveGauge.NORMAL || gauge == GrooveGauge.EASY || gauge == GrooveGauge.HARD
@@ -45,7 +64,7 @@ public enum BMSPlayerRule {
                 for (int lane = 0; lane < originalMode.key; lane++) {
                     var note = timeline.getNote(lane);
                     if (note == null || note instanceof NormalNote || note instanceof MineNote) continue;
-                    if (!(note instanceof LongNote ln) || !isSupportedLongNote(model, ln)) {
+                    if (!(note instanceof LongNote ln) || !isSupportedLongNote(model, ln, forceOrdinaryUndefinedLn)) {
                         return getBMSPlayerRule(originalMode);
                     }
                 }
@@ -62,9 +81,10 @@ public enum BMSPlayerRule {
         return false;
     }
 
-    private static boolean isSupportedLongNote(BMSModel model, LongNote note) {
+    private static boolean isSupportedLongNote(BMSModel model, LongNote note, boolean forceOrdinaryUndefinedLn) {
         boolean ordinary = note.getType() == LongNote.TYPE_LONGNOTE
-                || (note.getType() == LongNote.TYPE_UNDEFINED && model.getLntype() == BMSModel.LNTYPE_LONGNOTE);
+                || (note.getType() == LongNote.TYPE_UNDEFINED
+                        && (forceOrdinaryUndefinedLn || model.getLntype() == BMSModel.LNTYPE_LONGNOTE));
         var pair = note.getPair();
         return ordinary && pair != null && pair.getPair() == note && (note.isEnd()
                 ? pair.getMicroTime() < note.getMicroTime() : note.getMicroTime() < pair.getMicroTime());

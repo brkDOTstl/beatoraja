@@ -3,10 +3,13 @@ package bms.player.beatoraja.play;
 import bms.model.BMSModel;
 import bms.model.Mode;
 import bms.player.beatoraja.BMSPlayerMode;
+import bms.player.beatoraja.CourseData;
+import bms.player.beatoraja.CourseData.CourseDataConstraint;
 import bms.player.beatoraja.PlayerConfig;
 import bms.player.beatoraja.PlayerResource;
 import bms.player.beatoraja.ReplayData;
 import bms.player.beatoraja.pattern.KeyModeConvert;
+import bms.player.beatoraja.song.SongData;
 
 /** Frozen before play. The effective rule owns note consumption, sound, gauges and closure for the whole song. */
 public record PrimaryScoringSelection(SecondaryScoringRule requested, SecondaryScoringRule effective, String reason) {
@@ -71,15 +74,17 @@ public record PrimaryScoringSelection(SecondaryScoringRule requested, SecondaryS
     }
 
     static PrimaryScoringSelection resolve(SecondaryScoringRule requested, BMSModel model, PlayerResource resource, int gauge) {
+        if (resource != null && resource.getCourseBMSModels() != null) {
+            return resolveCourse(requested, model, resource, gauge);
+        }
         return resolve(requested, model, resource.getOriginalMode(), resource.getPlayMode(),
-                resource.getCourseBMSModels() != null, gauge, resource.getChartRuleParameters());
+                false, gauge, resource.getChartRuleParameters());
     }
 
     /** Selection preview uses the same eligibility checks as play, before chart normalization. */
     public static PrimaryScoringSelection preview(SecondaryScoringRule requested, BMSModel model, int gauge) {
         return resolve(requested, model, model.getMode(), BMSPlayerMode.PLAY, false, gauge,
-                model.getPath() != null && model.getPath().toLowerCase(java.util.Locale.ROOT).endsWith(".bmson")
-                        ? null : BMSPlayerRule.ChartParameters.fromBms(model));
+                isBmsonPath(model.getPath()) ? null : BMSPlayerRule.ChartParameters.fromBms(model));
     }
 
     /** Selection preview using the player's current global scoring switch, gauge, and key-mode conversion. */
@@ -91,6 +96,192 @@ public record PrimaryScoringSelection(SecondaryScoringRule requested, SecondaryS
             return fallback(requested, "Converted key mode");
         }
         return preview(requested, model, config.getGauge());
+    }
+
+    /** Course selection preview using indexed song metadata (avoids decoding every song in a course list). */
+    public static PrimaryScoringSelection previewCourse(PlayerConfig config, CourseData course, SongData[] songs, int lnmode) {
+        if (config == null || !config.isLr2Mode()) return standard();
+        final var requested = SecondaryScoringRule.LR2;
+        if (course == null || songs == null || songs.length == 0) {
+            return fallback(requested, "Single-song play only");
+        }
+        if (hasUnsupportedCourseConstraint(course)) {
+            return fallback(requested, "Unsupported course constraint");
+        }
+        final int gauge = config.getGauge();
+        if (!isLr2SupportedGauge(gauge)) {
+            return fallback(requested, "Unsupported gauge");
+        }
+        final int effectiveLnmode = hasCourseConstraint(course, CourseDataConstraint.LN) ? 0 : lnmode;
+        final KeyModeConvert.Setting convert = KeyModeConvert.Setting.of(config);
+        for (SongData song : songs) {
+            if (song == null) return fallback(requested, "Unsupported chart");
+            Mode mode = modeOfSong(song);
+            if (mode != null && convert.target(mode) != null) {
+                return fallback(requested, "Converted key mode");
+            }
+            if (!isLr2SupportedMode(mode)) {
+                return fallback(requested, "Unsupported key mode");
+            }
+            if (isBmsonPath(song.getPath())) {
+                return fallback(requested, "BMSON chart");
+            }
+            boolean ordinaryLn = !song.hasChargeNote() && !song.hasHellChargeNote()
+                    && (!song.hasUndefinedLongNote() || effectiveLnmode == 0);
+            if (!ordinaryLn) {
+                return fallback(requested, "Unsupported LN format");
+            }
+        }
+        return selected(requested);
+    }
+
+    /** Course selection preview using decoded course stage models. */
+    public static PrimaryScoringSelection previewCourse(PlayerConfig config, CourseData course, BMSModel[] models, int lnmode) {
+        if (config == null || !config.isLr2Mode()) return standard();
+        final var requested = SecondaryScoringRule.LR2;
+        if (course == null || models == null || models.length == 0) {
+            return fallback(requested, "Single-song play only");
+        }
+        if (hasUnsupportedCourseConstraint(course)) {
+            return fallback(requested, "Unsupported course constraint");
+        }
+        final int gauge = config.getGauge();
+        if (!isLr2SupportedGauge(gauge)) {
+            return fallback(requested, "Unsupported gauge");
+        }
+        final boolean forceOrdinaryLn = hasCourseConstraint(course, CourseDataConstraint.LN);
+        final KeyModeConvert.Setting convert = KeyModeConvert.Setting.of(config);
+        for (BMSModel stage : models) {
+            if (stage == null || stage.getMode() == null) return fallback(requested, "Unsupported chart");
+            if (convert.target(stage.getMode()) != null) {
+                return fallback(requested, "Converted key mode");
+            }
+            if (!isLr2SupportedMode(stage.getMode())) {
+                return fallback(requested, "Unsupported key mode");
+            }
+            if (isBmsonPath(stage.getPath())) {
+                return fallback(requested, "BMSON chart");
+            }
+            var params = BMSPlayerRule.ChartParameters.fromBms(stage);
+            boolean eligible = BMSPlayerRule.selectForCourse(BMSPlayerRule.LunaticRave2, stage, stage.getMode(),
+                    BMSPlayerMode.PLAY, gauge, params, forceOrdinaryLn) == BMSPlayerRule.LunaticRave2;
+            if (!eligible) {
+                return fallback(requested, "Unsupported gauge, key mode or LN format");
+            }
+            if (!forceOrdinaryLn && stage.containsUndefinedLongNote() && lnmode != 0) {
+                return fallback(requested, "Unsupported LN format");
+            }
+        }
+        return selected(requested);
+    }
+
+    private static PrimaryScoringSelection resolveCourse(SecondaryScoringRule requested, BMSModel model,
+            PlayerResource resource, int gauge) {
+        if (requested == null || requested == SecondaryScoringRule.BEATORAJA) return standard();
+        final CourseData courseData = resource.getCourseData();
+        final BMSModel[] courseModels = resource.getCourseBMSModels();
+        final BMSPlayerMode playMode = resource.getPlayMode();
+        if (courseData == null || courseModels == null || courseModels.length == 0
+                || playMode == null
+                || (playMode.mode != BMSPlayerMode.Mode.PLAY && playMode.mode != BMSPlayerMode.Mode.REPLAY)) {
+            return fallback(requested, "Single-song play only");
+        }
+        if (hasUnsupportedCourseConstraint(courseData)) {
+            return fallback(requested, "Unsupported course constraint");
+        }
+        if (!isLr2SupportedGauge(gauge)) {
+            return fallback(requested, "Unsupported gauge, key mode or LN format");
+        }
+        final Mode originalMode = resource.getOriginalMode();
+        if (model == null || model.getMode() != originalMode) {
+            return fallback(requested, "Converted key mode");
+        }
+        final boolean forceOrdinaryLn = hasCourseConstraint(courseData, CourseDataConstraint.LN);
+        if (isBmsonPath(model.getPath())) {
+            return fallback(requested, "BMSON chart");
+        }
+        if (BMSPlayerRule.selectForCourse(BMSPlayerRule.LunaticRave2, model, originalMode,
+                BMSPlayerMode.PLAY, gauge, resource.getChartRuleParameters(), forceOrdinaryLn) != BMSPlayerRule.LunaticRave2) {
+            return fallback(requested, "Unsupported gauge, key mode or LN format");
+        }
+        final PlayerConfig pconfig = resource.getPlayerConfig();
+        final KeyModeConvert.Setting convert = playMode.mode == BMSPlayerMode.Mode.PLAY && pconfig != null
+                ? KeyModeConvert.Setting.of(pconfig) : null;
+        final BMSPlayerRule.ChartParameters[] stageParams = resource.getCourseChartRuleParameters();
+        for (int i = 0; i < courseModels.length; i++) {
+            BMSModel stage = courseModels[i];
+            if (stage == null || stage.getMode() == null) {
+                return fallback(requested, "Unsupported chart");
+            }
+            if (convert != null && convert.target(stage.getMode()) != null) {
+                return fallback(requested, "Converted key mode");
+            }
+            if (isBmsonPath(stage.getPath())) {
+                return fallback(requested, "BMSON chart");
+            }
+            BMSPlayerRule.ChartParameters params;
+            if (stageParams != null && i < stageParams.length) {
+                params = stageParams[i];
+            } else if (stage == model) {
+                params = resource.getChartRuleParameters();
+            } else {
+                params = BMSPlayerRule.ChartParameters.fromBms(stage);
+            }
+            if (BMSPlayerRule.selectForCourse(BMSPlayerRule.LunaticRave2, stage, stage.getMode(),
+                    BMSPlayerMode.PLAY, gauge, params, forceOrdinaryLn) != BMSPlayerRule.LunaticRave2) {
+                return fallback(requested, "Unsupported gauge, key mode or LN format");
+            }
+        }
+        return selected(requested);
+    }
+
+    private static boolean hasUnsupportedCourseConstraint(CourseData course) {
+        if (course == null || course.getConstraint() == null) return false;
+        for (CourseDataConstraint c : course.getConstraint()) {
+            if (c == null) continue;
+            switch (c) {
+                case CN, HCN, GAUGE_5KEYS, GAUGE_7KEYS, GAUGE_9KEYS, GAUGE_24KEYS -> { return true; }
+                default -> {}
+            }
+        }
+        return false;
+    }
+
+    private static boolean hasCourseConstraint(CourseData course, CourseDataConstraint target) {
+        if (course == null || course.getConstraint() == null) return false;
+        for (CourseDataConstraint c : course.getConstraint()) {
+            if (c == target) return true;
+        }
+        return false;
+    }
+
+    private static boolean isLr2SupportedGauge(int gauge) {
+        return gauge == AbstractGrooveGauge.EASY || gauge == AbstractGrooveGauge.NORMAL
+                || gauge == AbstractGrooveGauge.HARD || gauge == AbstractGrooveGauge.EXHARD
+                || gauge == AbstractGrooveGauge.HAZARD;
+    }
+
+    private static boolean isLr2SupportedMode(Mode mode) {
+        return mode == Mode.BEAT_5K || mode == Mode.BEAT_7K || mode == Mode.POPN_9K
+                || mode == Mode.BEAT_10K || mode == Mode.BEAT_14K;
+    }
+
+    private static boolean isBmsonPath(String path) {
+        return path != null && path.toLowerCase(java.util.Locale.ROOT).endsWith(".bmson");
+    }
+
+    private static Mode modeOfSong(SongData song) {
+        int id = song.getMode();
+        if (id == Mode.POPN_9K.id) {
+            if (song.getBMSModel() != null && song.getBMSModel().getMode() == Mode.POPN_5K) {
+                return Mode.POPN_5K;
+            }
+            return Mode.POPN_9K;
+        }
+        for (Mode mode : Mode.values()) {
+            if (mode.id == id) return mode;
+        }
+        return null;
     }
 
     private static PrimaryScoringSelection resolve(SecondaryScoringRule requested, BMSModel model, Mode originalMode,

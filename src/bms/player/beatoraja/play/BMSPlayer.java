@@ -198,8 +198,12 @@ public class BMSPlayer extends MainState {
 				// コースモードのリプレイ読み込み
 				if (resource.getCourseReplay().length == 0) {
 					// コースモード1曲目の処理
+					var replayRule = resource.getRequestedReplayRule() != null
+							? resource.getRequestedReplayRule()
+							: PrimaryScoringSelection.previewCourse(config, resource.getCourseData(),
+									resource.getCourseBMSModels(), config.getLnmode()).effective();
 					var loaded = main.getPlayDataAccessor().inspectReplayData(resource.getCourseBMSModels(),
-							config.getLnmode(), autoplay.id, resource.getConstraint());
+							config.getLnmode(), autoplay.id, resource.getConstraint(), replayRule);
 					switch (loaded.status()) {
 						case OK -> {
 							for (ReplayData rd : loaded.data()) {
@@ -220,7 +224,8 @@ public class BMSPlayer extends MainState {
 						replay = resource.getCurrentCourseReplay();
 						if (replay == null) {
 							rejectInvalidReplay();
-						} else if (!rejectUnsupportedReplay(replay) && !replay.validate()) {
+						} else if (!rejectUnsupportedReplay(replay)
+								&& (!replay.validate() || isLr2CourseReplayStage(courseReplays[0]) != isLr2CourseReplayStage(replay))) {
 							rejectInvalidReplay();
 						}
 					}
@@ -635,6 +640,10 @@ public class BMSPlayer extends MainState {
 		if (unsupported == null) return false;
 		rejectUnsupportedReplayRule(unsupported);
 		return true;
+	}
+
+	private static boolean isLr2CourseReplayStage(ReplayData rd) {
+		return rd != null && SecondaryScoringRule.LR2.id().equals(rd.primaryScoringRuleId);
 	}
 
 	private void rejectUnsupportedReplayRule(String ruleId) {

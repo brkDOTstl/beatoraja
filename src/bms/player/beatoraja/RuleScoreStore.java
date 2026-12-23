@@ -531,6 +531,46 @@ final class RuleScoreStore implements AutoCloseable {
 		inTransaction(null, connection -> save(connection, attempt, allowed, System.currentTimeMillis() / 1000));
 	}
 
+	void writeCourse(String hash, int mode, int totalnotes, ScoreData newscore, boolean updateScore) throws SQLException {
+		inTransaction(null, connection -> saveCourse(connection, hash, mode, totalnotes, newscore, updateScore,
+				System.currentTimeMillis() / 1000L));
+	}
+
+	private void saveCourse(Connection connection, String hash, int mode, int totalnotes,
+			ScoreData newscore, boolean updateScore, long date) throws SQLException {
+		var best = scores.getScoreData(connection, hash, mode);
+		if (best == null) {
+			best = new ScoreData();
+			best.setMode(mode);
+		}
+		best.setSha256(hash);
+		if (newscore.getClear() > ClearType.Failed.id) {
+			best.setClearcount(best.getClearcount() + 1);
+		}
+		final boolean clearImproved = best.getClear() < newscore.getClear();
+		final boolean exImproved = updateScore && (best.getNotes() <= 0
+				|| best.getRuleScore() < newscore.getRuleScore()
+				|| (best.getNativeScore() < 0 && newscore.getNativeScore() >= 0));
+		final boolean minbpImproved = updateScore && best.getMinbp() > newscore.getMinbp();
+		final boolean comboImproved = updateScore && best.getCombo() < newscore.getCombo();
+
+		var diff = PlayDataAccessor.updateScore(best, newscore, hash, updateScore, exOnlyMetadata);
+		if (best.getNotes() <= 0) {
+			best.setNotes(totalnotes);
+		}
+		best.setPlaycount(best.getPlaycount() + 1);
+		best.setDate(Math.max(best.getDate(), date));
+		best.setScorehash(PlayDataAccessor.getScoreHash(best));
+		scores.setScoreData(connection, best);
+		ScoreProvenanceStore.updateBestSources(connection, "main", best.getSha256(), best.getMode(),
+				newscore.getArrangementSource(), clearImproved, exImproved, minbpImproved, comboImproved);
+		if (diff.getSha256() != null) {
+			diff.setMode(best.getMode());
+			diff.setDate(best.getDate());
+			bestLog.setScoreLog(connection, diff);
+		}
+	}
+
 	void addKeyPressCounts(List<ScoreDatabaseAccessor.KeyPressCount> counts) {
 		scores.addKeyPressCounts(ScoreDatabaseAccessor.today(), counts);
 	}

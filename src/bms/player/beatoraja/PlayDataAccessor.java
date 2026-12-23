@@ -1095,7 +1095,7 @@ public final class PlayDataAccessor implements AutoCloseable {
 		return scoredb.findScoreData(hash.toString(), courseMode(ln, lnmode, option, constraint));
 	}
 
-	private static int courseMode(boolean ln, int lnmode, int option, CourseData.CourseDataConstraint[] constraint) {
+	static int courseMode(boolean ln, int lnmode, int option, CourseData.CourseDataConstraint[] constraint) {
 		int hispeed = 0;
 		int judge = 0;
 		int gauge = 0;
@@ -1210,6 +1210,111 @@ public final class PlayDataAccessor implements AutoCloseable {
 		return saved[0];
 	}
 
+	/**
+	 * Strictly read-only rule-specific course best lookup. Never creates {@code score_<rule>.db} on read and
+	 * never consults legacy single-song {@code score-lunaticrave2.db}.
+	 */
+	public ScoreData readRuleCourseBestReadOnly(SecondaryScoringRule rule, String[] hashes, boolean ln, int lnmode,
+			int option, CourseData.CourseDataConstraint[] constraint) {
+		if (hashes == null || hashes.length == 0) {
+			return null;
+		}
+		if (rule == null || rule == SecondaryScoringRule.BEATORAJA) {
+			return readScoreData(hashes, ln, lnmode, option, constraint);
+		}
+		if (playerpath == null || player == null) {
+			return null;
+		}
+		StringBuilder hash = new StringBuilder();
+		for (String s : hashes) {
+			hash.append(s);
+		}
+		Path scoreDbPath = Path.of(playerpath, player, "score" + rule.databaseSuffix() + ".db");
+		if (!Files.isRegularFile(scoreDbPath)) {
+			return null;
+		}
+		try {
+			return RuleScoreStore.readBestReadOnly(scoreDbPath, null, hash.toString(),
+					courseMode(ln, lnmode, option, constraint), rule.scoreRule());
+		} catch (SQLException e) {
+			Logger.getGlobal().log(Level.WARNING, "Could not read local course score for " + rule.id(), e);
+			return null;
+		}
+	}
+
+	public ScoreData readRuleCourseBest(SecondaryScoringRule rule, BMSModel[] models, int lnmode, int option,
+			CourseData.CourseDataConstraint[] constraint) {
+		try {
+			return findRuleCourseBest(rule, models, lnmode, option, constraint);
+		} catch (SQLException e) {
+			Logger.getGlobal().log(Level.WARNING, "Could not read local course score for "
+					+ (rule != null ? rule.id() : SecondaryScoringRule.BEATORAJA.id()), e);
+			return null;
+		}
+	}
+
+	public ScoreData readRuleCourseBest(SecondaryScoringRule rule, String[] hashes, boolean ln, int lnmode,
+			int option, CourseData.CourseDataConstraint[] constraint) {
+		return readRuleCourseBestReadOnly(rule, hashes, ln, lnmode, option, constraint);
+	}
+
+	/** Strictly read-only course best lookup throwing {@link SQLException} if unreadable; never creates DB files. */
+	public ScoreData findRuleCourseBest(SecondaryScoringRule rule, BMSModel[] models, int lnmode, int option,
+			CourseData.CourseDataConstraint[] constraint) throws SQLException {
+		if (models == null || models.length == 0) {
+			return null;
+		}
+		if (rule == null || rule == SecondaryScoringRule.BEATORAJA) {
+			return findScoreData(models, lnmode, option, constraint);
+		}
+		if (playerpath == null || player == null) {
+			return null;
+		}
+		StringBuilder hash = new StringBuilder();
+		boolean ln = false;
+		for (BMSModel model : models) {
+			hash.append(model.getSHA256());
+			ln |= model.containsUndefinedLongNote();
+		}
+		Path scoreDbPath = Path.of(playerpath, player, "score" + rule.databaseSuffix() + ".db");
+		if (!Files.isRegularFile(scoreDbPath)) {
+			return null;
+		}
+		return RuleScoreStore.readBestReadOnly(scoreDbPath, null, hash.toString(),
+				courseMode(ln, lnmode, option, constraint), rule.scoreRule());
+	}
+
+	/** Atomically writes a rule-specific course score into {@code score_<rule>.db} + {@code scorelog_<rule>.db}. */
+	public boolean tryWriteRuleCourseScoreData(SecondaryScoringRule rule, ScoreData newscore, BMSModel[] models,
+			int lnmode, int option, CourseData.CourseDataConstraint[] constraint, boolean updateScore) {
+		if (bms.player.beatoraja.preview.PreviewGuard.blocks("score write")) return true;
+		if (newscore == null || models == null || models.length == 0) {
+			return true;
+		}
+		if (rule == null || rule == SecondaryScoringRule.BEATORAJA) {
+			return tryWriteScoreData(newscore, models, lnmode, option, constraint, updateScore);
+		}
+		final boolean[] saved = { false };
+		runTrackedDbWrite(() -> {
+			StringBuilder hash = new StringBuilder();
+			int totalnotes = 0;
+			boolean ln = false;
+			for (BMSModel model : models) {
+				hash.append(model.getSHA256());
+				totalnotes += model.getTotalNotes();
+				ln |= model.containsUndefinedLongNote();
+			}
+			final int mode = courseMode(ln, lnmode, option, constraint);
+			try {
+				getRuleScores(rule, true).writeCourse(hash.toString(), mode, totalnotes, newscore, updateScore);
+				saved[0] = true;
+			} catch (SQLException | ClassNotFoundException e) {
+				Logger.getGlobal().log(Level.WARNING, "Could not save local course score for " + rule.id(), e);
+			}
+		});
+		return saved[0];
+	}
+
 	static String getScoreHash(ScoreData score) {
 		byte[] cipher_byte;
 		try {
@@ -1303,6 +1408,11 @@ public final class PlayDataAccessor implements AutoCloseable {
 
 	public boolean existsReplayData(BMSModel[] models, int lnmode, int index,
 			CourseData.CourseDataConstraint[] constraint) {
+		return existsReplayData(models, lnmode, index, constraint, SecondaryScoringRule.BEATORAJA);
+	}
+
+	public boolean existsReplayData(BMSModel[] models, int lnmode, int index,
+			CourseData.CourseDataConstraint[] constraint, SecondaryScoringRule rule) {
 		if (models == null || models.length == 0) {
 			return false;
 		}
@@ -1313,16 +1423,21 @@ public final class PlayDataAccessor implements AutoCloseable {
 			hash[i] = model.getSHA256();
 			ln |= model.containsUndefinedLongNote();
 		}
-		return existsReplayData(hash, ln, lnmode, index, constraint);
+		return existsReplayData(hash, ln, lnmode, index, constraint, rule);
 	}
 
 	public boolean existsReplayData(String[] hash, boolean ln, int lnmode, int index,
 			CourseData.CourseDataConstraint[] constraint) {
+		return existsReplayData(hash, ln, lnmode, index, constraint, SecondaryScoringRule.BEATORAJA);
+	}
+
+	public boolean existsReplayData(String[] hash, boolean ln, int lnmode, int index,
+			CourseData.CourseDataConstraint[] constraint, SecondaryScoringRule rule) {
 		ReplayStore store = getReplayStore();
 		if (store == null || hash == null || hash.length == 0) {
 			return false;
 		}
-		return store.existsCourse(ReplayStore.courseSlotKey(hash, ln, lnmode, index, constraint));
+		return store.existsCourse(ReplayStore.courseSlotKey(hash, ln, lnmode, index, constraint), rule);
 	}
 
 	public enum ReplayLoadStatus {
@@ -1383,6 +1498,11 @@ public final class PlayDataAccessor implements AutoCloseable {
 	 */
 	public ReplayLoadResult<ReplayData[]> inspectReplayData(BMSModel[] models, int lnmode, int index,
 			CourseData.CourseDataConstraint[] constraint) {
+		return inspectReplayData(models, lnmode, index, constraint, SecondaryScoringRule.BEATORAJA);
+	}
+
+	public ReplayLoadResult<ReplayData[]> inspectReplayData(BMSModel[] models, int lnmode, int index,
+			CourseData.CourseDataConstraint[] constraint, SecondaryScoringRule rule) {
 		if (models == null || models.length == 0) {
 			return ReplayLoadResult.invalid();
 		}
@@ -1396,7 +1516,7 @@ public final class PlayDataAccessor implements AutoCloseable {
 			hashes[i] = models[i].getSHA256();
 			ln |= models[i].containsUndefinedLongNote();
 		}
-		return store.inspectCourse(ReplayStore.courseSlotKey(hashes, ln, lnmode, index, constraint));
+		return store.inspectCourse(ReplayStore.courseSlotKey(hashes, ln, lnmode, index, constraint), rule);
 	}
 
 	/**
@@ -1451,6 +1571,11 @@ public final class PlayDataAccessor implements AutoCloseable {
 
 	public ReplayData[] readReplayData(BMSModel[] models, int lnmode, int index,
 			CourseData.CourseDataConstraint[] constraint) {
+		return readReplayData(models, lnmode, index, constraint, SecondaryScoringRule.BEATORAJA);
+	}
+
+	public ReplayData[] readReplayData(BMSModel[] models, int lnmode, int index,
+			CourseData.CourseDataConstraint[] constraint, SecondaryScoringRule rule) {
 		if (models == null || models.length == 0) {
 			return null;
 		}
@@ -1460,7 +1585,7 @@ public final class PlayDataAccessor implements AutoCloseable {
 			hashes[i] = models[i].getSHA256();
 			ln |= models[i].containsUndefinedLongNote();
 		}
-		return this.readReplayData(hashes, ln, lnmode, index, constraint);
+		return this.readReplayData(hashes, ln, lnmode, index, constraint, rule);
 	}
 
 	/**
@@ -1474,15 +1599,25 @@ public final class PlayDataAccessor implements AutoCloseable {
 	 */
 	public ReplayData[] readReplayData(String[] hash, boolean ln, int lnmode, int index,
 			CourseData.CourseDataConstraint[] constraint) {
+		return readReplayData(hash, ln, lnmode, index, constraint, SecondaryScoringRule.BEATORAJA);
+	}
+
+	public ReplayData[] readReplayData(String[] hash, boolean ln, int lnmode, int index,
+			CourseData.CourseDataConstraint[] constraint, SecondaryScoringRule rule) {
 		ReplayStore store = getReplayStore();
 		if (store == null || hash == null || hash.length == 0) {
 			return null;
 		}
-		return store.readCourse(ReplayStore.courseSlotKey(hash, ln, lnmode, index, constraint));
+		return store.readCourse(ReplayStore.courseSlotKey(hash, ln, lnmode, index, constraint), rule);
 	}
 
 	public boolean wrireReplayData(ReplayData[] rd, BMSModel[] models, int lnmode, int index,
 			CourseData.CourseDataConstraint[] constraint) {
+		return wrireReplayData(rd, models, lnmode, index, constraint, SecondaryScoringRule.BEATORAJA);
+	}
+
+	public boolean wrireReplayData(ReplayData[] rd, BMSModel[] models, int lnmode, int index,
+			CourseData.CourseDataConstraint[] constraint, SecondaryScoringRule rule) {
 		if (bms.player.beatoraja.preview.PreviewGuard.blocks("replay write")) return false;
 		if (models == null || models.length == 0) {
 			return false;
@@ -1493,7 +1628,7 @@ public final class PlayDataAccessor implements AutoCloseable {
 			hashes[i] = models[i].getSHA256();
 			ln |= models[i].containsUndefinedLongNote();
 		}
-		return this.wrireReplayData(rd, hashes, ln, lnmode, index, constraint);
+		return this.wrireReplayData(rd, hashes, ln, lnmode, index, constraint, rule);
 	}
 
 	/**
@@ -1508,12 +1643,17 @@ public final class PlayDataAccessor implements AutoCloseable {
 	 */
 	public boolean wrireReplayData(ReplayData[] rd, String[] hash, boolean ln, int lnmode, int index,
 			CourseData.CourseDataConstraint[] constraint) {
+		return wrireReplayData(rd, hash, ln, lnmode, index, constraint, SecondaryScoringRule.BEATORAJA);
+	}
+
+	public boolean wrireReplayData(ReplayData[] rd, String[] hash, boolean ln, int lnmode, int index,
+			CourseData.CourseDataConstraint[] constraint, SecondaryScoringRule rule) {
 		if (bms.player.beatoraja.preview.PreviewGuard.blocks("replay write")) return false;
 		ReplayStore store = getReplayStore();
 		if (store == null || rd == null || hash == null || hash.length == 0) {
 			return false;
 		}
-		return store.writeCourse(rd, ReplayStore.courseSlotKey(hash, ln, lnmode, index, constraint));
+		return store.writeCourse(rd, ReplayStore.courseSlotKey(hash, ln, lnmode, index, constraint), rule);
 	}
 
 	public void deleteReplayData(BMSModel model, int lnmode, int index) {
@@ -1532,6 +1672,11 @@ public final class PlayDataAccessor implements AutoCloseable {
 
 	public void deleteReplayData(BMSModel[] models, int lnmode, int index,
 			CourseData.CourseDataConstraint[] constraint) {
+		deleteReplayData(models, lnmode, index, constraint, SecondaryScoringRule.BEATORAJA);
+	}
+
+	public void deleteReplayData(BMSModel[] models, int lnmode, int index,
+			CourseData.CourseDataConstraint[] constraint, SecondaryScoringRule rule) {
 		if (bms.player.beatoraja.preview.PreviewGuard.blocks("replay write")) return;
 		if (models == null || models.length == 0) {
 			return;
@@ -1542,17 +1687,22 @@ public final class PlayDataAccessor implements AutoCloseable {
 			hashes[i] = models[i].getSHA256();
 			ln |= models[i].containsUndefinedLongNote();
 		}
-		deleteReplayData(hashes, ln, lnmode, index, constraint);
+		deleteReplayData(hashes, ln, lnmode, index, constraint, rule);
 	}
 
 	public void deleteReplayData(String[] hashes, boolean ln, int lnmode, int index,
 			CourseData.CourseDataConstraint[] constraint) {
+		deleteReplayData(hashes, ln, lnmode, index, constraint, SecondaryScoringRule.BEATORAJA);
+	}
+
+	public void deleteReplayData(String[] hashes, boolean ln, int lnmode, int index,
+			CourseData.CourseDataConstraint[] constraint, SecondaryScoringRule rule) {
 		if (bms.player.beatoraja.preview.PreviewGuard.blocks("replay write")) return;
 		ReplayStore store = getReplayStore();
 		if (store == null || hashes == null || hashes.length == 0) {
 			return;
 		}
-		store.deleteCourse(ReplayStore.courseSlotKey(hashes, ln, lnmode, index, constraint));
+		store.deleteCourse(ReplayStore.courseSlotKey(hashes, ln, lnmode, index, constraint), rule);
 	}
 
 	/**
@@ -1580,11 +1730,21 @@ public final class PlayDataAccessor implements AutoCloseable {
 	 */
 	public boolean exportReplayData(BMSModel[] models, int lnmode, int index,
 			CourseData.CourseDataConstraint[] constraint, Path outputPath) {
-		return exportReplayData(models, lnmode, index, constraint, outputPath, false);
+		return exportReplayData(models, lnmode, index, constraint, SecondaryScoringRule.BEATORAJA, outputPath, false);
 	}
 
 	public boolean exportReplayData(BMSModel[] models, int lnmode, int index,
 			CourseData.CourseDataConstraint[] constraint, Path outputPath, boolean overwrite) {
+		return exportReplayData(models, lnmode, index, constraint, SecondaryScoringRule.BEATORAJA, outputPath, overwrite);
+	}
+
+	public boolean exportReplayData(BMSModel[] models, int lnmode, int index,
+			CourseData.CourseDataConstraint[] constraint, SecondaryScoringRule rule, Path outputPath) {
+		return exportReplayData(models, lnmode, index, constraint, rule, outputPath, false);
+	}
+
+	public boolean exportReplayData(BMSModel[] models, int lnmode, int index,
+			CourseData.CourseDataConstraint[] constraint, SecondaryScoringRule rule, Path outputPath, boolean overwrite) {
 		if (bms.player.beatoraja.preview.PreviewGuard.blocks("replay write")) return false;
 		ReplayStore store = getReplayStore();
 		if (store == null || models == null || models.length == 0) {
@@ -1597,7 +1757,7 @@ public final class PlayDataAccessor implements AutoCloseable {
 			ln |= models[i].containsUndefinedLongNote();
 		}
 		return store.exportCourse(ReplayStore.courseSlotKey(hashes, ln, lnmode, index, constraint),
-				outputPath, overwrite);
+				rule, outputPath, overwrite);
 	}
 
 	/** Non-destructively imports valid legacy {@code .brd} replays into {@code replay.db} / {@code replay_lr2.db}. */

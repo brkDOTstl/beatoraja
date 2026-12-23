@@ -362,7 +362,19 @@ public class MusicSelector extends MainState {
 							bms.player.beatoraja.play.SecondaryScoringRule.BEATORAJA, "")
 					: bms.player.beatoraja.play.PrimaryScoringSelection.standard();
 		}
-		if (selected instanceof GradeBar || selected instanceof RandomCourseBar) {
+		if (selected instanceof GradeBar gb) {
+			if (gb.existsAllSongs()) {
+				return bms.player.beatoraja.play.PrimaryScoringSelection.previewCourse(
+						config, gb.getCourseData(), gb.getSongDatas(), config.getLnmode());
+			}
+			if (config != null && config.isLr2Mode()) {
+				return new bms.player.beatoraja.play.PrimaryScoringSelection(
+						bms.player.beatoraja.play.SecondaryScoringRule.LR2,
+						bms.player.beatoraja.play.SecondaryScoringRule.BEATORAJA, "Unsupported chart");
+			}
+			return bms.player.beatoraja.play.PrimaryScoringSelection.standard();
+		}
+		if (selected instanceof RandomCourseBar) {
 			if (config != null && config.isLr2Mode()) {
 				return new bms.player.beatoraja.play.PrimaryScoringSelection(
 						bms.player.beatoraja.play.SecondaryScoringRule.LR2,
@@ -421,7 +433,7 @@ public class MusicSelector extends MainState {
 		}
 	}
 
-	/** Courses use beatoraja; non-playable selections have no scoring rule. */
+	/** Non-playable selections have no scoring rule. */
 	public bms.player.beatoraja.play.SecondaryScoringRule getSelectedPrimaryScoringRule(boolean configured) {
 		var selected = getSelectedBar();
 		if (selected instanceof SongBar song && song.existsSong()) {
@@ -434,7 +446,17 @@ public class MusicSelector extends MainState {
 			}
 			return bms.player.beatoraja.play.SecondaryScoringRule.BEATORAJA;
 		}
-		return selected instanceof GradeBar || selected instanceof RandomCourseBar
+		if (selected instanceof GradeBar gb) {
+			if (gb.existsAllSongs()) {
+				var selection = bms.player.beatoraja.play.PrimaryScoringSelection.previewCourse(
+						config, gb.getCourseData(), gb.getSongDatas(), config.getLnmode());
+				return configured ? selection.requested() : selection.effective();
+			}
+			return configured && config != null && config.isLr2Mode()
+					? bms.player.beatoraja.play.SecondaryScoringRule.LR2
+					: bms.player.beatoraja.play.SecondaryScoringRule.BEATORAJA;
+		}
+		return selected instanceof RandomCourseBar
 				? bms.player.beatoraja.play.SecondaryScoringRule.BEATORAJA : null;
 	}
 
@@ -604,15 +626,20 @@ public class MusicSelector extends MainState {
 				irc.load(this, song);
 	            currentir = irc;
 			}				
-			if (current instanceof GradeBar && ((GradeBar) current).existsAllSongs() && play == null) {
-				CourseData course = ((GradeBar) current).getCourseData();
-				RankingData irc = main.getRankingDataCache().get(course, config.getLnmode());
-				if(irc == null) {
-					irc = new RankingData();
-					main.getRankingDataCache().put(course, config.getLnmode(), irc);
+			if (current instanceof GradeBar gb && gb.existsAllSongs() && play == null) {
+				if (bms.player.beatoraja.play.PrimaryScoringSelection.previewCourse(
+						config, gb.getCourseData(), gb.getSongDatas(), config.getLnmode()).isStandard()) {
+					CourseData course = gb.getCourseData();
+					RankingData irc = main.getRankingDataCache().get(course, config.getLnmode());
+					if(irc == null) {
+						irc = new RankingData();
+						main.getRankingDataCache().put(course, config.getLnmode(), irc);
+					}
+					irc.load(this, course);
+					currentir = irc;
+				} else {
+					currentir = null;
 				}
-				irc.load(this, course);
-	            currentir = irc;
 			}				
 		}
 		final int irstate = currentir != null ? currentir.getState() : -1;
@@ -930,10 +957,12 @@ public class MusicSelector extends MainState {
 		final SongData[] songs = gradeBar.getSongDatas();
 		final Path[] files = Stream.of(songs).map(song -> Paths.get(song.getPath())).toArray(Path[]::new);
 		if (resource.setCourseBMSFiles(files)) {
+			final var courseRule = bms.player.beatoraja.play.PrimaryScoringSelection.previewCourse(
+					config, gradeBar.getCourseData(), resource.getCourseBMSModels(), config.getLnmode()).effective();
 			if (mode.mode == BMSPlayerMode.Mode.REPLAY) {
 				final var loaded = main.getPlayDataAccessor().inspectReplayData(
 						resource.getCourseBMSModels(), config.getLnmode(), mode.id,
-						gradeBar.getCourseData().getConstraint());
+						gradeBar.getCourseData().getConstraint(), courseRule);
 				if (loaded.status() == PlayDataAccessor.ReplayLoadStatus.UNSUPPORTED_RULE) {
 					final String message = bms.player.beatoraja.play.PrimaryScoringSelection.unsupportedReplayMessage(loaded.unsupportedRule());
 					Logger.getGlobal().warning(message + " : course " + gradeBar.getTitle());
@@ -995,19 +1024,25 @@ public class MusicSelector extends MainState {
 			gradeBar.getCourseData().setSong(resource.getCourseBMSModels());
 			resource.setCourseData(gradeBar.getCourseData());
 			resource.setBMSFile(files[0], mode);
+			resource.setRequestedReplayRule(courseRule);
 			playedcourse = gradeBar.getCourseData();
 
-			if(main.getPrimaryIRStatus() != null && currentir == null) {
-				currentir = new RankingData();
-				main.getRankingDataCache().put(gradeBar.getCourseData(), config.getLnmode(), currentir);
+			if (courseRule == bms.player.beatoraja.play.SecondaryScoringRule.BEATORAJA) {
+				if (main.getPrimaryIRStatus() != null && currentir == null) {
+					currentir = new RankingData();
+					main.getRankingDataCache().put(gradeBar.getCourseData(), config.getLnmode(), currentir);
+				}
+
+				RankingData songrank = main.getRankingDataCache().get(songs[0], config.getLnmode());
+				if (main.getPrimaryIRStatus() != null && songrank == null) {
+					songrank = new RankingData();
+					main.getRankingDataCache().put(songs[0], config.getLnmode(), songrank);
+				}
+				resource.setRankingData(songrank);
+			} else {
+				currentir = null;
+				resource.setRankingData(null);
 			}
-			
-			RankingData songrank = main.getRankingDataCache().get(songs[0], config.getLnmode());
-			if(main.getPrimaryIRStatus() != null && songrank == null) {
-				songrank = new RankingData();
-				main.getRankingDataCache().put(songs[0], config.getLnmode(), songrank);
-			}
-			resource.setRankingData(songrank);
 			resource.setRivalScoreData(null);
 			resource.setChartOption(null);
 
@@ -1178,8 +1213,10 @@ public class MusicSelector extends MainState {
 			if(current instanceof SongBar && ((SongBar) current).existsSong()) {
 				currentir = main.getRankingDataCache().get(((SongBar) current).getSongData(), config.getLnmode());
 				currentRankingDuration = (currentir != null ? Math.max(rankingReloadDuration - (System.currentTimeMillis() - currentir.getLastUpdateTime()) ,0) : 0) + rankingDuration;
-			} else if(current instanceof GradeBar && ((GradeBar) current).existsAllSongs()) {
-				currentir = main.getRankingDataCache().get(((GradeBar) current).getCourseData(), config.getLnmode());
+			} else if(current instanceof GradeBar gb && gb.existsAllSongs()
+					&& bms.player.beatoraja.play.PrimaryScoringSelection.previewCourse(
+							config, gb.getCourseData(), gb.getSongDatas(), config.getLnmode()).isStandard()) {
+				currentir = main.getRankingDataCache().get(gb.getCourseData(), config.getLnmode());
 				currentRankingDuration = (currentir != null ? Math.max(rankingReloadDuration - (System.currentTimeMillis() - currentir.getLastUpdateTime()) ,0) : 0) + rankingDuration;
 			} else {
 				currentir = null;

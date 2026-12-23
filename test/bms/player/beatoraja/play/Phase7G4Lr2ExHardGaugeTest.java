@@ -427,11 +427,11 @@ public final class Phase7G4Lr2ExHardGaugeTest {
                     m + " LR2 EXHARD + sync produces Beatoraja EXHARD secondary: " + results);
         }
 
-        // 2f) SecondaryScoringRule.LR2.supportsGaugeGraph
-        for (int supported : new int[]{EASY, NORMAL, HARD, EXHARD, HAZARD}) {
+        // 2f) SecondaryScoringRule.LR2.supportsGaugeGraph (CLASS added in Phase 7G.5 for LR2 grade courses)
+        for (int supported : new int[]{EASY, NORMAL, HARD, EXHARD, HAZARD, CLASS}) {
             check(SecondaryScoringRule.LR2.supportsGaugeGraph(supported), "LR2 supportsGaugeGraph(" + supported + ") == true");
         }
-        for (int unsupported : new int[]{ASSISTEASY, CLASS, EXCLASS, EXHARDCLASS}) {
+        for (int unsupported : new int[]{ASSISTEASY, EXCLASS, EXHARDCLASS}) {
             check(!SecondaryScoringRule.LR2.supportsGaugeGraph(unsupported), "LR2 supportsGaugeGraph(" + unsupported + ") == false");
         }
     }

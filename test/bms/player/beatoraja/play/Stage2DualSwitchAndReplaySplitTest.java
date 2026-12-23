@@ -1078,6 +1078,11 @@ public final class Stage2DualSwitchAndReplaySplitTest {
 		course.setSong(new SongData[]{eligibleSong});
 		course.setConstraint(new CourseDataConstraint[0]);
 
+		CourseData ineligibleCourse = new CourseData();
+		ineligibleCourse.setName("IneligibleCnCourse");
+		ineligibleCourse.setSong(new SongData[]{eligibleSong});
+		ineligibleCourse.setConstraint(new CourseDataConstraint[]{CourseDataConstraint.CN});
+
 		Path players = Files.createDirectory(dir.resolve("players"));
 		Files.createDirectories(players.resolve("p1"));
 		Config config = playerConfig(players, "p1");
@@ -1133,6 +1138,7 @@ public final class Stage2DualSwitchAndReplaySplitTest {
 			SongBar undefLnBar = new SongBar(undefLnSong);
 			SongBar bmsonBar = new SongBar(bmsonSong);
 			GradeBar gradeBar = new GradeBar(course);
+			GradeBar ineligibleGradeBar = new GradeBar(ineligibleCourse);
 			HashBar folderBar = new HashBar(selector, "TestFolder", new SongData[]{eligibleSong});
 
 			var spScoringRule = StringPropertyFactory.getStringProperty("scoring_rule");
@@ -1206,15 +1212,26 @@ public final class Stage2DualSwitchAndReplaySplitTest {
 					&& spDetails.get(selector).contains(bmsonSel.reason()),
 					"BMSON StringPropertyFactory fallback: " + spDetails.get(selector));
 
-			// (iv) GradeBar course
+			// (iv) Eligible GradeBar routes to LR2; ineligible GradeBar (CN constraint) falls back to BEATORAJA
 			selectBar(barManager, gradeBar);
 			PrimaryScoringSelection gradeSel = selector.getSelectedPrimaryScoringSelection();
-			check(gradeSel.requested() == SecondaryScoringRule.LR2 && gradeSel.effective() == SecondaryScoringRule.BEATORAJA
-					&& "Single-song play only".equals(gradeSel.reason()),
-					"GradeBar fallback selection: " + gradeSel);
-			check("Lunatic Rave 2 → beatoraja (Single-song play only)".equals(spDetails.get(selector))
-					&& "Lunatic Rave 2 → beatoraja (Single-song play only)".equals(spScoringRule.get(selector)),
-					"GradeBar StringPropertyFactory fallback: " + spDetails.get(selector));
+			check(gradeSel.requested() == SecondaryScoringRule.LR2 && gradeSel.effective() == SecondaryScoringRule.LR2
+					&& gradeSel.reason().isEmpty(),
+					"Eligible GradeBar routes to LR2: " + gradeSel);
+			check("Lunatic Rave 2".equals(spDetails.get(selector))
+					&& "Lunatic Rave 2".equals(spScoringRule.get(selector)),
+					"Eligible GradeBar StringPropertyFactory routes to LR2: " + spDetails.get(selector));
+
+			selectBar(barManager, ineligibleGradeBar);
+			PrimaryScoringSelection ineligibleGradeSel = selector.getSelectedPrimaryScoringSelection();
+			check(ineligibleGradeSel.requested() == SecondaryScoringRule.LR2
+					&& ineligibleGradeSel.effective() == SecondaryScoringRule.BEATORAJA
+					&& !ineligibleGradeSel.reason().isBlank(),
+					"Ineligible GradeBar fallback selection: " + ineligibleGradeSel);
+			check(spDetails.get(selector).startsWith("Lunatic Rave 2 → beatoraja")
+					&& spDetails.get(selector).contains(ineligibleGradeSel.reason())
+					&& spScoringRule.get(selector).equals(spDetails.get(selector)),
+					"Ineligible GradeBar StringPropertyFactory fallback: " + spDetails.get(selector));
 
 			// 4c. Replaceable scoringRuleNotice on selectedBarMoved() and dispose()
 			messages.clear();
@@ -1225,11 +1242,11 @@ public final class Stage2DualSwitchAndReplaySplitTest {
 					"selectedBarMoved on bmson posts 1 fallback notice: " + messages.activeTexts());
 			TrackingMessage firstNotice = messages.tracked.get(0);
 
-			// Move to second fallback bar (GradeBar) -> replaces first notice, does NOT accumulate!
-			selectBar(barManager, gradeBar);
+			// Move to second fallback bar (ineligible GradeBar) -> replaces first notice, does NOT accumulate!
+			selectBar(barManager, ineligibleGradeBar);
 			selector.selectedBarMoved();
 			check(firstNotice.stopped, "Previous fallback notice MUST be stopped when moving to another fallback bar");
-			check(messages.activeCount() == 1 && messages.activeTexts().get(0).contains("Single-song play only"),
+			check(messages.activeCount() == 1 && messages.activeTexts().get(0).contains(ineligibleGradeSel.reason()),
 					"Moving between fallback charts replaces notice without accumulating: " + messages.activeTexts());
 			TrackingMessage secondNotice = messages.tracked.get(1);
 

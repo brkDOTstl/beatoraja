@@ -1078,20 +1078,7 @@ public final class BarManager {
 				}
 			} else if (playedCourse != null && b instanceof GradeBar gb && gb.existsAllSongs() && pda != null) {
 				if (matchesCourse(gb.getCourseData(), playedCourse)) {
-					SongData[] courseSongs = gb.getSongDatas();
-					String[] hash = new String[courseSongs.length];
-					boolean ln = false;
-					for (int j = 0; j < courseSongs.length; j++) {
-						hash[j] = courseSongs[j].getSha256();
-						ln |= courseSongs[j].hasUndefinedLongNote();
-					}
-					CourseDataConstraint[] constraint = gb.getCourseData().getConstraint();
-					gb.setScore(pda.readScoreData(hash, ln, lnmode, 0, constraint));
-					gb.setMirrorScore(pda.readScoreData(hash, ln, lnmode, 1, constraint));
-					gb.setRandomScore(pda.readScoreData(hash, ln, lnmode, 2, constraint));
-					for (int i = 0; i < MusicSelector.REPLAY; i++) {
-						gb.setExistsReplay(i, pda.existsReplayData(hash, ln, lnmode, i, constraint));
-					}
+					populateGradeBarScoresAndReplays(gb, pda, config, lnmode);
 				}
 			}
 		}
@@ -1135,6 +1122,35 @@ public final class BarManager {
 
 		select.selectedBarMoved();
 		return true;
+	}
+
+	private static void populateGradeBarScoresAndReplays(GradeBar gb, PlayDataAccessor pda, PlayerConfig config, int lnmode) {
+		SongData[] courseSongs = gb.getSongDatas();
+		String[] hash = new String[courseSongs.length];
+		boolean ln = false;
+		for (int j = 0; j < courseSongs.length; j++) {
+			hash[j] = courseSongs[j].getSha256();
+			ln |= courseSongs[j].hasUndefinedLongNote();
+		}
+		CourseDataConstraint[] constraint = gb.getCourseData().getConstraint();
+		var selection = bms.player.beatoraja.play.PrimaryScoringSelection.previewCourse(
+				config, gb.getCourseData(), courseSongs, lnmode);
+		if (!selection.isStandard()) {
+			var rule = selection.effective();
+			gb.setScore(pda.readRuleCourseBestReadOnly(rule, hash, ln, lnmode, 0, constraint));
+			gb.setMirrorScore(pda.readRuleCourseBestReadOnly(rule, hash, ln, lnmode, 1, constraint));
+			gb.setRandomScore(pda.readRuleCourseBestReadOnly(rule, hash, ln, lnmode, 2, constraint));
+			for (int i = 0; i < MusicSelector.REPLAY; i++) {
+				gb.setExistsReplay(i, pda.existsReplayData(hash, ln, lnmode, i, constraint, rule));
+			}
+		} else {
+			gb.setScore(pda.readScoreData(hash, ln, lnmode, 0, constraint));
+			gb.setMirrorScore(pda.readScoreData(hash, ln, lnmode, 1, constraint));
+			gb.setRandomScore(pda.readScoreData(hash, ln, lnmode, 2, constraint));
+			for (int i = 0; i < MusicSelector.REPLAY; i++) {
+				gb.setExistsReplay(i, pda.existsReplayData(hash, ln, lnmode, i, constraint));
+			}
+		}
 	}
 
 	private static boolean matchesCourse(CourseData candidate, CourseData played) {
@@ -1673,19 +1689,7 @@ public final class BarManager {
 								sb.setExistsReplay(i, main.getPlayDataAccessor().existsReplayData(sd.getSha256(), sd.hasUndefinedLongNote(), lnmode, i, effectiveRule));
 							}
 						} else if (bar instanceof GradeBar gb && gb.existsAllSongs()) {
-							String[] hash = new String[gb.getSongDatas().length];
-							boolean ln = false;
-							for (int j = 0; j < gb.getSongDatas().length; j++) {
-								hash[j] = gb.getSongDatas()[j].getSha256();
-								ln |= gb.getSongDatas()[j].hasUndefinedLongNote();
-							}
-							CourseDataConstraint[] constraint = gb.getCourseData().getConstraint();
-							gb.setScore(main.getPlayDataAccessor().readScoreData(hash, ln, lnmode, 0, constraint));
-							gb.setMirrorScore(main.getPlayDataAccessor().readScoreData(hash, ln, lnmode, 1, constraint));
-							gb.setRandomScore(main.getPlayDataAccessor().readScoreData(hash, ln, lnmode, 2, constraint));
-							for (int i = 0; i < MusicSelector.REPLAY; i++) {
-								gb.setExistsReplay(i, main.getPlayDataAccessor().existsReplayData(hash, ln, lnmode, i, constraint));
-							}
+							populateGradeBarScoresAndReplays(gb, main.getPlayDataAccessor(), config, lnmode);
 						}
 					} catch (RuntimeException e) {
 						nonPixmapFailed = true;

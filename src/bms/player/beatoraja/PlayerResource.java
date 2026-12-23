@@ -35,6 +35,7 @@ public final class PlayerResource {
 	/** Original resource of {@link #model}; it also supplies random re-decodes. */
 	private SongResource chartResource;
 	private BMSPlayerRule.ChartParameters chartRuleParameters;
+	private BMSPlayerRule.ChartParameters[] courseChartRuleParameters;
 	
 	private long marginTime;
 	/**
@@ -226,6 +227,7 @@ public final class PlayerResource {
 		courseIrUploadEligible = true;
 		courseCustomArrangement = false;
 		course = null;
+		courseChartRuleParameters = null;
 		courseindex = 0;
 		cscore = null;
 		courseTimingDistributions = null;
@@ -306,7 +308,12 @@ public final class PlayerResource {
 	}
 
 	private BMSModel loadBMSModel(ChartInformation info, boolean forPlay) {
+		return loadBMSModel(info, forPlay, null);
+	}
+
+	private BMSModel loadBMSModel(ChartInformation info, boolean forPlay, BMSPlayerRule.ChartParameters[] outParams) {
 		if (forPlay) chartRuleParameters = null;
+		if (outParams != null && outParams.length > 0) outParams[0] = null;
 		ChartDecoder decoder = info.source != null ? ChartDecoder.getDecoder(info.source) : ChartDecoder.getDecoder(info.path);
 		if(decoder == null) {
 			return null;
@@ -322,7 +329,10 @@ public final class PlayerResource {
 			if (model == null) return null;
 		}
 
-		if (forPlay && decoder instanceof BMSDecoder) chartRuleParameters = BMSPlayerRule.ChartParameters.fromBms(model);
+		BMSPlayerRule.ChartParameters captured = decoder instanceof BMSDecoder
+				? BMSPlayerRule.ChartParameters.fromBms(model) : null;
+		if (forPlay) chartRuleParameters = captured;
+		if (outParams != null && outParams.length > 0) outParams[0] = captured;
 		// 選曲画面のノーツ分布用の読み込みは別スレッドで行われ、プレイする譜面の値を上書きしてはならない。
 		// The note graph of the selection screen loads charts in the background; that must not replace the margin of the chart to play.
 		final long startMargin = BMSModelUtils.setStartNoteTime(model, 1000);
@@ -348,6 +358,10 @@ public final class PlayerResource {
 
 	public BMSPlayerRule.ChartParameters getChartRuleParameters() {
 		return chartRuleParameters;
+	}
+
+	public BMSPlayerRule.ChartParameters[] getCourseChartRuleParameters() {
+		return courseChartRuleParameters;
 	}
 
 	private static ChartSource chartSource(SongResource resource) {
@@ -457,14 +471,21 @@ public final class PlayerResource {
 	
 	public boolean setCourseBMSFiles(Path[] files) {
 		Array<BMSModel> models = new Array();
-		for (Path f : files) {
-			BMSModel model = loadBMSModel(f, pconfig.getLnmode());
+		BMSPlayerRule.ChartParameters[] params = new BMSPlayerRule.ChartParameters[files.length];
+		BMSPlayerRule.ChartParameters[] captured = new BMSPlayerRule.ChartParameters[1];
+		for (int i = 0; i < files.length; i++) {
+			Path f = files[i];
+			BMSModel model = loadBMSModel(
+					new ChartInformation(chartSource(SongResources.fromPath(f)), pconfig.getLnmode(), null),
+					false, captured);
 			if (model == null) {
 				return false;
 			}
 			models.add(model);
+			params[i] = captured[0];
 		}
 		course = models.toArray(BMSModel.class);
+		courseChartRuleParameters = params;
 		updateCourseScore = true;
 		courseLocalScoreEligible = true;
 		courseAutoReplayEligible = true;
@@ -478,6 +499,7 @@ public final class PlayerResource {
 	 */
 	public void setCourseBMSModels(BMSModel[] models) {
 		course = models;
+		courseChartRuleParameters = null;
 		courseindex = 0;
 		courseTimingDistributions = null;
 		courseLocalScoreEligible = true;

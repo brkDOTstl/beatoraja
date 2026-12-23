@@ -5,14 +5,60 @@ import bms.player.beatoraja.ClearType;
 import bms.player.beatoraja.PlayerConfig;
 import bms.player.beatoraja.PlayerResource;
 import bms.player.beatoraja.play.GaugeProperty.GaugeElementProperty;
+import com.badlogic.gdx.utils.FloatArray;
 
-/** LunaticRave2 single-song gauge rules. Unsupported gauges retain their standard calculation. */
+/** LunaticRave2 single-song and course gauge rules. Unsupported gauges retain their standard calculation. */
 public final class LunaticRave2GrooveGauge extends AbstractGrooveGauge {
 
 	private static final int[] AUTO_SHIFT_ORDER = {HAZARD, EXHARD, HARD, NORMAL, EASY};
 
+	private final boolean course;
+
 	LunaticRave2GrooveGauge(BMSModel model, int type, PlayerResource resource) {
-		super(type, createGauges(model, resource));
+		super(resolveInitialType(type, resource), createGauges(model, resource));
+		this.course = resource != null && resource.getCourseBMSModels() != null;
+		if (this.course) {
+			restoreCourseGauges(resource.getGauge());
+		}
+	}
+
+	static int resolveCourseGaugeType(int type, boolean isClassCourse) {
+		if (isClassCourse && (type == EASY || type == NORMAL)) {
+			return CLASS;
+		}
+		return type;
+	}
+
+	private static int resolveInitialType(int type, PlayerResource resource) {
+		if (resource != null && resource.getCourseBMSModels() != null) {
+			boolean isClassCourse = resource.getCourseData() != null && resource.getCourseData().isClassCourse();
+			return resolveCourseGaugeType(type, isClassCourse);
+		}
+		return type;
+	}
+
+	private void restoreCourseGauges(FloatArray[] carried) {
+		if (carried == null) {
+			return;
+		}
+		final int limit = Math.min(carried.length, getGaugeTypeLength());
+		for (int i = 0; i < limit; i++) {
+			FloatArray slot = carried[i];
+			if (slot != null && slot.size > 0) {
+				float v = slot.get(slot.size - 1);
+				Gauge gauge = getGauge(i);
+				if (gauge instanceof LunaticRave2Gauge lr2 && lr2.failBelowTwo && v < 2f) {
+					lr2.value = 0;
+				} else {
+					gauge.setValue(v);
+				}
+			}
+		}
+	}
+
+	@Override
+	public boolean isCourseGauge() {
+		return course || super.isCourseGauge();
 	}
 
 	public static int mapBeatorajaGauge(int type) {
@@ -24,6 +70,9 @@ public final class LunaticRave2GrooveGauge extends AbstractGrooveGauge {
 
 	@Override
 	void selectAutoShiftGauge(PlayerConfig config, boolean bestClear) {
+		if (course) {
+			return;
+		}
 		int bottom = Math.min(getType(), mapBeatorajaGauge(config.getBottomShiftableGauge()));
 		int limit = bestClear ? HAZARD : mapBeatorajaGauge(config.getGauge());
 		for (int candidate : AUTO_SHIFT_ORDER) {
@@ -43,7 +92,8 @@ public final class LunaticRave2GrooveGauge extends AbstractGrooveGauge {
 			var clearType = ClearType.getClearTypeByGauge(i);
 			double[] changes = rules.gaugeChanges(i, model.getTotalNotes());
 			gauges[i] = changes != null
-					? new LunaticRave2Gauge(properties[i], clearType, changes, i == HARD, i == HARD || i == EXHARD)
+					? new LunaticRave2Gauge(properties[i], clearType, changes, i == HARD || i == CLASS,
+							i == HARD || i == EXHARD || i == CLASS)
 					: GrooveGauge.standardGauge(model, properties[i], clearType);
 		}
 		return gauges;

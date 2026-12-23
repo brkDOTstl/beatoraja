@@ -91,8 +91,18 @@ public final class PrimaryScoreDataCacheTest {
         player.setGauge(AbstractGrooveGauge.ASSISTEASY);
         check(cache.scoringInfo(hold, 0).maximumScore() == 4, "Unplayed scoring metadata follows beatoraja fallback");
         manager.currentsongs = new bms.player.beatoraja.select.bar.Bar[]{new bms.player.beatoraja.select.bar.GradeBar(new CourseData())};
-        check(bms.player.beatoraja.skin.property.StringPropertyFactory.getStringProperty(1013).get(selector).equals("beatoraja"),
-                "Course selection shows its fixed beatoraja configuration");
+        check(bms.player.beatoraja.skin.property.StringPropertyFactory.getStringProperty(1011).get(selector).equals("beatoraja")
+                && bms.player.beatoraja.skin.property.StringPropertyFactory.getStringProperty(1013).get(selector).equals("Lunatic Rave 2"),
+                "Empty course selection falls back to beatoraja while exposing configured LR2 rule");
+        var eligibleCourse = new CourseData();
+        eligibleCourse.setName("EligibleLr2Course");
+        eligibleCourse.setSong(new SongData[]{song});
+        eligibleCourse.setConstraint(new CourseData.CourseDataConstraint[0]);
+        player.setGauge(AbstractGrooveGauge.NORMAL);
+        manager.currentsongs = new bms.player.beatoraja.select.bar.Bar[]{new bms.player.beatoraja.select.bar.GradeBar(eligibleCourse)};
+        check(bms.player.beatoraja.skin.property.StringPropertyFactory.getStringProperty(1011).get(selector).equals("Lunatic Rave 2")
+                && bms.player.beatoraja.skin.property.StringPropertyFactory.getStringProperty(1013).get(selector).equals("Lunatic Rave 2"),
+                "Eligible LR2 course selection stays on native Lunatic Rave 2");
         var skin = new SkinBar(0);
         var ownLamp = bms.player.beatoraja.input.KeyboardQueueTestSupport.allocate(bms.player.beatoraja.skin.SkinImage.class);
         skin.setPlayerLamp(ClearType.Normal.id, ownLamp);

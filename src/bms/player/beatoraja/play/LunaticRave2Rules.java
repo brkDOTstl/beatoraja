@@ -80,6 +80,7 @@ final class LunaticRave2Rules {
                 double damage = hardDamageMultiplier(notes);
                 yield new double[]{0.1, 0.1, 0.05, -12 * damage, -20 * damage, -4 * damage};
             }
+            case GrooveGauge.CLASS -> new double[]{0.1, 0.1, 0.05, -2, -3, -2};
             default -> null;
         };
     }

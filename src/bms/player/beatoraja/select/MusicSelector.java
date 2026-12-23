@@ -104,6 +104,7 @@ public class MusicSelector extends MainState {
 	
 	private long currentRankingDuration = -1;
 
+	private SelectionGraphLoader graphLoader;
 	private boolean showNoteGraph = false;
 
 	private ScoreDataCache scorecache;
@@ -131,6 +132,9 @@ public class MusicSelector extends MainState {
 	private PixmapResourcePool banners;
 
 	private PixmapResourcePool stagefiles;
+	private SelectionImages images;
+	private Bar[] imageBars;
+	private int imageIndex;
 	private boolean firstCreation = true;
 
 	public MusicSelector(MainController main, boolean songUpdated) {
@@ -461,6 +465,9 @@ public class MusicSelector extends MainState {
 	}
 
 	public void create() {
+		manager.resumeLoading();
+		images = new SelectionImages(banners, stagefiles);
+		images.start();
 		boolean initial = firstCreation;
 		firstCreation = false;
 		main.getSoundManager().shuffle();
@@ -582,6 +589,14 @@ public class MusicSelector extends MainState {
 		}
 		manager.updateIRTables();
 		manager.applyLoadedScoreOrder();
+		if (images != null && manager.currentsongs != null) {
+			if (imageBars != manager.currentsongs || imageIndex != manager.selectedindex) {
+				imageBars = manager.currentsongs;
+				imageIndex = manager.selectedindex;
+				images.request(imageBars, imageIndex);
+			}
+			if (images.takeChange()) loadSelectedSongImages();
+		}
 		final Bar current = manager.getSelected();
         if(timer.getNowTime() > getSkin().getInput()){
         	timer.switchTimer(TIMER_STARTINPUT, true);
@@ -602,14 +617,15 @@ public class MusicSelector extends MainState {
 			}
 		}
 
+		if (graphLoader != null && (play != null || graphLoader.song != resource.getSongdata())) {
+			stopGraphLoader();
+			showNoteGraph = false;
+		}
 		// read bms information
 		if (timer.getNowTime() > timer.getTimer(TIMER_SONGBAR_CHANGE) + notesGraphDuration && !showNoteGraph && play == null) {
 			if (current instanceof SongBar && ((SongBar) current).existsSong()) {
-				SongData song = resource.getSongdata();
-				new Thread(() ->  {
-					song.setBMSModel(resource.loadBMSModel(Paths.get(((SongBar) current).getSongData().getPath()),
-							config.getLnmode()));
-				}).start();
+				graphLoader = new SelectionGraphLoader(resource.getSongdata(), resource, config.getLnmode());
+				graphLoader.start();
 			}
 			showNoteGraph = true;
 		}
@@ -715,16 +731,26 @@ public class MusicSelector extends MainState {
 	}
 
 	public void shutdown() {
-		if (manager != null) {
-			manager.stopLoader();
-		}
+		stopLoading();
 		clearScoringRuleNotice();
 		if (folderLampIndex != null) {
 			folderLampIndex.persist(this);
 		}
 		preview.stop();
-		banners.disposeOld();
-		stagefiles.disposeOld();
+	}
+
+	private void stopLoading() {
+		if (manager != null) {
+			manager.suspendLoading();
+		}
+		stopGraphLoader();
+		if (images != null) {
+			images.closeWindow();
+			images = null;
+			imageBars = null;
+			banners = new PixmapResourcePool(resource.getConfig().getBannerPixmapGen());
+			stagefiles = new PixmapResourcePool(resource.getConfig().getStagefilePixmapGen());
+		}
 	}
 
 	public void search(String text) {
@@ -988,6 +1014,8 @@ public class MusicSelector extends MainState {
 					return CourseLoadStatus.REJECTED_REPLAY;
 				}
 			}
+			int random = config.getRandom(), random2 = config.getRandom2();
+			int doubleOption = config.getDoubleoption(), lnmode = config.getLnmode();
 			if (mode.mode == BMSPlayerMode.Mode.PLAY || mode.mode == BMSPlayerMode.Mode.AUTOPLAY) {
 				for (CourseData.CourseDataConstraint constraint : gradeBar.getCourseData().getConstraint()) {
 					switch (constraint) {
@@ -1021,9 +1049,17 @@ public class MusicSelector extends MainState {
 					}
 				}
 			}
+			// The first chart is decoded again with the course options. It may no longer be readable.
+			if (!resource.setBMSFile(files[0], mode)) {
+				config.setRandom(random);
+				config.setRandom2(random2);
+				config.setDoubleoption(doubleOption);
+				config.setLnmode(lnmode);
+				resource.clear();
+				return CourseLoadStatus.FAILED;
+			}
 			gradeBar.getCourseData().setSong(resource.getCourseBMSModels());
 			resource.setCourseData(gradeBar.getCourseData());
-			resource.setBMSFile(files[0], mode);
 			resource.setRequestedReplayRule(courseRule);
 			playedcourse = gradeBar.getCourseData();
 
@@ -1066,9 +1102,7 @@ public class MusicSelector extends MainState {
 	}
 
 	public void dispose() {
-		if (manager != null) {
-			manager.stopLoader();
-		}
+		stopLoading();
 		clearScoringRuleNotice();
 		if (folderLampIndex != null) {
 			folderLampIndex.persist(this);
@@ -1197,7 +1231,15 @@ public class MusicSelector extends MainState {
 		return stagefiles;
 	}
 
+	private void stopGraphLoader() {
+		if (graphLoader != null) {
+			graphLoader.cancelLoad();
+			graphLoader = null;
+		}
+	}
+
 	public void selectedBarMoved() {
+		stopGraphLoader();
 		execute(MusicSelectCommand.RESET_REPLAY);
 		loadSelectedSongImages();
 		updateScoringRuleNotice();
@@ -1229,8 +1271,13 @@ public class MusicSelector extends MainState {
 	}
 
 	public void loadSelectedSongImages() {
-		// banner
-		// stagefile
+		if (images == null) return;
+		synchronized (images) {
+			uploadSelectedImages();
+		}
+	}
+
+	private void uploadSelectedImages() {
 		final Bar current = manager.getSelected();
 		com.badlogic.gdx.graphics.Pixmap banner = current instanceof SongBar sb ? sb.getBanner() : null;
 		com.badlogic.gdx.graphics.Pixmap stagefile = current instanceof SongBar sb ? sb.getStagefile() : null;

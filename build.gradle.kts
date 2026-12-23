@@ -281,6 +281,7 @@ val regressionClasses = listOf(
     "bms.player.beatoraja.ScoreDatabaseBatchQueryTest",
     "bms.player.beatoraja.SaveSafetyTest",
     "bms.player.beatoraja.play.PlayExceptionSafetyTest",
+    "bms.player.beatoraja.select.SelectionImagesTest",
     "bms.player.beatoraja.select.SelectExceptionSafetyTest",
     "bms.player.beatoraja.stream.StreamControllerTest",
     "bms.player.beatoraja.song.HashLookupTest",

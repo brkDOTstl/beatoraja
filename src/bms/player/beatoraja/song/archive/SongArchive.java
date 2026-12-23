@@ -90,7 +90,7 @@ public abstract class SongArchive {
 		String prefix = dirName == null || dirName.isEmpty() ? "" : dirName + "/";
 		java.util.List<PackHandleCache.ChildEntry> children = new java.util.ArrayList<>();
 		java.util.Set<String> childNames = new java.util.HashSet<>();
-		for (String candidate : listEntries(archive)) {
+		for (String candidate : SongArchives.cachedEntries(archive)) {
 			if (!candidate.startsWith(prefix)) {
 				continue;
 			}

@@ -248,10 +248,8 @@ public final class BarRenderer {
 			}
 		}
 
-		// check terminated loader thread and load song images
-		if (manager.consumeFinishedLoader()) {
-			select.loadSelectedSongImages();
-		}
+		// check terminated loader thread to drain any pending cold-cache score sort
+		manager.consumeFinishedLoader();
 
 		// bar image
 		for (int i = 0; i < barlength; i++) {

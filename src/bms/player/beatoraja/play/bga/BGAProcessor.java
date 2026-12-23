@@ -126,6 +126,7 @@ public final class BGAProcessor {
 
 			// BMS格納ディレクトリ
 			SongResource directory = chartResource.parent();
+			var lookup = ResourceResolver.Lookup.of(directory);
 
 			movies = new VideoProcessor[model.getBgaList().length];
 			try (SongArchives.Lease ignoredLease = SongArchives.openLease(directory)) {
@@ -135,7 +136,7 @@ public final class BGAProcessor {
 					}
 					SongResource f = null;
 					try {
-						final String resolved = ResourceResolver.resolveBga(name, ResourceResolver.Lookup.of(directory));
+						final String resolved = ResourceResolver.resolveBga(name, lookup);
 						if (resolved != null) {
 							f = directory.resolve(resolved);
 						}

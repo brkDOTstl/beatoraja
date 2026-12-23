@@ -27,17 +27,35 @@ public enum BMSPlayerRule {
 ;
 
     /** Source values captured before the standard rule normalizes RANK and TOTAL. */
-    public record ChartParameters(int rank, double total, LunaticRave2NoteTimes noteTimes) {
+    public record ChartParameters(int rank, double total, LunaticRave2NoteTimes noteTimes, boolean rankDeclared) {
         public ChartParameters(int rank, double total) {
-            this(rank, total, LunaticRave2NoteTimes.NONE);
+            this(rank, total, LunaticRave2NoteTimes.NONE, true);
+        }
+
+        public ChartParameters(int rank, double total, LunaticRave2NoteTimes noteTimes) {
+            this(rank, total, noteTimes, true);
         }
 
         /** Call this before a margin is added at the start of the chart. */
         public static ChartParameters fromBms(BMSModel model) {
             Integer rank = model.getJudgeType().bmsRank();
-            return new ChartParameters(rank != null ? rank : 2,
+            boolean rankDeclared = rank != null;
+            return new ChartParameters(rankDeclared ? rank : 2,
                     model.getTotalType() == BMSModel.TotalType.BMS ? model.getTotal() : 0,
-                    LunaticRave2NoteTimes.of(model));
+                    LunaticRave2NoteTimes.of(model),
+                    rankDeclared);
+        }
+
+        /**
+         * Maps a decoded BMSON chart's {@code judge_rank} and {@code total} percentage into LR2 parameters
+         * without mutating the model's native beatoraja fields.
+         */
+        public static ChartParameters fromBmson(BMSModel model) {
+            Integer bmsonJudgeRank = model.getJudgeType().bmsonJudgeRank();
+            int mappedRank = LunaticRave2Rules.mapBmsonJudgeRank(bmsonJudgeRank);
+            double bmsonTotalPercent = model.getTotalType() == BMSModel.TotalType.BMSON ? model.getTotal() : 0.0;
+            int mappedTotal = LunaticRave2Rules.mapBmsonTotal(bmsonTotalPercent, model.getTotalNotes());
+            return new ChartParameters(mappedRank, mappedTotal, LunaticRave2NoteTimes.NONE, bmsonJudgeRank != null);
         }
     }
 

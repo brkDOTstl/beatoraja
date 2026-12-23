@@ -167,6 +167,9 @@ public final class PlayerResource {
 	 * コース何曲目
 	 */
 	private int courseindex;
+	private boolean lr2NonstopCourse;
+	private boolean lr2LastStageEventTable;
+	private int lr2LastStageRank = -1;
 	/**
 	 * コースゲージ履歴
 	 */
@@ -229,6 +232,8 @@ public final class PlayerResource {
 		course = null;
 		courseChartRuleParameters = null;
 		courseindex = 0;
+		lr2NonstopCourse = false;
+		resetLr2StageJudgeState();
 		cscore = null;
 		courseTimingDistributions = null;
 		score = null;
@@ -256,6 +261,9 @@ public final class PlayerResource {
 		trainingAudioStretched = false;
 		// TODO play mode, リプレイデータでの読み込み分岐をここで行う
 		this.mode = mode;
+		if (course == null || courseindex == 0) {
+			resetLr2StageJudgeState();
+		}
 		replay = new ReplayData();
 		chartResource = SongResources.fromPath(f);
 		model = loadBMSModel(new ChartInformation(chartSource(chartResource), pconfig.getLnmode(), null), true);
@@ -488,6 +496,7 @@ public final class PlayerResource {
 		course = models.toArray(BMSModel.class);
 		courseChartRuleParameters = params;
 		courseindex = 0;
+		resetLr2StageJudgeState();
 		updateCourseScore = true;
 		courseLocalScoreEligible = true;
 		courseAutoReplayEligible = true;
@@ -503,6 +512,7 @@ public final class PlayerResource {
 		course = models;
 		courseChartRuleParameters = null;
 		courseindex = 0;
+		resetLr2StageJudgeState();
 		courseTimingDistributions = null;
 		courseLocalScoreEligible = true;
 		courseAutoReplayEligible = true;
@@ -699,6 +709,43 @@ public final class PlayerResource {
 
 	public void setCourseData(CourseData coursedata) {
 		this.coursedata = coursedata;
+		if (coursedata == null) {
+			lr2NonstopCourse = false;
+			resetLr2StageJudgeState();
+		}
+	}
+
+	public boolean isLr2NonstopCourse() {
+		return lr2NonstopCourse;
+	}
+
+	public void setLr2NonstopCourse(boolean lr2NonstopCourse) {
+		this.lr2NonstopCourse = lr2NonstopCourse;
+		if (!lr2NonstopCourse) {
+			resetLr2StageJudgeState();
+		}
+	}
+
+	public boolean hasLr2LastStageJudge() {
+		return lr2LastStageRank >= 0;
+	}
+
+	public boolean isLr2LastStageEventTable() {
+		return lr2LastStageEventTable;
+	}
+
+	public int getLr2LastStageRank() {
+		return lr2LastStageRank;
+	}
+
+	public void recordLr2StageJudge(boolean eventTable, int rank) {
+		this.lr2LastStageEventTable = eventTable;
+		this.lr2LastStageRank = rank;
+	}
+
+	public void resetLr2StageJudgeState() {
+		this.lr2LastStageEventTable = false;
+		this.lr2LastStageRank = -1;
 	}
 	
 	public String getCoursetitle() {

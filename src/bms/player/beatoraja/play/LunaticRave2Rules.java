@@ -1,26 +1,101 @@
 package bms.player.beatoraja.play;
 
-/** Timing and single-song gauge parameters for the experimental LunaticRave2 rule. */
+/** Timing and gauge parameters for the experimental LunaticRave2 rule. */
 final class LunaticRave2Rules {
+    enum JudgeTable {
+        /** LR2 v2+ initial load table (single-song, retry, course stage 0, non-NONSTOP courses). */
+        LOAD,
+        /** LR2 v1 table and v2+ NONSTOP subsequent stages with explicit #RANK. */
+        EVENT
+    }
+
     private static final int BAD_MS = 200;
     private static final int EMPTY_POOR_MS = 1_000;
-    private static final int[][] HIT_WINDOWS_MS = {{8, 24, 40}, {15, 30, 60}, {18, 40, 100}, {21, 60, 120}};
+    private static final int[][] LOAD_HIT_WINDOWS_MS = {{8, 24, 40}, {15, 30, 60}, {18, 40, 100}, {21, 60, 120}};
+    private static final int[][] EVENT_HIT_WINDOWS_MS = {{12, 24, 60}, {15, 30, 80}, {18, 40, 100}, {21, 60, 120}};
+    private static final int[] GAMBOL2_LOAD_WINDOWS_MS = {8, 12, 12};
+    private static final int[] GAMBOL2_EVENT_WINDOWS_MS = {12, 12, 12};
     private static final int[] DAMAGE_BREAKS = {20, 30, 45, 60, 125, 250, 500, 1_000};
     private static final int[] DAMAGE_AT_START = {10, 7, 6, 5, 4, 3, 2};
     private static final int[] DAMAGE_DROP = {2, 1, 1, 1, 1, 1, 1};
 
+    private final JudgeTable judgeTable;
+    private final int effectiveRank;
     private final int[] hitWindows;
     private final double total;
 
     LunaticRave2Rules(BMSPlayerRule.ChartParameters chart, int notes) {
-        int rank = chart.rank();
-        hitWindows = HIT_WINDOWS_MS[rank >= 0 && rank < HIT_WINDOWS_MS.length ? rank : 2];
+        this(chart, notes, JudgeTable.LOAD, 0);
+    }
+
+    static LunaticRave2Rules forJudgeTable(BMSPlayerRule.ChartParameters chart, int notes, JudgeTable table, int gambol) {
+        return new LunaticRave2Rules(chart, notes, table, gambol);
+    }
+
+    private LunaticRave2Rules(BMSPlayerRule.ChartParameters chart, int notes, JudgeTable table, int gambol) {
+        this.judgeTable = table != null ? table : JudgeTable.LOAD;
+        int rawRank = chart != null ? chart.rank() : 2;
+        this.effectiveRank = normalizeRank(rawRank);
+        this.hitWindows = resolveHitWindows(this.effectiveRank, this.judgeTable, gambol);
+        this.total = chart != null && chart.total() >= 1 ? (int) chart.total() : defaultTotal(notes);
+    }
+
+    static int normalizeRank(int rawRank) {
+        return rawRank >= 0 && rawRank < LOAD_HIT_WINDOWS_MS.length ? rawRank : 2;
+    }
+
+    private static int[] resolveHitWindows(int normalizedRank, JudgeTable table, int gambol) {
+        int[][] source = table == JudgeTable.EVENT ? EVENT_HIT_WINDOWS_MS : LOAD_HIT_WINDOWS_MS;
+        if (gambol == 2) {
+            return table == JudgeTable.EVENT ? GAMBOL2_EVENT_WINDOWS_MS : GAMBOL2_LOAD_WINDOWS_MS;
+        }
+        if (gambol == 1) {
+            return source[0];
+        }
+        return source[normalizedRank];
+    }
+
+    JudgeTable judgeTable() {
+        return judgeTable;
+    }
+
+    int effectiveRank() {
+        return effectiveRank;
+    }
+
+    static int defaultTotal(int notes) {
         double autoVal = notes < 400
                 ? notes / 5.0 + 200.0
                 : notes < 600
                         ? (notes - 400) / 2.5 + 280.0
                         : (notes - 600) / 5.0 + 360.0;
-        total = chart.total() >= 1 ? (int) chart.total() : (int) (autoVal * 0.8);
+        return (int) (autoVal * 0.8);
+    }
+
+    /**
+     * Maps a BMSON {@code judge_rank} percentage (or legacy 0..3 rank) into an LR2 rank 0..3.
+     * Negative values, {@code null}, and {@code 4} fall back to NORMAL ({@code 2});
+     * {@code 0..3} pass through; {@code 5..58 -> 0} (VH), {@code 59..84 -> 1} (HARD),
+     * {@code 85..113 -> 2} (NORMAL), {@code >= 114 -> 3} (EASY).
+     */
+    static int mapBmsonJudgeRank(Integer bmsonJudgeRank) {
+        if (bmsonJudgeRank == null) return 2;
+        int r = bmsonJudgeRank;
+        if (r < 0 || r == 4) return 2;
+        if (r <= 3) return r;
+        if (r <= 58) return 0;
+        if (r <= 84) return 1;
+        if (r <= 113) return 2;
+        return 3;
+    }
+
+    /**
+     * Maps a BMSON {@code total} percentage onto LR2's integer default TOTAL formula.
+     * Non-finite or {@code <= 0} percentages are treated as {@code 100.0}; tiny positive percentages clamp to {@code 1}.
+     */
+    static int mapBmsonTotal(double bmsonTotalPercent, int notes) {
+        double pct = (!Double.isFinite(bmsonTotalPercent) || bmsonTotalPercent <= 0.0) ? 100.0 : bmsonTotalPercent;
+        return Math.max(1, (int) (defaultTotal(notes) * pct / 100.0));
     }
 
     boolean isLate(long timeMs, long noteUs, boolean longNoteHead) {

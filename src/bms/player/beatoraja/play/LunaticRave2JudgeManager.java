@@ -55,9 +55,11 @@ final class LunaticRave2JudgeManager extends AbstractJudgeManager {
 	@Override
 	void initRule(BMSModel model, PlayerResource resource, JudgeProperty rule,
 			int judgerank, int[] keyRates, int[] scratchRates) {
-		rules = new LunaticRave2Rules(resource.getChartRuleParameters(), model.getTotalNotes());
+		rules = resolveRules(model, resource);
 		long marginUs = resource.getMarginTime() * 1_000;
-		LunaticRave2NoteTimes noteTimes = resource.getChartRuleParameters().noteTimes();
+		BMSPlayerRule.ChartParameters params = resource.getChartRuleParameters();
+		LunaticRave2NoteTimes noteTimes = params != null && params.noteTimes() != null
+				? params.noteTimes() : LunaticRave2NoteTimes.NONE;
 		for (Lr2Lane state : states) {
 			state.scorableNoteTimes = new long[state.scorableNotes.length];
 			state.scorableEndTimes = new long[state.scorableNotes.length];
@@ -80,6 +82,37 @@ final class LunaticRave2JudgeManager extends AbstractJudgeManager {
 		events = new long[eventBatch.keys.length + keyassign.length];
 		legacyTimes = new long[keyassign.length];
 		legacyPressed = new boolean[keyassign.length];
+	}
+
+	static LunaticRave2Rules resolveRules(BMSModel model, PlayerResource resource) {
+		BMSPlayerRule.ChartParameters params = resource.getChartRuleParameters();
+		if (params == null) {
+			params = new BMSPlayerRule.ChartParameters(2, 0, LunaticRave2NoteTimes.NONE, false);
+		}
+		int notes = model.getTotalNotes();
+		boolean nonstopSubsequent = resource.getCourseBMSModels() != null
+				&& resource.isLr2NonstopCourse()
+				&& resource.getCourseIndex() > 0;
+		LunaticRave2Rules resolved;
+		if (!nonstopSubsequent) {
+			resolved = LunaticRave2Rules.forJudgeTable(params, notes, LunaticRave2Rules.JudgeTable.LOAD, 0);
+		} else if (params.rankDeclared()) {
+			resolved = LunaticRave2Rules.forJudgeTable(params, notes, LunaticRave2Rules.JudgeTable.EVENT, 0);
+		} else if (resource.hasLr2LastStageJudge()) {
+			LunaticRave2Rules.JudgeTable inheritedTable = resource.isLr2LastStageEventTable()
+					? LunaticRave2Rules.JudgeTable.EVENT : LunaticRave2Rules.JudgeTable.LOAD;
+			BMSPlayerRule.ChartParameters inheritedParams = new BMSPlayerRule.ChartParameters(
+					resource.getLr2LastStageRank(), params.total(), params.noteTimes(), false);
+			resolved = LunaticRave2Rules.forJudgeTable(inheritedParams, notes, inheritedTable, 0);
+		} else {
+			resolved = LunaticRave2Rules.forJudgeTable(params, notes, LunaticRave2Rules.JudgeTable.LOAD, 0);
+		}
+		if (resource.getCourseBMSModels() != null && resource.isLr2NonstopCourse()) {
+			resource.recordLr2StageJudge(resolved.judgeTable() == LunaticRave2Rules.JudgeTable.EVENT, resolved.effectiveRank());
+		} else {
+			resource.resetLr2StageJudgeState();
+		}
+		return resolved;
 	}
 
 	@Override

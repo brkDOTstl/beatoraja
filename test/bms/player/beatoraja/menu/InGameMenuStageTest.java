@@ -166,12 +166,18 @@ public final class InGameMenuStageTest extends ApplicationAdapter {
 			// Phase 7F: SmoothSlider continuous drag on PLAY_SLIDER_HISPEED (instance survives drag without rebuild!)
 			checkPlayHispeedSliderDrag(main);
 
-			for (int i = 0; i < 14; i++) {
+			// Wide 2-col PLAY_SETTINGS fits Speed & Cover (rows 0..13) on screen 1; step down into Controls & Abort to verify scroll.
+			ScrollPane scroll = (ScrollPane) stage.getScrollFocus();
+			for (int i = 0; i < 21; i++) {
 				controller.handleNavAction(InGameMenuState.PrePlayNavAction.DOWN);
 				overlay.draw();
+				scroll = (ScrollPane) stage.getScrollFocus();
+				if (controller.getFocusedIndex() >= 18 && scroll.getScrollY() > 0f) {
+					break;
+				}
 			}
-			ScrollPane scroll = (ScrollPane)stage.getScrollFocus();
-			check(scroll.getScrollY() > 0f, "focus did not scroll");
+			check(scroll.getScrollY() > 0f, "focus did not scroll (focusedIndex=" + controller.getFocusedIndex()
+					+ ", maxY=" + scroll.getMaxY() + ")");
 			String label = controller.getSettingRows().get(controller.getFocusedIndex()).label();
 			Actor focused = visible().stream().filter(a -> a instanceof Label l && l.getText().toString().equals(label))
 					.findFirst().orElseThrow();
@@ -261,15 +267,24 @@ public final class InGameMenuStageTest extends ApplicationAdapter {
 		check(!state.isDraggablePanelActive(), "system settings must remain centered");
 		SystemSettingsController sys = main.getSystemSettingsController();
 
-		// 7F.1 Display tab UI Language mouse clicks (MENU_LANG_JA / MENU_LANG_EN / MENU_LANG_AUTO) + row 0 focus highlight!
+		// 7F.1 + 7F.2 Display tab UI Language mouse clicks (AUTO / ZH / JA / EN) + row 0 focus highlight!
 		check(sys.getActiveTab() == SystemSettingsController.Tab.DISPLAY, "starts on DISPLAY tab");
 		check(controller.getFocusedIndex() == 0, "DISPLAY tab starts with focusedIndex == 0 (UI Language row)");
 		Actor langAutoBtn = scrollIntoView("MENU_LANG_AUTO");
-		check(langAutoBtn != null && findVisibleByName("MENU_LANG_JA") != null && findVisibleByName("MENU_LANG_EN") != null,
-				"MENU_LANG_AUTO/JA/EN buttons visible on DISPLAY tab");
+		check(langAutoBtn != null
+						&& findVisibleByName("MENU_LANG_ZH") != null
+						&& findVisibleByName("MENU_LANG_JA") != null
+						&& findVisibleByName("MENU_LANG_EN") != null,
+				"MENU_LANG_AUTO/ZH/JA/EN buttons visible on DISPLAY tab");
 		// Verify row 0 (UI Language row) has theme.selected highlight when focusedIndex == 0!
 		com.badlogic.gdx.scenes.scene2d.ui.Table langRowTable = findAncestorTableWithBackground(langAutoBtn, overlay.theme().selected);
 		check(langRowTable != null, "#825: UI Language row must highlight with theme.selected when focusedIndex == 0");
+
+		clickByNameScrolled("MENU_LANG_ZH");
+		check("ZH".equals(controller.getMenuLanguage()) && controller.getEffectiveUiLanguage() == MenuI18n.UiLanguage.ZH,
+				"MENU_LANG_ZH click switched to ZH");
+		verifyZeroClippedSidebarNavButtons("ZH:SYSTEM_SETTINGS");
+		checkNoClippedButtonsOrMissingGlyphs("SYSTEM_SETTINGS:ZH_DISPLAY");
 
 		clickByNameScrolled("MENU_LANG_JA");
 		check("JA".equals(controller.getMenuLanguage()) && controller.getEffectiveUiLanguage() == MenuI18n.UiLanguage.JA,
@@ -282,15 +297,25 @@ public final class InGameMenuStageTest extends ApplicationAdapter {
 				"MENU_LANG_EN click switched to EN");
 		verifyZeroClippedSidebarNavButtons("EN:SYSTEM_SETTINGS");
 
-		// Keyboard RIGHT on row 0 cycles EN -> AUTO -> JA -> EN while keeping focusedIndex == 0 and row highlight!
+		// Keyboard RIGHT on row 0 cycles EN -> AUTO -> ZH -> JA -> EN (4 steps) while keeping focusedIndex == 0 and row highlight!
 		controller.handleNavAction(InGameMenuState.PrePlayNavAction.RIGHT);
 		overlay.draw();
 		check("AUTO".equals(controller.getMenuLanguage()) && controller.getFocusedIndex() == 0,
 				"#825 keyboard RIGHT EN -> AUTO keeps focusedIndex == 0");
+		check(findAncestorTableWithBackground(findVisibleByName("MENU_LANG_AUTO"), overlay.theme().selected) != null,
+				"#825 UI Language row retains theme.selected highlight on AUTO");
+		controller.handleNavAction(InGameMenuState.PrePlayNavAction.RIGHT);
+		overlay.draw();
+		check("ZH".equals(controller.getMenuLanguage()) && controller.getFocusedIndex() == 0,
+				"#825 keyboard RIGHT AUTO -> ZH keeps focusedIndex == 0");
+		check(findAncestorTableWithBackground(findVisibleByName("MENU_LANG_ZH"), overlay.theme().selected) != null,
+				"#825 UI Language row retains theme.selected highlight on ZH");
 		controller.handleNavAction(InGameMenuState.PrePlayNavAction.RIGHT);
 		overlay.draw();
 		check("JA".equals(controller.getMenuLanguage()) && controller.getFocusedIndex() == 0,
-				"#825 keyboard RIGHT AUTO -> JA keeps focusedIndex == 0");
+				"#825 keyboard RIGHT ZH -> JA keeps focusedIndex == 0");
+		check(findAncestorTableWithBackground(findVisibleByName("MENU_LANG_JA"), overlay.theme().selected) != null,
+				"#825 UI Language row retains theme.selected highlight on JA");
 		controller.handleNavAction(InGameMenuState.PrePlayNavAction.RIGHT);
 		overlay.draw();
 		check("EN".equals(controller.getMenuLanguage()) && controller.getFocusedIndex() == 0,
@@ -331,7 +356,7 @@ public final class InGameMenuStageTest extends ApplicationAdapter {
 		check(!state.isDraggablePanelActive(), "random trainer must remain centered");
 		checkNoClippedButtonsOrMissingGlyphs("RANDOM_TRAINER:initial");
 
-		// Verify EN Toolbox 5 buttons show STD / MIR / RAN / GRP / LCK unclipped!
+		// Verify EN, ZH, and JA Toolbox 5 buttons unclipped (with >=10px diagonal breathing room in wide mode)!
 		verifyToolboxModeButtons("EN", new String[][] {
 				{ "RT_PRESET_IDENTITY", "STD" },
 				{ "RT_PRESET_MIRROR", "MIR" },
@@ -339,7 +364,15 @@ public final class InGameMenuStageTest extends ApplicationAdapter {
 				{ "RT_TB_GROUP", "GRP" },
 				{ "RT_TB_LOCK", "LCK" }
 		});
-		// Also switch briefly to JA and verify all 5 Toolbox CJK glyphs (正 鏡 乱 組 鎖) unclipped, then back to EN!
+		controller.setMenuLanguage("ZH");
+		overlay.draw();
+		verifyToolboxModeButtons("ZH", new String[][] {
+				{ "RT_PRESET_IDENTITY", "正" },
+				{ "RT_PRESET_MIRROR", "鏡" },
+				{ "RT_MODE_OFF", "乱" },
+				{ "RT_TB_GROUP", "組" },
+				{ "RT_TB_LOCK", "鎖" }
+		});
 		controller.setMenuLanguage("JA");
 		overlay.draw();
 		verifyToolboxModeButtons("JA", new String[][] {
@@ -351,6 +384,23 @@ public final class InGameMenuStageTest extends ApplicationAdapter {
 		});
 		controller.setMenuLanguage("EN");
 		overlay.draw();
+
+		// At 1280x720 wide mode, verify 7K Random Trainer fits cleanly with zero vertical scrollbar overflow!
+		if (targetWidth >= 1200 && targetHeight >= 700) {
+			Actor rtScrollActor = stage.getScrollFocus();
+			check(rtScrollActor instanceof ScrollPane, "RANDOM_TRAINER scrollFocus must be ScrollPane");
+			ScrollPane rtWideScroll = (ScrollPane) rtScrollActor;
+			rtWideScroll.validate();
+			float rtMaxY = rtWideScroll.getMaxY();
+			Actor resetAllBtn = findVisibleByName("RT_RESET_ALL");
+			check(resetAllBtn != null, "RT_RESET_ALL visible at 1280x720");
+			float resetBottomInScroll = resetAllBtn.localToAscendantCoordinates(rtWideScroll, new Vector2(0f, 0f)).y;
+			System.out.println("RT_7K_1280x720 scrollMaxY=" + rtMaxY + ", resetAllBottomInScroll=" + resetBottomInScroll
+					+ ", scrollH=" + rtWideScroll.getHeight());
+			check(rtMaxY <= 2f || resetBottomInScroll >= -0.5f,
+					"RANDOM_TRAINER 7K overflows 1280x720 viewport (scrollMaxY=" + rtMaxY
+							+ ", resetAllBottomInScroll=" + resetBottomInScroll + ")");
+		}
 
 		RandomTrainerMenuController rt = controller.getRandomTrainerMenuController();
 
@@ -802,14 +852,19 @@ public final class InGameMenuStageTest extends ApplicationAdapter {
 		check(rt.toggleLockAtSlot(0, 1), "lock slot 1='6' before live lang/theme switch");
 
 		clickByName("PLAY_SETTINGS");
-		for (int i = 0; i < 8; i++) {
+		ScrollPane playScroll = (ScrollPane) stage.getScrollFocus();
+		for (int i = 0; i < 21; i++) {
 			controller.handleNavAction(InGameMenuState.PrePlayNavAction.DOWN);
 			overlay.draw();
+			playScroll = (ScrollPane) stage.getScrollFocus();
+			if (controller.getFocusedIndex() >= 18 && playScroll.getScrollY() > 0f) {
+				break;
+			}
 		}
-		ScrollPane playScroll = (ScrollPane) stage.getScrollFocus();
 		float scrollBeforeLang = playScroll.getScrollY();
 		int focusBeforeLang = controller.getFocusedIndex();
-		check(scrollBeforeLang > 0f, "PLAY_SETTINGS scrolled before live language switch");
+		check(scrollBeforeLang > 0f, "PLAY_SETTINGS scrolled before live language switch (focusedIndex="
+				+ focusBeforeLang + ", maxY=" + playScroll.getMaxY() + ")");
 		controller.setMenuLanguage("JA");
 		overlay.draw();
 		ScrollPane playScrollAfterLang = (ScrollPane) stage.getScrollFocus();
@@ -824,6 +879,25 @@ public final class InGameMenuStageTest extends ApplicationAdapter {
 				"live EN -> JA switch preserved key-order and locks");
 		verifyZeroClippedSidebarNavButtons("JA:PLAY_SETTINGS");
 		checkNoClippedButtonsOrMissingGlyphs("JA_DARK:PLAY_SETTINGS");
+
+		// Also verify live EN -> ZH switch preserves scrollY, view, focus, key-order & locks!
+		controller.setMenuLanguage("EN");
+		overlay.draw();
+		float scrollBeforeZh = ((ScrollPane) stage.getScrollFocus()).getScrollY();
+		controller.setMenuLanguage("ZH");
+		overlay.draw();
+		ScrollPane playScrollAfterZh = (ScrollPane) stage.getScrollFocus();
+		check(Math.abs(playScrollAfterZh.getScrollY() - scrollBeforeZh) < 0.5f,
+				"live EN -> ZH switch preserved PLAY_SETTINGS scrollY (before=" + scrollBeforeZh
+						+ ", after=" + playScrollAfterZh.getScrollY() + ")");
+		check(controller.getCurrentView() == InGameMenuController.View.PLAY_SETTINGS
+				&& controller.getFocusedIndex() == focusBeforeLang,
+				"live EN -> ZH switch preserved view and focus");
+		check("3617425".equals(RandomTrainerConfig.formatLaneDigits(rt.getEffectiveFixedLanes(0)))
+				&& rt.getEffectiveLockedPositions(0)[1] == 5,
+				"live EN -> ZH switch preserved key-order and locks");
+		verifyZeroClippedSidebarNavButtons("ZH:PLAY_SETTINGS");
+		checkNoClippedButtonsOrMissingGlyphs("ZH_DARK:PLAY_SETTINGS");
 
 		// Switch back to EN & toggle Dark (F) -> Light (E) via MENU_THEME_TOGGLE; verify Light cGold == #B45309!
 		controller.setMenuLanguage("EN");
@@ -956,7 +1030,10 @@ public final class InGameMenuStageTest extends ApplicationAdapter {
 		checkNoClippedButtonsOrMissingGlyphs("JA_DARK:ROOT");
 		captureScreenshot("ja-dark-01-root-dashboard.png");
 
-		// 4) HotkeyMenuOverlay visual tab: 0 Chinese characters in EN (CoreVisualSettings.Tune localized!)
+		// 4) ZH Light (Day E) & ZH Dark (Dusk F) full module verification + 1280x720 captures!
+		captureZhLightAndDarkShowcase(main, state, stageModel, rt, prevLightRandom);
+
+		// 5) HotkeyMenuOverlay: EN zero-CJK check + ZH Light (Day E) & ZH Dark (Dusk F) captures!
 		controller.setMenuLanguage("EN");
 		overlay.draw();
 		HotkeyMenuController hkCtrl = new HotkeyMenuController(main);
@@ -989,10 +1066,227 @@ public final class InGameMenuStageTest extends ApplicationAdapter {
 			check(checkedTuneLabels >= CoreVisualSettings.Tune.values().length,
 					"HotkeyMenuOverlay EN visual tab must render all " + CoreVisualSettings.Tune.values().length
 							+ " localized CoreVisualSettings.Tune labels (found " + checkedTuneLabels + ")");
+
+			// Capture HotkeyMenuOverlay in ZH Light (Day E) & ZH Dark (Dusk F)
+			controller.setMenuLanguage("ZH");
+			controller.setLightMenuTheme(true);
+			overlay.draw();
+			hkOverlay.draw();
+			captureStageScreenshot(hkOverlay.stage(), () -> {
+				hkOverlay.resize(targetWidth, targetHeight);
+				hkOverlay.draw();
+			}, "zh-light-12-hotkey-floating.png");
+
+			controller.setLightMenuTheme(false);
+			overlay.draw();
+			hkOverlay.draw();
+			captureStageScreenshot(hkOverlay.stage(), () -> {
+				hkOverlay.resize(targetWidth, targetHeight);
+				hkOverlay.draw();
+			}, "zh-dark-12-hotkey-floating.png");
+
+			controller.setMenuLanguage("EN");
+			overlay.draw();
 		} finally {
 			set(main, MainController.class, "hotkeyMenuOpen", false);
 			hkOverlay.dispose();
 		}
+	}
+
+	private void captureZhLightAndDarkShowcase(
+			MainController main, InGameMenuState state, BMSModel stageModel,
+			RandomTrainerMenuController rt, int prevRandomOpt) {
+		controller.setMenuLanguage("ZH");
+		// Start in ZH Light (Day E)
+		if (!controller.isLightMenuTheme()) {
+			clickByName("MENU_THEME_TOGGLE");
+		}
+		check(controller.isLightMenuTheme(), "ZH showcase starts in Light (Day E)");
+
+		// 01 Overview
+		clickByName("NAV_ROOT");
+		verifyZeroClippedSidebarNavButtons("ZH_LIGHT:ROOT");
+		checkNoClippedButtonsOrMissingGlyphs("ZH_LIGHT:ROOT");
+		captureScreenshot("zh-light-01-overview.png");
+
+		// 02 Play Settings
+		clickByName("PLAY_SETTINGS");
+		scrollToTop();
+		checkNoClippedButtonsOrMissingGlyphs("ZH_LIGHT:PLAY_SETTINGS");
+		captureScreenshot("zh-light-02-play-settings.png");
+
+		// 03 RT 7K 3617425
+		clickByName("RANDOM_TRAINER");
+		stageModel.setMode(Mode.BEAT_7K);
+		overlay.draw();
+		check(rt.applyLaneDigits(0, "3617425"), "zh-light 7K 3617425");
+		overlay.draw();
+		settleActiveKeyDeck();
+		scrollToTop();
+		checkNoClippedButtonsOrMissingGlyphs("ZH_LIGHT:RT_7K_3617425");
+		captureScreenshot("zh-light-03-rt-7k-3617425.png");
+
+		// 04 RT 7K Lock + Group
+		main.getPlayerConfig().setRandom(2);
+		clickByNameScrolled("RT_TB_LOCK");
+		clickByNameScrolled("RT_LANE_1");
+		clickByNameScrolled("RT_TB_GROUP");
+		scrollToTop();
+		checkNoClippedButtonsOrMissingGlyphs("ZH_LIGHT:RT_7K_LOCK_GROUP");
+		captureScreenshot("zh-light-04-rt-7k-lock-group.png");
+		main.getPlayerConfig().setRandom(prevRandomOpt);
+
+		// 05 RT 14K DP
+		stageModel.setMode(Mode.BEAT_14K);
+		overlay.draw();
+		clickByNameScrolled("RT_PRESET_IDENTITY");
+		settleActiveKeyDeck();
+		scrollToTop();
+		checkNoClippedButtonsOrMissingGlyphs("ZH_LIGHT:RT_14K_DP");
+		captureScreenshot("zh-light-05-rt-14k-dp.png");
+
+		// 06 RT 24K Piano
+		stageModel.setMode(Mode.KEYBOARD_24K);
+		overlay.draw();
+		clickByNameScrolled("RT_PRESET_IDENTITY");
+		settleActiveKeyDeck();
+		scrollToTop();
+		checkNoClippedButtonsOrMissingGlyphs("ZH_LIGHT:RT_24K_PIANO");
+		captureScreenshot("zh-light-06-rt-24k-piano.png");
+
+		stageModel.setMode(Mode.BEAT_7K);
+		overlay.draw();
+		clickByNameScrolled("RT_RESET_ALL");
+
+		// 07-10 System Settings (Display, Audio, Input, Performance)
+		clickByName("SYSTEM_SETTINGS");
+		clickByName("SYSTEM_TAB_DISPLAY");
+		scrollToTop();
+		checkNoClippedButtonsOrMissingGlyphs("ZH_LIGHT:SYSTEM_DISPLAY");
+		captureScreenshot("zh-light-07-system-display.png");
+
+		clickByName("SYSTEM_TAB_AUDIO");
+		scrollToTop();
+		checkNoClippedButtonsOrMissingGlyphs("ZH_LIGHT:SYSTEM_AUDIO");
+		captureScreenshot("zh-light-08-system-audio.png");
+
+		clickByName("SYSTEM_TAB_INPUT");
+		scrollToTop();
+		checkNoClippedButtonsOrMissingGlyphs("ZH_LIGHT:SYSTEM_INPUT");
+		captureScreenshot("zh-light-09-system-input.png");
+
+		clickByName("SYSTEM_TAB_PERFORMANCE");
+		scrollToTop();
+		checkNoClippedButtonsOrMissingGlyphs("ZH_LIGHT:SYSTEM_PERF");
+		captureScreenshot("zh-light-10-system-perf.png");
+
+		// 13 Library, 14 Presets, 15 Player Profile, 16 Mods List, 17 Mods Detail
+		clickByName("LIBRARY");
+		scrollToTop();
+		checkNoClippedButtonsOrMissingGlyphs("ZH_LIGHT:LIBRARY");
+		captureScreenshot("zh-light-13-library.png");
+
+		clickByName("PRESETS");
+		scrollToTop();
+		checkNoClippedButtonsOrMissingGlyphs("ZH_LIGHT:PRESETS");
+		captureScreenshot("zh-light-14-presets.png");
+
+		clickByName("PLAYER_PROFILE");
+		scrollToTop();
+		checkNoClippedButtonsOrMissingGlyphs("ZH_LIGHT:PLAYER_PROFILE");
+		captureScreenshot("zh-light-15-player-profile.png");
+
+		clickByName("MODS");
+		scrollToTop();
+		checkNoClippedButtonsOrMissingGlyphs("ZH_LIGHT:MODS_LIST");
+		captureScreenshot("zh-light-16-mods-list.png");
+
+		clickByNameScrolled("MOD_OPEN_stage.demo");
+		scrollToTop();
+		checkNoClippedButtonsOrMissingGlyphs("ZH_LIGHT:MODS_DETAIL");
+		captureScreenshot("zh-light-17-mods-detail.png");
+
+		// 11 Skin Floating (ZH Light)
+		clickByName("NAV_ROOT");
+		clickByName("SKIN_SETTINGS");
+		check(state.isDraggablePanelActive(), "zh-light floating skin panel active");
+		checkNoClippedButtonsOrMissingGlyphs("ZH_LIGHT:SKIN_FLOATING");
+		captureScreenshot("zh-light-11-skin-floating.png");
+		clickByName("SKIN_BACK");
+
+		// Switch to ZH Dark (Dusk F)
+		clickByName("MENU_THEME_TOGGLE");
+		check(!controller.isLightMenuTheme(), "switched to ZH Dark (Dusk F)");
+
+		// 01 Overview (Dark)
+		verifyZeroClippedSidebarNavButtons("ZH_DARK:ROOT");
+		checkNoClippedButtonsOrMissingGlyphs("ZH_DARK:ROOT");
+		captureScreenshot("zh-dark-01-overview.png");
+
+		// 02 Play Settings (Dark)
+		clickByName("PLAY_SETTINGS");
+		scrollToTop();
+		checkNoClippedButtonsOrMissingGlyphs("ZH_DARK:PLAY_SETTINGS");
+		captureScreenshot("zh-dark-02-play-settings.png");
+
+		// 03 RT 7K 3617425 (Dark)
+		clickByName("RANDOM_TRAINER");
+		stageModel.setMode(Mode.BEAT_7K);
+		overlay.draw();
+		check(rt.applyLaneDigits(0, "3617425"), "zh-dark 7K 3617425");
+		overlay.draw();
+		settleActiveKeyDeck();
+		scrollToTop();
+		checkNoClippedButtonsOrMissingGlyphs("ZH_DARK:RT_7K_3617425");
+		captureScreenshot("zh-dark-03-rt-7k-3617425.png");
+
+		// 04 RT 7K Lock + Group (Dark)
+		main.getPlayerConfig().setRandom(2);
+		clickByNameScrolled("RT_TB_LOCK");
+		clickByNameScrolled("RT_LANE_1");
+		clickByNameScrolled("RT_TB_GROUP");
+		scrollToTop();
+		checkNoClippedButtonsOrMissingGlyphs("ZH_DARK:RT_7K_LOCK_GROUP");
+		captureScreenshot("zh-dark-04-rt-7k-lock-group.png");
+		main.getPlayerConfig().setRandom(prevRandomOpt);
+
+		// 05 RT 14K DP (Dark)
+		stageModel.setMode(Mode.BEAT_14K);
+		overlay.draw();
+		clickByNameScrolled("RT_PRESET_IDENTITY");
+		settleActiveKeyDeck();
+		scrollToTop();
+		checkNoClippedButtonsOrMissingGlyphs("ZH_DARK:RT_14K_DP");
+		captureScreenshot("zh-dark-05-rt-14k-dp.png");
+
+		// 06 RT 24K Piano (Dark)
+		stageModel.setMode(Mode.KEYBOARD_24K);
+		overlay.draw();
+		clickByNameScrolled("RT_PRESET_IDENTITY");
+		settleActiveKeyDeck();
+		scrollToTop();
+		checkNoClippedButtonsOrMissingGlyphs("ZH_DARK:RT_24K_PIANO");
+		captureScreenshot("zh-dark-06-rt-24k-piano.png");
+
+		stageModel.setMode(Mode.BEAT_7K);
+		overlay.draw();
+		clickByNameScrolled("RT_RESET_ALL");
+
+		// 07 System Display (Dark)
+		clickByName("SYSTEM_SETTINGS");
+		clickByName("SYSTEM_TAB_DISPLAY");
+		scrollToTop();
+		checkNoClippedButtonsOrMissingGlyphs("ZH_DARK:SYSTEM_DISPLAY");
+		captureScreenshot("zh-dark-07-system-display.png");
+
+		// 11 Skin Floating (Dark)
+		clickByName("NAV_ROOT");
+		clickByName("SKIN_SETTINGS");
+		check(state.isDraggablePanelActive(), "zh-dark floating skin panel active");
+		checkNoClippedButtonsOrMissingGlyphs("ZH_DARK:SKIN_FLOATING");
+		captureScreenshot("zh-dark-11-skin-floating.png");
+		clickByName("SKIN_BACK");
+		check(controller.getCurrentView() == InGameMenuController.View.ROOT, "returned to ROOT after ZH Dark showcase");
 	}
 
 	private void verifyZeroClippedSidebarNavButtons(String ctx) {
@@ -1032,9 +1326,10 @@ public final class InGameMenuStageTest extends ApplicationAdapter {
 					langCtx + " " + tbBtn[0] + " expected '" + tbBtn[1] + "' got '" + b.getText() + "'");
 			checkFontGlyphs(b.getLabel().getStyle().font, tbBtn[1], langCtx + " toolbox " + tbBtn[0]);
 			Label lbl = b.getLabel();
-			check(lbl.getPrefWidth() <= b.getWidth() + 0.5f,
-					langCtx + " toolbox button " + tbBtn[0] + " ('" + tbBtn[1] + "') clipped: prefW="
-							+ lbl.getPrefWidth() + " > btnW=" + b.getWidth());
+			float minBreathing = targetWidth >= 760 ? 10f : 0f;
+			check(b.getWidth() >= lbl.getPrefWidth() + minBreathing - 0.5f,
+					langCtx + " toolbox button " + tbBtn[0] + " ('" + tbBtn[1] + "') lacks horizontal breathing room: prefW="
+							+ lbl.getPrefWidth() + ", btnW=" + b.getWidth() + ", minBreathing=" + minBreathing);
 		}
 	}
 
@@ -1192,6 +1487,56 @@ public final class InGameMenuStageTest extends ApplicationAdapter {
 			sp.updateVisualScroll();
 			sp.layout();
 			stage.act(0f);
+		}
+	}
+
+	private void captureStageScreenshot(Stage targetStage, Runnable prepareDraw, String filename) {
+		if (screenshotDir == null) {
+			return;
+		}
+		try {
+			Files.createDirectories(screenshotDir);
+			int backW = Gdx.graphics.getBackBufferWidth();
+			int backH = Gdx.graphics.getBackBufferHeight();
+			boolean useFbo = backW != targetWidth || backH != targetHeight;
+			Pixmap raw;
+			if (useFbo) {
+				prepareDraw.run();
+				FrameBuffer fbo = new FrameBuffer(Pixmap.Format.RGBA8888, targetWidth, targetHeight, false);
+				try {
+					fbo.begin();
+					Gdx.gl.glViewport(0, 0, targetWidth, targetHeight);
+					clearBackdropForTheme();
+					targetStage.getViewport().apply();
+					targetStage.act(0f);
+					targetStage.draw();
+					raw = Pixmap.createFromFrameBuffer(0, 0, targetWidth, targetHeight);
+				} finally {
+					fbo.end();
+					fbo.dispose();
+					Gdx.gl.glViewport(0, 0, backW, backH);
+					overlay.resize(backW, backH);
+					overlay.draw();
+				}
+			} else {
+				clearBackdropForTheme();
+				prepareDraw.run();
+				raw = Pixmap.createFromFrameBuffer(0, 0, targetWidth, targetHeight);
+			}
+			Pixmap flipped = new Pixmap(targetWidth, targetHeight, raw.getFormat());
+			Path outFile = screenshotDir.resolve(filename);
+			try {
+				for (int y = 0; y < targetHeight; y++) {
+					flipped.drawPixmap(raw, 0, y, 0, targetHeight - 1 - y, targetWidth, 1);
+				}
+				PixmapIO.writePNG(new FileHandle(outFile.toFile()), flipped);
+			} finally {
+				raw.dispose();
+				flipped.dispose();
+			}
+			assertPngIhdrDimensions(outFile, targetWidth, targetHeight);
+		} catch (Exception e) {
+			throw new AssertionError("Failed to write stage screenshot " + filename, e);
 		}
 	}
 

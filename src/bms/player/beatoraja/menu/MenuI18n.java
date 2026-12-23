@@ -16,9 +16,10 @@ import java.util.logging.Logger;
 
 /**
  * Lightweight, zero-disk-I/O-after-startup localization helper for the native in-game ESC menu
- * and its controllers ({@code AUTO / JA / EN}).
+ * and its controllers ({@code AUTO / ZH / JA / EN}).
  *
- * <p>Bundles {@code resources/InGameMenu.properties} (EN fallback) and
+ * <p>Bundles {@code resources/InGameMenu.properties} (EN fallback),
+ * {@code resources/InGameMenu_zh.properties} (ZH), and
  * {@code resources/InGameMenu_ja.properties} (JA) are loaded once statically as UTF-8 into
  * immutable maps for O(1) lookup with zero per-call disk access.
  */
@@ -26,12 +27,16 @@ public final class MenuI18n {
 
 	public enum LanguagePref {
 		AUTO,
+		ZH,
 		JA,
 		EN;
 
 		public static LanguagePref fromConfig(String value) {
 			if (value != null) {
 				final String trimmed = value.trim();
+				if ("ZH".equalsIgnoreCase(trimmed)) {
+					return ZH;
+				}
 				if ("JA".equalsIgnoreCase(trimmed)) {
 					return JA;
 				}
@@ -44,6 +49,7 @@ public final class MenuI18n {
 	}
 
 	public enum UiLanguage {
+		ZH("zh"),
 		JA("ja"),
 		EN("en");
 
@@ -60,9 +66,11 @@ public final class MenuI18n {
 
 	private static final Logger LOGGER = Logger.getLogger(MenuI18n.class.getName());
 	private static final String BUNDLE_EN = "resources/InGameMenu.properties";
+	private static final String BUNDLE_ZH = "resources/InGameMenu_zh.properties";
 	private static final String BUNDLE_JA = "resources/InGameMenu_ja.properties";
 
 	private static final Map<String, String> EN_MAP = loadBundle(BUNDLE_EN);
+	private static final Map<String, String> ZH_MAP = loadBundle(BUNDLE_ZH);
 	private static final Map<String, String> JA_MAP = loadBundle(BUNDLE_JA);
 
 	private static volatile UiLanguage active = resolve("AUTO", Locale.getDefault());
@@ -72,14 +80,23 @@ public final class MenuI18n {
 
 	public static UiLanguage resolve(String pref, Locale systemLocale) {
 		final LanguagePref parsed = LanguagePref.fromConfig(pref);
+		if (parsed == LanguagePref.ZH) {
+			return UiLanguage.ZH;
+		}
 		if (parsed == LanguagePref.JA) {
 			return UiLanguage.JA;
 		}
 		if (parsed == LanguagePref.EN) {
 			return UiLanguage.EN;
 		}
-		if (systemLocale != null && "ja".equalsIgnoreCase(systemLocale.getLanguage())) {
-			return UiLanguage.JA;
+		if (systemLocale != null) {
+			final String lang = systemLocale.getLanguage();
+			if ("zh".equalsIgnoreCase(lang)) {
+				return UiLanguage.ZH;
+			}
+			if ("ja".equalsIgnoreCase(lang)) {
+				return UiLanguage.JA;
+			}
 		}
 		return UiLanguage.EN;
 	}
@@ -107,7 +124,7 @@ public final class MenuI18n {
 			return "";
 		}
 		final UiLanguage effective = lang != null ? lang : UiLanguage.EN;
-		final Map<String, String> primary = effective == UiLanguage.JA ? JA_MAP : EN_MAP;
+		final Map<String, String> primary = bundleFor(effective);
 		final String value = primary.get(key);
 		if (value != null) {
 			return value;
@@ -135,7 +152,17 @@ public final class MenuI18n {
 
 	public static Set<String> keys(UiLanguage lang) {
 		final UiLanguage effective = lang != null ? lang : UiLanguage.EN;
-		return effective == UiLanguage.JA ? JA_MAP.keySet() : EN_MAP.keySet();
+		return bundleFor(effective).keySet();
+	}
+
+	private static Map<String, String> bundleFor(UiLanguage lang) {
+		if (lang == UiLanguage.ZH) {
+			return ZH_MAP;
+		}
+		if (lang == UiLanguage.JA) {
+			return JA_MAP;
+		}
+		return EN_MAP;
 	}
 
 	private static Map<String, String> loadBundle(String path) {

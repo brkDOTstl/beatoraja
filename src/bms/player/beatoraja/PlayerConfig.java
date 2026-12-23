@@ -1111,6 +1111,9 @@ public final class PlayerConfig {
 	private static String normalizeMenuLanguage(String value) {
 		if (value != null) {
 			final String trimmed = value.trim();
+			if ("ZH".equalsIgnoreCase(trimmed)) {
+				return "ZH";
+			}
 			if ("JA".equalsIgnoreCase(trimmed)) {
 				return "JA";
 			}

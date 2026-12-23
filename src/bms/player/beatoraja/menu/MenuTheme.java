@@ -20,9 +20,10 @@ import com.badlogic.gdx.scenes.scene2d.utils.TextureRegionDrawable;
 import com.badlogic.gdx.utils.Disposable;
 
 /**
- * Shared Scene2D palette, typography and single procedural texture atlas supporting both
- * F Dark (default) and E Light themes with crisp right-angle ordinary controls and selective
- * 10-degree slanted active pills.
+ * Shared Scene2D palette, typography and single procedural texture atlas (1024x512) supporting
+ * Stitch E ("Crisp Day" Light) and Stitch F ("Schale Dusk" Dark) themes with anti-aliased
+ * rounded surfaces, subtle card drop shadows, 3D bottom-lip piano keycaps, radial dot-grid
+ * background accents, and selective 10-degree slanted active pills.
  */
 final class MenuTheme implements Disposable {
 
@@ -32,19 +33,19 @@ final class MenuTheme implements Disposable {
 	}
 
 	// Legacy static constants aligned to F Dark so callers compile cleanly across waves.
-	static final Color INK = Color.valueOf("0A1624"),
+	static final Color INK = Color.valueOf("0B1522"),
 			TEXT = Color.valueOf("F1F5F9"),
-			SOFT = Color.valueOf("A8B9CE"),
-			MUTED = Color.valueOf("72859E"),
+			SOFT = Color.valueOf("94A3B8"),
+			MUTED = Color.valueOf("64748B"),
 			MINT = Color.valueOf("38BDF8"),
 			COBALT = Color.valueOf("128AFA"),
 			PINK = Color.valueOf("F87171"),
 			GOLD = Color.valueOf("FACC15"),
 			OUTLINE = Color.valueOf("26364C"),
-			SURFACE = Color.valueOf("101722"),
+			SURFACE = Color.valueOf("141C27"),
 			SIDEBAR = Color.valueOf("141C27"),
 			SUBTLE = Color.valueOf("1B2534"),
-			ROW_BG = Color.valueOf("1D293A"),
+			ROW_BG = Color.valueOf("1B2534"),
 			ACTIVE = Color.valueOf("1B3850"),
 			RULE = Color.valueOf("26364C");
 
@@ -54,15 +55,37 @@ final class MenuTheme implements Disposable {
 		PLUG, FLIP, SUN, MOON
 	}
 
+	// Atlas layout constants (1024x512)
+	private static final int ATLAS_W = 1024;
+	private static final int ATLAS_H = 512;
+	private static final int BORDER_R4_X = 732, BORDER_R4_Y = 4, BORDER_R4_SZ = 13;
+	private static final int BORDER_R6_X = 752, BORDER_R6_Y = 4, BORDER_R6_SZ = 17;
+	private static final int BORDER_R8_X = 776, BORDER_R8_Y = 4, BORDER_R8_SZ = 21;
+	private static final int BORDER_R10_X = 804, BORDER_R10_Y = 4, BORDER_R10_SZ = 25;
+	private static final int BORDER_R12_X = 836, BORDER_R12_Y = 4, BORDER_R12_SZ = 29;
+	private static final int BORDER_R5_X = 872, BORDER_R5_Y = 4, BORDER_R5_SZ = 15;
+	private static final int LOCK_RIM_R6_X = 894, LOCK_RIM_R6_Y = 4, LOCK_RIM_R6_SZ = 21;
+	private static final int KEY_LIP_R6_X = 922, KEY_LIP_R6_Y = 4, KEY_LIP_R6_SZ = 21;
+	private static final int CARD_SHADOW_X = 732, CARD_SHADOW_Y = 48, CARD_SHADOW_SZ = 36;
+	private static final int SLANT_X = 732, SLANT_Y = 96, SLANT_W = 76, SLANT_H = 36;
+	private static final int DOT_GRID_X = 740, DOT_GRID_Y = 200, DOT_GRID_W = 220, DOT_GRID_H = 110;
+
 	final PaletteMode mode;
 	final Color cText, cSoft, cMuted, cAccent, cOnAccent, cGold, cDanger, cRule;
 	final Color cSurface, cSidebar, cCard, cKeyWell, cRow, cControl, cHover, cDim;
 	final Color cKeyLockRim, cKeyBlackRim, cKeyWhiteFill, cKeyWhiteInk, cKeyBlackFill, cKeyBlackInk;
 	final Color cInvalidBg;
 
+	// Stitch E/F extended palette tokens
+	final Color cPanelSoft, cKeyWellBorder, cBorderStrong, cBtnBorder;
+	final Color cAccentBright, cAccentSoft, cYellowDot;
+	final Color cTeal, cTealSoft, cAmberSoft, cDangerSoft;
+	final Color cKeyWhiteBorder, cKeyBlackBottomLip;
+
 	final BitmapFont body, headline, small;
 	final Label.LabelStyle title, normal, emphasis, secondary, faint, accent, hint, error;
-	final TextButton.TextButtonStyle action, primary, quiet, danger, link, focusAction;
+	final Label.LabelStyle teal, kicker, onAccentSmall, whiteKey, blackKey;
+	final TextButton.TextButtonStyle action, primary, primarySmall, quiet, danger, link, focusAction;
 	final TextButton.TextButtonStyle navIdle, navActive, navDanger;
 	final TextButton.TextButtonStyle navIdleCompact, navActiveCompact, navDangerCompact;
 	final TextButton.TextButtonStyle miniIconBtn;
@@ -76,10 +99,13 @@ final class MenuTheme implements Disposable {
 	final TextButton.TextButtonStyle keySelected, keyLocked;
 
 	final ScrollPane.ScrollPaneStyle scroll;
-	final TextureRegionDrawable solid, circle, turntable;
+	final TextureRegionDrawable solid, circle, turntable, dotGrid;
 	final Drawable panel, rim, shadow, section, row, selected, banner, keycap;
 	final Drawable sidebarBg, cardBg, cardBorder, accentStripV, topAccent;
 	final Drawable dividerDrawable, dimDrawable, transparentDrawable;
+	final Drawable subCardBg, hairlineBg, pillBarBg, shellFrame;
+	final Drawable capsuleBg, capsuleOk, capsuleWarn, capsuleDanger;
+	final Drawable tagKicker, tagNeutral, tagLive, tagNext, tagRestart;
 	final Drawable alertIdle, alertWarn, alertError, alertAccent;
 	final Drawable pillTrackOff, pillTrackOn, pillTrackDisabled;
 	final Drawable sliderTrack, sliderFill, sliderFillWarn, segmentedBg;
@@ -129,28 +155,42 @@ final class MenuTheme implements Disposable {
 		this.ownsResources = ownsResources;
 
 		final boolean light = mode == PaletteMode.LIGHT;
-		cSidebar = Color.valueOf(light ? "F7FAFE" : "141C27");
-		cSurface = Color.valueOf(light ? "F2F6FB" : "101722");
+		// Exact Stitch E ("Crisp Day") & Stitch F ("Schale Dusk") palette tokens
+		cSurface = Color.valueOf(light ? "F2F6FB" : "141C27F5");
+		cSidebar = Color.valueOf(light ? "FFFFFF" : "141C27");
 		cCard = Color.valueOf(light ? "FFFFFF" : "1B2534");
-		cKeyWell = Color.valueOf(light ? "DCE6F2" : "0D131C");
-		cRow = Color.valueOf(light ? "F8FBFF" : "1D293A");
-		cControl = Color.valueOf(light ? "E8EFF7" : "243246");
-		cHover = Color.valueOf(light ? "D8E4F2" : "2F415B");
-		cRule = Color.valueOf(light ? "D6E2F0" : "26364C");
-		cAccent = Color.valueOf(light ? "128AFA" : "38BDF8");
-		cOnAccent = Color.valueOf(light ? "FFFFFF" : "0A1624");
+		cPanelSoft = Color.valueOf(light ? "F7FAFE" : "151E2B");
+		cKeyWell = Color.valueOf(light ? "DCE6F2" : "101720");
+		cKeyWellBorder = light ? Color.valueOf("C3D3E6") : rgba(186, 214, 247, 0.16f);
+		cRule = light ? Color.valueOf("D6E2F0") : rgba(186, 214, 247, 0.16f);
+		cBorderStrong = light ? Color.valueOf("B8C7DA") : rgba(186, 214, 247, 0.24f);
+		cBtnBorder = light ? Color.valueOf("C8D7E8") : rgba(186, 214, 247, 0.20f);
+		cRow = Color.valueOf(light ? "FFFFFF" : "1B2534");
+		cControl = Color.valueOf(light ? "EEF3F9" : "243246");
+		cHover = Color.valueOf(light ? "E2ECF7" : "2D3E57");
+		cAccent = Color.valueOf(light ? "0862C2" : "38BDF8");
+		cAccentBright = Color.valueOf(light ? "128AFA" : "38BDF8");
+		cAccentSoft = light ? Color.valueOf("E6F2FE") : rgba(56, 189, 248, 0.14f);
+		cOnAccent = Color.valueOf(light ? "FFFFFF" : "0B1522");
 		cText = Color.valueOf(light ? "1E2B3D" : "F1F5F9");
-		cSoft = Color.valueOf(light ? "475A73" : "A8B9CE");
-		cMuted = Color.valueOf(light ? "6E819B" : "72859E");
-		cGold = Color.valueOf(light ? "B45309" : "F5B731");
-		cDanger = Color.valueOf(light ? "DC2626" : "F87171");
-		cInvalidBg = Color.valueOf(light ? "FEE2E2" : "731F1F");
-		cKeyWhiteFill = Color.valueOf(light ? "FFFFFF" : "F2F6FB");
-		cKeyWhiteInk = Color.valueOf(light ? "1E2B3D" : "141C27");
-		cKeyBlackFill = Color.valueOf("233044");
+		cSoft = Color.valueOf(light ? "52657D" : "94A3B8");
+		cMuted = Color.valueOf(light ? "7A8DA6" : "64748B");
+		cGold = Color.valueOf(light ? "B45309" : "FBBF24");
+		cYellowDot = Color.valueOf("FACC15");
+		cTeal = Color.valueOf(light ? "0D9488" : "2DD4BF");
+		cTealSoft = light ? Color.valueOf("CCFBF1") : rgba(45, 212, 191, 0.15f);
+		cAmberSoft = light ? Color.valueOf("FEF3C7") : rgba(251, 191, 36, 0.15f);
+		cDanger = Color.valueOf(light ? "B91C1C" : "F87171");
+		cDangerSoft = light ? Color.valueOf("FEE2E2") : rgba(248, 113, 113, 0.16f);
+		cInvalidBg = cDangerSoft.cpy();
+		cKeyWhiteFill = Color.valueOf(light ? "FFFFFF" : "F1F5F9");
+		cKeyWhiteInk = Color.valueOf(light ? "1E2B3D" : "0F172A");
+		cKeyWhiteBorder = Color.valueOf(light ? "B8C7DA" : "CBD5E1");
+		cKeyBlackFill = Color.valueOf(light ? "233044" : "243246");
 		cKeyBlackInk = Color.valueOf(light ? "F8FAFC" : "F1F5F9");
-		cKeyBlackRim = Color.valueOf(light ? "1A2433" : "475B78");
-		cKeyLockRim = cAccent.cpy();
+		cKeyBlackRim = light ? Color.valueOf("16202F") : rgba(186, 214, 247, 0.22f);
+		cKeyBlackBottomLip = Color.valueOf(light ? "0F172A" : "0B1522");
+		cKeyLockRim = Color.valueOf(light ? "128AFA" : "38BDF8");
 		cDim = Color.valueOf(light ? "0F172A4D" : "03071088");
 
 		if (sharedAtlas != null) {
@@ -165,6 +205,9 @@ final class MenuTheme implements Disposable {
 		circle = atlas == null ? solid : new TextureRegionDrawable(new TextureRegion(atlas, 4, 324, 24, 24));
 		turntable = atlas == null ? circle : new TextureRegionDrawable(new TextureRegion(atlas, 4, 356, 68, 68));
 		topAccent = atlas == null ? solid.tint(cAccent) : new TextureRegionDrawable(new TextureRegion(atlas, 4, 312, 460, 4));
+		dotGrid = atlas == null
+				? solid
+				: new TextureRegionDrawable(new TextureRegion(atlas, DOT_GRID_X, DOT_GRID_Y, DOT_GRID_W, DOT_GRID_H));
 
 		title = new Label.LabelStyle(headline, cText);
 		normal = new Label.LabelStyle(body, cText);
@@ -174,103 +217,119 @@ final class MenuTheme implements Disposable {
 		accent = new Label.LabelStyle(small, cAccent);
 		hint = new Label.LabelStyle(small, cGold);
 		error = new Label.LabelStyle(small, cDanger);
+		teal = new Label.LabelStyle(small, cTeal);
+		kicker = new Label.LabelStyle(small, cAccent);
+		onAccentSmall = new Label.LabelStyle(small, cOnAccent);
+		whiteKey = new Label.LabelStyle(body, cKeyWhiteInk);
+		blackKey = new Label.LabelStyle(body, cKeyBlackInk);
 
 		final Color disabledFill = Color.valueOf(light ? "E2E9F2" : "172130");
 		final Color disabledInk = Color.valueOf(light ? "94A3B8" : "586A84");
-		final Color downFill = Color.valueOf(light ? "C9D8EB" : "1B2738");
-		final Color selectedFill = Color.valueOf(light ? "E3F1FE" : "193247");
-		final Color accentHover = Color.valueOf(light ? "339DFB" : "60CEFA");
-		final Color accentDown = Color.valueOf(light ? "0D74D6" : "1FA3E0");
-		final Color dangerBg = Color.valueOf(light ? "FEE2E2" : "351C24");
-		final Color dangerHover = Color.valueOf(light ? "FECACA" : "4C2531");
-		final Color dangerDown = Color.valueOf(light ? "FCA5A5" : "2B151D");
+		final Color downFill = Color.valueOf(light ? "D4E2F2" : "1B2738");
+		final Color accentHover = Color.valueOf(light ? "0B70DC" : "5CCBFB");
+		final Color accentDown = Color.valueOf(light ? "064F9E" : "1BA9E8");
+		final Color dangerHover = light ? Color.valueOf("FECACA") : rgba(248, 113, 113, 0.24f);
+		final Color dangerDown = light ? Color.valueOf("FCA5A5") : rgba(248, 113, 113, 0.32f);
+		final Color clear = Color.valueOf("00000000");
 
-		// Crisp right-angle surfaces & containers
+		// Stitch E/F anti-aliased rounded surfaces, elevated cards & semantic capsules/tags
 		panel = solid.tint(cSurface);
 		rim = solid.tint(cRule);
-		shadow = round(8, Color.valueOf(light ? "0F172A24" : "02061288"));
+		shadow = round(10, light ? rgba(30, 43, 61, 0.14f) : rgba(0, 0, 0, 0.36f));
 		sidebarBg = solid.tint(cSidebar);
-		cardBg = sharpBordered(cCard, cRule);
+		shellFrame = roundedBordered(10, cSurface, cRule);
+		cardBg = cardWithShadow(10, cCard, cRule);
 		cardBorder = solid.tint(cRule);
-		section = sharpBordered(cCard, cRule);
-		row = sharpBordered(cRow, cRule);
-		selected = sharpBordered(selectedFill, cAccent);
-		banner = sharpBordered(Color.valueOf(light ? "FEF9C3" : "312814"), cGold);
-		keycap = sharpBordered(cControl, cRule);
-		accentStripV = solid.tint(cAccent);
+		section = cardWithShadow(10, cCard, cRule);
+		subCardBg = roundedBordered(8, cPanelSoft, cRule);
+		hairlineBg = solid.tint(cRule);
 		dividerDrawable = solid.tint(cRule);
 		dimDrawable = solid.tint(cDim);
-		transparentDrawable = solid.tint(Color.valueOf("00000000"));
+		transparentDrawable = solid.tint(clear);
+		// Flat clean setting rows (NO box-in-box clutter); soft sky tint on focus
+		row = transparentDrawable;
+		selected = round(6, cAccentSoft);
+		banner = roundedBordered(8, cAmberSoft, cGold);
+		keycap = roundedBordered(4, cControl, cRule);
+		accentStripV = solid.tint(cAccent);
 
-		alertIdle = sharpBordered(Color.valueOf(light ? "EDF3FA" : "151E2B"), cRule);
-		alertWarn = sharpBordered(Color.valueOf(light ? "FEF9C3" : "312814"), cGold);
-		alertError = sharpBordered(cInvalidBg, cDanger);
-		alertAccent = sharpBordered(Color.valueOf(light ? "E0F2FE" : "122B3B"), cAccent);
+		pillBarBg = cardWithShadow(8, cCard, cRule);
+		capsuleBg = roundedBordered(6, cCard, cRule);
+		capsuleOk = round(7, cTealSoft);
+		capsuleWarn = round(7, cAmberSoft);
+		capsuleDanger = round(7, cDangerSoft);
 
-		pillTrackOff = round(12, Color.valueOf(light ? "CBD5E1" : "2B3B52"));
-		pillTrackOn = round(12, cAccent);
-		pillTrackDisabled = round(12, disabledFill);
-		sliderTrack = round(3, Color.valueOf(light ? "CBD5E1" : "243347"));
-		sliderFill = round(3, cAccent);
+		tagKicker = round(4, cAccentSoft);
+		tagNeutral = round(4, cControl);
+		tagLive = round(4, cTealSoft);
+		tagNext = round(4, cAccentSoft);
+		tagRestart = round(4, cAmberSoft);
+
+		alertIdle = roundedBordered(8, cPanelSoft, cRule);
+		alertWarn = round(8, cAmberSoft);
+		alertError = round(8, cDangerSoft);
+		alertAccent = round(8, cAccentSoft);
+
+		pillTrackOff = round(8, Color.valueOf(light ? "CBD7E6" : "243246"));
+		pillTrackOn = round(8, cAccentBright);
+		pillTrackDisabled = round(8, disabledFill);
+		sliderTrack = round(3, Color.valueOf(light ? "CBD7E6" : "243246"));
+		sliderFill = round(3, cAccentBright);
 		sliderFillWarn = round(3, cGold);
-		segmentedBg = sharpBordered(cKeyWell, cRule);
+		segmentedBg = roundedBordered(8, cCard, cRule);
 
-		keyWellBg = sharpBordered(cKeyWell, cRule);
-		keyCodeBox = sharpBordered(cControl, cRule);
-		keyCodeBoxInvalid = sharpBordered(cInvalidBg, cDanger);
+		keyWellBg = roundedBordered(8, cKeyWell, cKeyWellBorder);
+		keyCodeBox = roundedBordered(6, cControl, cBorderStrong);
+		keyCodeBoxInvalid = roundedBordered(6, cDangerSoft, cDanger);
 
-		// Ordinary controls: crisp right-angle bordered rects
-		action = sharpButton(body, cControl, cHover, downFill, cRule, disabledFill, cText, disabledInk);
-		quiet = sharpButton(small, cControl, cHover, downFill, cRule, disabledFill, cText, disabledInk);
-		miniIconBtn = sharpButton(small, cControl, cHover, downFill, cRule, disabledFill, cSoft, disabledInk);
-		danger = sharpButton(small, dangerBg, dangerHover, dangerDown, cDanger, disabledFill, cDanger, disabledInk);
-		focusAction = sharpButton(small, selectedFill, cHover, downFill, cAccent, disabledFill, cAccent, disabledInk);
-		link = sharpButton(small, Color.valueOf("00000000"), cHover, downFill, Color.valueOf("00000000"),
-				Color.valueOf("00000000"), cSoft, disabledInk);
+		// Primary buttons: clean r=6 rounded cobalt/sky fill (NOT slanted!)
+		primary = solidRoundedButton(body, 6, cAccent, accentHover, accentDown, disabledFill, cOnAccent, disabledInk);
+		primarySmall = solidRoundedButton(small, 5, cAccent, accentHover, accentDown, disabledFill, cOnAccent, disabledInk);
 
-		navIdle = sharpButton(body, Color.valueOf("00000000"), cHover, downFill, Color.valueOf("00000000"),
-				Color.valueOf("00000000"), cSoft, disabledInk);
-		navDanger = sharpButton(body, Color.valueOf("00000000"), dangerHover, dangerDown, Color.valueOf("00000000"),
-				Color.valueOf("00000000"), cDanger, disabledInk);
-		navIdleCompact = sharpButton(small, Color.valueOf("00000000"), cHover, downFill, Color.valueOf("00000000"),
-				Color.valueOf("00000000"), cSoft, disabledInk);
-		navDangerCompact = sharpButton(small, Color.valueOf("00000000"), dangerHover, dangerDown, Color.valueOf("00000000"),
-				Color.valueOf("00000000"), cDanger, disabledInk);
+		// Ordinary controls: crisp r=6 rounded buttons with delicate 1px border (ZERO 0px wireframes)
+		action = roundedButton(body, 6, cControl, cHover, downFill, cBtnBorder, disabledFill, cText, cText, disabledInk);
+		quiet = roundedButton(small, 6, cControl, cHover, downFill, cBtnBorder, disabledFill, cText, cText, disabledInk);
+		miniIconBtn = roundedButton(small, 6, cControl, cHover, downFill, cBtnBorder, disabledFill, cSoft, cText, disabledInk);
+		danger = roundedButton(small, 6, cDangerSoft, dangerHover, dangerDown, clear, disabledFill, cDanger, cDanger, disabledInk);
+		focusAction = roundedButton(small, 6, cAccentSoft, cHover, downFill, cAccentBright, disabledFill, cAccent, cAccent, disabledInk);
+		link = roundedButton(small, 6, clear, cHover, downFill, clear, clear, cSoft, cText, disabledInk);
 
-		segmentedItem = sharpButton(small, Color.valueOf("00000000"), cHover, downFill, Color.valueOf("00000000"),
-				Color.valueOf("00000000"), cSoft, disabledInk);
-		tbModeIdle = sharpButton(small, cControl, cHover, downFill, cRule, disabledFill, cText, disabledInk);
-		tbFlipBtn = sharpButton(small, cControl, cHover, downFill, cRule, disabledFill, cSoft, disabledInk);
+		navIdle = roundedButton(body, 6, clear, cAccentSoft, downFill, clear, clear, cSoft, cText, disabledInk);
+		navDanger = roundedButton(body, 6, clear, dangerHover, dangerDown, clear, clear, cDanger, cDanger, disabledInk);
+		navIdleCompact = roundedButton(small, 6, clear, cAccentSoft, downFill, clear, clear, cSoft, cText, disabledInk);
+		navDangerCompact = roundedButton(small, 6, clear, dangerHover, dangerDown, clear, clear, cDanger, cDanger, disabledInk);
 
-		focusRow = sharpButton(body, selectedFill, cHover, downFill, cAccent, disabledFill, cAccent, disabledInk);
-		focusRowCompact = sharpButton(small, selectedFill, cHover, downFill, cAccent, disabledFill, cAccent, disabledInk);
-		leaveRow = sharpButton(body, cRow, dangerHover, dangerDown, cRule, disabledFill, cDanger, disabledInk);
-		focusedLeave = sharpButton(body, dangerHover, dangerHover, dangerDown, cDanger, disabledFill, cDanger, disabledInk);
+		segmentedItem = roundedButton(small, 5, clear, cPanelSoft, downFill, clear, clear, cSoft, cText, disabledInk);
+		tbModeIdle = roundedButton(small, 6, cControl, cHover, downFill, cBtnBorder, disabledFill, cText, cText, disabledInk);
+		tbFlipBtn = roundedButton(small, 6, cControl, cHover, downFill, cBtnBorder, disabledFill, cText, cText, disabledInk);
 
-		// Selective 10-degree slanted parallelogram pills ONLY for active/primary accents
-		primary = slantedButton(body, cAccent, accentHover, accentDown, disabledFill, cOnAccent, disabledInk);
+		focusRow = roundedButton(body, 6, cAccentSoft, cHover, downFill, clear, disabledFill, cAccent, cAccent, disabledInk);
+		focusRowCompact = roundedButton(small, 6, cAccentSoft, cHover, downFill, clear, disabledFill, cAccent, cAccent, disabledInk);
+		leaveRow = roundedButton(body, 6, cDangerSoft, dangerHover, dangerDown, clear, disabledFill, cDanger, cDanger, disabledInk);
+		focusedLeave = roundedButton(body, 6, dangerHover, dangerHover, dangerDown, cDanger, disabledFill, cDanger, cDanger, disabledInk);
+
+		// Selective 10-degree slanted parallelogram pills with safe 10px horizontal padding
 		navActive = slantedButton(body, cAccent, accentHover, accentDown, disabledFill, cOnAccent, disabledInk);
 		navActiveCompact = slantedButton(small, cAccent, accentHover, accentDown, disabledFill, cOnAccent, disabledInk);
 		tbModeActive = slantedButton(small, cAccent, accentHover, accentDown, disabledFill, cOnAccent, disabledInk);
 		segmentedItemActive = slantedButton(small, cAccent, accentHover, accentDown, disabledFill, cOnAccent, disabledInk);
 
-		// Piano keycaps (crisp 5px rounded keycaps with clear borders) + SC turntable disc pad
-		final Color whiteRim = Color.valueOf(light ? "B8C7DA" : "D0DCEB");
-		keyWhitePad = keycapDrawable(cKeyWhiteFill, whiteRim, false);
-		keyBlackPad = keycapDrawable(cKeyBlackFill, cKeyBlackRim, false);
-		keyWhiteLockedPad = keycapDrawable(cKeyWhiteFill, cKeyLockRim, true);
-		keyBlackLockedPad = keycapDrawable(cKeyBlackFill, cKeyLockRim, true);
+		// Piano keycaps: r=6 rounded with 1px rim + 3px darker bottom lip + 2px lock ring when locked
+		keyWhitePad = keycapDrawable(cKeyWhiteFill, cKeyWhiteBorder, cKeyWhiteBorder, false);
+		keyBlackPad = keycapDrawable(cKeyBlackFill, cKeyBlackRim, cKeyBlackBottomLip, false);
+		keyWhiteLockedPad = keycapDrawable(cKeyWhiteFill, cKeyLockRim, cKeyWhiteBorder, true);
+		keyBlackLockedPad = keycapDrawable(cKeyBlackFill, cKeyLockRim, cKeyBlackBottomLip, true);
 		final Color scDisc = Color.valueOf("BE123C");
 		final Color scRing = Color.valueOf(light ? "E11D48" : "F43F5E");
 		keyScratchPad = scratchKeycapDrawable(scDisc, scRing, false);
 		keyScratchLockedPad = scratchKeycapDrawable(scDisc, cKeyLockRim, true);
 		keyScratchSwapPad = scratchKeycapDrawable(scDisc, cGold, true);
-		keyBlankWhite = keycapDrawable(cKeyWhiteFill, whiteRim, false);
-		keyBlankBlack = keycapDrawable(cKeyBlackFill, cKeyBlackRim, false);
-		keyDropSlot = sharpBordered(Color.valueOf(light ? "128AFA26" : "38BDF826"), cAccent);
+		keyBlankWhite = keycapDrawable(cKeyWhiteFill, cKeyWhiteBorder, cKeyWhiteBorder, false);
+		keyBlankBlack = keycapDrawable(cKeyBlackFill, cKeyBlackRim, cKeyBlackBottomLip, false);
+		keyDropSlot = roundedBordered(6, cAccentSoft, cAccentBright);
 
 		// Legacy key styles preserved for compatibility
-		keyWhite = keycapButton(small, cKeyWhiteFill, Color.WHITE, Color.valueOf("D8E2EE"), whiteRim, cKeyWhiteInk);
+		keyWhite = keycapButton(small, cKeyWhiteFill, Color.WHITE, Color.valueOf("D8E2EE"), cKeyWhiteBorder, cKeyWhiteInk);
 		keyWhiteSelected = keycapButton(small, cKeyWhiteFill, Color.WHITE, cKeyWhiteFill, cGold, cKeyWhiteInk);
 		keyWhiteLocked = keycapButton(small, cKeyWhiteFill, Color.WHITE, cKeyWhiteFill, cKeyLockRim, cKeyWhiteInk);
 		keyBlue = keycapButton(small, cKeyBlackFill, Color.valueOf("31435E"), Color.valueOf("1B2638"), cKeyBlackRim, cKeyBlackInk);
@@ -280,7 +339,7 @@ final class MenuTheme implements Disposable {
 		keyScratchSelected = singleDrawableButton(small, keyScratchSwapPad, Color.WHITE);
 		keyScratchLocked = singleDrawableButton(small, keyScratchLockedPad, Color.WHITE);
 		keyPopn = new TextButton.TextButtonStyle[] {
-				keycapButton(small, Color.valueOf("EEF3FA"), Color.WHITE, Color.valueOf("D2DCEB"), whiteRim, Color.valueOf("141C27")),
+				keycapButton(small, Color.valueOf("EEF3FA"), Color.WHITE, Color.valueOf("D2DCEB"), cKeyWhiteBorder, Color.valueOf("141C27")),
 				keycapButton(small, Color.valueOf("F5CD47"), Color.valueOf("FFDC6B"), Color.valueOf("D6AE2E"), Color.valueOf("C99E1F"), Color.valueOf("141C27")),
 				keycapButton(small, Color.valueOf("3EC96B"), Color.valueOf("58DE84"), Color.valueOf("2DA654"), Color.valueOf("26914A"), Color.valueOf("06181C")),
 				keycapButton(small, Color.valueOf("3A86FF"), Color.valueOf("5C9CFF"), Color.valueOf("276AD9"), Color.valueOf("2159B8"), Color.WHITE),
@@ -289,17 +348,21 @@ final class MenuTheme implements Disposable {
 		keySelected = keyWhiteSelected;
 		keyLocked = keyWhiteLocked;
 
-		final Drawable track = solid.tint(Color.valueOf(light ? "E2E9F2" : "151E2C"));
-		final Drawable knob = solid.tint(Color.valueOf(light ? "94A3B8" : "3D506B"));
+		final Drawable track = round(3, Color.valueOf(light ? "E2E9F2" : "151E2C"));
+		final Drawable knob = round(3, Color.valueOf(light ? "94A3B8" : "3D506B"));
 		track.setMinWidth(6f);
 		knob.setMinWidth(6f);
 		knob.setMinHeight(28f);
 		scroll = new ScrollPane.ScrollPaneStyle(null, null, null, track, knob);
 	}
 
+	private static Color rgba(int r, int g, int b, float a) {
+		return new Color(r / 255f, g / 255f, b / 255f, a);
+	}
+
 	TextButton.TextButtonStyle button(BitmapFont font, String up, String hover, String down, Color color) {
-		return sharpButton(font, Color.valueOf(up), Color.valueOf(hover), Color.valueOf(down),
-				cRule, Color.valueOf(mode == PaletteMode.LIGHT ? "E2E9F2" : "172130"), color, cMuted);
+		return roundedButton(font, 6, Color.valueOf(up), Color.valueOf(hover), Color.valueOf(down),
+				cBtnBorder, Color.valueOf(mode == PaletteMode.LIGHT ? "E2E9F2" : "172130"), color, color, cMuted);
 	}
 
 	TextButton.TextButtonStyle buttonRadius(BitmapFont font, int radius, String up, String hover, String down, Color color) {
@@ -314,17 +377,37 @@ final class MenuTheme implements Disposable {
 		return s;
 	}
 
-	private TextButton.TextButtonStyle sharpButton(
-			BitmapFont font,
-			Color up, Color over, Color down, Color border, Color disabled,
+	private TextButton.TextButtonStyle solidRoundedButton(
+			BitmapFont font, int radius,
+			Color up, Color over, Color down, Color disabled,
 			Color ink, Color disabledInk) {
 		TextButton.TextButtonStyle s = new TextButton.TextButtonStyle();
-		s.up = border.a > 0.01f ? sharpBordered(up, border) : solid.tint(up);
-		s.over = border.a > 0.01f ? sharpBordered(over, border) : solid.tint(over);
-		s.down = border.a > 0.01f ? sharpBordered(down, border) : solid.tint(down);
-		s.disabled = border.a > 0.01f ? sharpBordered(disabled, cRule) : solid.tint(disabled);
+		s.up = round(radius, up);
+		s.over = round(radius, over);
+		s.down = round(radius, down);
+		s.disabled = round(radius, disabled);
 		s.font = font;
 		s.fontColor = ink;
+		s.overFontColor = ink;
+		s.downFontColor = ink;
+		s.disabledFontColor = disabledInk;
+		return s;
+	}
+
+	private TextButton.TextButtonStyle roundedButton(
+			BitmapFont font, int radius,
+			Color up, Color over, Color down, Color border, Color disabled,
+			Color ink, Color overInk, Color disabledInk) {
+		TextButton.TextButtonStyle s = new TextButton.TextButtonStyle();
+		final boolean hasBorder = border != null && border.a > 0.01f;
+		s.up = hasBorder ? roundedBordered(radius, up, border) : (up.a > 0.01f ? round(radius, up) : transparentDrawable);
+		s.over = hasBorder ? roundedBordered(radius, over, border) : (over.a > 0.01f ? round(radius, over) : transparentDrawable);
+		s.down = hasBorder ? roundedBordered(radius, down, border) : (down.a > 0.01f ? round(radius, down) : transparentDrawable);
+		s.disabled = hasBorder ? roundedBordered(radius, disabled, cRule) : (disabled.a > 0.01f ? round(radius, disabled) : transparentDrawable);
+		s.font = font;
+		s.fontColor = ink;
+		s.overFontColor = overInk;
+		s.downFontColor = overInk;
 		s.disabledFontColor = disabledInk;
 		return s;
 	}
@@ -340,6 +423,8 @@ final class MenuTheme implements Disposable {
 		s.disabled = slanted(disabled);
 		s.font = font;
 		s.fontColor = ink;
+		s.overFontColor = ink;
+		s.downFontColor = ink;
 		s.disabledFontColor = disabledInk;
 		return s;
 	}
@@ -390,39 +475,129 @@ final class MenuTheme implements Disposable {
 		return new LayeredDrawable(fillDraw, borderDraw);
 	}
 
+	/**
+	 * Anti-aliased rounded fill + crisp 1px rounded border for radii 4, 5, 6, 8, 10, 12.
+	 */
+	Drawable roundedBordered(int radius, Color fill, Color border) {
+		final Drawable fillDraw = round(radius, fill);
+		if (atlas == null || border == null || border.a <= 0.005f) {
+			return fillDraw;
+		}
+		final int rx, ry, sz, split;
+		if (radius <= 4) {
+			rx = BORDER_R4_X; ry = BORDER_R4_Y; sz = BORDER_R4_SZ; split = 5;
+		} else if (radius == 5) {
+			rx = BORDER_R5_X; ry = BORDER_R5_Y; sz = BORDER_R5_SZ; split = 6;
+		} else if (radius <= 6) {
+			rx = BORDER_R6_X; ry = BORDER_R6_Y; sz = BORDER_R6_SZ; split = 7;
+		} else if (radius <= 8) {
+			rx = BORDER_R8_X; ry = BORDER_R8_Y; sz = BORDER_R8_SZ; split = 9;
+		} else if (radius <= 10) {
+			rx = BORDER_R10_X; ry = BORDER_R10_Y; sz = BORDER_R10_SZ; split = 11;
+		} else {
+			rx = BORDER_R12_X; ry = BORDER_R12_Y; sz = BORDER_R12_SZ; split = 13;
+		}
+		final NinePatch borderPatch = new NinePatch(new TextureRegion(atlas, rx, ry, sz, sz), split, split, split, split);
+		borderPatch.setColor(border);
+		borderPatch.setPadding(0, 0, 0, 0);
+		final NinePatchDrawable borderDraw = new NinePatchDrawable(borderPatch);
+		borderDraw.setMinWidth(0);
+		borderDraw.setMinHeight(0);
+		return new LayeredDrawable(fillDraw, borderDraw);
+	}
+
+	/**
+	 * Elevated rounded card surface with subtle soft drop shadow behind it (zero layout offset).
+	 */
+	Drawable cardWithShadow(int radius, Color fill, Color border) {
+		final Drawable card = roundedBordered(radius, fill, border);
+		if (atlas == null) {
+			return card;
+		}
+		final boolean light = mode == PaletteMode.LIGHT;
+		final Color shadowColor = light ? rgba(30, 43, 61, 0.06f) : rgba(0, 0, 0, 0.24f);
+		final NinePatch shadowPatch = new NinePatch(
+				new TextureRegion(atlas, CARD_SHADOW_X, CARD_SHADOW_Y, CARD_SHADOW_SZ, CARD_SHADOW_SZ),
+				15, 15, 15, 15);
+		shadowPatch.setColor(shadowColor);
+		shadowPatch.setPadding(0, 0, 0, 0);
+		final NinePatchDrawable shadowDraw = new NinePatchDrawable(shadowPatch);
+		shadowDraw.setMinWidth(0);
+		shadowDraw.setMinHeight(0);
+		return new ShadowedCardDrawable(shadowDraw, card);
+	}
+
 	Drawable keycapDrawable(Color fill, Color border, boolean thickBorder) {
-		final Drawable fillDraw = round(5, fill);
+		return keycapDrawable(fill, border, border, thickBorder);
+	}
+
+	/**
+	 * Tactile r=6 rounded piano keycap with crisp 3px darker bottom lip + 1px rim (or 2px lock ring).
+	 */
+	Drawable keycapDrawable(Color fill, Color border, Color bottomLip, boolean thickBorder) {
+		final Drawable fillDraw = round(6, fill);
 		if (atlas == null) {
 			return fillDraw;
 		}
-		final int regionX = thickBorder ? 156 : 132;
-		final NinePatch rimPatch = new NinePatch(new TextureRegion(atlas, regionX, 356, 20, 20), 6, 6, 6, 6);
+		final NinePatch lipPatch = new NinePatch(
+				new TextureRegion(atlas, KEY_LIP_R6_X, KEY_LIP_R6_Y, KEY_LIP_R6_SZ, KEY_LIP_R6_SZ),
+				7, 7, 7, 7);
+		lipPatch.setColor(bottomLip != null ? bottomLip : border);
+		lipPatch.setPadding(0, 0, 0, 0);
+		final NinePatchDrawable lipDraw = new NinePatchDrawable(lipPatch);
+		lipDraw.setMinWidth(0);
+		lipDraw.setMinHeight(0);
+
+		final int rimX = thickBorder ? LOCK_RIM_R6_X : BORDER_R6_X;
+		final int rimY = thickBorder ? LOCK_RIM_R6_Y : BORDER_R6_Y;
+		final int rimSz = thickBorder ? LOCK_RIM_R6_SZ : BORDER_R6_SZ;
+		final int rimSplit = thickBorder ? 8 : 7;
+		final NinePatch rimPatch = new NinePatch(
+				new TextureRegion(atlas, rimX, rimY, rimSz, rimSz),
+				rimSplit, rimSplit, rimSplit, rimSplit);
 		rimPatch.setColor(border);
 		rimPatch.setPadding(0, 0, 0, 0);
 		final NinePatchDrawable rimDraw = new NinePatchDrawable(rimPatch);
 		rimDraw.setMinWidth(0);
 		rimDraw.setMinHeight(0);
-		return new LayeredDrawable(fillDraw, rimDraw);
+
+		return new TriLayerDrawable(fillDraw, lipDraw, rimDraw);
 	}
 
+	/**
+	 * Anti-aliased 10-degree slanted parallelogram pill with 3px corner rounding and
+	 * safe 10px horizontal padding baked in so letters NEVER clip against slanted edges.
+	 */
 	Drawable slanted(Color color) {
 		if (atlas == null) {
-			return solid.tint(color);
+			final Drawable d = solid.tint(color);
+			d.setLeftWidth(10f);
+			d.setRightWidth(10f);
+			d.setMinWidth(0f);
+			d.setMinHeight(0f);
+			return d;
 		}
-		final NinePatch patch = new NinePatch(new TextureRegion(atlas, 192, 356, 64, 36), 10, 10, 4, 4);
+		final NinePatch patch = new NinePatch(
+				new TextureRegion(atlas, SLANT_X, SLANT_Y, SLANT_W, SLANT_H),
+				12, 12, 5, 5);
 		patch.setColor(color);
-		patch.setPadding(0, 0, 0, 0);
+		patch.setPadding(10f, 10f, 0f, 0f);
 		final NinePatchDrawable out = new NinePatchDrawable(patch);
-		out.setMinWidth(0);
-		out.setMinHeight(0);
+		out.setLeftWidth(10f);
+		out.setRightWidth(10f);
+		out.setTopHeight(0f);
+		out.setBottomHeight(0f);
+		out.setMinWidth(0f);
+		out.setMinHeight(0f);
 		return out;
 	}
 
 	Drawable round(int radius, Color color) {
 		if (atlas == null) return solid.tint(color);
-		int size = radius * 2 + 3;
-		NinePatch patch = new NinePatch(new TextureRegion(atlas, radius * 42, 2, size, size),
-				radius + 1, radius + 1, radius + 1, radius + 1);
+		final int clampedR = Math.max(3, Math.min(16, radius));
+		int size = clampedR * 2 + 3;
+		NinePatch patch = new NinePatch(new TextureRegion(atlas, clampedR * 42, 2, size, size),
+				clampedR + 1, clampedR + 1, clampedR + 1, clampedR + 1);
 		patch.setColor(color);
 		patch.setPadding(0, 0, 0, 0);
 		NinePatchDrawable out = new NinePatchDrawable(patch);
@@ -452,6 +627,14 @@ final class MenuTheme implements Disposable {
 
 	Image waveform() {
 		Image image = atlas == null ? new Image() : new Image(new TextureRegion(atlas, 0, 200, 460, 100));
+		image.setTouchable(Touchable.disabled);
+		return image;
+	}
+
+	/** Ready-to-place top-right dot-grid accent tinted to the active E Light / F Dark palette. */
+	Image dotGridImage() {
+		Image image = atlas == null ? new Image() : new Image(dotGrid);
+		image.setColor(mode == PaletteMode.LIGHT ? Color.WHITE : new Color(1f, 1f, 1f, 0.45f));
 		image.setTouchable(Touchable.disabled);
 		return image;
 	}
@@ -486,6 +669,47 @@ final class MenuTheme implements Disposable {
 		public void draw(Batch batch, float x, float y, float width, float height) {
 			base.draw(batch, x, y, width, height);
 			overlay.draw(batch, x, y, width, height);
+		}
+	}
+
+	private static final class TriLayerDrawable extends BaseDrawable {
+		private final Drawable base;
+		private final Drawable mid;
+		private final Drawable top;
+
+		TriLayerDrawable(Drawable base, Drawable mid, Drawable top) {
+			this.base = base;
+			this.mid = mid;
+			this.top = top;
+			setMinWidth(0f);
+			setMinHeight(0f);
+		}
+
+		@Override
+		public void draw(Batch batch, float x, float y, float width, float height) {
+			base.draw(batch, x, y, width, height);
+			mid.draw(batch, x, y, width, height);
+			top.draw(batch, x, y, width, height);
+		}
+	}
+
+	/** Paints a subtle soft drop shadow cleanly behind a rounded card without altering layout bounds. */
+	private static final class ShadowedCardDrawable extends BaseDrawable {
+		private final Drawable shadowDraw;
+		private final Drawable cardDraw;
+
+		ShadowedCardDrawable(Drawable shadowDraw, Drawable cardDraw) {
+			this.shadowDraw = shadowDraw;
+			this.cardDraw = cardDraw;
+			setMinWidth(0f);
+			setMinHeight(0f);
+		}
+
+		@Override
+		public void draw(Batch batch, float x, float y, float width, float height) {
+			// LibGDX Y-up: shift shadow 2px down and 3px outward for soft elevation halo
+			shadowDraw.draw(batch, x - 3f, y - 5f, width + 6f, height + 6f);
+			cardDraw.draw(batch, x, y, width, height);
 		}
 	}
 
@@ -537,10 +761,10 @@ final class MenuTheme implements Disposable {
 	}
 
 	private static Texture makeAtlas() {
-		Pixmap pix = new Pixmap(720, 512, Pixmap.Format.RGBA8888);
+		Pixmap pix = new Pixmap(ATLAS_W, ATLAS_H, Pixmap.Format.RGBA8888);
 		pix.setBlending(Pixmap.Blending.None);
 		try {
-			// y = 2..36: rounded NinePatch masks (r = 3..16) and solid 1x1 white pixel at (16*42+17, 19)
+			// y = 2..36, x = 0..719: rounded NinePatch solid masks (r = 3..16) + 1x1 white at (689, 19)
 			for (int r = 3; r <= 16; r++) {
 				final int size = 2 * r + 3;
 				for (int y = 0; y < size; y++) {
@@ -552,6 +776,26 @@ final class MenuTheme implements Disposable {
 					}
 				}
 			}
+
+			// y = 4..32, x = 732..942: anti-aliased rounded 1px borders (r = 4, 5, 6, 8, 10, 12),
+			// 2px lock ring (r = 6), and 3px tactile bottom lip (r = 6)
+			drawRoundedBorderMask(pix, BORDER_R4_X, BORDER_R4_Y, BORDER_R4_SZ, 4.0, 1.15);
+			drawRoundedBorderMask(pix, BORDER_R5_X, BORDER_R5_Y, BORDER_R5_SZ, 5.0, 1.15);
+			drawRoundedBorderMask(pix, BORDER_R6_X, BORDER_R6_Y, BORDER_R6_SZ, 6.0, 1.15);
+			drawRoundedBorderMask(pix, BORDER_R8_X, BORDER_R8_Y, BORDER_R8_SZ, 8.0, 1.15);
+			drawRoundedBorderMask(pix, BORDER_R10_X, BORDER_R10_Y, BORDER_R10_SZ, 10.0, 1.15);
+			drawRoundedBorderMask(pix, BORDER_R12_X, BORDER_R12_Y, BORDER_R12_SZ, 12.0, 1.15);
+			drawRoundedBorderMask(pix, LOCK_RIM_R6_X, LOCK_RIM_R6_Y, LOCK_RIM_R6_SZ, 6.0, 2.25);
+			drawKeycapBottomLipMask(pix, KEY_LIP_R6_X, KEY_LIP_R6_Y, KEY_LIP_R6_SZ, 6.0, 3.0);
+
+			// y = 48..83, x = 732..767: soft rounded-10px drop-shadow mask (36x36)
+			drawSoftShadowMask(pix, CARD_SHADOW_X, CARD_SHADOW_Y, CARD_SHADOW_SZ, 10.0, 4.5);
+
+			// y = 96..131, x = 732..807: anti-aliased 10-degree slanted parallelogram pill with 3px corner rounding (76x36)
+			drawSlantedPillMask(pix, SLANT_X, SLANT_Y, SLANT_W, SLANT_H, 3.0);
+
+			// y = 200..309, x = 740..959: radial dot-grid with diagonal top-right alpha falloff (220x110)
+			drawDotGridMask(pix, DOT_GRID_X, DOT_GRID_Y, DOT_GRID_W, DOT_GRID_H);
 
 			// y = 48..191 (0..19) & y = 432..503 (20..29): 72x72 icons
 			pix.setColor(Color.WHITE);
@@ -597,7 +841,7 @@ final class MenuTheme implements Disposable {
 			// y = 356..423, x = 4..71: 68x68 anti-aliased vinyl turntable disc
 			drawTurntableDisc(pix, 4, 356, 68);
 
-			// y = 356..371, x = 108..123: crisp 1px sharp rect border frame (16x16)
+			// y = 356..371, x = 108..123: legacy 1px sharp rect border frame (16x16)
 			for (int y = 0; y < 16; y++) {
 				for (int x = 0; x < 16; x++) {
 					if (x == 0 || x == 15 || y == 0 || y == 15) {
@@ -605,15 +849,6 @@ final class MenuTheme implements Disposable {
 					}
 				}
 			}
-
-			// y = 356..375, x = 132..151: crisp 1px rounded-5px keycap border frame (20x20)
-			drawRoundedBorderMask(pix, 132, 356, 20, 5.0, 1.25);
-
-			// y = 356..375, x = 156..175: crisp 2px rounded-5px locked keycap border frame (20x20)
-			drawRoundedBorderMask(pix, 156, 356, 20, 5.0, 2.25);
-
-			// y = 356..391, x = 192..255: strictly-inset 10-degree slanted parallelogram pill (64x36)
-			drawSlantedPillMask(pix, 192, 356, 64, 36);
 
 			Texture texture = new Texture(pix, true);
 			texture.setFilter(Texture.TextureFilter.MipMapLinearLinear, Texture.TextureFilter.Linear);
@@ -632,14 +867,9 @@ final class MenuTheme implements Disposable {
 				double qx = Math.abs(x - half) - bx;
 				double qy = Math.abs(y - half) - by;
 				double sd = Math.hypot(Math.max(qx, 0.0), Math.max(qy, 0.0)) + Math.min(Math.max(qx, qy), 0.0) - r;
-				// Outer edge at sd = 0, inner edge at sd = -stroke
-				double outerCov = Math.min(1.0, Math.max(0.0, 0.5 - sd));
-				double innerCov = Math.min(1.0, Math.max(0.0, 0.5 - (-sd - stroke)));
-				double cov = Math.max(0.0, outerCov - (1.0 - innerCov));
-				// Simpler exact band: sd in [-stroke, 0]
 				double band = Math.min(Math.min(1.0, Math.max(0.0, 0.5 - sd)),
 						Math.min(1.0, Math.max(0.0, sd + stroke + 0.5)));
-				int a = (int) Math.round(255.0 * Math.max(0.0, Math.min(1.0, Math.max(cov * 0.0, band))));
+				int a = (int) Math.round(255.0 * Math.max(0.0, Math.min(1.0, band)));
 				if (a > 0) {
 					pix.drawPixel(ox + x, oy + y, 0xffffff00 | a);
 				}
@@ -648,26 +878,120 @@ final class MenuTheme implements Disposable {
 	}
 
 	/**
-	 * Anti-aliased 10-degree slanted parallelogram pill strictly inset inside {@code [0, w) x [0, h)}
-	 * so button hitboxes never grow or overlap neighboring controls.
+	 * Anti-aliased bottom-lip mask (strictly inside the rounded-r keycap silhouette, bottom {@code lipHeight} px).
+	 * In Pixmap coordinates y=0 is top and y=size-1 is bottom, so the bottom 7px NinePatch strip keeps
+	 * the lip height crisp and unstretched across all keycap heights.
 	 */
-	private static void drawSlantedPillMask(Pixmap pix, int ox, int oy, int w, int h) {
-		final double slope = Math.tan(Math.toRadians(10.0)); // ~0.1763
-		final double skew = (h - 2.0) * slope; // ~6.0 px
-		for (int y = 0; y < h; y++) {
-			// Pixmap y=0 is top; top shifts right (+skew), bottom shifts left (0)
-			final double tTop = 1.0 - (y + 0.5) / h;
-			final double leftEdge = 1.0 + skew * tTop;
-			final double rightEdge = (w - 1.0) - skew * (1.0 - tTop);
-			final double yCov = Math.min(1.0, Math.min(y + 0.5, h - y - 0.5));
-			for (int x = 0; x < w; x++) {
-				final double px = x + 0.5;
-				final double leftCov = Math.min(1.0, Math.max(0.0, px - leftEdge + 0.5));
-				final double rightCov = Math.min(1.0, Math.max(0.0, rightEdge - px + 0.5));
-				final double cov = Math.min(yCov, Math.min(leftCov, rightCov));
+	private static void drawKeycapBottomLipMask(Pixmap pix, int ox, int oy, int size, double r, double lipHeight) {
+		final double half = (size - 1) * 0.5;
+		final double bx = half - r;
+		final double by = half - r;
+		final double lipTopY = (size - 1) - lipHeight + 0.5;
+		for (int y = 0; y < size; y++) {
+			final double lipCov = Math.min(1.0, Math.max(0.0, (y + 0.5) - lipTopY));
+			if (lipCov <= 0.0) {
+				continue;
+			}
+			for (int x = 0; x < size; x++) {
+				double qx = Math.abs(x - half) - bx;
+				double qy = Math.abs(y - half) - by;
+				double sd = Math.hypot(Math.max(qx, 0.0), Math.max(qy, 0.0)) + Math.min(Math.max(qx, qy), 0.0) - r;
+				double shapeCov = Math.min(1.0, Math.max(0.0, 0.5 - sd));
+				int a = (int) Math.round(255.0 * Math.max(0.0, Math.min(1.0, shapeCov * lipCov)));
+				if (a > 0) {
+					pix.drawPixel(ox + x, oy + y, 0xffffff00 | a);
+				}
+			}
+		}
+	}
+
+	/** Soft radial falloff rounded-box shadow mask for elevated Stitch cards. */
+	private static void drawSoftShadowMask(Pixmap pix, int ox, int oy, int size, double r, double blur) {
+		final double half = (size - 1) * 0.5;
+		final double innerHalf = half - blur;
+		final double bx = Math.max(0.0, innerHalf - r);
+		final double by = Math.max(0.0, innerHalf - r);
+		for (int y = 0; y < size; y++) {
+			for (int x = 0; x < size; x++) {
+				double qx = Math.abs(x - half) - bx;
+				double qy = Math.abs(y - half) - by;
+				double sd = Math.hypot(Math.max(qx, 0.0), Math.max(qy, 0.0)) + Math.min(Math.max(qx, qy), 0.0) - r;
+				double cov;
+				if (sd <= 0.0) {
+					cov = 1.0;
+				} else if (sd >= blur) {
+					cov = 0.0;
+				} else {
+					double t = 1.0 - sd / blur;
+					cov = t * t * (3.0 - 2.0 * t); // smoothstep falloff
+				}
 				int a = (int) Math.round(255.0 * Math.max(0.0, Math.min(1.0, cov)));
 				if (a > 0) {
 					pix.drawPixel(ox + x, oy + y, 0xffffff00 | a);
+				}
+			}
+		}
+	}
+
+	/**
+	 * Anti-aliased 10-degree slanted parallelogram pill with {@code cornerR} corner rounding,
+	 * strictly inset inside {@code [0, w) x [0, h)} so hitboxes never bleed into neighbors.
+	 */
+	private static void drawSlantedPillMask(Pixmap pix, int ox, int oy, int w, int h, double cornerR) {
+		final double slope = Math.tan(Math.toRadians(10.0)); // ~0.1763
+		final double skew = (h - 2.0) * slope; // ~6.0 px
+		final double rectW = (w - 2.0) - skew;
+		final double rectH = h - 2.0;
+		final double cx = 1.0 + rectW * 0.5;
+		final double cy = 1.0 + rectH * 0.5;
+		final double bx = rectW * 0.5 - cornerR;
+		final double by = rectH * 0.5 - cornerR;
+		for (int y = 0; y < h; y++) {
+			final double py = y + 0.5;
+			final double tTop = 1.0 - py / h;
+			final double shift = skew * tTop;
+			for (int x = 0; x < w; x++) {
+				final double ux = (x + 0.5) - shift;
+				final double qx = Math.abs(ux - cx) - bx;
+				final double qy = Math.abs(py - cy) - by;
+				final double sd = Math.hypot(Math.max(qx, 0.0), Math.max(qy, 0.0))
+						+ Math.min(Math.max(qx, qy), 0.0) - cornerR;
+				final double cov = Math.min(1.0, Math.max(0.0, 0.5 - sd));
+				int a = (int) Math.round(255.0 * cov);
+				if (a > 0) {
+					pix.drawPixel(ox + x, oy + y, 0xffffff00 | a);
+				}
+			}
+		}
+	}
+
+	/**
+	 * Procedural radial dot-grid matching Stitch {@code .ba-dot-grid}: 1.15px radius dots
+	 * spaced 14px apart with diagonal top-right to bottom-left alpha falloff.
+	 */
+	private static void drawDotGridMask(Pixmap pix, int ox, int oy, int w, int h) {
+		final double spacing = 14.0;
+		final double dotR = 1.15;
+		for (int y = 0; y < h; y++) {
+			final double ny = y / (double) (h - 1); // 0 = top, 1 = bottom
+			for (int x = 0; x < w; x++) {
+				final double nx = x / (double) (w - 1); // 0 = left, 1 = right
+				// Linear gradient 225deg from top-right (nx=1, ny=0) -> fading to 0 by 72% diagonal
+				final double diag = ((1.0 - nx) + ny) * 0.5;
+				final double gradAlpha = Math.max(0.0, Math.min(1.0, (0.72 - diag) / 0.72)) * 0.45;
+				if (gradAlpha <= 0.002) {
+					continue;
+				}
+				final double gx = ((x + 0.5) % spacing) - spacing * 0.5;
+				final double gy = ((y + 0.5) % spacing) - spacing * 0.5;
+				final double dist = Math.hypot(gx, gy);
+				final double dotCov = Math.min(1.0, Math.max(0.0, dotR + 0.45 - dist));
+				if (dotCov > 0.0) {
+					int a = (int) Math.round(255.0 * dotCov * gradAlpha);
+					if (a > 0) {
+						// #94A3B8 slate-400 dots with diagonal alpha baked in
+						pix.drawPixel(ox + x, oy + y, 0x94a3b800 | a);
+					}
 				}
 			}
 		}

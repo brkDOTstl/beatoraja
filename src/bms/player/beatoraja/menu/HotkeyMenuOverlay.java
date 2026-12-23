@@ -9,74 +9,57 @@ import java.util.Objects;
 
 import com.badlogic.gdx.Gdx;
 import com.badlogic.gdx.graphics.Color;
-import com.badlogic.gdx.graphics.Pixmap;
-import com.badlogic.gdx.graphics.Texture;
 import com.badlogic.gdx.graphics.g2d.BitmapFont;
 import com.badlogic.gdx.graphics.g2d.GlyphLayout;
-import com.badlogic.gdx.math.Matrix4;
-import com.badlogic.gdx.graphics.g2d.TextureRegion;
 import com.badlogic.gdx.graphics.g2d.freetype.FreeTypeFontGenerator;
+import com.badlogic.gdx.math.Matrix4;
 import com.badlogic.gdx.scenes.scene2d.Actor;
 import com.badlogic.gdx.scenes.scene2d.InputEvent;
 import com.badlogic.gdx.scenes.scene2d.InputListener;
 import com.badlogic.gdx.scenes.scene2d.Stage;
 import com.badlogic.gdx.scenes.scene2d.Touchable;
+import com.badlogic.gdx.scenes.scene2d.ui.Image;
 import com.badlogic.gdx.scenes.scene2d.ui.Label;
 import com.badlogic.gdx.scenes.scene2d.ui.ScrollPane;
 import com.badlogic.gdx.scenes.scene2d.ui.Table;
 import com.badlogic.gdx.scenes.scene2d.ui.TextButton;
 import com.badlogic.gdx.scenes.scene2d.utils.ChangeListener;
 import com.badlogic.gdx.scenes.scene2d.utils.Drawable;
-import com.badlogic.gdx.scenes.scene2d.utils.TextureRegionDrawable;
 import com.badlogic.gdx.utils.Align;
 import com.badlogic.gdx.utils.Disposable;
 import com.badlogic.gdx.utils.viewport.ScreenViewport;
 
 import bms.player.beatoraja.Config;
 import bms.player.beatoraja.MainController;
+import bms.player.beatoraja.PlayerConfig;
 import bms.player.beatoraja.skin.CoreVisualSettings;
 import bms.player.beatoraja.skin.SystemFontFactory;
 
 /**
  * Compact, draggable, non-blocking LibGDX Scene2D floating overlay for the Hotkey Menu
- * ({@code 快捷键菜单}).
+ * (Stitch E Crisp Day / F Schale Dusk).
  *
- * <p>Kept self-contained and cleanly decoupled from {@code InGameMenuOverlay} so it never blocks
- * the playfield and can be independently themed.
+ * <p>Self-contained lifecycle with dual Light/Dark {@link MenuTheme} sharing a single procedural
+ * atlas so it never blocks the playfield and tracks live theme/language switches automatically.
  */
 public final class HotkeyMenuOverlay implements Disposable {
-
-	private static final Color COLOR_BORDER = Color.valueOf("26364cff");
-	private static final Color COLOR_BG = Color.valueOf("101722f2");
-	private static final Color COLOR_TITLE_BG = Color.valueOf("141c27f7");
-	private static final Color COLOR_SECTION_BG = Color.valueOf("1b2534f0");
-	private static final Color COLOR_ROW_BG = Color.valueOf("1d293ae6");
 
 	private final MainController main;
 	private final HotkeyMenuController controller;
 	private final Stage stage;
-	private final BitmapFont font;
-	private final Texture pixel;
-	private final TextureRegionDrawable whiteDrawable;
-
-	private final Label.LabelStyle titleStyle;
-	private final Label.LabelStyle bodyStyle;
-	private final Label.LabelStyle mutedStyle;
-	private final Label.LabelStyle accentStyle;
-	private final Label.LabelStyle successStyle;
-	private final Label.LabelStyle warnStyle;
-	private final Label.LabelStyle errorStyle;
-
-	private final TextButton.TextButtonStyle buttonStyle;
-	private final TextButton.TextButtonStyle primaryButtonStyle;
-	private final TextButton.TextButtonStyle compactButtonStyle;
-	private final ScrollPane.ScrollPaneStyle scrollStyle;
+	private final BitmapFont bodyFont;
+	private final BitmapFont titleFont;
+	private final BitmapFont smallFont;
+	private final MenuTheme darkTheme;
+	private final MenuTheme lightTheme;
+	private MenuTheme theme;
 
 	private final Table root;
 	private final Table contentFrame;
 	private ScrollPane activeScrollPane;
 	private HotkeyMenuController.Tab lastBuiltTab;
 	private MenuI18n.UiLanguage lastBuiltLanguage;
+	private boolean lastBuiltLightTheme;
 	private int lastViewportWidth;
 	private int lastViewportHeight;
 	private boolean disposed;
@@ -85,7 +68,7 @@ public final class HotkeyMenuOverlay implements Disposable {
 	private BitmapFont hintFont;
 	private int hintFontSize;
 
-	/** Retain the Wave 3 constructor for callers without coupling the two panels' styles. */
+	/** Retain the Wave 3 constructor for callers without coupling the two panels' lifecycles. */
 	public HotkeyMenuOverlay(MainController main, HotkeyMenuController controller, InGameMenuOverlay menu) {
 		this(main, controller);
 	}
@@ -96,51 +79,33 @@ public final class HotkeyMenuOverlay implements Disposable {
 		this.stage = new Stage(new ScreenViewport());
 
 		final Config config = main.getConfig();
-		this.font = createMenuFont(config != null ? config.getSystemfontpath() : null, 15);
+		final String fontPath = config != null ? config.getSystemfontpath() : null;
+		this.bodyFont = createMenuFont(fontPath, 14);
+		this.titleFont = createMenuFont(fontPath, 16);
+		this.smallFont = createMenuFont(fontPath, 12);
 		updateHintFont();
 
-		final Pixmap pixmap = new Pixmap(1, 1, Pixmap.Format.RGBA8888);
-		try {
-			pixmap.setColor(Color.WHITE);
-			pixmap.fill();
-			this.pixel = new Texture(pixmap);
-		} finally {
-			pixmap.dispose();
-		}
-		this.whiteDrawable = new TextureRegionDrawable(new TextureRegion(pixel));
-
-		this.titleStyle = new Label.LabelStyle(font, Color.valueOf("f1f5f9"));
-		this.bodyStyle = new Label.LabelStyle(font, Color.valueOf("f1f5f9"));
-		this.mutedStyle = new Label.LabelStyle(font, Color.valueOf("72859e"));
-		this.accentStyle = new Label.LabelStyle(font, Color.valueOf("38bdf8"));
-		this.successStyle = new Label.LabelStyle(font, Color.valueOf("38bdf8"));
-		this.warnStyle = new Label.LabelStyle(font, Color.valueOf("facc15"));
-		this.errorStyle = new Label.LabelStyle(font, Color.valueOf("f87171"));
-
-		this.buttonStyle = makeButtonStyle("243246", "2f415b", "1a2434", "182230", Color.valueOf("f1f5f9"), Color.valueOf("64748b"));
-		this.primaryButtonStyle = makeButtonStyle("38bdf8", "56c8fa", "0ea5e9", "182230", Color.valueOf("0b1220"), Color.valueOf("64748b"));
-		this.compactButtonStyle = makeButtonStyle("1f2c3f", "2f415b", "182230", "182230", Color.valueOf("a8b9ce"), Color.valueOf("64748b"));
-
-		final Drawable track = whiteDrawable.tint(Color.valueOf("141c27"));
-		final Drawable knob = whiteDrawable.tint(Color.valueOf("3b516e"));
-		track.setMinWidth(7f);
-		knob.setMinWidth(7f);
-		knob.setMinHeight(20f);
-		this.scrollStyle = new ScrollPane.ScrollPaneStyle(null, null, null, track, knob);
+		this.darkTheme = new MenuTheme(bodyFont, titleFont, smallFont, MenuTheme.PaletteMode.DARK);
+		this.lightTheme = MenuTheme.withSharedAtlas(darkTheme, MenuTheme.PaletteMode.LIGHT);
+		this.lastBuiltLightTheme = isLightThemeActive();
+		this.theme = lastBuiltLightTheme ? lightTheme : darkTheme;
 
 		this.root = new Table();
 		this.root.setFillParent(false);
-		this.root.setBackground(whiteDrawable.tint(COLOR_BORDER));
-		this.root.pad(1f);
+		this.root.setBackground(theme.cardBg);
 
 		this.contentFrame = new Table();
-		this.contentFrame.setBackground(whiteDrawable.tint(COLOR_BG));
-		this.contentFrame.top().left();
+		this.contentFrame.top().left().pad(12f, 14f, 10f, 14f);
 		this.root.add(contentFrame).grow();
 
 		this.root.setSize(controller.getPanelWidth(), controller.getPanelHeight());
 		this.root.setPosition(controller.getPanelX(), controller.getPanelY());
 		this.stage.addActor(root);
+	}
+
+	private boolean isLightThemeActive() {
+		final PlayerConfig pc = main.getPlayerConfig();
+		return pc != null && pc.isLightMenuTheme();
 	}
 
 	public Stage stage() {
@@ -210,7 +175,8 @@ public final class HotkeyMenuOverlay implements Disposable {
 		}
 		final HotkeyMenuController.Tab tab = controller.getActiveTab();
 		final MenuI18n.UiLanguage lang = MenuI18n.getActive();
-		if (controller.consumeDirty() || tab != lastBuiltTab || lang != lastBuiltLanguage) {
+		final boolean isLight = isLightThemeActive();
+		if (controller.consumeDirty() || tab != lastBuiltTab || lang != lastBuiltLanguage || isLight != lastBuiltLightTheme) {
 			rebuild();
 		}
 		stage.getViewport().apply();
@@ -232,24 +198,33 @@ public final class HotkeyMenuOverlay implements Disposable {
 		final float savedScrollY = (activeScrollPane != null && tab == lastBuiltTab) ? activeScrollPane.getScrollY() : 0f;
 		lastBuiltTab = tab;
 		lastBuiltLanguage = MenuI18n.getActive();
+		lastBuiltLightTheme = isLightThemeActive();
+		theme = lastBuiltLightTheme ? lightTheme : darkTheme;
 
+		root.setBackground(theme.cardBg);
 		contentFrame.clearChildren();
-		contentFrame.defaults().growX().spaceBottom(5f);
+		contentFrame.defaults().growX().spaceBottom(8f);
 
-		// 1. Draggable title bar
+		// 1. Draggable Stitch E/F header (HOTKEY pill + title + mode badge + rounded close)
 		final Table titleBar = new Table();
-		titleBar.setBackground(whiteDrawable.tint(COLOR_TITLE_BG));
-		titleBar.pad(6f, 8f, 6f, 6f);
+		titleBar.pad(0f, 0f, 4f, 0f);
 		titleBar.setTouchable(Touchable.enabled);
 
-		final Label titleLabel = new Label(MenuI18n.t("hotkey.ui.title"), titleStyle);
+		final Table leftTitle = new Table();
+		leftTitle.left();
+		leftTitle.setTouchable(Touchable.disabled);
+		leftTitle.add(tagPill("HOTKEY", theme.tagKicker, theme.kicker)).spaceRight(8f);
+		final Label titleLabel = new Label(MenuI18n.t("hotkey.ui.title"), theme.title);
 		titleLabel.setEllipsis(true);
-		final Label modeLabel = new Label("[" + controller.getActiveMode().name() + "]", accentStyle);
-		final TextButton closeButton = button("×", compactButtonStyle, controller::closeMenu);
+		leftTitle.add(titleLabel).growX().left().minWidth(0f);
 
-		titleBar.add(titleLabel).growX().left().minWidth(0f).spaceRight(6f);
-		titleBar.add(modeLabel).right().spaceRight(6f);
-		titleBar.add(closeButton).size(26f, 24f).right();
+		final Table modePill = tagPill(controller.getActiveMode().name(), theme.tagNeutral, theme.secondary);
+		modePill.setTouchable(Touchable.disabled);
+		final TextButton closeButton = button("×", theme.miniIconBtn, controller::closeMenu);
+
+		titleBar.add(leftTitle).growX().left().minWidth(0f).spaceRight(6f);
+		titleBar.add(modePill).right().spaceRight(6f);
+		titleBar.add(closeButton).size(26f, 26f).right();
 
 		titleBar.addListener(new InputListener() {
 			private float lastStageX;
@@ -294,22 +269,22 @@ public final class HotkeyMenuOverlay implements Disposable {
 		});
 		contentFrame.add(titleBar).growX().row();
 
-		// 2. Tab bar
-		final Table tabs = new Table();
-		tabs.pad(0f, 8f, 0f, 8f);
-		tabs.defaults().height(26f).spaceRight(4f).growX();
+		// 2. Stitch pill tab bar (SegmentedBar with skewed active blue pill)
+		final List<MenuWidgets.SegmentedBar.Option<HotkeyMenuController.Tab>> tabOptions = new ArrayList<>();
 		for (HotkeyMenuController.Tab t : HotkeyMenuController.Tab.values()) {
-			tabs.add(button(t.label(), t == tab ? primaryButtonStyle : buttonStyle, () -> {
-				controller.setActiveTab(t);
-				rebuild();
-			}));
+			tabOptions.add(new MenuWidgets.SegmentedBar.Option<>(t, t.label(), null));
 		}
-		contentFrame.add(tabs).growX().row();
+		final MenuWidgets.SegmentedBar<HotkeyMenuController.Tab> tabBar = new MenuWidgets.SegmentedBar<>(
+				theme, tabOptions, tab, 28f, nextTab -> {
+					controller.setActiveTab(nextTab);
+					rebuild();
+				}, true);
+		contentFrame.add(tabBar).growX().row();
 
-		// 3. Scrollable content body
+		// 3. Scrollable hairline-divided body
 		final Table body = new Table();
-		body.top().left().pad(4f, 8f, 4f, 8f);
-		body.defaults().growX().spaceBottom(5f);
+		body.top().left().pad(2f, 0f, 2f, 6f);
+		body.defaults().growX().spaceBottom(8f);
 
 		switch (tab) {
 			case VISUAL -> buildVisualBody(body);
@@ -317,24 +292,25 @@ public final class HotkeyMenuOverlay implements Disposable {
 			case HOTKEYS -> buildHotkeysBody(body);
 		}
 
-		final ScrollPane scroll = new ScrollPane(body, scrollStyle);
+		final ScrollPane scroll = new ScrollPane(body, theme.scroll);
+		scroll.setSmoothScrolling(false);
 		scroll.setScrollingDisabled(true, false);
 		scroll.setFadeScrollBars(false);
 		scroll.setOverscroll(false, false);
-		contentFrame.add(scroll).grow().minHeight(100f).row();
+		contentFrame.add(scroll).grow().minHeight(100f).spaceBottom(0f).row();
 		activeScrollPane = scroll;
 
-		// 4. Footer status + close hint
+		// 4. Clean hairline-separated footer (no heavy dark slab)
+		addHairline(contentFrame, 8f, 6f);
 		final Table footer = new Table();
-		footer.setBackground(whiteDrawable.tint(COLOR_SECTION_BG));
-		footer.pad(6f, 8f, 6f, 8f);
+		footer.defaults().growX();
 		final String status = controller.getStatusMessage();
 		if (status != null && !status.isEmpty()) {
-			final Label statusLabel = new Label(status, controller.isStatusError() ? errorStyle : successStyle);
+			final Label statusLabel = new Label(status, controller.isStatusError() ? theme.error : theme.accent);
 			statusLabel.setWrap(true);
-			footer.add(statusLabel).growX().left().spaceBottom(3f).row();
+			footer.add(statusLabel).growX().left().spaceBottom(4f).row();
 		}
-		final Label hint = new Label(MenuI18n.t("hotkey.ui.footerHint"), mutedStyle);
+		final Label hint = new Label(MenuI18n.t("hotkey.ui.footerHint"), theme.faint);
 		hint.setWrap(true);
 		footer.add(hint).growX().left();
 		contentFrame.add(footer).growX().spaceBottom(0f);
@@ -354,57 +330,63 @@ public final class HotkeyMenuOverlay implements Disposable {
 		final CoreVisualSettings v = controller.getCoreVisualSettings();
 
 		final Table group = sectionTable();
-		group.add(new Label(MenuI18n.t("hotkey.ui.visualGroup"), accentStyle)).left().row();
+		group.add(new Label(MenuI18n.t("hotkey.ui.visualGroup"), theme.kicker)).left().padBottom(4f).row();
 
-		addSteppedRow(group, MenuI18n.t("hotkey.ui.bombAlpha"), pct(v.getBombAlpha()),
+		addSteppedRow(group, MenuI18n.t("hotkey.ui.bombAlpha"), pct(v.getBombAlpha()), true, true,
 				() -> { controller.stepBombAlpha(-1); rebuild(); },
 				() -> { controller.stepBombAlpha(1); rebuild(); });
-		addSteppedRow(group, MenuI18n.t("hotkey.ui.bombScale"), pct(v.getBombScale()),
+		addSteppedRow(group, MenuI18n.t("hotkey.ui.bombScale"), pct(v.getBombScale()), true, false,
 				() -> { controller.stepBombScale(-1); rebuild(); },
 				() -> { controller.stepBombScale(1); rebuild(); });
-		addSteppedRow(group, MenuI18n.t("hotkey.ui.holdAlpha"), pct(v.getHoldAlpha()),
+		addSteppedRow(group, MenuI18n.t("hotkey.ui.holdAlpha"), pct(v.getHoldAlpha()), true, false,
 				() -> { controller.stepHoldAlpha(-1); rebuild(); },
 				() -> { controller.stepHoldAlpha(1); rebuild(); });
-		addSteppedRow(group, MenuI18n.t("hotkey.ui.holdScale"), pct(v.getHoldScale()),
+		addSteppedRow(group, MenuI18n.t("hotkey.ui.holdScale"), pct(v.getHoldScale()), true, false,
 				() -> { controller.stepHoldScale(-1); rebuild(); },
 				() -> { controller.stepHoldScale(1); rebuild(); });
 
 		// Translucent lane cover row with quick 50%/100% toggle
+		addHairline(group, 0f, 0f);
 		final Table lcRow = rowTable();
-		final Label lcLabel = new Label(MenuI18n.t("hotkey.ui.laneCover"), bodyStyle);
+		final Table lcLabelCol = new Table();
+		lcLabelCol.left();
+		final Label lcLabel = new Label(MenuI18n.t("hotkey.ui.laneCover"), theme.normal);
 		lcLabel.setEllipsis(true);
-		lcRow.add(lcLabel).growX().left().minWidth(0f).spaceRight(4f);
-		lcRow.add(button("-", compactButtonStyle, () -> { controller.stepLaneCoverAlpha(-1); rebuild(); })).size(24f, 24f);
-		final Label lcVal = new Label(pct(v.getLaneCoverAlpha()), bodyStyle);
+		lcLabelCol.add(lcLabel).minWidth(0f).left().spaceRight(6f);
+		lcLabelCol.add(liveTag()).left();
+		lcRow.add(lcLabelCol).growX().left().minWidth(0f).spaceRight(4f);
+		lcRow.add(button("-", theme.miniIconBtn, () -> { controller.stepLaneCoverAlpha(-1); rebuild(); })).size(24f, 24f);
+		final Label lcVal = new Label(pct(v.getLaneCoverAlpha()), theme.normal);
 		lcVal.setAlignment(Align.center);
-		lcRow.add(lcVal).width(46f);
-		lcRow.add(button("+", compactButtonStyle, () -> { controller.stepLaneCoverAlpha(1); rebuild(); })).size(24f, 24f);
-		lcRow.add(button(v.getLaneCoverAlpha() > 0.75f ? "50%" : "100%", buttonStyle, () -> {
+		lcRow.add(lcVal).width(44f);
+		lcRow.add(button("+", theme.miniIconBtn, () -> { controller.stepLaneCoverAlpha(1); rebuild(); })).size(24f, 24f);
+		lcRow.add(button(v.getLaneCoverAlpha() > 0.75f ? "50%" : "100%", theme.quiet, () -> {
 			controller.toggleTranslucentLaneCover();
 			rebuild();
-		})).size(44f, 24f).padLeft(4f);
+		})).size(42f, 24f).padLeft(4f);
 		group.add(lcRow).growX().row();
 
-		addToggleRow(group, MenuI18n.t("hotkey.ui.noBlink"), v.isNoBlink(), () -> {
+		addToggleRow(group, MenuI18n.t("hotkey.ui.noBlink"), v.isNoBlink(), true, () -> {
 			controller.toggleNoBlink();
 			rebuild();
 		});
-		addToggleRow(group, MenuI18n.t("hotkey.ui.pgreatFix"), v.isPgreatFix(), () -> {
+		addToggleRow(group, MenuI18n.t("hotkey.ui.pgreatFix"), v.isPgreatFix(), true, () -> {
 			controller.togglePgreatFix();
 			rebuild();
 		});
 
-		group.add(button(MenuI18n.t("hotkey.ui.resetVisual"), buttonStyle, () -> {
+		addVisualTuning(group, v);
+
+		group.add(button(MenuI18n.t("hotkey.ui.resetVisual"), theme.quiet, () -> {
 			controller.resetVisualDefaults();
 			rebuild();
-		})).height(26f).padTop(4f).row();
-		addVisualTuning(group, v);
+		})).height(28f).padTop(8f).row();
 		body.add(group).growX().row();
 	}
 
 	private void addVisualTuning(Table group, CoreVisualSettings settings) {
 		for (var tune : CoreVisualSettings.Tune.values()) {
-			addSteppedRow(group, MenuI18n.t("hotkey.tune." + tune.name()), tune.format(settings.get(tune)),
+			addSteppedRow(group, MenuI18n.t("hotkey.tune." + tune.name()), tune.format(settings.get(tune)), true, false,
 					() -> { controller.stepVisual(tune, -1); rebuild(); },
 					() -> { controller.stepVisual(tune, 1); rebuild(); });
 		}
@@ -412,61 +394,68 @@ public final class HotkeyMenuOverlay implements Disposable {
 
 	private void buildPlayTuningBody(Table body) {
 		final Table judgeGroup = sectionTable();
-		judgeGroup.add(new Label(MenuI18n.t("hotkey.ui.judgeGroup"), accentStyle)).left().row();
+		judgeGroup.add(new Label(MenuI18n.t("hotkey.ui.judgeGroup"), theme.kicker)).left().padBottom(4f).row();
 
 		final int jt = controller.getJudgeTimingMs();
 		final String jtText = (jt > 0 ? "+" : "") + jt + " ms";
 		final Table jtRow = rowTable();
-		jtRow.add(new Label(MenuI18n.t("hotkey.ui.judgeOffset"), bodyStyle)).growX().left();
-		jtRow.add(button("-5", compactButtonStyle, () -> { controller.stepJudgeTiming(-5); rebuild(); })).size(32f, 24f);
-		jtRow.add(button("-1", compactButtonStyle, () -> { controller.stepJudgeTiming(-1); rebuild(); })).size(28f, 24f);
-		final Label jtVal = new Label(jtText, accentStyle);
+		final Label jtLbl = new Label(MenuI18n.t("hotkey.ui.judgeOffset"), theme.normal);
+		jtLbl.setEllipsis(true);
+		jtRow.add(jtLbl).growX().left().minWidth(0f).spaceRight(4f);
+		jtRow.add(button("-5", theme.miniIconBtn, () -> { controller.stepJudgeTiming(-5); rebuild(); })).size(30f, 24f);
+		jtRow.add(button("-1", theme.miniIconBtn, () -> { controller.stepJudgeTiming(-1); rebuild(); })).size(26f, 24f);
+		final Label jtVal = new Label(jtText, theme.emphasis);
 		jtVal.setAlignment(Align.center);
-		jtRow.add(jtVal).width(66f);
-		jtRow.add(button("+1", compactButtonStyle, () -> { controller.stepJudgeTiming(1); rebuild(); })).size(28f, 24f);
-		jtRow.add(button("+5", compactButtonStyle, () -> { controller.stepJudgeTiming(5); rebuild(); })).size(32f, 24f);
+		jtRow.add(jtVal).width(60f);
+		jtRow.add(button("+1", theme.miniIconBtn, () -> { controller.stepJudgeTiming(1); rebuild(); })).size(26f, 24f);
+		jtRow.add(button("+5", theme.miniIconBtn, () -> { controller.stepJudgeTiming(5); rebuild(); })).size(30f, 24f);
 		judgeGroup.add(jtRow).growX().row();
 
-		addToggleRow(judgeGroup, MenuI18n.t("hotkey.ui.autoJudge"), controller.isAutoJudgeTimingEnabled(), () -> {
+		addToggleRow(judgeGroup, MenuI18n.t("hotkey.ui.autoJudge"), controller.isAutoJudgeTimingEnabled(), false, () -> {
 			controller.toggleAutoJudgeTiming();
 			rebuild();
 		});
 
+		addHairline(judgeGroup, 0f, 0f);
 		final Table algoRow = rowTable();
-		algoRow.add(new Label(MenuI18n.t("hotkey.ui.calAlgo"), bodyStyle)).growX().left();
-		algoRow.add(button("<", compactButtonStyle, () -> { controller.cycleAutoJudgeCalibrationMode(-1); rebuild(); })).size(24f, 24f);
-		final Label algoVal = new Label(controller.getAutoJudgeCalibrationModeLabel(), bodyStyle);
+		final Label algoLbl = new Label(MenuI18n.t("hotkey.ui.calAlgo"), theme.normal);
+		algoLbl.setEllipsis(true);
+		algoRow.add(algoLbl).growX().left().minWidth(0f).spaceRight(4f);
+		algoRow.add(button("<", theme.miniIconBtn, () -> { controller.cycleAutoJudgeCalibrationMode(-1); rebuild(); })).size(24f, 24f);
+		final Label algoVal = new Label(controller.getAutoJudgeCalibrationModeLabel(), theme.secondary);
 		algoVal.setAlignment(Align.center);
 		algoVal.setEllipsis(true);
-		algoRow.add(algoVal).width(138f);
-		algoRow.add(button(">", compactButtonStyle, () -> { controller.cycleAutoJudgeCalibrationMode(1); rebuild(); })).size(24f, 24f);
+		algoRow.add(algoVal).width(126f);
+		algoRow.add(button(">", theme.miniIconBtn, () -> { controller.cycleAutoJudgeCalibrationMode(1); rebuild(); })).size(24f, 24f);
 		judgeGroup.add(algoRow).growX().row();
 
 		final HotkeyMenuController.CalibratorStatus cal = controller.getCalibratorStatus();
-		final Table calRow = rowTable();
-		final Label calLabel = new Label(cal.summary(), cal.available() ? accentStyle : mutedStyle);
+		final Table calRow = new Table();
+		calRow.setBackground(theme.subCardBg);
+		calRow.pad(6f, 8f, 6f, 8f);
+		final Label calLabel = new Label(cal.summary(), cal.available() ? theme.accent : theme.faint);
 		calLabel.setWrap(true);
 		calRow.add(calLabel).growX().left().spaceRight(6f);
-		final TextButton resetCal = button(MenuI18n.t("hotkey.ui.reset"), compactButtonStyle, () -> {
+		final TextButton resetCal = button(MenuI18n.t("hotkey.ui.reset"), theme.quiet, () -> {
 			controller.resetAutoJudgeCalibrator();
 			rebuild();
 		});
 		resetCal.setDisabled(!cal.available());
-		calRow.add(resetCal).size(52f, 24f);
-		judgeGroup.add(calRow).growX().row();
+		calRow.add(resetCal).size(54f, 24f);
+		judgeGroup.add(calRow).growX().padTop(4f).row();
 		body.add(judgeGroup).growX().row();
 
 		final Table coverGroup = sectionTable();
-		coverGroup.add(new Label(MenuI18n.t("hotkey.ui.coverGroup"), accentStyle)).left().row();
-		addCoverRow(coverGroup, "SUDDEN+", controller.isLaneCoverEnabled(), controller.getLaneCover(),
+		coverGroup.add(new Label(MenuI18n.t("hotkey.ui.coverGroup"), theme.kicker)).left().padBottom(4f).row();
+		addCoverRow(coverGroup, "SUDDEN+", controller.isLaneCoverEnabled(), controller.getLaneCover(), true,
 				() -> { controller.toggleLaneCover(); rebuild(); },
 				() -> { controller.stepLaneCover(-1); rebuild(); },
 				() -> { controller.stepLaneCover(1); rebuild(); });
-		addCoverRow(coverGroup, "LIFT", controller.isLiftEnabled(), controller.getLift(),
+		addCoverRow(coverGroup, "LIFT", controller.isLiftEnabled(), controller.getLift(), false,
 				() -> { controller.toggleLift(); rebuild(); },
 				() -> { controller.stepLift(-1); rebuild(); },
 				() -> { controller.stepLift(1); rebuild(); });
-		addCoverRow(coverGroup, "HIDDEN", controller.isHiddenEnabled(), controller.getHidden(),
+		addCoverRow(coverGroup, "HIDDEN", controller.isHiddenEnabled(), controller.getHidden(), false,
 				() -> { controller.toggleHidden(); rebuild(); },
 				() -> { controller.stepHidden(-1); rebuild(); },
 				() -> { controller.stepHidden(1); rebuild(); });
@@ -475,106 +464,151 @@ public final class HotkeyMenuOverlay implements Disposable {
 
 	private void buildHotkeysBody(Table body) {
 		final Table group = sectionTable();
-		group.add(new Label(MenuI18n.t("hotkey.ui.hotkeysGroup"), accentStyle)).left().row();
-		addToggleRow(group, MenuI18n.t("hotkey.ui.enableHotkeys"), controller.isPlayHotkeysEnabled(), () -> {
+		group.add(new Label(MenuI18n.t("hotkey.ui.hotkeysGroup"), theme.kicker)).left().padBottom(4f).row();
+		addToggleRow(group, MenuI18n.t("hotkey.ui.enableHotkeys"), controller.isPlayHotkeysEnabled(), false, () -> {
 			controller.togglePlayHotkeysEnabled();
 			rebuild();
-		});
+		}, true);
 
 		for (HotkeyMenuController.HotkeySlotRow row : controller.getHotkeySlotRows()) {
+			addHairline(group, 0f, 0f);
 			final int digit = row.digit();
 			final Table line = rowTable();
-			final Label keyLbl = new Label(row.keyLabel(), bodyStyle);
-			line.add(keyLbl).width(78f).left();
-			line.add(button("<", compactButtonStyle, () -> { controller.stepHotkeyAction(digit, -1); rebuild(); })).size(24f, 24f);
-			final Label actLbl = new Label(row.actionLabel(), row.hasConflict() ? warnStyle : bodyStyle);
+			final Label keyLbl = new Label(row.keyLabel(), theme.normal);
+			line.add(keyLbl).width(74f).left();
+			line.add(button("<", theme.miniIconBtn, () -> { controller.stepHotkeyAction(digit, -1); rebuild(); })).size(24f, 24f);
+			final Label actLbl = new Label(row.actionLabel(), row.hasConflict() ? theme.hint : theme.normal);
 			actLbl.setAlignment(Align.center);
 			actLbl.setEllipsis(true);
 			line.add(actLbl).growX().minWidth(0f);
-			line.add(button(">", compactButtonStyle, () -> { controller.stepHotkeyAction(digit, 1); rebuild(); })).size(24f, 24f);
+			line.add(button(">", theme.miniIconBtn, () -> { controller.stepHotkeyAction(digit, 1); rebuild(); })).size(24f, 24f);
 			if (row.hasConflict()) {
 				line.row();
-				final Label badge = new Label(MenuI18n.tf("hotkey.ui.conflictNote", row.conflictBadge()), warnStyle);
+				final Table warnCap = new Table();
+				warnCap.setBackground(theme.capsuleWarn);
+				warnCap.pad(2f, 8f, 2f, 8f);
+				final Label badge = new Label(MenuI18n.tf("hotkey.ui.conflictNote", row.conflictBadge()), theme.hint);
 				badge.setWrap(true);
-				line.add(badge).colspan(4).growX().left().padTop(2f);
+				warnCap.add(badge).growX().left();
+				line.add(warnCap).colspan(4).growX().left().padTop(4f);
 			}
 			group.add(line).growX().row();
 		}
 
-		group.add(button(MenuI18n.t("hotkey.ui.resetHotkeys"), buttonStyle, () -> {
+		group.add(button(MenuI18n.t("hotkey.ui.resetHotkeys"), theme.quiet, () -> {
 			controller.resetHotkeysToDefaults();
 			rebuild();
-		})).height(26f).padTop(4f).row();
+		})).height(28f).padTop(8f).row();
 		body.add(group).growX().row();
 	}
 
 	private Table sectionTable() {
 		final Table t = new Table();
-		t.setBackground(whiteDrawable.tint(COLOR_SECTION_BG));
-		t.pad(7f);
-		t.defaults().growX().spaceBottom(4f);
+		t.defaults().growX();
 		return t;
 	}
 
 	private Table rowTable() {
 		final Table t = new Table();
-		t.setBackground(whiteDrawable.tint(COLOR_ROW_BG));
-		t.pad(4f, 6f, 4f, 6f);
-		t.defaults().space(3f);
+		t.setBackground(theme.row);
+		t.pad(5f, 4f, 5f, 4f);
+		t.defaults().space(4f);
 		return t;
 	}
 
-	private void addSteppedRow(Table parent, String label, String valueText, Runnable dec, Runnable inc) {
+	private void addSteppedRow(Table parent, String label, String valueText,
+			boolean showLiveTag, boolean firstRow, Runnable dec, Runnable inc) {
+		if (!firstRow) {
+			addHairline(parent, 0f, 0f);
+		}
 		final Table row = rowTable();
-		final Label lbl = new Label(label, bodyStyle);
+		final Table labelCol = new Table();
+		labelCol.left();
+		final Label lbl = new Label(label, theme.normal);
 		lbl.setEllipsis(true);
-		final Label val = new Label(valueText, bodyStyle);
+		labelCol.add(lbl).minWidth(0f).left().spaceRight(showLiveTag ? 6f : 0f);
+		if (showLiveTag) {
+			labelCol.add(liveTag()).left();
+		}
+		final Label val = new Label(valueText, theme.normal);
 		val.setAlignment(Align.center);
-		row.add(lbl).growX().left().minWidth(0f).spaceRight(4f);
-		row.add(button("-", compactButtonStyle, dec)).size(24f, 24f);
-		row.add(val).width(52f);
-		row.add(button("+", compactButtonStyle, inc)).size(24f, 24f);
+		row.add(labelCol).growX().left().minWidth(0f).spaceRight(4f);
+		row.add(button("-", theme.miniIconBtn, dec)).size(24f, 24f);
+		row.add(val).width(54f);
+		row.add(button("+", theme.miniIconBtn, inc)).size(24f, 24f);
 		parent.add(row).growX().row();
 	}
 
-	private void addToggleRow(Table parent, String label, boolean on, Runnable toggle) {
+	private void addToggleRow(Table parent, String label, boolean on, boolean showLiveTag, Runnable toggle) {
+		addToggleRow(parent, label, on, showLiveTag, toggle, false);
+	}
+
+	private void addToggleRow(Table parent, String label, boolean on, boolean showLiveTag,
+			Runnable toggle, boolean firstRow) {
+		if (!firstRow) {
+			addHairline(parent, 0f, 0f);
+		}
 		final Table row = rowTable();
-		final Label lbl = new Label(label, bodyStyle);
+		final Table labelCol = new Table();
+		labelCol.left();
+		final Label lbl = new Label(label, theme.normal);
 		lbl.setEllipsis(true);
-		row.add(lbl).growX().left().minWidth(0f).spaceRight(6f);
-		row.add(button(MenuI18n.t(on ? "common.on" : "common.off"), on ? primaryButtonStyle : compactButtonStyle, toggle)).size(54f, 24f);
+		labelCol.add(lbl).minWidth(0f).left().spaceRight(showLiveTag ? 6f : 0f);
+		if (showLiveTag) {
+			labelCol.add(liveTag()).left();
+		}
+		row.add(labelCol).growX().left().minWidth(0f).spaceRight(8f);
+		final MenuWidgets.ToggleSwitch sw = new MenuWidgets.ToggleSwitch(theme, on, checked -> {
+			if (toggle != null) {
+				toggle.run();
+			}
+		});
+		row.add(sw).right();
 		parent.add(row).growX().row();
 	}
 
-	private void addCoverRow(Table parent, String name, boolean enabled, float value,
+	private void addCoverRow(Table parent, String name, boolean enabled, float value, boolean firstRow,
 			Runnable toggle, Runnable dec, Runnable inc) {
+		if (!firstRow) {
+			addHairline(parent, 0f, 0f);
+		}
 		final Table row = rowTable();
-		row.add(new Label(name, bodyStyle)).width(78f).left();
-		row.add(button(MenuI18n.t(enabled ? "common.on" : "common.off"), enabled ? primaryButtonStyle : compactButtonStyle, toggle)).size(46f, 24f);
+		row.add(new Label(name, theme.normal)).width(76f).left();
+		final MenuWidgets.ToggleSwitch sw = new MenuWidgets.ToggleSwitch(theme, enabled, checked -> {
+			if (toggle != null) {
+				toggle.run();
+			}
+		});
+		row.add(sw).spaceRight(6f);
 		row.add().growX();
-		row.add(button("-", compactButtonStyle, dec)).size(24f, 24f);
-		final Label val = new Label(String.format(Locale.ROOT, "%.1f%%", value * 100f), bodyStyle);
+		row.add(button("-", theme.miniIconBtn, dec)).size(24f, 24f);
+		final Label val = new Label(String.format(Locale.ROOT, "%.1f%%", value * 100f), theme.normal);
 		val.setAlignment(Align.center);
-		row.add(val).width(56f);
-		row.add(button("+", compactButtonStyle, inc)).size(24f, 24f);
+		row.add(val).width(54f);
+		row.add(button("+", theme.miniIconBtn, inc)).size(24f, 24f);
 		parent.add(row).growX().row();
+	}
+
+	private Table liveTag() {
+		return tagPill(MenuI18n.t("ui.play.timing.immediate"), theme.tagLive, theme.teal);
+	}
+
+	private Table tagPill(String text, Drawable bg, Label.LabelStyle style) {
+		final Table pill = new Table();
+		pill.setBackground(bg);
+		pill.pad(1f, 5f, 1f, 5f);
+		pill.add(new Label(text, style));
+		return pill;
+	}
+
+	private void addHairline(Table parent, float padTop, float padBottom) {
+		final Image line = new Image(theme.hairlineBg);
+		line.setTouchable(Touchable.disabled);
+		parent.add(line).growX().height(1f).padTop(padTop).padBottom(padBottom).spaceBottom(0f).row();
 	}
 
 	private static String pct(float v) {
 		return Math.round(v * 100f) + "%";
-	}
-
-	private TextButton.TextButtonStyle makeButtonStyle(
-			String upHex, String overHex, String downHex, String disabledHex, Color fontColor, Color disabledColor) {
-		final TextButton.TextButtonStyle style = new TextButton.TextButtonStyle();
-		style.up = whiteDrawable.tint(Color.valueOf(upHex));
-		style.over = whiteDrawable.tint(Color.valueOf(overHex));
-		style.down = whiteDrawable.tint(Color.valueOf(downHex));
-		style.disabled = whiteDrawable.tint(Color.valueOf(disabledHex));
-		style.font = font;
-		style.fontColor = fontColor;
-		style.disabledFontColor = disabledColor;
-		return style;
 	}
 
 	private static TextButton button(String text, TextButton.TextButtonStyle style, Runnable action) {
@@ -669,7 +703,9 @@ public final class HotkeyMenuOverlay implements Disposable {
 		disposed = true;
 		stage.dispose();
 		if (hintFont != null) hintFont.dispose();
-		font.dispose();
-		pixel.dispose();
+		darkTheme.dispose();
+		bodyFont.dispose();
+		titleFont.dispose();
+		smallFont.dispose();
 	}
 }

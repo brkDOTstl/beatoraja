@@ -873,20 +873,24 @@ public final class InGameMenuWave4SystemSettingsTest {
 			check(Config.writeWithResult(fx.sysConfigPath, fx.config) == null, "seed config_sys.json");
 			byte[] sysBytesBefore = Files.readAllBytes(fx.sysConfigPath);
 
-			// RIGHT cycles AUTO -> JA -> EN -> AUTO; focusedIndex STAYS 0 after every language change!
+			// RIGHT cycles AUTO -> ZH -> JA -> EN -> AUTO; focusedIndex STAYS 0 after every language change!
 			menu.handleNavAction(InGameMenuState.PrePlayNavAction.RIGHT);
-			checkEq("JA", menu.getMenuLanguage(), "#825 RIGHT #1: AUTO -> JA");
-			checkEq(0, menu.getFocusedIndex(), "#825 focusedIndex stays 0 after AUTO -> JA");
+			checkEq("ZH", menu.getMenuLanguage(), "#825 RIGHT #1: AUTO -> ZH");
+			checkEq(0, menu.getFocusedIndex(), "#825 focusedIndex stays 0 after AUTO -> ZH");
 
 			menu.handleNavAction(InGameMenuState.PrePlayNavAction.RIGHT);
-			checkEq("EN", menu.getMenuLanguage(), "#825 RIGHT #2: JA -> EN");
+			checkEq("JA", menu.getMenuLanguage(), "#825 RIGHT #2: ZH -> JA");
+			checkEq(0, menu.getFocusedIndex(), "#825 focusedIndex stays 0 after ZH -> JA");
+
+			menu.handleNavAction(InGameMenuState.PrePlayNavAction.RIGHT);
+			checkEq("EN", menu.getMenuLanguage(), "#825 RIGHT #3: JA -> EN");
 			checkEq(0, menu.getFocusedIndex(), "#825 focusedIndex stays 0 after JA -> EN");
 
 			menu.handleNavAction(InGameMenuState.PrePlayNavAction.RIGHT);
-			checkEq("AUTO", menu.getMenuLanguage(), "#825 RIGHT #3: EN -> AUTO");
+			checkEq("AUTO", menu.getMenuLanguage(), "#825 RIGHT #4: EN -> AUTO");
 			checkEq(0, menu.getFocusedIndex(), "#825 focusedIndex stays 0 after EN -> AUTO");
 
-			// LEFT reverses AUTO -> EN -> JA; focusedIndex STAYS 0!
+			// LEFT reverses AUTO -> EN -> JA -> ZH; focusedIndex STAYS 0!
 			menu.handleNavAction(InGameMenuState.PrePlayNavAction.LEFT);
 			checkEq("EN", menu.getMenuLanguage(), "#825 LEFT #1: AUTO -> EN");
 			checkEq(0, menu.getFocusedIndex(), "#825 focusedIndex stays 0 after AUTO -> EN");
@@ -895,13 +899,20 @@ public final class InGameMenuWave4SystemSettingsTest {
 			checkEq("JA", menu.getMenuLanguage(), "#825 LEFT #2: EN -> JA");
 			checkEq(0, menu.getFocusedIndex(), "#825 focusedIndex stays 0 after EN -> JA");
 
-			// CONFIRM cycles via cycleMenuLanguage() (JA -> EN -> AUTO) keeping focusedIndex == 0!
+			menu.handleNavAction(InGameMenuState.PrePlayNavAction.LEFT);
+			checkEq("ZH", menu.getMenuLanguage(), "#825 LEFT #3: JA -> ZH");
+			checkEq(0, menu.getFocusedIndex(), "#825 focusedIndex stays 0 after JA -> ZH");
+
+			// CONFIRM cycles via cycleMenuLanguage() (ZH -> JA -> EN -> AUTO) keeping focusedIndex == 0!
 			menu.handleNavAction(InGameMenuState.PrePlayNavAction.CONFIRM);
-			checkEq("EN", menu.getMenuLanguage(), "#825 CONFIRM #1: JA -> EN");
+			checkEq("JA", menu.getMenuLanguage(), "#825 CONFIRM #1: ZH -> JA");
 			checkEq(0, menu.getFocusedIndex(), "#825 focusedIndex stays 0 after CONFIRM #1");
 			menu.handleNavAction(InGameMenuState.PrePlayNavAction.CONFIRM);
-			checkEq("AUTO", menu.getMenuLanguage(), "#825 CONFIRM #2: EN -> AUTO");
+			checkEq("EN", menu.getMenuLanguage(), "#825 CONFIRM #2: JA -> EN");
 			checkEq(0, menu.getFocusedIndex(), "#825 focusedIndex stays 0 after CONFIRM #2");
+			menu.handleNavAction(InGameMenuState.PrePlayNavAction.CONFIRM);
+			checkEq("AUTO", menu.getMenuLanguage(), "#825 CONFIRM #3: EN -> AUTO");
+			checkEq(0, menu.getFocusedIndex(), "#825 focusedIndex stays 0 after CONFIRM #3");
 
 			// Zero bytes changed on config_sys.json!
 			check(Arrays.equals(sysBytesBefore, Files.readAllBytes(fx.sysConfigPath)),

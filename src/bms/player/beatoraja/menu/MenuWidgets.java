@@ -125,10 +125,10 @@ final class MenuWidgets {
 	// ---- ToggleSwitch --------------------------------------------------------------------------
 
 	static final class ToggleSwitch extends Table {
-		private static final float WIDTH = 48f;
-		private static final float HEIGHT = 24f;
-		private static final float KNOB_SIZE = 18f;
-		private static final float KNOB_PAD = 3f;
+		private static final float WIDTH = 38f;
+		private static final float HEIGHT = 20f;
+		private static final float KNOB_SIZE = 16f;
+		private static final float KNOB_PAD = 2f;
 
 		private final MenuTheme theme;
 		private boolean checked;
@@ -241,8 +241,14 @@ final class MenuWidgets {
 			if (disabled) {
 				final Color m = theme.cMuted;
 				batch.setColor(m.r, m.g, m.b, alpha * 0.72f);
+			} else if (theme.mode == MenuTheme.PaletteMode.LIGHT) {
+				batch.setColor(1f, 1f, 1f, alpha);
 			} else {
-				batch.setColor(0.99f, 0.995f, 1f, alpha);
+				// Dark (Schale Dusk): #94A3B8 when OFF -> #0B1522 when ON
+				final float kr = (0x94 + (0x0B - 0x94) * knobT) / 255f;
+				final float kg = (0xA3 + (0x15 - 0xA3) * knobT) / 255f;
+				final float kb = (0xB8 + (0x22 - 0xB8) * knobT) / 255f;
+				batch.setColor(kr, kg, kb, alpha);
 			}
 			theme.circle.draw(batch, knobX, knobY, knob, knob);
 
@@ -254,9 +260,9 @@ final class MenuWidgets {
 
 	static final class SmoothSlider extends Table {
 		private static final float BUTTON_SIZE = 26f;
-		private static final float TRACK_HEIGHT = 6f;
-		private static final float KNOB_SIZE = 14f;
-		private static final float HALO_SIZE = 22f;
+		private static final float TRACK_HEIGHT = 4f;
+		private static final float KNOB_SIZE = 13f;
+		private static final float HALO_SIZE = 21f;
 		private static final float EDGE_PAD = 8f;
 
 		private final MenuTheme theme;
@@ -551,18 +557,14 @@ final class MenuWidgets {
 					batch.setColor(m.r, m.g, m.b, alpha * 0.72f);
 					theme.circle.draw(batch, knobCx - KNOB_SIZE * 0.5f, cy - KNOB_SIZE * 0.5f, KNOB_SIZE, KNOB_SIZE);
 				} else {
-					if (theme.mode == MenuTheme.PaletteMode.LIGHT) {
-						// Crisp accent outer ring + bright white core on light theme
-						batch.setColor(accentCol.r, accentCol.g, accentCol.b, alpha);
-						theme.circle.draw(batch, knobCx - (KNOB_SIZE + 2f) * 0.5f, cy - (KNOB_SIZE + 2f) * 0.5f,
-								KNOB_SIZE + 2f, KNOB_SIZE + 2f);
-						batch.setColor(1f, 1f, 1f, alpha);
-						theme.circle.draw(batch, knobCx - (KNOB_SIZE - 2f) * 0.5f, cy - (KNOB_SIZE - 2f) * 0.5f,
-								KNOB_SIZE - 2f, KNOB_SIZE - 2f);
-					} else {
-						batch.setColor(0.97f, 0.99f, 1f, alpha);
-						theme.circle.draw(batch, knobCx - KNOB_SIZE * 0.5f, cy - KNOB_SIZE * 0.5f, KNOB_SIZE, KNOB_SIZE);
-					}
+					// Stitch E/F thumb: crisp 2px accent border ring around pure white core
+					final float innerSz = KNOB_SIZE - 4f;
+					batch.setColor(accentCol.r, accentCol.g, accentCol.b, alpha);
+					theme.circle.draw(batch, knobCx - KNOB_SIZE * 0.5f, cy - KNOB_SIZE * 0.5f,
+							KNOB_SIZE, KNOB_SIZE);
+					batch.setColor(1f, 1f, 1f, alpha);
+					theme.circle.draw(batch, knobCx - innerSz * 0.5f, cy - innerSz * 0.5f,
+							innerSz, innerSz);
 				}
 
 				batch.setColor(prevR, prevG, prevB, prevA);
@@ -579,6 +581,7 @@ final class MenuWidgets {
 		private final MenuTheme theme;
 		private final List<Option<T>> options;
 		private final List<TextButton> buttons;
+		private final boolean skewedActive;
 		private T selected;
 		private boolean disabled;
 
@@ -588,23 +591,36 @@ final class MenuWidgets {
 				T selected,
 				float height,
 				Consumer<T> onSelect) {
+			this(theme, options, selected, height, onSelect, true);
+		}
+
+		SegmentedBar(
+				MenuTheme theme,
+				List<Option<T>> options,
+				T selected,
+				float height,
+				Consumer<T> onSelect,
+				boolean skewedActive) {
 			this.theme = Objects.requireNonNull(theme, "theme");
 			this.options = options != null ? List.copyOf(options) : List.of();
 			this.buttons = new ArrayList<>(this.options.size());
+			this.skewedActive = skewedActive;
 			this.selected = selected;
 
 			setBackground(theme.segmentedBg);
 			pad(3f);
 
+			final TextButton.TextButtonStyle activeStyle = activeItemStyle();
 			final float btnHeight = height > 0f ? height : 28f;
 			for (int i = 0; i < this.options.size(); i++) {
 				final Option<T> opt = this.options.get(i);
 				final boolean active = Objects.equals(opt.value(), selected);
 				final TextButton btn = new TextButton(
 						opt.label() != null ? opt.label() : "",
-						active ? theme.segmentedItemActive : theme.segmentedItem);
+						active ? activeStyle : theme.segmentedItem);
 				btn.getLabel().setEllipsis(true);
 				btn.getLabelCell().minWidth(0f);
+				btn.pad(0f, skewedActive ? 10f : 8f, 0f, skewedActive ? 10f : 8f);
 				btn.setClip(true);
 				if (opt.actorName() != null) {
 					btn.setName(opt.actorName());
@@ -627,15 +643,20 @@ final class MenuWidgets {
 			}
 		}
 
+		private TextButton.TextButtonStyle activeItemStyle() {
+			return skewedActive ? theme.segmentedItemActive : theme.primarySmall;
+		}
+
 		T getSelected() {
 			return selected;
 		}
 
 		void setSelected(T value) {
 			this.selected = value;
+			final TextButton.TextButtonStyle activeStyle = activeItemStyle();
 			for (int i = 0; i < options.size(); i++) {
 				final boolean active = Objects.equals(options.get(i).value(), value);
-				buttons.get(i).setStyle(active ? theme.segmentedItemActive : theme.segmentedItem);
+				buttons.get(i).setStyle(active ? activeStyle : theme.segmentedItem);
 			}
 		}
 
@@ -818,7 +839,7 @@ final class MenuWidgets {
 				final TextButton flip = new TextButton("", theme.tbFlipBtn);
 				flip.setName("RT_FLIP");
 				flip.clearChildren();
-				flip.add(theme.icon(MenuTheme.Symbol.FLIP, theme.cSoft)).size(compact ? 15f : 18f);
+				flip.add(theme.icon(MenuTheme.Symbol.FLIP, theme.cText)).size(compact ? 15f : 18f);
 				flip.addListener(new ClickListener() {
 					@Override
 					public void clicked(InputEvent event, float x, float y) {
@@ -832,18 +853,18 @@ final class MenuWidgets {
 				this.flipButton = null;
 			}
 
-			align(Align.center);
+			align(Align.left);
 			if (is24kMode()) {
 				add(canvas).width(pianoCanvasW).height(pianoCanvasH);
 				if (flipButton != null) {
-					add(flipButton).width(compact ? 24f : 30f).height(pianoCanvasH)
+					add(flipButton).width(compact ? 24f : 32f).height(pianoCanvasH)
 							.padLeft(compact ? 4f : 6f).center();
 				}
 			} else {
 				add(canvas);
 				if (flipButton != null) {
-					add(flipButton).width(compact ? 26f : 30f).height(padNominalH)
-							.padLeft(compact ? 5f : 8f).center();
+					add(flipButton).width(compact ? 26f : 32f).height(padNominalH)
+							.padLeft(compact ? 5f : 6f).center();
 				}
 			}
 
@@ -856,13 +877,13 @@ final class MenuWidgets {
 				return compact ? new float[] { 23f, 72f, 1f } : new float[] { 30f, 92f, 2f };
 			}
 			if (mode == Mode.POPN_9K) {
-				return compact ? new float[] { 28f, 44f, 3f } : new float[] { 40f, 58f, 5f };
+				return compact ? new float[] { 28f, 44f, 3f } : new float[] { 42f, 58f, 5f };
 			}
 			if (mode == Mode.POPN_5K) {
-				return compact ? new float[] { 32f, 46f, 4f } : new float[] { 40f, 58f, 6f };
+				return compact ? new float[] { 32f, 46f, 4f } : new float[] { 42f, 58f, 6f };
 			}
-			// BEAT 5K / 7K / 10K / 14K: single horizontal row of tall vertical blocks
-			return compact ? new float[] { 32f, 46f, 4f } : new float[] { 40f, 58f, 6f };
+			// BEAT 5K / 7K / 10K / 14K: Stitch E/F 42x58 tall vertical keycaps with 6px gap
+			return compact ? new float[] { 32f, 46f, 4f } : new float[] { 42f, 58f, 6f };
 		}
 
 		private BitmapFont resolvePadFont() {
@@ -952,7 +973,7 @@ final class MenuWidgets {
 		}
 
 		private void layoutPadsIntoCanvas(float gap) {
-			canvas.align(Align.center);
+			canvas.align(Align.left);
 			if (laneCount == 0) {
 				return;
 			}
@@ -1794,7 +1815,8 @@ final class MenuWidgets {
 				}
 				final Color prev = batch.getColor();
 				final float prevR = prev.r, prevG = prev.g, prevB = prev.b, prevA = prev.a;
-				final float effAlpha = parentAlpha * (randomOffMode ? 0.50f : 1f);
+				// Stitch E/F: never dim keys into muddy grey in RAN mode; keep pure crisp white/dark keycaps
+				final float effAlpha = parentAlpha;
 
 				if (is24kMode()) {
 					// Strict 24K/48K piano Z-order:

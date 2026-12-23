@@ -808,7 +808,7 @@ public final class MenuRedesignInteractionTest {
 	}
 
 	// ============================================================================================
-	// Section 9: Phase 7F.1 (T746) MenuI18n Locale Matrix, Persistence, & Bundle + Font Integrity
+	// Section 9: Phase 7F.1/7F.2 MenuI18n Locale Matrix (AUTO/ZH/JA/EN), Persistence, & Bundle + Font Integrity
 	// ============================================================================================
 
 	private static void testSection9MenuI18nLocaleMatrixPersistenceAndBundleIntegrity() throws Exception {
@@ -816,6 +816,15 @@ public final class MenuRedesignInteractionTest {
 		Path tempDir = Files.createTempDirectory("phase7f1-sec9-i18n-");
 		try {
 			// 9A. MenuI18n.resolve(...) full locale matrix
+			for (Locale zhLocale : new Locale[] {
+					Locale.forLanguageTag("zh"),
+					Locale.SIMPLIFIED_CHINESE,
+					Locale.TRADITIONAL_CHINESE,
+					Locale.forLanguageTag("zh-Hans-CN")
+			}) {
+				checkEq(MenuI18n.UiLanguage.ZH, MenuI18n.resolve("AUTO", zhLocale),
+						"AUTO + " + zhLocale.toLanguageTag() + " -> ZH");
+			}
 			for (Locale jaLocale : new Locale[] {
 					Locale.forLanguageTag("ja"),
 					Locale.JAPAN,
@@ -825,9 +834,6 @@ public final class MenuRedesignInteractionTest {
 						"AUTO + " + jaLocale.toLanguageTag() + " -> JA");
 			}
 			for (Locale enFallback : new Locale[] {
-					Locale.SIMPLIFIED_CHINESE,
-					Locale.TRADITIONAL_CHINESE,
-					Locale.forLanguageTag("zh-Hans-CN"),
 					Locale.ENGLISH,
 					Locale.US,
 					Locale.KOREA,
@@ -838,17 +844,21 @@ public final class MenuRedesignInteractionTest {
 				checkEq(MenuI18n.UiLanguage.EN, MenuI18n.resolve("AUTO", enFallback),
 						"AUTO + " + (enFallback != null ? enFallback.toLanguageTag() : "null") + " -> EN");
 			}
-			// Explicit JA / EN override system locale
+			// Explicit ZH / JA / EN override system locale
+			checkEq(MenuI18n.UiLanguage.ZH, MenuI18n.resolve("ZH", Locale.US), "explicit ZH overrides en_US");
+			checkEq(MenuI18n.UiLanguage.ZH, MenuI18n.resolve("zh", Locale.JAPAN), "case-insensitive zh overrides ja_JP");
 			checkEq(MenuI18n.UiLanguage.JA, MenuI18n.resolve("JA", Locale.US), "explicit JA overrides en_US");
 			checkEq(MenuI18n.UiLanguage.JA, MenuI18n.resolve("ja", Locale.SIMPLIFIED_CHINESE), "case-insensitive ja overrides zh_CN");
 			checkEq(MenuI18n.UiLanguage.EN, MenuI18n.resolve("EN", Locale.JAPAN), "explicit EN overrides ja_JP");
-			checkEq(MenuI18n.UiLanguage.EN, MenuI18n.resolve("en", Locale.forLanguageTag("ja-Jpan-JP")), "case-insensitive en overrides ja-Jpan-JP");
+			checkEq(MenuI18n.UiLanguage.EN, MenuI18n.resolve("en", Locale.SIMPLIFIED_CHINESE), "case-insensitive en overrides zh_CN");
 
 			// null / invalid / legacy JSON defaults to "AUTO"
 			checkEq(MenuI18n.LanguagePref.AUTO, MenuI18n.LanguagePref.fromConfig(null), "null -> AUTO");
 			checkEq(MenuI18n.LanguagePref.AUTO, MenuI18n.LanguagePref.fromConfig(""), "empty -> AUTO");
-			checkEq(MenuI18n.LanguagePref.AUTO, MenuI18n.LanguagePref.fromConfig("zh_CN"), "unknown -> AUTO");
+			checkEq(MenuI18n.LanguagePref.AUTO, MenuI18n.LanguagePref.fromConfig("zh_CN"), "zh_CN token -> AUTO");
 			checkEq(MenuI18n.LanguagePref.AUTO, MenuI18n.LanguagePref.fromConfig("fr"), "fr -> AUTO");
+			checkEq(MenuI18n.LanguagePref.ZH, MenuI18n.LanguagePref.fromConfig("ZH"), "ZH -> ZH");
+			checkEq(MenuI18n.LanguagePref.ZH, MenuI18n.LanguagePref.fromConfig(" zh "), "trimmed zh -> ZH");
 			Json json = new Json();
 			PlayerConfig legacy = json.fromJson(PlayerConfig.class, "{}");
 			legacy.validate();
@@ -866,7 +876,15 @@ public final class MenuRedesignInteractionTest {
 				checkEq("AUTO", menu.getMenuLanguage(), "initial menuLanguage == AUTO");
 				checkEq(MenuI18n.UiLanguage.EN, menu.getEffectiveUiLanguage(), "AUTO + en_US -> EN");
 
-				// AUTO -> JA -> EN -> AUTO writes ONLY config_player.json
+				// AUTO -> ZH -> JA -> EN -> AUTO writes ONLY config_player.json
+				check(menu.setMenuLanguage("ZH"), "setMenuLanguage(ZH) succeeds");
+				checkEq("ZH", menu.getMenuLanguage(), "in-memory menuLanguage == ZH");
+				checkEq(MenuI18n.UiLanguage.ZH, menu.getEffectiveUiLanguage(), "effective == ZH");
+				checkEq(MenuI18n.UiLanguage.ZH, MenuI18n.getActive(), "MenuI18n.active synced to ZH");
+				PlayerConfig reloadedZh = PlayerConfig.readPlayerConfig(
+						fx.playersDir.toString(), "LangUser", ControllerBackend.JINPUT);
+				checkEq("ZH", reloadedZh.getMenuLanguage(), "ZH persisted to config_player.json");
+
 				check(menu.setMenuLanguage("JA"), "setMenuLanguage(JA) succeeds");
 				checkEq("JA", menu.getMenuLanguage(), "in-memory menuLanguage == JA");
 				checkEq(MenuI18n.UiLanguage.JA, menu.getEffectiveUiLanguage(), "effective == JA");
@@ -892,7 +910,7 @@ public final class MenuRedesignInteractionTest {
 				byte[] playerBytesBeforePreview = Files.readAllBytes(fx.playerConfigPath);
 				PreviewSandbox sandbox = new PreviewSandbox();
 				AtomicBoolean previewOk = new AtomicBoolean(true);
-				PreviewGuard.run(sandbox, () -> previewOk.set(menu.setMenuLanguage("JA")));
+				PreviewGuard.run(sandbox, () -> previewOk.set(menu.setMenuLanguage("ZH")));
 				check(!previewOk.get(), "PreviewGuard blocks setMenuLanguage");
 				checkEq("EN", menu.getMenuLanguage(), "PreviewGuard leaves menuLanguage unchanged");
 				check(sandbox.blockedCount("menu language") >= 1, "PreviewGuard recorded blocked menu language write");
@@ -905,38 +923,62 @@ public final class MenuRedesignInteractionTest {
 				String origPlayerPath = fx.config.getPlayerpath();
 				fx.config.setPlayerpath(blocker.toString());
 				byte[] playerBytesBeforeFail = Files.readAllBytes(fx.playerConfigPath);
-				check(!menu.setMenuLanguage("JA"), "setMenuLanguage returns false on disk write failure");
+				check(!menu.setMenuLanguage("ZH"), "setMenuLanguage returns false on disk write failure");
 				checkEq("EN", menu.getMenuLanguage(), "disk failure rolls back menuLanguage to EN");
 				checkEq(MenuI18n.UiLanguage.EN, MenuI18n.getActive(), "disk failure rolls back MenuI18n.active to EN");
 				check(menu.isStatusError(), "disk failure sets statusError");
 				check(Arrays.equals(playerBytesBeforeFail, Files.readAllBytes(fx.playerConfigPath)),
 						"disk failure leaves config_player.json untouched");
 
-				// Restore path & verify AUTO with ja_JP system locale resolves to JA
+				// Restore path & verify AUTO with zh_CN and ja_JP system locales
 				fx.config.setPlayerpath(origPlayerPath);
-				menu.setSystemLocaleSupplier(() -> Locale.JAPAN);
+				menu.setSystemLocaleSupplier(() -> Locale.SIMPLIFIED_CHINESE);
 				check(menu.setMenuLanguage("AUTO"), "setMenuLanguage(AUTO) succeeds");
+				checkEq("AUTO", menu.getMenuLanguage(), "in-memory menuLanguage == AUTO");
+				checkEq(MenuI18n.UiLanguage.ZH, menu.getEffectiveUiLanguage(), "AUTO + zh_CN -> ZH");
+				checkEq(MenuI18n.UiLanguage.ZH, MenuI18n.getActive(), "MenuI18n.active synced to ZH on AUTO+zh_CN");
+				PlayerConfig reloadedAuto = PlayerConfig.readPlayerConfig(
+						fx.playersDir.toString(), "LangUser", ControllerBackend.JINPUT);
+				checkEq("AUTO", reloadedAuto.getMenuLanguage(), "AUTO persisted to config_player.json");
+
+				menu.setSystemLocaleSupplier(() -> Locale.JAPAN);
 				checkEq(MenuI18n.UiLanguage.JA, menu.getEffectiveUiLanguage(), "AUTO + ja_JP -> JA");
 			}
 
-			// 9C. Resource Bundle Integrity + VL-Gothic-Regular.ttf Glyph Check + CoreVisualSettings.Tune Parity
+			// 9C. 3-Way Resource Bundle Integrity + Format Placeholder Parity + VL-Gothic-Regular.ttf Glyph Check
 			Properties enProps = loadUtf8Properties("resources/InGameMenu.properties");
 			Properties jaProps = loadUtf8Properties("resources/InGameMenu_ja.properties");
+			Properties zhProps = loadUtf8Properties("resources/InGameMenu_zh.properties");
 			Set<String> enKeys = enProps.stringPropertyNames();
 			Set<String> jaKeys = jaProps.stringPropertyNames();
+			Set<String> zhKeys = zhProps.stringPropertyNames();
 			checkEq(enKeys, jaKeys, "EN and JA resource bundles must have 100% key parity");
-			check(enKeys.size() == 811, "expected 811 i18n keys in both bundles, got " + enKeys.size());
+			checkEq(enKeys, zhKeys, "EN and ZH resource bundles must have 100% key parity");
+			checkEq(enKeys, MenuI18n.keys(MenuI18n.UiLanguage.ZH), "MenuI18n.keys(ZH) matches ZH bundle");
+			check(enKeys.size() == 812, "expected 812 i18n keys in all 3 bundles, got " + enKeys.size());
+
+			// Key Stitch E/F Chinese spot checks
+			checkEq("中文", MenuI18n.t(MenuI18n.UiLanguage.EN, "menu.lang.pref.zh"), "EN menu.lang.pref.zh == 中文");
+			checkEq("中文", MenuI18n.t(MenuI18n.UiLanguage.JA, "menu.lang.pref.zh"), "JA menu.lang.pref.zh == 中文");
+			checkEq("中文", MenuI18n.t(MenuI18n.UiLanguage.ZH, "menu.lang.pref.zh"), "ZH menu.lang.pref.zh == 中文");
+			checkEq("正", MenuI18n.t(MenuI18n.UiLanguage.ZH, "rt.ui.tb.normal"), "ZH toolbox normal == 正");
+			checkEq("鏡", MenuI18n.t(MenuI18n.UiLanguage.ZH, "rt.ui.tb.mirror"), "ZH toolbox mirror == 鏡");
+			checkEq("乱", MenuI18n.t(MenuI18n.UiLanguage.ZH, "rt.ui.tb.random"), "ZH toolbox random == 乱");
+			checkEq("組", MenuI18n.t(MenuI18n.UiLanguage.ZH, "rt.ui.tb.group"), "ZH toolbox group == 組");
+			checkEq("鎖", MenuI18n.t(MenuI18n.UiLanguage.ZH, "rt.ui.tb.lock"), "ZH toolbox lock == 鎖");
 
 			Path vlGothicPath = Path.of("font", "VL-Gothic-Regular.ttf");
 			check(Files.isRegularFile(vlGothicPath), "font/VL-Gothic-Regular.ttf must exist in repo");
 			Font vlGothic = Font.createFont(Font.TRUETYPE_FONT, vlGothicPath.toFile());
 
-			Pattern otherFormatSpec = Pattern.compile("%(?!%)[\\-+# 0,(]*\\d*(?:\\.\\d+)?[a-zA-Z]");
+			Pattern otherFormatSpec = Pattern.compile("%(?!%)(?:\\d+\\$)?[\\-+#0,(]*\\d*(?:\\.\\d+)?[sdfoxXeEgGaAcbBhH]");
 			for (String key : enKeys) {
 				String enVal = enProps.getProperty(key);
 				String jaVal = jaProps.getProperty(key);
+				String zhVal = zhProps.getProperty(key);
 				check(enVal != null && !enVal.isBlank(), "EN key must be non-blank: " + key);
 				check(jaVal != null && !jaVal.isBlank(), "JA key must be non-blank: " + key);
+				check(zhVal != null && !zhVal.isBlank(), "ZH key must be non-blank: " + key);
 
 				// Zero stray %% in parameterless keys (values without any other format specifier)
 				if (enVal.contains("%%")) {
@@ -947,10 +989,23 @@ public final class MenuRedesignInteractionTest {
 					check(otherFormatSpec.matcher(jaVal).find(),
 							"JA parameterless key contains stray %% (will render literally in t()): " + key + "=" + jaVal);
 				}
+				if (zhVal.contains("%%")) {
+					check(otherFormatSpec.matcher(zhVal).find(),
+							"ZH parameterless key contains stray %% (will render literally in t()): " + key + "=" + zhVal);
+				}
 
-				// Zero CJK in EN bundle except menu.lang.pref.ja=日本語
+				// Format placeholder parity across EN, JA, and ZH
+				java.util.List<String> enSpecs = extractFormatSpecs(enVal, otherFormatSpec);
+				java.util.List<String> jaSpecs = extractFormatSpecs(jaVal, otherFormatSpec);
+				java.util.List<String> zhSpecs = extractFormatSpecs(zhVal, otherFormatSpec);
+				checkEq(enSpecs, jaSpecs, "JA format placeholders must match EN for key: " + key);
+				checkEq(enSpecs, zhSpecs, "ZH format placeholders must match EN for key: " + key);
+
+				// Zero CJK in EN bundle except menu.lang.pref.ja=日本語 and menu.lang.pref.zh=中文
 				if ("menu.lang.pref.ja".equals(key)) {
 					checkEq("日本語", enVal, "menu.lang.pref.ja must be 日本語");
+				} else if ("menu.lang.pref.zh".equals(key)) {
+					checkEq("中文", enVal, "menu.lang.pref.zh must be 中文");
 				} else {
 					check(!containsCjkOrKana(enVal), "EN bundle key must not contain CJK/Kana: " + key + "=" + enVal);
 				}
@@ -964,14 +1019,17 @@ public final class MenuRedesignInteractionTest {
 						+ " (char='" + (badJa >= 0 ? jaVal.charAt(badJa) : ' ') + "'): " + jaVal);
 			}
 
-			// Every CoreVisualSettings.Tune constant maps to hotkey.tune.<NAME> in BOTH EN and JA with 0 Chinese in EN!
+			// Every CoreVisualSettings.Tune constant maps to hotkey.tune.<NAME> in EN, JA, and ZH!
 			for (CoreVisualSettings.Tune tune : CoreVisualSettings.Tune.values()) {
 				String tuneKey = "hotkey.tune." + tune.name();
-				check(enKeys.contains(tuneKey) && jaKeys.contains(tuneKey),
+				check(enKeys.contains(tuneKey) && jaKeys.contains(tuneKey) && zhKeys.contains(tuneKey),
 						"missing bundle key for CoreVisualSettings.Tune: " + tuneKey);
 				String enTuneVal = MenuI18n.t(MenuI18n.UiLanguage.EN, tuneKey);
 				check(!enTuneVal.equals(tuneKey) && !enTuneVal.isBlank() && !containsCjkOrKana(enTuneVal),
 						"EN hotkey.tune." + tune.name() + " must be clean non-CJK: " + enTuneVal);
+				String zhTuneVal = MenuI18n.t(MenuI18n.UiLanguage.ZH, tuneKey);
+				check(!zhTuneVal.equals(tuneKey) && !zhTuneVal.isBlank(),
+						"ZH hotkey.tune." + tune.name() + " must be non-blank: " + zhTuneVal);
 			}
 
 			passedSections++;
@@ -979,6 +1037,15 @@ public final class MenuRedesignInteractionTest {
 			MenuI18n.syncActive(savedActive);
 			TestFiles.deleteTree(tempDir);
 		}
+	}
+
+	private static java.util.List<String> extractFormatSpecs(String value, Pattern specPattern) {
+		java.util.List<String> specs = new java.util.ArrayList<>();
+		java.util.regex.Matcher m = specPattern.matcher(value);
+		while (m.find()) {
+			specs.add(m.group());
+		}
+		return specs;
 	}
 
 	private static Properties loadUtf8Properties(String resourcePath) throws Exception {

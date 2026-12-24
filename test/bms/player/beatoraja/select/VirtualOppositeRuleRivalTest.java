@@ -78,12 +78,14 @@ public final class VirtualOppositeRuleRivalTest {
 		testSection5PostPlayRefreshAndStaleAsyncBatchDiscard();
 		testSection6ReusedContainerBarAndDisplayableRivalSkinProperties();
 		testSection7HsfixFolderRivalAutoEnableAndLocalOppositeTarget();
+		testSection8OfflineSyncScoringSkinVisibility();
 		System.out.println("VirtualOppositeRuleRivalTest PASSED (" + passedSections
-				+ "/7 sections: opt-in & real-rival isolation/cycling, bidirectional strict-null & zero self-score, "
+				+ "/8 sections: opt-in & real-rival isolation/cycling, bidirectional strict-null & zero self-score, "
 				+ "ScoreData.copy & cache mutation isolation, transient SQLException vs genuine absence, "
 				+ "post-play refreshAfterResult & stale async batch discard, "
 				+ "reused ContainerBar refresh & #536 displayable rival skin properties, "
-				+ "7F.4 hsfix folder/song/mixed-grade, folder STRING_RIVAL, syncScoring auto-enable, & LOCAL_OPPOSITE_RULE TargetProperty)");
+				+ "7F.4 hsfix folder/song/mixed-grade, folder STRING_RIVAL, syncScoring auto-enable, & LOCAL_OPPOSITE_RULE TargetProperty, "
+				+ "7F.5 offline syncScoring skin visibility op=50/51, op=606, op=624/625)");
 	}
 
 	// ---- Section 1 -----------------------------------------------------------------------------
@@ -1116,6 +1118,128 @@ public final class VirtualOppositeRuleRivalTest {
 				fx.player.setSyncScoring(false);
 				checkEq("", stringTarget.get(fx.selector),
 						"STRING_TARGET(3) returns empty string when syncScoring=false");
+
+				passedSections++;
+			}
+		} finally {
+			deleteRecursively(tempDir);
+		}
+	}
+
+	// ---- Section 8: Phase 7F.5 offline syncScoring skin visibility (op=50/51, op=606, op=624/625) ----
+
+	private static void testSection8OfflineSyncScoringSkinVisibility() throws Exception {
+		Path tempDir = Files.createTempDirectory("phase7f5-sec8-");
+		try {
+			try (Fixture fx = new Fixture(tempDir)) {
+				set(fx.main, MainController.class, "ir", new MainController.IRStatus[0]);
+				set(fx.main, MainController.class, "timer", new TimerManager());
+
+				var onlineProp = BooleanPropertyFactory.getBooleanProperty(SkinProperty.OPTION_ONLINE);
+				var offlineProp = BooleanPropertyFactory.getBooleanProperty(SkinProperty.OPTION_OFFLINE);
+				var irWaitingProp = BooleanPropertyFactory.getBooleanProperty(SkinProperty.OPTION_IR_WAITING);
+				var compareRivalProp = BooleanPropertyFactory.getBooleanProperty(SkinProperty.OPTION_COMPARE_RIVAL);
+				var notCompareRivalProp = BooleanPropertyFactory.getBooleanProperty(SkinProperty.OPTION_NOT_COMPARE_RIVAL);
+				var stringRivalProp = StringPropertyFactory.getStringProperty(SkinProperty.STRING_RIVAL);
+				check(onlineProp != null && offlineProp != null && irWaitingProp != null
+								&& compareRivalProp != null && notCompareRivalProp != null && stringRivalProp != null,
+						"all Phase 7F.5 skin properties resolved");
+
+				// 8A. op=51 (OPTION_ONLINE) & op=50 (OPTION_OFFLINE) with 0 real IRs
+				fx.player.setSyncScoring(false);
+				check(!onlineProp.get(fx.selector) && offlineProp.get(fx.selector),
+						"0 IR + syncScoring=false on MusicSelector: op=51 false, op=50 true");
+				check(!onlineProp.isStatic(fx.selector) && !offlineProp.isStatic(fx.selector),
+						"op=50/51 must be non-static on MusicSelector for live syncScoring toggle");
+
+				fx.player.setSyncScoring(true);
+				check(onlineProp.get(fx.selector) && !offlineProp.get(fx.selector),
+						"0 IR + syncScoring=true on MusicSelector: op=51 true, op=50 false");
+				check(!onlineProp.isStatic(fx.selector) && !offlineProp.isStatic(fx.selector),
+						"op=50/51 remain non-static on MusicSelector when syncScoring=true");
+
+				fx.player.setSyncScoring(false);
+				check(!onlineProp.get(fx.selector) && offlineProp.get(fx.selector),
+						"0 IR + syncScoring flipped back to false: op=51 false, op=50 true");
+
+				// Non-MusicSelector MainState with 0 IRs and syncScoring=true stays offline & static
+				fx.player.setSyncScoring(true);
+				MainState nonSelect = new MainState(fx.main, MainState.MainStateType.RESULT) {
+					@Override public void create() {}
+					@Override public void render() {}
+				};
+				check(!onlineProp.get(nonSelect) && offlineProp.get(nonSelect),
+						"0 IR + syncScoring=true on non-MusicSelector stays op=51 false, op=50 true");
+				check(onlineProp.isStatic(nonSelect) && offlineProp.isStatic(nonSelect),
+						"op=50/51 remain static on non-MusicSelector MainState");
+
+				// 8B. op=606 (OPTION_IR_WAITING) must stay false offline with 0 real IRs even when syncScoring=true
+				check(fx.selector.getCurrentRankingData() == null, "precondition: getCurrentRankingData() == null");
+				check(!irWaitingProp.get(fx.selector),
+						"0 IR + syncScoring=true + null rankingData: OPTION_IR_WAITING(606) must be false");
+
+				// 8C. op=625 (OPTION_COMPARE_RIVAL) & op=624 (OPTION_NOT_COMPARE_RIVAL) on DirectoryBar vs GradeBar vs NONE vs unplayed SongBar
+				BMSModel model7k = writeAndDecodeChart(tempDir, "s8_7k.bme",
+						"#PLAYER 1\n#BPM 120\n#RANK 2\n#TOTAL 400\n#WAV01 tap.wav\n#00111:01\n#00219:01\n");
+				SongData song7k = new SongData(model7k, false);
+				SongBar unplayedSongBar = new SongBar(song7k);
+				CourseData course = new CourseData();
+				course.setName("S8Course");
+				course.setSong(new SongData[] { song7k });
+				GradeBar gradeBar = new GradeBar(course);
+				ContainerBar dirBar = new ContainerBar(fx.selector, "S8Folder", new Bar[] { unplayedSongBar });
+
+				fx.player.setSyncScoring(true);
+				fx.player.setLr2Mode(false);
+				set(fx.selector, MusicSelector.class, "manager", null);
+				fx.selector.setRival(fx.rivals.getLocalOppositeRuleRivalInformation());
+				fx.attachBarManager();
+				set(fx.barManager, BarManager.class, "currentsongs", new Bar[] { dirBar, unplayedSongBar, gradeBar });
+
+				// DirectoryBar with virtual rival active (BEATORAJA -> LOCAL (LR2) & LR2 -> LOCAL (beatoraja))
+				set(fx.barManager, BarManager.class, "selectedindex", 0);
+				check(compareRivalProp.get(fx.selector) && !notCompareRivalProp.get(fx.selector),
+						"DirectoryBar + syncScoring=true + virtual rival: op=625 true, op=624 false");
+				checkEq(VirtualOppositeRuleScoreCache.LABEL_LR2, stringRivalProp.get(fx.selector),
+						"DirectoryBar STRING_RIVAL == LOCAL (LR2)");
+				check(!fx.selector.hasDisplayableRivalScore() && !TargetProperty.isTargetAvailable(fx.selector),
+						"DirectoryBar keeps hasDisplayableRivalScore()==false and isTargetAvailable()==false");
+
+				fx.player.setLr2Mode(true);
+				check(compareRivalProp.get(fx.selector) && !notCompareRivalProp.get(fx.selector),
+						"DirectoryBar + LR2 + syncScoring=true + virtual rival: op=625 true, op=624 false");
+				checkEq(VirtualOppositeRuleScoreCache.LABEL_BEATORAJA, stringRivalProp.get(fx.selector),
+						"DirectoryBar STRING_RIVAL == LOCAL (beatoraja)");
+				fx.player.setLr2Mode(false);
+
+				// Unplayed SongBar MUST keep op=625 false (no fake 0 BREAK!)
+				set(fx.barManager, BarManager.class, "selectedindex", 1);
+				check(!compareRivalProp.get(fx.selector) && notCompareRivalProp.get(fx.selector)
+								&& !fx.selector.hasDisplayableRivalScore(),
+						"Unplayed SongBar + virtual rival keeps op=625 false, op=624 true");
+
+				// GradeBar with syncScoring=true and virtual rival active -> op=625 false, op=624 true
+				set(fx.barManager, BarManager.class, "selectedindex", 2);
+				check(!compareRivalProp.get(fx.selector) && notCompareRivalProp.get(fx.selector),
+						"GradeBar + syncScoring=true + virtual rival: op=625 false, op=624 true");
+
+				// DirectoryBar with syncScoring=true and rival cleared to null -> op=625 false, op=624 true, STRING_RIVAL ""
+				set(fx.selector, MusicSelector.class, "manager", null);
+				fx.selector.setRival(null);
+				fx.attachBarManager();
+				set(fx.barManager, BarManager.class, "selectedindex", 0);
+				check(!compareRivalProp.get(fx.selector) && notCompareRivalProp.get(fx.selector),
+						"DirectoryBar + syncScoring=true + rival=null: op=625 false, op=624 true");
+				checkEq("", stringRivalProp.get(fx.selector), "DirectoryBar + rival=null: STRING_RIVAL == \"\"");
+
+				// DirectoryBar with syncScoring=false -> op=625 false, op=624 true
+				set(fx.selector, MusicSelector.class, "manager", null);
+				fx.selector.setRival(fx.rivals.getLocalOppositeRuleRivalInformation());
+				fx.player.setSyncScoring(false);
+				fx.attachBarManager();
+				set(fx.barManager, BarManager.class, "selectedindex", 0);
+				check(!compareRivalProp.get(fx.selector) && notCompareRivalProp.get(fx.selector),
+						"DirectoryBar + syncScoring=false: op=625 false, op=624 true");
 
 				passedSections++;
 			}

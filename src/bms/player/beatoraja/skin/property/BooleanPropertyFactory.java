@@ -214,6 +214,28 @@ public class BooleanPropertyFactory {
 		return new DrawProperty(DrawProperty.TYPE_NO_STATIC,(state) -> ((state instanceof MusicSelector) ? ((MusicSelector) state).existsConstraint(constraint) : false));
 	}
 
+	private static boolean isRealIrOnline(MainState state) {
+		return state != null && state.main != null && state.main.getIRStatus() != null
+				&& state.main.getIRStatus().length > 0;
+	}
+
+	private static boolean isSelectOnlineOrSyncScoring(MainState state) {
+		return isRealIrOnline(state)
+				|| (state instanceof MusicSelector
+						&& state.resource != null
+						&& state.resource.getPlayerConfig() != null
+						&& state.resource.getPlayerConfig().isSyncScoring());
+	}
+
+	private static boolean isCompareRivalVisible(MusicSelector selector) {
+		if (selector.hasDisplayableRivalScore()) {
+			return true;
+		}
+		return selector.isVirtualOppositeRuleRivalActive()
+				&& selector.getSelectedBar() instanceof DirectoryBar
+				&& !selector.getRivalDisplayName().isEmpty();
+	}
+
 	private static DrawProperty createCourseStageProperty(int index) {
 		return new DrawProperty(DrawProperty.TYPE_STATIC_WITHOUT_MUSICSELECT, (state) -> {
 			final CourseData course = state.resource.getCourseData();
@@ -560,9 +582,9 @@ public class BooleanPropertyFactory {
 					return false;
 				}),
 		not_compare_rival(OPTION_NOT_COMPARE_RIVAL, DrawProperty.TYPE_NO_STATIC,
-				(state) -> ((state instanceof MusicSelector selector) ? !selector.hasDisplayableRivalScore() : false)),
+				(state) -> ((state instanceof MusicSelector selector) ? !isCompareRivalVisible(selector) : false)),
 		compare_rival(OPTION_COMPARE_RIVAL, DrawProperty.TYPE_NO_STATIC,
-				(state) -> ((state instanceof MusicSelector selector) ? selector.hasDisplayableRivalScore() : false)),
+				(state) -> ((state instanceof MusicSelector selector) ? isCompareRivalVisible(selector) : false)),
 		select_bar_not_played(OPTION_SELECT_BAR_NOT_PLAYED, DrawProperty.TYPE_NO_STATIC,
 				(state) -> {
 					if(state instanceof MusicSelector) {
@@ -969,8 +991,8 @@ public class BooleanPropertyFactory {
 				(state) -> bms.player.beatoraja.play.TargetProperty.isTargetAvailable(state)
 						&& state.getScoreDataProperty().getNowEXScore() == state.getScoreDataProperty().getRivalScore()),
 
-		ir_offline(50, DrawProperty.TYPE_STATIC_ALL, (state) -> (state.main.getIRStatus().length == 0)),
-		ir_online(51, DrawProperty.TYPE_STATIC_ALL, (state) -> (state.main.getIRStatus().length > 0)),
+		ir_offline(50, DrawProperty.TYPE_STATIC_WITHOUT_MUSICSELECT, (state) -> !isSelectOnlineOrSyncScoring(state)),
+		ir_online(51, DrawProperty.TYPE_STATIC_WITHOUT_MUSICSELECT, (state) -> isSelectOnlineOrSyncScoring(state)),
 		ir_no_player(OPTION_IR_NOPLAYER, new DrawProperty(DrawProperty.TYPE_NO_STATIC, (state) -> {
 			if(state instanceof MusicSelector) {
 				final RankingData irc = ((MusicSelector)state).getCurrentRankingData();
@@ -992,8 +1014,10 @@ public class BooleanPropertyFactory {
 			}
 			return false;
 		})),
-		ir_waiting(OPTION_IR_WAITING, new DrawProperty(DrawProperty.TYPE_NO_STATIC,	
-				(state) -> ((state instanceof MusicSelector) ? ((MusicSelector)state).getCurrentRankingData() == null : false))),
+		ir_waiting(OPTION_IR_WAITING, new DrawProperty(DrawProperty.TYPE_NO_STATIC,
+				(state) -> (state instanceof MusicSelector selector
+						&& isRealIrOnline(state)
+						&& selector.getCurrentRankingData() == null))),
 		
 		chart_24key(1160, new SongDataBooleanProperty((model) -> (model.getMode() == Mode.KEYBOARD_24K.id))),
 		chart_48key(1161, new SongDataBooleanProperty((model) -> (model.getMode() == Mode.KEYBOARD_24K_DOUBLE.id))),

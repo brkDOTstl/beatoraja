@@ -285,10 +285,12 @@ public final class InGameMenuWave2UiAndSkinSwitchTest {
 			// Toggle ENABLE_LIFT in SESSION -> immediately updates live LaneRenderer!
 			check(fx.controller.toggleSetting(PlaySettingKey.ENABLE_LIFT), "toggle ENABLE_LIFT in SESSION");
 			check(fx.laneRenderer.isEnableLift(), "live LaneRenderer.isEnableLift() == true immediately");
-			// Step DURATION in SESSION -> updates live LaneRenderer duration + resets hispeed
+			// Step DURATION in SESSION -> updates live LaneRenderer duration (7F.6: -5 Green Number step) + resets hispeed
 			int durBefore = fx.laneRenderer.getDuration();
-			check(fx.controller.stepSetting(PlaySettingKey.DURATION, -1), "step DURATION -10 in SESSION");
-			checkEq(durBefore - 10, fx.laneRenderer.getDuration(), "live LaneRenderer duration decremented by 10");
+			int expectedDurAfter = InGameMenuController.greenNumberToDuration(
+					InGameMenuController.durationToGreenNumber(durBefore) - 5);
+			check(fx.controller.stepSetting(PlaySettingKey.DURATION, -1), "step DURATION -5 GN in SESSION");
+			checkEq(expectedDurAfter, fx.laneRenderer.getDuration(), "live LaneRenderer duration stepped by -5 Green Number");
 			// Step LANECOVER_MARGIN_LOW in SESSION -> updates live ControlInputProcessor!
 			check(fx.controller.stepSetting(PlaySettingKey.LANECOVER_MARGIN_LOW, 1), "step LANECOVER_MARGIN_LOW");
 			float ctrlMarginLow = (Float) getField(fx.control, ControlInputProcessor.class, "coverChangeMarginLow");

@@ -47,6 +47,7 @@ import bms.player.beatoraja.MainController;
 import bms.player.beatoraja.MainState;
 import bms.player.beatoraja.PlayDataAccessor;
 import bms.player.beatoraja.PlayModeConfig;
+import bms.player.beatoraja.PlayModeConfig.MidiConfig;
 import bms.player.beatoraja.PlayConfig;
 import bms.player.beatoraja.PlayerConfig;
 import bms.player.beatoraja.PlayerInformation;
@@ -55,11 +56,16 @@ import bms.player.beatoraja.ReplayData;
 import bms.player.beatoraja.RivalDataAccessor;
 import bms.player.beatoraja.TestFiles;
 import bms.player.beatoraja.TimerManager;
+import bms.player.beatoraja.config.KeyConfiguration;
 import bms.player.beatoraja.input.BMSPlayerInputProcessor;
 import bms.player.beatoraja.input.KeyboardQueueTestSupport;
 import bms.player.beatoraja.input.PollingLwjgl3Input;
+import bms.player.beatoraja.input.controller.BMControllerInputProcessor;
 import bms.player.beatoraja.input.controller.ControllerBackend;
+import bms.player.beatoraja.input.keyboard.KeyBoardInputProcesseor;
+import bms.player.beatoraja.input.keyboard.KeyboardShortcut;
 import bms.player.beatoraja.input.keyboard.RawKeyboardQueue;
+import bms.player.beatoraja.input.midi.MidiInputProcessor;
 import bms.player.beatoraja.menu.InGameMenuController.RootActionId;
 import bms.player.beatoraja.menu.InGameMenuController.View;
 import bms.player.beatoraja.menu.InGameMenuState.EscLayerResult;
@@ -131,8 +137,9 @@ public final class MenuRedesignInteractionTest {
 		testSection9MenuI18nLocaleMatrixPersistenceAndBundleIntegrity();
 		testSection10Phase7F3HiDpiScalingTextInputGuardAndNumericInput();
 		testSection11Phase7F4ScoringRulesSelectRivalAndTargetController();
+		testSection12Phase7F6GreenNumberAndKeyConfigMenuController();
 		System.out.println("MenuRedesignInteractionTest PASSED (" + passedSections
-				+ "/11 sections: setSettingValue 4-tier/clamp/no-op/PreviewGuard/disk-error/live-sync, "
+				+ "/12 sections: setSettingValue 4-tier/clamp/no-op/PreviewGuard/disk-error/live-sync, "
 				+ "dual-column 1-click direct switch & single-layer ESC, "
 				+ "LIVE_PLAY_MENU 0-LN-drop & swap-cancel ESC priority, "
 				+ "D2 #693 POPN_9K/POPN_5K mode resolution matrix, "
@@ -142,7 +149,8 @@ public final class MenuRedesignInteractionTest {
 				+ "terse UI zero tutorial walls, "
 				+ "7F.1 MenuI18n locale matrix/persistence/bundle & VL-Gothic glyph integrity, "
 				+ "7F.3 HiDPI rasterScale/textInputActive nav guard/NumericInput headless contract, "
-				+ "7F.4 ESC scoring rules/select rival/target controller)");
+				+ "7F.4 ESC scoring rules/select rival/target controller, "
+				+ "7F.6 lossless 5:3 Green Number & native KeyConfigMenuController + dual-device persistence)");
 	}
 
 	// ============================================================================================
@@ -965,7 +973,7 @@ public final class MenuRedesignInteractionTest {
 			checkEq(enKeys, jaKeys, "EN and JA resource bundles must have 100% key parity");
 			checkEq(enKeys, zhKeys, "EN and ZH resource bundles must have 100% key parity");
 			checkEq(enKeys, MenuI18n.keys(MenuI18n.UiLanguage.ZH), "MenuI18n.keys(ZH) matches ZH bundle");
-			check(enKeys.size() == 825, "expected 825 i18n keys in all 3 bundles, got " + enKeys.size());
+			check(enKeys.size() == 878, "expected 878 i18n keys in all 3 bundles, got " + enKeys.size());
 
 			// Key Stitch E/F Chinese spot checks
 			checkEq("中文", MenuI18n.t(MenuI18n.UiLanguage.EN, "menu.lang.pref.zh"), "EN menu.lang.pref.zh == 中文");
@@ -1257,6 +1265,229 @@ public final class MenuRedesignInteractionTest {
 				check(!menu.stepTarget(1) && beforeTarget.equals(fx.playerConfig.getTargetid()),
 						"stepTarget rolls back on disk failure");
 
+				passedSections++;
+			}
+		} finally {
+			MenuI18n.syncActive(savedLang);
+			TestFiles.deleteTree(tempDir);
+		}
+	}
+
+	// ============================================================================================
+	// Section 12: Phase 7F.6 Lossless 5:3 Green Number & Native KeyConfigMenuController
+	// ============================================================================================
+
+	private static void testSection12Phase7F6GreenNumberAndKeyConfigMenuController() throws Exception {
+		// 12A. Exhaustive lossless 5:3 Green Number round-trip (1..6000) + spot checks
+		for (int gn = InGameMenuController.GREEN_NUMBER_MIN; gn <= InGameMenuController.GREEN_NUMBER_MAX; gn++) {
+			int dur = InGameMenuController.greenNumberToDuration(gn);
+			int back = InGameMenuController.durationToGreenNumber(dur);
+			checkEq(gn, back, "lossless 5:3 Green Number round-trip failed for gn=" + gn + " (dur=" + dur + ")");
+		}
+		checkEq(467, InGameMenuController.greenNumberToDuration(280), "GN 280 -> 467ms");
+		checkEq(280, InGameMenuController.durationToGreenNumber(467), "467ms -> GN 280");
+		checkEq(469, InGameMenuController.greenNumberToDuration(281), "GN 281 -> 469ms");
+		checkEq(281, InGameMenuController.durationToGreenNumber(469), "469ms -> GN 281");
+		checkEq(484, InGameMenuController.greenNumberToDuration(290), "GN 290 -> 484ms");
+		checkEq(290, InGameMenuController.durationToGreenNumber(484), "484ms -> GN 290");
+		checkEq(500, InGameMenuController.greenNumberToDuration(300), "GN 300 -> 500ms");
+		checkEq(300, InGameMenuController.durationToGreenNumber(500), "500ms -> GN 300");
+		checkEq(2, InGameMenuController.greenNumberToDuration(1), "GN 1 -> 2ms");
+		checkEq(1, InGameMenuController.durationToGreenNumber(2), "2ms -> GN 1");
+		checkEq(10000, InGameMenuController.greenNumberToDuration(6000), "GN 6000 -> 10000ms");
+		checkEq(6000, InGameMenuController.durationToGreenNumber(10000), "10000ms -> GN 6000");
+
+		Path tempDir = Files.createTempDirectory("phase7f6-sec12-");
+		MenuI18n.UiLanguage savedLang = MenuI18n.getActive();
+		try {
+			MenuI18n.syncActive(MenuI18n.UiLanguage.EN);
+			try (Fixture fx = new Fixture(tempDir, "KeyCfgUser")) {
+				InGameMenuController menu = fx.menuController;
+				menu.setMenuLanguage("EN");
+
+				// 12B. formatSettingValue / computeSteppedValue / preset summary for Green Number
+				checkEq("280", menu.formatSettingValue(PlaySettingKey.DURATION, 467), "formatSettingValue(467) == 280 (no ms)");
+				checkEq("290", menu.formatSettingValue(PlaySettingKey.DURATION, 484), "formatSettingValue(484) == 290 (no ms)");
+				checkEq("300", menu.formatSettingValue(PlaySettingKey.DURATION, 500), "formatSettingValue(500) == 300 (no ms)");
+				check(!menu.formatSettingValue(PlaySettingKey.DURATION, 467).contains("ms"), "no ms unit in Green Number format");
+
+				Method stepMethod = InGameMenuController.class.getDeclaredMethod(
+						"computeSteppedValue", PlaySettingKey.class, Object.class, int.class);
+				stepMethod.setAccessible(true);
+				checkEq(492, stepMethod.invoke(menu, PlaySettingKey.DURATION, 500, -1),
+						"computeSteppedValue(500, -1) -> GN 295 -> 492ms");
+				checkEq(509, stepMethod.invoke(menu, PlaySettingKey.DURATION, 500, 1),
+						"computeSteppedValue(500, +1) -> GN 305 -> 509ms");
+
+				// Preset summary shows "GN 280" for duration = 467 (not "GN 467")
+				fx.playerConfig.getMode7().getPlayconfig().setDuration(467);
+				check(menu.savePreset(0, "GNTest"), "savePreset for Green Number summary");
+				String presetSummary = menu.getPresetRows().get(0).summary();
+				check(presetSummary.contains("GN 280") && !presetSummary.contains("GN 467"),
+						"Preset summary must show GN 280 for duration=467, got: " + presetSummary);
+
+				// 12C. KeyConfigMenuController + Dual-Device Persistence + Validation + Rollback + Shortcuts + PreviewGuard
+				PlayModeConfig mode7 = fx.playerConfig.getMode7();
+				mode7.getKeyboardConfig().getKeyAssign()[0] = Keys.A;
+				mode7.getController()[0].setName("TestCtrl");
+				mode7.getController()[0].getKeyAssign()[0] = 0;
+				mode7.getMidiConfig().getKeys()[0] = new MidiConfig.Input(MidiConfig.Input.Type.NOTE, 60);
+
+				BMSPlayerInputProcessor input = KeyboardQueueTestSupport.input(mode7.getKeyboardConfig());
+				BMControllerInputProcessor mockCtrl = new BMControllerInputProcessor(
+						input, "TestCtrl", null, mode7.getController()[0]);
+				set(mockCtrl, BMControllerInputProcessor.class, "enabled", true);
+				set(input, BMSPlayerInputProcessor.class, "bminput", new BMControllerInputProcessor[] { mockCtrl });
+				MidiInputProcessor mockMidi = new MidiInputProcessor(input);
+				set(input, BMSPlayerInputProcessor.class, "midiinput", mockMidi);
+				set(fx.main, MainController.class, "input", input);
+				KeyBoardInputProcesseor kb = input.getKeyBoardInputProcesseor();
+
+				// SystemSettingsController.openKeyConfiguration() opens View.KEY_CONFIG natively when InGameMenuState is open
+				fx.menuState.openModal(false);
+				SystemSettingsController sys = fx.main.getSystemSettingsController();
+				check(sys.canOpenKeyConfiguration(), "canOpenKeyConfiguration true in MusicSelector");
+				check(sys.openKeyConfiguration(), "openKeyConfiguration succeeds natively");
+				checkEq(View.KEY_CONFIG, menu.getCurrentView(), "openKeyConfiguration opens View.KEY_CONFIG");
+
+				KeyConfigMenuController kc = menu.getKeyConfigMenuController();
+				checkEq(Mode.BEAT_7K, kc.getActiveMode(), "KeyConfigMenuController opens on Mode.BEAT_7K");
+				checkEq("7 KEYS", kc.getModeLabel(), "KeyConfigMenuController opens on 7 KEYS (NOT 5 KEYS)");
+
+				// Bind Keyboard lane 0 -> Keys.Z via capture; Controller 1 (0) and MIDI (NOTE 60) MUST survive!
+				check(kc.startCapture(0, KeyConfigMenuController.DeviceSlot.ALL), "startCapture lane 0 ALL");
+				check(kc.isCapturingKey() && kc.isCapturingAny(), "capturingKey active");
+				kb.setLastPressedKey(Keys.Z);
+				check(kc.pollCapture(), "pollCapture assigns Keyboard lane 0 = Z");
+				check(!kc.isCapturingAny() && !kc.isStatusError(), "capture finished cleanly");
+				checkEq(Keys.Z, mode7.getKeyboardConfig().getKeyAssign()[0], "KB lane 0 == Z");
+				checkEq(0, mode7.getController()[0].getKeyAssign()[0], "Controller 1 lane 0 preserved (0)");
+				check(mode7.getMidiConfig().getKeys()[0] != null && mode7.getMidiConfig().getKeys()[0].value == 60,
+						"MIDI lane 0 preserved (Note 60)");
+
+				// Bind Controller 1 lane 0 -> button 1 via capture; Keyboard (Z) and MIDI (NOTE 60) MUST survive!
+				check(kc.startCapture(0, KeyConfigMenuController.DeviceSlot.CONTROLLER_1), "startCapture lane 0 CTRL1");
+				mockCtrl.setLastPressedButton(1);
+				check(kc.pollCapture(), "pollCapture assigns Controller 1 lane 0 = 1");
+				checkEq(Keys.Z, mode7.getKeyboardConfig().getKeyAssign()[0], "KB lane 0 preserved (Z)");
+				checkEq(1, mode7.getController()[0].getKeyAssign()[0], "Controller 1 lane 0 == 1");
+				check(mode7.getMidiConfig().getKeys()[0] != null && mode7.getMidiConfig().getKeys()[0].value == 60,
+						"MIDI lane 0 preserved (Note 60)");
+
+				// PlayerConfig.validate() + JSON round-trip + BMSPlayerInputProcessor.setPlayConfig preserve all 3 devices!
+				fx.playerConfig.validate();
+				checkEq(Keys.Z, mode7.getKeyboardConfig().getKeyAssign()[0], "validate() preserves KB Z");
+				checkEq(1, mode7.getController()[0].getKeyAssign()[0], "validate() preserves CTRL1 #1");
+				check(mode7.getMidiConfig().getKeys()[0] != null && mode7.getMidiConfig().getKeys()[0].value == 60,
+						"validate() preserves MIDI 60");
+
+				Json json = new Json();
+				PlayerConfig reloaded = json.fromJson(PlayerConfig.class, json.toJson(fx.playerConfig));
+				reloaded.validate();
+				PlayModeConfig rMode7 = reloaded.getMode7();
+				checkEq(Keys.Z, rMode7.getKeyboardConfig().getKeyAssign()[0], "JSON round-trip preserves KB Z");
+				checkEq(1, rMode7.getController()[0].getKeyAssign()[0], "JSON round-trip preserves CTRL1 #1");
+				check(rMode7.getMidiConfig().getKeys()[0] != null && rMode7.getMidiConfig().getKeys()[0].value == 60,
+						"JSON round-trip preserves MIDI 60");
+
+				input.setPlayConfig(mode7);
+				checkEq(Keys.Z, mode7.getKeyboardConfig().getKeyAssign()[0], "setPlayConfig does NOT wipe KB Z");
+				checkEq(1, mode7.getController()[0].getKeyAssign()[0], "setPlayConfig does NOT wipe CTRL1 #1");
+				check(mode7.getMidiConfig().getKeys()[0] != null && mode7.getMidiConfig().getKeys()[0].value == 60,
+						"setPlayConfig does NOT wipe MIDI 60");
+
+				// clearSlot(0, KEYBOARD) clears ONLY Keyboard while keeping Controller 1 + MIDI intact
+				check(kc.clearSlot(0, KeyConfigMenuController.DeviceSlot.KEYBOARD), "clearSlot(0, KEYBOARD)");
+				checkEq(-1, mode7.getKeyboardConfig().getKeyAssign()[0], "KB lane 0 cleared to -1");
+				checkEq(1, mode7.getController()[0].getKeyAssign()[0], "CTRL1 lane 0 intact after KB clear");
+				check(mode7.getMidiConfig().getKeys()[0] != null && mode7.getMidiConfig().getKeys()[0].value == 60,
+						"MIDI lane 0 intact after KB clear");
+
+				// Re-bind KB lane 0 = Z, then verify validation rejection (Keys.ESCAPE direct + Keys.ENTER / shortcut conflict)
+				check(kc.startCapture(0, KeyConfigMenuController.DeviceSlot.KEYBOARD), "re-arm KB lane 0");
+				kb.setLastPressedKey(Keys.Z);
+				check(kc.pollCapture(), "re-assigned KB lane 0 = Z");
+				check(KeyConfiguration.validateKeyboardAssignment(fx.playerConfig, mode7.getKeyboardConfig(), 0, Keys.ESCAPE) != null,
+						"validateKeyboardAssignment rejects Keys.ESCAPE");
+
+				check(kc.startCapture(0, KeyConfigMenuController.DeviceSlot.KEYBOARD), "arm KB lane 0 for reserved key rejection");
+				kb.setLastPressedKey(Keys.ENTER);
+				check(kc.pollCapture(), "pollCapture processes rejected ENTER");
+				check(kc.isStatusError() && mode7.getKeyboardConfig().getKeyAssign()[0] == Keys.Z,
+						"reserved key sets statusError and preserves prior Z binding");
+
+				int screenshotKey = KeyboardShortcut.key(fx.playerConfig.getShortcutBinding(KeyboardShortcut.SAVE_SCREENSHOT));
+				kb.setLastPressedKey(screenshotKey);
+				check(kc.pollCapture(), "pollCapture processes shortcut-conflicting key");
+				check(kc.isStatusError() && mode7.getKeyboardConfig().getKeyAssign()[0] == Keys.Z,
+						"global shortcut conflict sets statusError and preserves prior Z binding");
+
+				// ESC while capturing cancels capture and keeps View.KEY_CONFIG open; next back leaves KEY_CONFIG
+				check(kc.isCapturingKey(), "still capturing after rejected key");
+				checkEq(EscLayerResult.NONE, menu.handleBackAction(), "1st back while capturing cancels capture (NONE)");
+				check(!kc.isCapturingAny() && menu.getCurrentView() == View.KEY_CONFIG,
+						"1st back cancels capture and keeps View.KEY_CONFIG open");
+				menu.handleBackAction();
+				check(menu.getCurrentView() != View.KEY_CONFIG, "2nd back leaves View.KEY_CONFIG");
+
+				// Re-open View.KEY_CONFIG and test Shortcuts tab: bind, conflict, disable, restore default, reset all
+				menu.openView(View.KEY_CONFIG);
+				kc.setActiveTab(KeyConfigMenuController.Tab.SHORTCUTS);
+				checkEq(KeyConfigMenuController.Tab.SHORTCUTS, kc.getActiveTab(), "switched to SHORTCUTS tab");
+				int scIdx = 0; // SEARCH (or first shortcut)
+				KeyboardShortcut sc0 = kc.getShortcutRows().get(scIdx).shortcut();
+				KeyboardShortcut sc1 = kc.getShortcutRows().get(1).shortcut();
+				int origSc0 = fx.playerConfig.getShortcutBinding(sc0);
+				int sc1Binding = fx.playerConfig.getShortcutBinding(sc1);
+
+				check(kc.startShortcutCapture(scIdx) && kc.isCapturingShortcut(), "startShortcutCapture");
+				kb.setLastPressedKey(Keys.U);
+				set(kb, KeyBoardInputProcesseor.class, "lastPressedModifiers", 0);
+				check(kc.pollCapture(), "bind shortcut 0 -> U");
+				checkEq(KeyboardShortcut.chord(Keys.U, 0), fx.playerConfig.getShortcutBinding(sc0), "shortcut 0 updated to U");
+
+				// Conflict detection when binding shortcut 0 to shortcut 1's active binding
+				check(kc.startShortcutCapture(scIdx), "arm shortcut 0 for conflict check");
+				kb.setLastPressedKey(KeyboardShortcut.key(sc1Binding));
+				set(kb, KeyBoardInputProcesseor.class, "lastPressedModifiers", KeyboardShortcut.modifiers(sc1Binding));
+				check(kc.pollCapture(), "pollCapture detects shortcut conflict");
+				check(kc.isStatusError() && fx.playerConfig.getShortcutBinding(sc0) == KeyboardShortcut.chord(Keys.U, 0),
+						"shortcut conflict sets statusError and keeps U");
+				kc.cancelCapture();
+
+				check(kc.disableShortcut(scIdx) && fx.playerConfig.getShortcutBinding(sc0) == KeyboardShortcut.DISABLED,
+						"disableShortcut sets DISABLED");
+				check(kc.restoreShortcutDefault(scIdx) && fx.playerConfig.getShortcutBinding(sc0) == origSc0,
+						"restoreShortcutDefault restores default");
+				check(kc.disableShortcut(scIdx), "disable before resetAll");
+				check(kc.resetAllShortcuts() && fx.playerConfig.getShortcutBinding(sc0) == origSc0,
+						"resetAllShortcuts restores all defaults");
+
+				// Save failure rollback restores previous binding cleanly
+				kc.setActiveTab(KeyConfigMenuController.Tab.PLAY_KEYS);
+				String origPlayerPath = fx.config.getPlayerpath();
+				Path blocker = tempDir.resolve("kc-disk-blocker");
+				Files.writeString(blocker, "blocker");
+				fx.config.setPlayerpath(blocker.toString());
+				check(!kc.clearSlot(0, KeyConfigMenuController.DeviceSlot.KEYBOARD), "clearSlot fails on disk blocker");
+				check(kc.isStatusError() && mode7.getKeyboardConfig().getKeyAssign()[0] == Keys.Z,
+						"disk failure rolls back KB lane 0 to Z");
+				fx.config.setPlayerpath(origPlayerPath);
+
+				// PreviewGuard blocks writes safely
+				PreviewSandbox previewSandbox = new PreviewSandbox();
+				PreviewGuard.run(previewSandbox, () -> {
+					check(!kc.clearSlot(0, KeyConfigMenuController.DeviceSlot.KEYBOARD), "PreviewGuard blocks clearSlot");
+					check(kc.isStatusError() && mode7.getKeyboardConfig().getKeyAssign()[0] == Keys.Z,
+							"PreviewGuard keeps KB lane 0 = Z");
+				});
+
+				// SystemSettingsController.openKeyConfiguration() disabled during BMSPlayer
+				set(fx.main, MainController.class, "current", fx.player);
+				check(!sys.canOpenKeyConfiguration() && !sys.openKeyConfiguration(),
+						"openKeyConfiguration disabled during BMSPlayer");
+
+				fx.menuState.close();
 				passedSections++;
 			}
 		} finally {

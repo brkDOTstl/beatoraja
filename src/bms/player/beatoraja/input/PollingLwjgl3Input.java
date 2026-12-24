@@ -377,7 +377,7 @@ public final class PollingLwjgl3Input extends DefaultLwjgl3Input {
 
     public InputDiagnostics getDiagnostics() { return diagnostics; }
     boolean usesWindowsKeyboard() { return windowsKeyboard; }
-    int resolveKeyboardKey(int key, int scancode) { return WindowsKeyboardMapping.resolve(windowsKeyboard, key, scancode); }
+    int resolveKeyboardKey(int key, int scancode) { return WindowsKeyboardMapping.resolveImeFallback(windowsKeyboard, key, scancode); }
 
     @Override public int getGdxKeyCode(int key) {
         if (windowsKeyboard && key < GLFW.GLFW_KEY_UNKNOWN) return WindowsKeyboardMapping.conversionKey(key);

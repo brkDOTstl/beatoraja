@@ -287,7 +287,7 @@ public class KeyConfiguration extends MainState {
 				if (button < 0) continue;
 				if (captureSlot == SLOT_KEYBOARD || captureSlot == SLOT_MIDI) continue;
 				int onlySlot = captureSlot == SLOT_CONTROLLER1 ? 0 : captureSlot == SLOT_CONTROLLER2 ? 1 : -1;
-				int slot = assignController(controllerConfigs, keysa[cursorpos], bmc.getName(), button, this::resetKeyAssign, onlySlot);
+				int slot = assignController(controllerConfigs, keysa[cursorpos], bmc.getName(), button, this::resetControllerKeyAssign, onlySlot);
 				assignmentDevice = displayDeviceName(bmc.getName());
 				assignmentResult = "#" + button + " " + BMControllerInputProcessor.BMKeys.toString(button)
 						+ (slot >= 0 ? " - Assigned to Controller " + (slot + 1)
@@ -1110,6 +1110,22 @@ public class KeyConfiguration extends MainState {
 		return editingShortcuts;
 	}
 
+	public static String formatShortcutBinding(int binding) {
+		return formatShortcut(binding);
+	}
+
+	public static boolean conflictsWithShortcutLayout(PlayerConfig config, KeyboardShortcut action, int key) {
+		return conflictsWithLayout(config, action, key);
+	}
+
+	public static String validateKeyboardAssignment(PlayerConfig config, KeyboardConfig keyboardConfig, int index, int key) {
+		return keyboardAssignmentRejection(config, keyboardConfig, index, key);
+	}
+
+	public static String formatKeyboardKeyName(int key) {
+		return keyboardKeyName(key);
+	}
+
 	static String formatShortcut(int binding) {
 		if (binding == KeyboardShortcut.DISABLED) return "Disabled";
 		int mods = KeyboardShortcut.modifiers(binding);
@@ -1300,7 +1316,7 @@ public class KeyConfiguration extends MainState {
 			keyboard.setLastPressedKey(-1);
 			return false;
 		}
-		resetKeyAssign(index);
+		resetKeyboardKeyAssign(index);
 		if (index >= 0) {
 			keyboardConfig.getKeyAssign()[index] = key;
 		} else if (index == -1) {
@@ -1365,7 +1381,7 @@ public class KeyConfiguration extends MainState {
 	}
 
 	private void setMouseScratchKeyAssign(int index, KeyBoardInputProcesseor kbp) {
-		resetKeyAssign(index);
+		resetKeyboardKeyAssign(index);
 		int lastMouseScratch = kbp.getMouseScratchInput().getLastMouseScratch();
 		if (index >= 0) {
 			keyboardConfig.getMouseScratchConfig().getKeyAssign()[index] = lastMouseScratch;
@@ -1445,13 +1461,33 @@ public class KeyConfiguration extends MainState {
 		return null;
 	}
 
-	private void resetKeyAssign(int index) {
+	private void resetKeyboardKeyAssign(int index) {
 		if (index >= 0) {
-			keyboardConfig.getKeyAssign()[index] = -1;
-			for (ControllerConfig cc : controllerConfigs) {
-				cc.getKeyAssign()[index] = -1;
+			if (keyboardConfig != null) {
+				if (keyboardConfig.getKeyAssign() != null && index < keyboardConfig.getKeyAssign().length) {
+					keyboardConfig.getKeyAssign()[index] = -1;
+				}
+				if (keyboardConfig.getMouseScratchConfig() != null
+						&& keyboardConfig.getMouseScratchConfig().getKeyAssign() != null
+						&& index < keyboardConfig.getMouseScratchConfig().getKeyAssign().length) {
+					keyboardConfig.getMouseScratchConfig().getKeyAssign()[index] = -1;
+				}
 			}
-			keyboardConfig.getMouseScratchConfig().getKeyAssign()[index] = -1;
+		}
+	}
+
+	private void resetControllerKeyAssign(int index) {
+		if (index >= 0 && controllerConfigs != null) {
+			for (ControllerConfig cc : controllerConfigs) {
+				if (cc != null && cc.getKeyAssign() != null && index < cc.getKeyAssign().length) {
+					cc.getKeyAssign()[index] = -1;
+				}
+			}
+		}
+	}
+
+	private void resetMidiKeyAssign(int index) {
+		if (index >= 0 && midiconfig != null && midiconfig.getKeys() != null && index < midiconfig.getKeys().length) {
 			midiconfig.setKeyAssign(index, null);
 		}
 	}
@@ -1488,7 +1524,7 @@ public class KeyConfiguration extends MainState {
 	}
 
 	private void setMidiKeyAssign(int index) {
-		resetKeyAssign(index);
+		resetMidiKeyAssign(index);
 		if (index >= 0) {
 			midiconfig.setKeyAssign(index, midiinput.getLastPressedKey());
 		} else if (index == -1) {

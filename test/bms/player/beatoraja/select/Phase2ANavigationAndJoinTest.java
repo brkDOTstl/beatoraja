@@ -510,7 +510,7 @@ public final class Phase2ANavigationAndJoinTest {
     }
 
     // -------------------------------------------------------------------------
-    // 4. Per-folder cursor LRU memory & restore precedence
+    // 4. Folder-entry reset-to-top (#general #932) & close / jump / refresh precedence
     // -------------------------------------------------------------------------
     private static void verifyCursorMemoryLruAndPrecedence(Path dir) throws Exception {
         SongData a0 = fullSong("ca0", "A0", 1, dir);
@@ -527,7 +527,7 @@ public final class Phase2ANavigationAndJoinTest {
         md5OnlySong.setPath(dir.resolve("md5only.bms").toString());
 
         try (Harness h = new Harness(dir, List.of(a0, a1, a2, b0, b1, b2, md5OnlySong))) {
-            // 4A) Two different TableBars both containing a HashBar titled "★1" -> distinct directoryKeys, independent cursors
+            // 4A) Re-entering previously visited folders (TableA ★1, TableB ★1) ALWAYS resets cursor to index 0 (upstream behavior)
             TableData tdA = makeTable("http://lru.test/tableA", "TableA",
                     makeFolder("\u26051", hashSong(a0.getMd5(), a0.getSha256()),
                             hashSong(a1.getMd5(), a1.getSha256()), hashSong(a2.getMd5(), a2.getSha256())));
@@ -538,7 +538,7 @@ public final class Phase2ANavigationAndJoinTest {
             TableBar tbB = new TableBar(h.select, tdB, null);
             h.manager.setTablesForTest(new TableBar[] { tbA, tbB });
 
-            // Enter TableA -> ★1 -> select a2
+            // Enter TableA -> ★1 -> move to a2
             check(h.manager.updateBar(tbA), "Open TableA");
             h.joinLoader();
             check(h.manager.updateBar(tbA.getLevels()[0]), "Open TableA ★1");
@@ -549,11 +549,19 @@ public final class Phase2ANavigationAndJoinTest {
             h.manager.move(true);
             check(((SongBar) h.manager.getSelected()).getSongData().getSha256().equals(a2.getSha256()), "Cursor on a2");
 
-            // Close back to root, enter TableB -> ★1 -> verify key distinct and starts at b0 -> move to b1
+            // Close back to root -> exiting top-level TableA lands on TableA bar in root!
             h.manager.close();
             h.joinLoader();
             h.manager.close();
             h.joinLoader();
+            check(h.manager.getSelected() instanceof TableBar selectedRootA
+                    && "TableA".equals(selectedRootA.getTitle()),
+                    "Exiting top-level TableA to root must restore cursor on TableA bar, got " + h.manager.getSelected());
+
+            // Select TableB in root, then enter TableB -> ★1 -> starts at b0 -> move to b1
+            h.manager.move(true);
+            check(h.manager.getSelected() instanceof TableBar rootSelB && "TableB".equals(rootSelB.getTitle()),
+                    "Cursor moved to TableB in root before entering, got " + h.manager.getSelected());
             check(h.manager.updateBar(tbB), "Open TableB");
             h.joinLoader();
             check(h.manager.updateBar(tbB.getLevels()[0]), "Open TableB ★1");
@@ -566,17 +574,21 @@ public final class Phase2ANavigationAndJoinTest {
             h.manager.move(true);
             check(((SongBar) h.manager.getSelected()).getSongData().getSha256().equals(b1.getSha256()), "Cursor on b1");
 
-            // Re-enter TableA -> ★1 -> restores a2; re-enter TableB -> ★1 -> restores b1
+            // Re-enter TableA -> ★1 -> resets to index 0 (a0); re-enter TableB -> ★1 -> resets to index 0 (b0)
             h.manager.close();
             h.joinLoader();
             h.manager.close();
             h.joinLoader();
+            check(h.manager.getSelected() instanceof TableBar selectedRootB
+                    && "TableB".equals(selectedRootB.getTitle()),
+                    "Exiting top-level TableB to root must restore cursor on TableB bar");
             check(h.manager.updateBar(tbA), "Re-enter TableA");
             h.joinLoader();
             check(h.manager.updateBar(tbA.getLevels()[0]), "Re-enter TableA ★1");
             h.joinLoader();
-            check(((SongBar) h.manager.getSelected()).getSongData().getSha256().equals(a2.getSha256()),
-                    "TableA ★1 cursor memory must restore a2");
+            check(h.manager.selectedindex == 0
+                            && ((SongBar) h.manager.getSelected()).getSongData().getSha256().equals(a0.getSha256()),
+                    "Re-entering TableA ★1 must reset cursor to index 0 (a0)");
 
             h.manager.close();
             h.joinLoader();
@@ -586,17 +598,18 @@ public final class Phase2ANavigationAndJoinTest {
             h.joinLoader();
             check(h.manager.updateBar(tbB.getLevels()[0]), "Re-enter TableB ★1");
             h.joinLoader();
-            check(((SongBar) h.manager.getSelected()).getSongData().getSha256().equals(b1.getSha256()),
-                    "TableB ★1 cursor memory must restore b1");
+            check(h.manager.selectedindex == 0
+                            && ((SongBar) h.manager.getSelected()).getSongData().getSha256().equals(b0.getSha256()),
+                    "Re-entering TableB ★1 must reset cursor to index 0 (b0)");
 
-            // 4B) Restore precedence checks:
-            //   (i) TableEntryFolderBar.getTargetSong() overrides remembered cursorMemory (a2) for TableA/★1
-            TableEntry jumpToA0 = new TableEntry(0, "http://lru.test/tableA", "TableA", "\u26051");
-            TableLookupBar.TableEntryFolderBar tefb = new TableLookupBar.TableEntryFolderBar(h.select, jumpToA0, a0);
-            check(h.manager.updateBar(tefb), "Open TableEntryFolderBar targeting a0");
+            // 4B) Precedence checks:
+            //   (i) Cross-table jump (TableEntryFolderBar.getTargetSong()) focuses directly on targetSong (a2)
+            TableEntry jumpToA2 = new TableEntry(0, "http://lru.test/tableA", "TableA", "\u26051");
+            TableLookupBar.TableEntryFolderBar tefb = new TableLookupBar.TableEntryFolderBar(h.select, jumpToA2, a2);
+            check(h.manager.updateBar(tefb), "Open TableEntryFolderBar targeting a2");
             h.joinLoader();
-            check(((SongBar) h.manager.getSelected()).getSongData().getSha256().equals(a0.getSha256()),
-                    "TableEntryFolderBar targetSong (a0) must override earlier cursorMemory (a2)");
+            check(((SongBar) h.manager.getSelected()).getSongData().getSha256().equals(a2.getSha256()),
+                    "TableEntryFolderBar targetSong (a2) must focus directly on a2");
 
             //   (ii) sourcebar precedence on close() & prevbar on same-directory refresh
             DirectoryBar childDir = h.staticFolder("ChildFolder", a0, a1);
@@ -622,7 +635,7 @@ public final class Phase2ANavigationAndJoinTest {
             h.joinLoader();
             check(h.manager.getSelected() == childDir, "Closing childDir must restore sourcebar childDir");
 
-            //   (iii) cursorMemory restores md5-only SongBar, non-song (barClass, title), and falls back to 0 if removed
+            //   (iii) Re-entering Md5Dir and ShrinkingDir ALWAYS resets to index 0 (top of list)
             DirectoryBar md5Dir = h.staticFolder("Md5Dir", a0, md5OnlySong);
             check(h.manager.updateBar(md5Dir), "Open Md5Dir");
             h.joinLoader();
@@ -631,8 +644,9 @@ public final class Phase2ANavigationAndJoinTest {
             h.joinLoader();
             check(h.manager.updateBar(md5Dir), "Re-enter Md5Dir");
             h.joinLoader();
-            check(((SongBar) h.manager.getSelected()).getSongData().getMd5().equals(md5OnlySong.getMd5()),
-                    "cursorMemory must restore md5-only song");
+            check(h.manager.selectedindex == 0
+                            && ((SongBar) h.manager.getSelected()).getSongData().getSha256().equals(a0.getSha256()),
+                    "Re-entering Md5Dir must reset cursor to index 0 (a0)");
 
             AtomicInteger toggleMissing = new AtomicInteger(0);
             DirectoryBar shrinkingDir = new DirectoryBar(h.select) {
@@ -650,48 +664,17 @@ public final class Phase2ANavigationAndJoinTest {
             h.manager.move(true); // on ContainerBar("SubX")
             h.manager.close();
             h.joinLoader();
-            check(h.manager.updateBar(shrinkingDir), "Re-enter ShrinkingDir -> restores (barClass, title)");
+            check(h.manager.updateBar(shrinkingDir), "Re-enter ShrinkingDir resets to index 0");
             h.joinLoader();
-            check(h.manager.getSelected() instanceof ContainerBar && "SubX".equals(h.manager.getSelected().getTitle()),
-                    "cursorMemory must restore non-song bar by (barClass, title)");
+            check(h.manager.selectedindex == 0, "Re-entering ShrinkingDir must reset cursor to index 0");
             h.manager.close();
             h.joinLoader();
-            toggleMissing.set(1); // SubX disappears -> must fall back cleanly to index 0
-            check(h.manager.updateBar(shrinkingDir), "Re-enter ShrinkingDir with missing bar");
+            toggleMissing.set(1);
+            check(h.manager.updateBar(shrinkingDir), "Re-enter ShrinkingDir after shrink");
             h.joinLoader();
-            check(h.manager.selectedindex == 0, "Missing remembered bar must fall back to index 0");
+            check(h.manager.selectedindex == 0, "Shrunk folder must stay cleanly at index 0");
 
-            // 4C) 256-entry LRU eviction cap when visiting 270 distinct folders
-            h.manager.clearCursorMemoryForTest();
-            for (int i = 0; i < 270; i++) {
-                String crc = "crc-" + i;
-                FolderData fd = new FolderData();
-                fd.setTitle("F" + i);
-                fd.setPath(dir.resolve("f" + i).toString());
-                FolderBar fb = new FolderBar(h.select, fd, crc) {
-                    @Override public Bar[] getChildren() {
-                        return new Bar[] { new SongBar(a0), new SongBar(a1) };
-                    }
-                };
-                check(h.manager.updateBar(fb), "Visit folder " + i);
-                h.joinLoader();
-                h.manager.setSelected(new SongBar(a1)); // remember a1 under folder:crc-i
-                // Return to root without adding extra folder keys (only "root" + 270 folder keys)
-                h.manager.getDirectory().clear();
-            }
-            check(h.manager.getCursorMemorySizeForTest() == BarManager.MAX_CURSOR_MEMORY_ENTRIES,
-                    "Cursor memory must cap at " + BarManager.MAX_CURSOR_MEMORY_ENTRIES
-                            + ", got " + h.manager.getCursorMemorySizeForTest());
-            // Oldest folders (crc-0 .. crc-10) must be evicted; newest folders (crc-269) retained
-            check(h.manager.getCursorStateForTest("folder:crc-0") == null, "Oldest folder:crc-0 must be evicted");
-            check(h.manager.getCursorStateForTest("folder:crc-10") == null, "Old folder:crc-10 must be evicted");
-            BarManager.CursorState newest = h.manager.getCursorStateForTest("folder:crc-269");
-            check(newest != null && a1.getSha256().equals(newest.sha256()),
-                    "Newest folder:crc-269 must be retained with a1");
-
-            // 4D) Cross-visit cursor isolation for sibling CommandBars ("LAMP UPDATE/TODAY" vs "SCORE UPDATE/TODAY")
-            //     and same-title SameFolderBars with different CRCs ("12345678" vs "87654321") (T366 #1)
-            h.manager.clearCursorMemoryForTest();
+            // 4C) Distinct directoryKeys for sibling CommandBars & SameFolderBars, and re-entry always starts at index 0
             CommandBar lampToday = new CommandBar(h.select, "TODAY", "lamp_update_sql") {
                 @Override public Bar[] getChildren() {
                     return new Bar[] { new SongBar(a0), new SongBar(a1), new SongBar(a2) };
@@ -714,9 +697,6 @@ public final class Phase2ANavigationAndJoinTest {
             String lampTodayKey = h.manager.getCurrentDirectoryKeyForTest();
             h.manager.move(true);
             h.manager.move(true); // select a2
-            check(((SongBar) h.manager.getSelected()).getSongData().getSha256().equals(a2.getSha256()),
-                    "Selected a2 in LAMP UPDATE/TODAY");
-
             h.manager.close();
             h.joinLoader();
             h.manager.close();
@@ -728,33 +708,12 @@ public final class Phase2ANavigationAndJoinTest {
             String scoreTodayKey = h.manager.getCurrentDirectoryKeyForTest();
             check(!lampTodayKey.equals(scoreTodayKey),
                     "LAMP UPDATE/TODAY and SCORE UPDATE/TODAY must have distinct directoryKeys: " + lampTodayKey);
-            check(((SongBar) h.manager.getSelected()).getSongData().getSha256().equals(a0.getSha256()),
-                    "SCORE UPDATE/TODAY must start at a0, not inherit LAMP UPDATE/TODAY cursor a2");
-            h.manager.move(true); // select a1
+            check(h.manager.selectedindex == 0, "SCORE UPDATE/TODAY starts at index 0");
             h.manager.close();
             h.joinLoader();
             h.manager.close();
             h.joinLoader();
 
-            // Re-visit both and confirm independent cursors preserved
-            check(h.manager.updateBar(lampUpdate), "Re-open LAMP UPDATE");
-            h.joinLoader();
-            check(h.manager.updateBar(lampToday), "Re-open LAMP UPDATE/TODAY");
-            h.joinLoader();
-            check(((SongBar) h.manager.getSelected()).getSongData().getSha256().equals(a2.getSha256()),
-                    "LAMP UPDATE/TODAY cursor must still restore a2");
-            h.manager.close();
-            h.joinLoader();
-            h.manager.close();
-            h.joinLoader();
-            check(h.manager.updateBar(scoreUpdate), "Re-open SCORE UPDATE");
-            h.joinLoader();
-            check(h.manager.updateBar(scoreToday), "Re-open SCORE UPDATE/TODAY");
-            h.joinLoader();
-            check(((SongBar) h.manager.getSelected()).getSongData().getSha256().equals(a1.getSha256()),
-                    "SCORE UPDATE/TODAY cursor must still restore a1");
-
-            // SameFolderBar same title ("same song"), different CRCs ("12345678" vs "87654321")
             SameFolderBar same1 = new SameFolderBar(h.select, "same song", "12345678");
             SameFolderBar same2 = new SameFolderBar(h.select, "same song", "87654321");
             h.setCustomDbSongs(new SongData[] { a0, a1, a2 });
@@ -764,36 +723,20 @@ public final class Phase2ANavigationAndJoinTest {
             h.joinLoader();
             String sameKey1 = h.manager.getCurrentDirectoryKeyForTest();
             check("same:12345678".equals(sameKey1), "SameFolderBar key must use CRC, got " + sameKey1);
-            check(((SongBar) h.manager.getSelected()).getSongData().getSha256().equals(a0.getSha256()),
-                    "SameFolderBar 12345678 starts at a0");
             h.manager.move(true);
-            h.manager.move(true); // a2
-            check(((SongBar) h.manager.getSelected()).getSongData().getSha256().equals(a2.getSha256()),
-                    "SameFolderBar 12345678 selected a2 before close");
             h.manager.close();
             h.joinLoader();
-
             check(h.manager.updateBar(same2), "Open SameFolderBar 87654321");
             h.joinLoader();
             String sameKey2 = h.manager.getCurrentDirectoryKeyForTest();
             check("same:87654321".equals(sameKey2) && !sameKey1.equals(sameKey2),
                     "Second SameFolderBar must have distinct CRC key, got " + sameKey2);
-            check(((SongBar) h.manager.getSelected()).getSongData().getSha256().equals(a0.getSha256()),
-                    "SameFolderBar 87654321 must start at a0, not collide with 12345678");
-            h.manager.move(true); // a1
+            check(h.manager.selectedindex == 0, "SameFolderBar 87654321 starts at index 0");
             h.manager.close();
             h.joinLoader();
-
             check(h.manager.updateBar(same1), "Re-open SameFolderBar 12345678");
             h.joinLoader();
-            check(((SongBar) h.manager.getSelected()).getSongData().getSha256().equals(a2.getSha256()),
-                    "SameFolderBar 12345678 restores a2");
-            h.manager.close();
-            h.joinLoader();
-            check(h.manager.updateBar(same2), "Re-open SameFolderBar 87654321");
-            h.joinLoader();
-            check(((SongBar) h.manager.getSelected()).getSongData().getSha256().equals(a1.getSha256()),
-                    "SameFolderBar 87654321 restores a1");
+            check(h.manager.selectedindex == 0, "Re-entering SameFolderBar 12345678 resets cursor to index 0");
         }
     }
 

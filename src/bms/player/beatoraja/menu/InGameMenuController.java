@@ -51,9 +51,13 @@ public final class InGameMenuController {
 	public static final String SUBLAYER_SKIN_SETTINGS = SkinSettingsController.SUBLAYER_ID;
 	public static final String SUBLAYER_PRESETS = "presets";
 	public static final String SUBLAYER_SYSTEM_SETTINGS = InGameMenuState.SUBLAYER_SYSTEM_SETTINGS;
+	public static final String SUBLAYER_KEY_CONFIG = "key-config";
 	public static final String SUBLAYER_PLAYER_PROFILE = "player-profile";
 	public static final String SUBLAYER_LIBRARY = "library";
 	public static final String SUBLAYER_MODS = "mods";
+
+	public static final int GREEN_NUMBER_MIN = 1;
+	public static final int GREEN_NUMBER_MAX = 6000;
 
 	public static final List<Mode> SELECTABLE_MODES = List.of(
 			Mode.BEAT_7K,
@@ -71,6 +75,7 @@ public final class InGameMenuController {
 		SKIN_SETTINGS(SUBLAYER_SKIN_SETTINGS, "menu.view.skinSettings"),
 		PRESETS(SUBLAYER_PRESETS, "menu.view.presets"),
 		SYSTEM_SETTINGS(SUBLAYER_SYSTEM_SETTINGS, "menu.view.systemSettings"),
+		KEY_CONFIG(SUBLAYER_KEY_CONFIG, "menu.view.keyConfig"),
 		PLAYER_PROFILE(SUBLAYER_PLAYER_PROFILE, "menu.view.playerProfile"),
 		LIBRARY(SUBLAYER_LIBRARY, "menu.view.library"),
 		MODS(SUBLAYER_MODS, "menu.view.mods");
@@ -215,6 +220,7 @@ public final class InGameMenuController {
 	private final MainController main;
 	private final SkinSettingsController skinSettingsController;
 	private final RandomTrainerMenuController randomTrainerMenuController;
+	private final KeyConfigMenuController keyConfigMenuController;
 	private final ModMenuRegistry modMenuRegistry = new ModMenuRegistry();
 
 	private View currentView = View.ROOT;
@@ -244,6 +250,7 @@ public final class InGameMenuController {
 		this.main = Objects.requireNonNull(main, "main");
 		this.skinSettingsController = Objects.requireNonNull(skinSettingsController, "skinSettingsController");
 		this.randomTrainerMenuController = Objects.requireNonNull(randomTrainerMenuController, "randomTrainerMenuController");
+		this.keyConfigMenuController = new KeyConfigMenuController(main);
 		final InGameMenuState state = main.getInGameMenuState();
 		if (state != null) {
 			state.setSubLayerPopListener(this::onSubLayerPopped);
@@ -262,6 +269,10 @@ public final class InGameMenuController {
 
 	public SystemSettingsController getSystemSettingsController() {
 		return main.getSystemSettingsController();
+	}
+
+	public KeyConfigMenuController getKeyConfigMenuController() {
+		return keyConfigMenuController;
 	}
 
 	public ModMenuRegistry getModMenuRegistry() {
@@ -435,6 +446,9 @@ public final class InGameMenuController {
 		if (currentView == View.RANDOM_TRAINER && randomTrainerMenuController.consumeDirty()) {
 			wasDirty = true;
 		}
+		if (currentView == View.KEY_CONFIG && keyConfigMenuController.consumeDirty()) {
+			wasDirty = true;
+		}
 		return wasDirty;
 	}
 
@@ -467,6 +481,9 @@ public final class InGameMenuController {
 			if (skinSettingsController.hasUnsavedOffsetEdits()) {
 				skinSettingsController.cancel();
 			}
+			if (currentView == View.KEY_CONFIG || keyConfigMenuController.isCapturingAny()) {
+				keyConfigMenuController.onClose();
+			}
 			currentView = View.ROOT;
 		}
 		dirty = true;
@@ -478,6 +495,9 @@ public final class InGameMenuController {
 		}
 		if (SUBLAYER_RANDOM_TRAINER.equals(popped)) {
 			randomTrainerMenuController.cancelSwapSelection();
+		}
+		if (SUBLAYER_KEY_CONFIG.equals(popped)) {
+			keyConfigMenuController.onClose();
 		}
 		if (SUBLAYER_MODS.equals(popped)) {
 			clearModDetailAndBumpEpoch();
@@ -537,6 +557,9 @@ public final class InGameMenuController {
 		if (currentView == View.RANDOM_TRAINER && resolved != View.RANDOM_TRAINER) {
 			randomTrainerMenuController.cancelSwapSelection();
 		}
+		if (currentView == View.KEY_CONFIG && resolved != View.KEY_CONFIG) {
+			keyConfigMenuController.onClose();
+		}
 		if (currentView == View.MODS || resolved == View.MODS) {
 			clearModDetailAndBumpEpoch();
 		}
@@ -563,6 +586,9 @@ public final class InGameMenuController {
 					randomTrainerMenuController.onOpened();
 				} else if (resolved == View.SYSTEM_SETTINGS) {
 					main.getSystemSettingsController().onOpened();
+				} else if (resolved == View.KEY_CONFIG) {
+					syncInitialMode();
+					keyConfigMenuController.onOpen(getActiveMode());
 				}
 			}
 		}
@@ -585,6 +611,10 @@ public final class InGameMenuController {
 			return true;
 		}
 		if (getCurrentView() == View.RANDOM_TRAINER && randomTrainerMenuController.cancelSwapSelection()) {
+			dirty = true;
+			return true;
+		}
+		if (getCurrentView() == View.KEY_CONFIG && keyConfigMenuController.cancelCapture()) {
 			dirty = true;
 			return true;
 		}
@@ -617,6 +647,9 @@ public final class InGameMenuController {
 	public void closeMenu() {
 		if (skinSettingsController.hasUnsavedOffsetEdits()) {
 			skinSettingsController.cancel();
+		}
+		if (currentView == View.KEY_CONFIG || keyConfigMenuController.isCapturingAny()) {
+			keyConfigMenuController.onClose();
 		}
 		randomTrainerMenuController.cancelSwapSelection();
 		clearModDetailAndBumpEpoch();
@@ -1403,7 +1436,7 @@ public final class InGameMenuController {
 			sb.append(String.format(Locale.ROOT, " | HS %.2f", f));
 		}
 		if (dur instanceof Integer d) {
-			sb.append(" | GN ").append(d);
+			sb.append(" | GN ").append(durationToGreenNumber(d));
 		}
 		if (lc instanceof Float f) {
 			sb.append(String.format(Locale.ROOT, " | LC %.0f%%", f * 100f));
@@ -1867,11 +1900,47 @@ public final class InGameMenuController {
 			case PRESETS -> handlePresetsNav(action);
 			case PLAYER_PROFILE -> handlePlayerProfileNav(action);
 			case SYSTEM_SETTINGS -> handleSystemSettingsNav(action);
+			case KEY_CONFIG -> handleKeyConfigNav(action);
 			case SKIN_SETTINGS -> handleSkinSettingsNav(action);
 			case LIBRARY -> handleLibraryNav(action);
 			case MODS -> handleModsNav(action);
 		}
 		dirty = true;
+	}
+
+	private void handleKeyConfigNav(InGameMenuState.PrePlayNavAction action) {
+		if (keyConfigMenuController.isCapturingAny()) {
+			return;
+		}
+		if (keyConfigMenuController.getActiveTab() == KeyConfigMenuController.Tab.SHORTCUTS) {
+			final List<KeyConfigMenuController.ShortcutRow> rows = keyConfigMenuController.getShortcutRows();
+			if (rows.isEmpty()) {
+				return;
+			}
+			final int cur = keyConfigMenuController.getSelectedShortcutIndex();
+			switch (action) {
+				case UP -> keyConfigMenuController.selectShortcut(Math.floorMod(cur - 1, rows.size()));
+				case DOWN -> keyConfigMenuController.selectShortcut(Math.floorMod(cur + 1, rows.size()));
+				case CONFIRM -> keyConfigMenuController.startShortcutCapture(cur);
+				default -> {
+				}
+			}
+			return;
+		}
+		final List<KeyConfigMenuController.KeyItem> items = keyConfigMenuController.getKeyItems();
+		if (items.isEmpty()) {
+			return;
+		}
+		final int cur = keyConfigMenuController.getSelectedRow();
+		switch (action) {
+			case UP -> keyConfigMenuController.selectKey(Math.floorMod(cur - 1, items.size()));
+			case DOWN -> keyConfigMenuController.selectKey(Math.floorMod(cur + 1, items.size()));
+			case LEFT -> keyConfigMenuController.stepMode(-1);
+			case RIGHT -> keyConfigMenuController.stepMode(1);
+			case CONFIRM -> keyConfigMenuController.startCapture(cur, KeyConfigMenuController.DeviceSlot.ALL);
+			default -> {
+			}
+		}
 	}
 
 	private void handleRootNav(InGameMenuState.PrePlayNavAction action) {
@@ -2236,11 +2305,21 @@ public final class InGameMenuController {
 		this.statusError = false;
 	}
 
+	public static int durationToGreenNumber(int durationMs) {
+		return Math.max(GREEN_NUMBER_MIN, Math.max(0, durationMs) * 3 / 5);
+	}
+
+	public static int greenNumberToDuration(int greenNumber) {
+		final int clamped = Math.max(GREEN_NUMBER_MIN, Math.min(GREEN_NUMBER_MAX, greenNumber));
+		final int durationMs = (clamped * 5 + 2) / 3;
+		return Math.max(PlayConfig.DURATION_MIN, Math.min(PlayConfig.DURATION_MAX, durationMs));
+	}
+
 	public static Object computeSteppedValue(PlaySettingKey key, Object currentValue, int direction) {
 		final int dir = direction >= 0 ? 1 : -1;
 		return switch (key) {
 			case HISPEED -> roundFloat(((Number) currentValue).floatValue() + dir * 0.05f, 100f);
-			case DURATION -> ((Number) currentValue).intValue() + dir * 10;
+			case DURATION -> greenNumberToDuration(durationToGreenNumber(((Number) currentValue).intValue()) + dir * 5);
 			case FIX_HISPEED -> Math.floorMod(((Number) currentValue).intValue() + dir, FIX_HISPEED_LABELS.length);
 			case HISPEED_MARGIN -> roundFloat(((Number) currentValue).floatValue() + dir * 0.05f, 100f);
 			case LANECOVER, LIFT, HIDDEN -> roundFloat(((Number) currentValue).floatValue() + dir * 0.01f, 1000f);
@@ -2302,7 +2381,8 @@ public final class InGameMenuController {
 				int idx = ((Number) value).intValue();
 				yield idx >= 0 && idx < NOTE_VISIBILITY_KEYS.length ? MenuI18n.t(NOTE_VISIBILITY_KEYS[idx]) : String.valueOf(idx);
 			}
-			case DURATION, LANECOVER_SWITCH_DURATION, CONSTANT_FADEIN_TIME, ESC_ABORT_PRESS_DURATION ->
+			case DURATION -> Integer.toString(durationToGreenNumber(((Number) value).intValue()));
+			case LANECOVER_SWITCH_DURATION, CONSTANT_FADEIN_TIME, ESC_ABORT_PRESS_DURATION ->
 					((Number) value).intValue() + " ms";
 			case JUDGETIMING -> {
 				int v = ((Number) value).intValue();

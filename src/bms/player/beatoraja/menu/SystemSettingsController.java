@@ -240,7 +240,15 @@ public final class SystemSettingsController {
 			dirty = true;
 			return false;
 		}
-		main.getInGameMenuState().close();
+		final InGameMenuState menuState = main.getInGameMenuState();
+		final InGameMenuController menuController = main.getInGameMenuController();
+		if (menuState != null && menuState.isOpen() && menuController != null) {
+			menuController.openView(InGameMenuController.View.KEY_CONFIG);
+			return true;
+		}
+		if (menuState != null) {
+			menuState.close();
+		}
 		main.changeState(MainStateType.CONFIG);
 		return true;
 	}

@@ -690,6 +690,7 @@ public final class BarManager {
 			// root bar
 			if (dir.size > 0) {
 				prevbar = dir.first();
+				sourcebar = sourcebars.size > 0 && sourcebars.first() != null ? sourcebars.first() : dir.first();
 			}
 			dir.clear();
 			sourcebars.clear();
@@ -862,12 +863,11 @@ public final class BarManager {
 
 			selectedindex = 0;
 
-			// Cursor restore precedence:
-			// 1) sourcebar (exiting child folder -> land on exited folder bar)
+			// Cursor restore precedence (upstream beatoraja folder-entry parity):
+			// 1) sourcebar (exiting child/top-level folder -> land on exited folder bar)
 			// 2) TableEntryFolderBar target song (cross-table jump -> focus directly on jumped chart)
 			// 3) prevbar on same-directory in-place refresh (keep cursor on current bar)
-			// 4) Per-folder cursor LRU memory (re-entering previously visited folder)
-			// 5) Fallback index 0
+			// 4) Otherwise (entering / re-entering a folder): always start at index 0
 			final String targetDirKey = directoryKey(dir);
 			if (sourcebar != null) {
 				selectedindex = findBarIndex(currentsongs, toCursorState(sourcebar));
@@ -876,13 +876,6 @@ public final class BarManager {
 				selectedindex = idx >= 0 ? idx : 0;
 			} else if (sameDirectoryRefresh && prevbar != null) {
 				selectedindex = findBarIndex(currentsongs, toCursorState(prevbar));
-			} else {
-				CursorState remembered = cursorMemory().get(targetDirKey);
-				if (remembered != null) {
-					selectedindex = findBarIndex(currentsongs, remembered);
-				} else if (prevbar != null) {
-					selectedindex = findBarIndex(currentsongs, toCursorState(prevbar));
-				}
 			}
 			saveCursorState(targetDirKey, currentsongs[selectedindex]);
 

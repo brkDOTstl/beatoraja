@@ -245,19 +245,9 @@ public final class PlayModeConfig {
             midi.keys = Arrays.copyOf(midi.keys, keys);
         }
 
-        // KB, コントローラー, Midiの各ボタンについて排他的処理を実施
-        boolean[] exclusive = new boolean[keyboard.keys.length];
-        validate0(keyboard.keys,  exclusive);
-        ControllerConfig[] activeControllers = getController();
-        for(int i = 0;i < activeControllers.length;i++) {
-            validate0(activeControllers[i].keys,  exclusive);
-        }
-
-        for(int i = 0;i < midi.getKeys().length;i++) {
+        // Keep Keyboard, Controller, and MIDI bindings independent across devices.
+        for (int i = 0; i < midi.getKeys().length; i++) {
             validateMidiInput(midi.getKeys()[i]);
-            if(exclusive[i]) {
-                midi.getKeys()[i] = null;
-            }
         }
         validateMidiInput(midi.start);
         validateMidiInput(midi.select);
@@ -315,16 +305,6 @@ public final class PlayModeConfig {
             case NOTE, CONTROL_CHANGE -> MathUtils.clamp(input.value, 0, 127);
             case PITCH_BEND -> Integer.compare(input.value, 0);
         };
-    }
-
-    private void validate0(int[] keys, boolean[] exclusive) {
-        for(int i = 0;i < exclusive.length;i++) {
-            if(exclusive[i]) {
-                keys[i] = -1;
-            } else if(keys[i] != -1){
-                exclusive[i] = true;
-            }
-        }
     }
 
     public PlayConfig getPlayconfig() {

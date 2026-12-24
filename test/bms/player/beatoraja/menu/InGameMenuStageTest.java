@@ -95,7 +95,10 @@ public final class InGameMenuStageTest extends ApplicationAdapter {
 		int height = args.length >= 2 ? Integer.parseInt(args[1]) : 480;
 		Path screenshotDir = args.length >= 3 && !args[2].isBlank() ? Path.of(args[2]) : null;
 		if (screenshotDir == null) {
-			String propDir = System.getProperty("beatoraja.menuStageTest.screenshotDir");
+			String propDir = System.getProperty("beatoraja.menu.screenshotDir");
+			if (propDir == null || propDir.isBlank()) {
+				propDir = System.getProperty("beatoraja.menuStageTest.screenshotDir");
+			}
 			if (propDir != null && !propDir.isBlank()) {
 				screenshotDir = Path.of(propDir);
 			}
@@ -151,6 +154,7 @@ public final class InGameMenuStageTest extends ApplicationAdapter {
 			set(main, MainController.class, "current", select);
 			SkinSettingsController skins = new SkinSettingsController(main, () -> List.of(header), i -> null);
 			controller = new InGameMenuController(main, skins);
+			set(main, MainController.class, "inGameMenuController", controller);
 			controller.setMenuLanguage("EN"); // Deterministic baseline regardless of host Locale.getDefault()
 			registerStageDemoMod(controller.getModMenuRegistry());
 			state.setModeChangeListener(controller::onMenuModeChanged);
@@ -225,6 +229,9 @@ public final class InGameMenuStageTest extends ApplicationAdapter {
 
 			// Phase 7F.4: View.PLAYER_PROFILE Scoring & Rival card (LR2 / SyncScoring / Select Rival / Target)
 			checkPlayerProfileScoringAndRivalStage(main, state);
+
+			// Phase 7F.6: Native Stitch E/F View.KEY_CONFIG (Play Keys + Shortcuts, Dark & Light, zero clipping)
+			checkKeyConfigStage(main, state);
 
 			// Phase 7B-2 + 7F v2 + 7F.1: View.RANDOM_TRAINER (#690, #780, #792, #793, #701/#703/#716 24K piano, SC/RANDOM+, EN/JA toolbox)
 			checkRandomTrainerStage(main, state, stageModel, select);
@@ -422,6 +429,68 @@ public final class InGameMenuStageTest extends ApplicationAdapter {
 		clickByName("MENU_BACK");
 		check(controller.getCurrentView() == InGameMenuController.View.ROOT && state.isOpen(),
 				"header back button returns from PLAYER_PROFILE to ROOT");
+	}
+
+	private void checkKeyConfigStage(MainController main, InGameMenuState state) {
+		// Open View.KEY_CONFIG via SYSTEM_SETTINGS -> INPUT -> SYS_OPEN_KEY_CONFIG
+		clickByName("SYSTEM_SETTINGS");
+		clickByNameScrolled("SYSTEM_TAB_INPUT");
+		clickByNameScrolled("SYS_OPEN_KEY_CONFIG");
+		check(controller.getCurrentView() == InGameMenuController.View.KEY_CONFIG,
+				"7F.6 SYS_OPEN_KEY_CONFIG opens View.KEY_CONFIG natively");
+
+		KeyConfigMenuController kc = controller.getKeyConfigMenuController();
+		check(kc.getActiveMode() == Mode.BEAT_7K && "7 KEYS".equals(kc.getModeLabel()),
+				"7F.6 View.KEY_CONFIG defaults to 7 KEYS, got " + kc.getModeLabel());
+		scrollToTop();
+		check(findVisibleByName("KC_MODE_PREV") != null
+						&& findVisibleByName("KC_MODE_LABEL") != null
+						&& findVisibleByName("KC_MODE_NEXT") != null
+						&& findVisibleByName("KC_KEY_0") != null
+						&& findVisibleByName("KC_BIND_KEYBOARD") != null
+						&& findVisibleByName("KC_CLEAR_KEYBOARD") != null
+						&& findVisibleByName("KC_BIND_CONTROLLER_1") != null
+						&& findVisibleByName("KC_BIND_MIDI") != null,
+				"7F.6 KEY_CONFIG Play Keys core actors must be visible");
+		checkNoClippedButtonsOrMissingGlyphs("KEY_CONFIG:DARK_PLAY_KEYS");
+		captureScreenshot("en-dark-11-key-config-play.png");
+
+		// 1-click KC_KEY_0 arms capture & sets state.isTextInputActive() == true; second click cancels cleanly!
+		clickByNameScrolled("KC_KEY_0");
+		check(kc.isCapturingKey() && state.isTextInputActive(),
+				"7F.6 1st click on KC_KEY_0 arms capture and sets textInputActive");
+		clickByNameScrolled("KC_KEY_0");
+		check(!kc.isCapturingAny() && !state.isTextInputActive(),
+				"7F.6 2nd click on KC_KEY_0 cancels capture and clears textInputActive");
+
+		// Switch to Shortcuts tab cleanly (zero clipping) + Dark screenshot
+		clickByNameScrolled("KC_TAB_SHORTCUTS");
+		check(kc.getActiveTab() == KeyConfigMenuController.Tab.SHORTCUTS,
+				"7F.6 KC_TAB_SHORTCUTS switched to SHORTCUTS tab");
+		scrollToTop();
+		check(findVisibleByName("KC_SHORTCUTS_RESET_ALL") != null && findVisibleByName("KC_SC_BIND_0") != null,
+				"7F.6 KEY_CONFIG Shortcuts actors must be visible");
+		checkNoClippedButtonsOrMissingGlyphs("KEY_CONFIG:DARK_SHORTCUTS");
+		captureScreenshot("en-dark-12-key-config-shortcuts.png");
+
+		// Switch back to Play Keys + Light theme screenshot, then restore Dark
+		clickByNameScrolled("KC_TAB_PLAY_KEYS");
+		check(kc.getActiveTab() == KeyConfigMenuController.Tab.PLAY_KEYS, "switched back to PLAY_KEYS tab");
+		clickByName("MENU_THEME_TOGGLE");
+		check(controller.isLightMenuTheme(), "switched KEY_CONFIG to Light theme");
+		scrollToTop();
+		checkNoClippedButtonsOrMissingGlyphs("KEY_CONFIG:LIGHT_PLAY_KEYS");
+		captureScreenshot("en-light-11-key-config-play.png");
+		clickByName("MENU_THEME_TOGGLE");
+		check(!controller.isLightMenuTheme(), "restored Dark theme after KEY_CONFIG check");
+
+		// Back returns cleanly from View.KEY_CONFIG -> SYSTEM_SETTINGS -> ROOT
+		clickByName("MENU_BACK");
+		check(controller.getCurrentView() == InGameMenuController.View.SYSTEM_SETTINGS,
+				"7F.6 MENU_BACK from KEY_CONFIG returns to SYSTEM_SETTINGS");
+		clickByName("MENU_BACK");
+		check(controller.getCurrentView() == InGameMenuController.View.ROOT && state.isOpen(),
+				"header back returns from SYSTEM_SETTINGS to ROOT");
 	}
 
 	private void checkRandomTrainerStage(MainController main, InGameMenuState state, BMSModel stageModel, MusicSelector select) throws Exception {
@@ -1538,23 +1607,32 @@ public final class InGameMenuStageTest extends ApplicationAdapter {
 		float hs = (Float) resolver.effectiveValue(PlaySettingKey.HISPEED, mode, skinPath);
 		check(Math.abs(hs - 2.06f) < 0.001f, "7F.3 PLAY_INPUT_HISPEED expected 2.06, got " + hs);
 
-		// 2) PLAY_INPUT_DURATION -> "467" + ENTER, wide-range "2500" + ENTER, PLAY_MINUS_DURATION -> 2499, ESC cancel "123" -> still 2499 & menu open!
-		typeIntoNumericInput("PLAY_INPUT_DURATION", "467", true, state);
-		int dur = (Integer) resolver.effectiveValue(PlaySettingKey.DURATION, mode, skinPath);
-		check(dur == 467, "7F.3 PLAY_INPUT_DURATION expected 467, got " + dur);
+		// 2) Phase 7F.6: PLAY_INPUT_DURATION displays & accepts pure unitless Green Number (no "ms"!)
+		MenuWidgets.NumericInput durInput = (MenuWidgets.NumericInput) scrollIntoView("PLAY_INPUT_DURATION");
+		String durDisplay = durInput.getFormattedText();
+		check(durDisplay != null && !durDisplay.contains("ms") && durDisplay.trim().matches("\\d+"),
+				"7F.6 PLAY_INPUT_DURATION must show pure unitless Green Number (no ms), got '" + durDisplay + "'");
 
-		typeIntoNumericInput("PLAY_INPUT_DURATION", "2500", true, state);
+		typeIntoNumericInput("PLAY_INPUT_DURATION", "280", true, state);
+		int dur = (Integer) resolver.effectiveValue(PlaySettingKey.DURATION, mode, skinPath);
+		check(dur == 467, "7F.6 PLAY_INPUT_DURATION GN 280 expected 467ms, got " + dur);
+
+		typeIntoNumericInput("PLAY_INPUT_DURATION", "290", true, state);
 		dur = (Integer) resolver.effectiveValue(PlaySettingKey.DURATION, mode, skinPath);
-		check(dur == 2500, "7F.3 PLAY_INPUT_DURATION wide-range expected 2500, got " + dur);
+		check(dur == 484, "7F.6 PLAY_INPUT_DURATION GN 290 expected 484ms, got " + dur);
+
+		typeIntoNumericInput("PLAY_INPUT_DURATION", "1500", true, state);
+		dur = (Integer) resolver.effectiveValue(PlaySettingKey.DURATION, mode, skinPath);
+		check(dur == 2500, "7F.6 PLAY_INPUT_DURATION GN 1500 expected 2500ms, got " + dur);
 
 		clickByNameScrolled("PLAY_MINUS_DURATION");
 		dur = (Integer) resolver.effectiveValue(PlaySettingKey.DURATION, mode, skinPath);
-		check(dur == 2499, "7F.3 PLAY_MINUS_DURATION fine 1ms step expected 2499, got " + dur);
+		check(dur == 2499, "7F.6 PLAY_MINUS_DURATION fine -1 GN (1499) expected 2499ms, got " + dur);
 
 		typeIntoNumericInput("PLAY_INPUT_DURATION", "123", false, state);
 		dur = (Integer) resolver.effectiveValue(PlaySettingKey.DURATION, mode, skinPath);
 		check(dur == 2499 && state.isOpen() && controller.getCurrentView() == InGameMenuController.View.PLAY_SETTINGS,
-				"7F.3 PLAY_INPUT_DURATION ESC cancel must keep 2499 and leave menu open (dur=" + dur + ")");
+				"7F.6 PLAY_INPUT_DURATION ESC cancel must keep 2499ms and leave menu open (dur=" + dur + ")");
 
 		// 3) PLAY_INPUT_LANECOVER -> "30.5" + ENTER -> 0.305f
 		typeIntoNumericInput("PLAY_INPUT_LANECOVER", "30.5", true, state);

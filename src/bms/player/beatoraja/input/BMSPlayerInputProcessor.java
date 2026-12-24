@@ -413,30 +413,25 @@ public class BMSPlayerInputProcessor {
 	}
 
 	public void setPlayConfig(PlayModeConfig playconfig) {
-		// KB, コントローラー, Midiの各ボタンについて排他的処理を実施
 		int[] kbkeys = playconfig.getKeyboardConfig().getKeyAssign();
-		boolean[] exclusive = new boolean[kbkeys.length];
 		for(int i = kbkeys.length;i < keystate.length;i++) {
 			keystate[i] = false;
 			time[i] = Long.MIN_VALUE;
 		}
 		
-		int kbcount = setPlayConfig0(kbkeys,  exclusive);
+		int kbcount = countAssignedKeys(kbkeys);
 		
-		int[][] cokeys = new int[playconfig.getController().length][];
 		int cocount = 0;
-		for(int i = 0;i < cokeys.length;i++) {
-			cokeys[i] = playconfig.getController()[i].getKeyAssign();
-			cocount += setPlayConfig0(cokeys[i],  exclusive);
+		for (ControllerConfig cc : playconfig.getController()) {
+			if (cc != null) {
+				cocount += countAssignedKeys(cc.getKeyAssign());
+			}
 		}
 				
-		MidiConfig.Input[] mikeys  = playconfig.getMidiConfig().getKeys();
+		MidiConfig.Input[] mikeys = playconfig.getMidiConfig().getKeys();
 		int micount = 0;
 		for(int i = 0;i < mikeys.length;i++) {
-			if(exclusive[i]) {
-				mikeys[i] = null;
-			} else {
-				exclusive[i] = true;
+			if(mikeys[i] != null) {
 				micount++;
 			}
 		}
@@ -460,14 +455,13 @@ public class BMSPlayerInputProcessor {
 		return type;
 	}
 	
-	private int setPlayConfig0(int[] keys, boolean[] exclusive) {
+	private static int countAssignedKeys(int[] keys) {
 		int count = 0;
-		for(int i = 0;i < keys.length;i++) {
-			if(exclusive[i]) {
-				keys[i] = -1;
-			} else if(keys[i] != -1){
-				exclusive[i] = true;
-				count++;
+		if (keys != null) {
+			for (int key : keys) {
+				if (key != -1) {
+					count++;
+				}
 			}
 		}
 		return count;
@@ -644,6 +638,9 @@ public class BMSPlayerInputProcessor {
 			time[i] = presstime;
 			lastKeyDevice = device;
 			if (starttime != 0) {
+				if (device != null && device.type != null) {
+					this.type = device.type;
+				}
 				keylog.add(presstime - microMarginTime, i, pressed);
 			}
 		}

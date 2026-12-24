@@ -2,6 +2,7 @@ package bms.player.beatoraja.menu;
 
 import java.util.List;
 import java.util.Objects;
+import java.util.function.Consumer;
 
 import com.badlogic.gdx.Gdx;
 import static bms.player.beatoraja.menu.MenuTheme.*;
@@ -37,6 +38,7 @@ public final class SkinSettingsPanel {
 	private MenuTheme theme;
 	private final SkinSettingsController controller;
 	private final Runnable onBack, onClose;
+	private Consumer<Boolean> numericEditStateListener;
 	private final Table root = new Table();
 	private final Table contentFrame = new Table();
 	private ScrollPane activeScrollPane;
@@ -63,6 +65,10 @@ public final class SkinSettingsPanel {
 
 	public Actor getRootActor() {
 		return root;
+	}
+
+	void setNumericEditStateListener(Consumer<Boolean> listener) {
+		this.numericEditStateListener = listener;
 	}
 
 	void setTheme(MenuTheme nextTheme) {
@@ -92,6 +98,7 @@ public final class SkinSettingsPanel {
 	}
 
 	public void rebuild() {
+		MenuWidgets.cancelAllNumericEdits();
 		final float savedScrollY = activeScrollPane != null ? activeScrollPane.getScrollY() : 0f;
 		root.setBackground(theme.cardBg);
 		contentFrame.clearChildren();
@@ -356,8 +363,28 @@ public final class SkinSettingsPanel {
 				labelCol.add(new Label(MenuI18n.t(AXIS_KEYS[axis]), theme.normal)).left().spaceRight(6f);
 				labelCol.add(tagPill(MenuI18n.t("ui.play.timing.immediate"), theme.tagLive, theme.teal)).left();
 
-				final Label valueLabel = new Label(Integer.toString(row.value(axis)), theme.normal);
-				valueLabel.setAlignment(Align.center);
+				final int currentAxisVal = row.value(axis);
+				final MenuWidgets.NumericInput valueInput = new MenuWidgets.NumericInput(
+						theme,
+						-4000.0,
+						4000.0,
+						false,
+						true,
+						1.0,
+						Integer.toString(currentAxisVal),
+						() -> Integer.toString(currentAxisVal),
+						v -> {
+							final int target = (int) Math.round(v);
+							final int delta = target - currentAxisVal;
+							if (delta != 0) {
+								controller.stepOffset(rIdx, axisIdx, delta);
+								rebuild();
+							}
+						},
+						numericEditStateListener);
+				valueInput.setAlignment(Align.center);
+				valueInput.setName("SKIN_OFFSET_" + rIdx + "_" + axisIdx);
+				valueInput.updateDisplay(Integer.toString(currentAxisVal), false, theme.normal);
 
 				line.add(labelCol).growX().left().minWidth(0f).spaceRight(4f);
 				line.add(button("-10", theme.miniIconBtn, () -> {
@@ -368,7 +395,7 @@ public final class SkinSettingsPanel {
 					controller.stepOffset(rIdx, axisIdx, -1);
 					rebuild();
 				})).size(24f, 24f).spaceRight(3f);
-				line.add(valueLabel).width(44f).spaceRight(3f);
+				line.add(valueInput).width(52f).height(24f).spaceRight(3f);
 				line.add(button("+", theme.miniIconBtn, () -> {
 					controller.stepOffset(rIdx, axisIdx, 1);
 					rebuild();

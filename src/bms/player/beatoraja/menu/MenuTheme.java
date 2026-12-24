@@ -20,10 +20,14 @@ import com.badlogic.gdx.scenes.scene2d.utils.TextureRegionDrawable;
 import com.badlogic.gdx.utils.Disposable;
 
 /**
- * Shared Scene2D palette, typography and single procedural texture atlas (1024x512) supporting
- * Stitch E ("Crisp Day" Light) and Stitch F ("Schale Dusk" Dark) themes with anti-aliased
- * rounded surfaces, subtle card drop shadows, 3D bottom-lip piano keycaps, radial dot-grid
- * background accents, and selective 10-degree slanted active pills.
+ * Shared Scene2D palette, typography and dual procedural texture atlases supporting
+ * Stitch E ("Crisp Day" Light) and Stitch F ("Schale Dusk" Dark) themes at 1x/2x/3x HiDPI scale:
+ * <ul>
+ *   <li>{@code uiAtlas}: non-mipmapped {@code (1024*S)x(512*S)} {@code Linear} texture for razor-sharp
+ *       anti-aliased rounded borders, shadows, keycaps, slanted pills, dot-grid, and circles.</li>
+ *   <li>{@code iconAtlas}: mipmapped {@code 1024x512} {@code MipMapLinearLinear} texture for 3x
+ *       {@link Symbol} icons, waveform, and top accent strip.</li>
+ * </ul>
  */
 final class MenuTheme implements Disposable {
 
@@ -55,7 +59,7 @@ final class MenuTheme implements Disposable {
 		PLUG, FLIP, SUN, MOON
 	}
 
-	// Atlas layout constants (1024x512)
+	// Base logical atlas layout constants (uiAtlas is scaled by atlasScale S in 1..3; iconAtlas stays 1024x512)
 	private static final int ATLAS_W = 1024;
 	private static final int ATLAS_H = 512;
 	private static final int BORDER_R4_X = 732, BORDER_R4_Y = 4, BORDER_R4_SZ = 13;
@@ -69,8 +73,12 @@ final class MenuTheme implements Disposable {
 	private static final int CARD_SHADOW_X = 732, CARD_SHADOW_Y = 48, CARD_SHADOW_SZ = 36;
 	private static final int SLANT_X = 732, SLANT_Y = 96, SLANT_W = 76, SLANT_H = 36;
 	private static final int DOT_GRID_X = 740, DOT_GRID_Y = 200, DOT_GRID_W = 220, DOT_GRID_H = 110;
+	private static final int CIRCLE_X = 4, CIRCLE_Y = 324, CIRCLE_SZ = 24;
+	private static final int TURNTABLE_X = 4, TURNTABLE_Y = 356, TURNTABLE_SZ = 68;
+	private static final int SHARP_BORDER_X = 108, SHARP_BORDER_Y = 356, SHARP_BORDER_SZ = 16;
 
 	final PaletteMode mode;
+	final int atlasScale;
 	final Color cText, cSoft, cMuted, cAccent, cOnAccent, cGold, cDanger, cRule;
 	final Color cSurface, cSidebar, cCard, cKeyWell, cRow, cControl, cHover, cDim;
 	final Color cKeyLockRim, cKeyBlackRim, cKeyWhiteFill, cKeyWhiteInk, cKeyBlackFill, cKeyBlackInk;
@@ -109,35 +117,50 @@ final class MenuTheme implements Disposable {
 	final Drawable alertIdle, alertWarn, alertError, alertAccent;
 	final Drawable pillTrackOff, pillTrackOn, pillTrackDisabled;
 	final Drawable sliderTrack, sliderFill, sliderFillWarn, segmentedBg;
+	final Drawable numInputIdle, numInputHover, numInputFocused;
 	final Drawable keyWellBg, keyCodeBox, keyCodeBoxInvalid;
 	final Drawable keyWhitePad, keyBlackPad, keyWhiteLockedPad, keyBlackLockedPad;
 	final Drawable keyScratchPad, keyScratchLockedPad, keyScratchSwapPad;
 	final Drawable keyBlankWhite, keyBlankBlack, keyDropSlot;
 
-	private final Texture atlas;
+	private final Texture uiAtlas;
+	private final Texture iconAtlas;
 	private final boolean ownsResources;
 
 	MenuTheme(BitmapFont body, BitmapFont headline, BitmapFont small) {
-		this(body, headline, small, PaletteMode.DARK, null, null, true);
+		this(body, headline, small, PaletteMode.DARK, 1f, null, null, null, true);
 	}
 
 	MenuTheme(BitmapFont body, BitmapFont headline, BitmapFont small, PaletteMode mode) {
-		this(body, headline, small, mode != null ? mode : PaletteMode.DARK, null, null, true);
+		this(body, headline, small, mode, 1f, null, null, null, true);
+	}
+
+	MenuTheme(BitmapFont body, BitmapFont headline, BitmapFont small, PaletteMode mode, float rasterScale) {
+		this(body, headline, small, mode, rasterScale, null, null, null, true);
 	}
 
 	/** The public SkinSettingsPanel constructor can still borrow its original one-pixel drawable. */
 	MenuTheme(BitmapFont body, BitmapFont headline, BitmapFont small, TextureRegionDrawable borrowed) {
-		this(body, headline, small, PaletteMode.DARK, borrowed, null, false);
+		this(body, headline, small, PaletteMode.DARK, 1f, borrowed, null, null, false);
 	}
 
-	/** Creates a secondary theme sharing the primary theme's GPU atlas and fonts (never double-disposes). */
+	/** Creates a secondary theme sharing the primary theme's GPU atlases, scale, and fonts (never double-disposes). */
 	static MenuTheme withSharedAtlas(MenuTheme primary, PaletteMode mode) {
 		return new MenuTheme(
 				primary.body, primary.headline, primary.small,
 				mode != null ? mode : PaletteMode.DARK,
-				primary.atlas == null ? primary.solid : null,
-				primary.atlas,
+				primary.atlasScale,
+				primary.uiAtlas == null ? primary.solid : null,
+				primary.uiAtlas,
+				primary.iconAtlas,
 				false);
+	}
+
+	static int computeAtlasScale(float rasterScale) {
+		if (!Float.isFinite(rasterScale)) {
+			return 1;
+		}
+		return Math.max(1, Math.min(3, (int) Math.ceil(rasterScale - 0.05f)));
 	}
 
 	private MenuTheme(
@@ -145,16 +168,19 @@ final class MenuTheme implements Disposable {
 			BitmapFont headline,
 			BitmapFont small,
 			PaletteMode mode,
+			float rasterScale,
 			TextureRegionDrawable borrowed,
-			Texture sharedAtlas,
+			Texture sharedUiAtlas,
+			Texture sharedIconAtlas,
 			boolean ownsResources) {
-		this.mode = mode;
+		this.mode = mode != null ? mode : PaletteMode.DARK;
+		this.atlasScale = computeAtlasScale(rasterScale);
 		this.body = body;
 		this.headline = headline;
 		this.small = small;
 		this.ownsResources = ownsResources;
 
-		final boolean light = mode == PaletteMode.LIGHT;
+		final boolean light = this.mode == PaletteMode.LIGHT;
 		// Exact Stitch E ("Crisp Day") & Stitch F ("Schale Dusk") palette tokens
 		cSurface = Color.valueOf(light ? "F2F6FB" : "141C27F5");
 		cSidebar = Color.valueOf(light ? "FFFFFF" : "141C27");
@@ -193,21 +219,40 @@ final class MenuTheme implements Disposable {
 		cKeyLockRim = Color.valueOf(light ? "128AFA" : "38BDF8");
 		cDim = Color.valueOf(light ? "0F172A4D" : "03071088");
 
-		if (sharedAtlas != null) {
-			this.atlas = sharedAtlas;
+		if (sharedUiAtlas != null || sharedIconAtlas != null) {
+			this.uiAtlas = sharedUiAtlas;
+			this.iconAtlas = sharedIconAtlas;
 		} else if (borrowed == null) {
-			this.atlas = makeAtlas();
+			this.uiAtlas = makeUiAtlas(this.atlasScale);
+			this.iconAtlas = makeIconAtlas();
 		} else {
-			this.atlas = null;
+			this.uiAtlas = null;
+			this.iconAtlas = null;
 		}
 
-		solid = borrowed != null ? borrowed : new TextureRegionDrawable(new TextureRegion(atlas, 16 * 42 + 17, 19, 1, 1));
-		circle = atlas == null ? solid : new TextureRegionDrawable(new TextureRegion(atlas, 4, 324, 24, 24));
-		turntable = atlas == null ? circle : new TextureRegionDrawable(new TextureRegion(atlas, 4, 356, 68, 68));
-		topAccent = atlas == null ? solid.tint(cAccent) : new TextureRegionDrawable(new TextureRegion(atlas, 4, 312, 460, 4));
-		dotGrid = atlas == null
-				? solid
-				: new TextureRegionDrawable(new TextureRegion(atlas, DOT_GRID_X, DOT_GRID_Y, DOT_GRID_W, DOT_GRID_H));
+		final int s = this.atlasScale;
+		solid = borrowed != null ? borrowed
+				: new TextureRegionDrawable(new TextureRegion(uiAtlas, (16 * 42 + 17) * s, 19 * s, 1, 1));
+		if (uiAtlas == null) {
+			circle = solid;
+			turntable = circle;
+			dotGrid = solid;
+		} else {
+			circle = new TextureRegionDrawable(new TextureRegion(
+					uiAtlas, CIRCLE_X * s, CIRCLE_Y * s, CIRCLE_SZ * s, CIRCLE_SZ * s));
+			circle.setMinWidth(CIRCLE_SZ);
+			circle.setMinHeight(CIRCLE_SZ);
+			turntable = new TextureRegionDrawable(new TextureRegion(
+					uiAtlas, TURNTABLE_X * s, TURNTABLE_Y * s, TURNTABLE_SZ * s, TURNTABLE_SZ * s));
+			turntable.setMinWidth(TURNTABLE_SZ);
+			turntable.setMinHeight(TURNTABLE_SZ);
+			dotGrid = new TextureRegionDrawable(new TextureRegion(
+					uiAtlas, DOT_GRID_X * s, DOT_GRID_Y * s, DOT_GRID_W * s, DOT_GRID_H * s));
+			dotGrid.setMinWidth(DOT_GRID_W);
+			dotGrid.setMinHeight(DOT_GRID_H);
+		}
+		topAccent = iconAtlas == null ? solid.tint(cAccent)
+				: new TextureRegionDrawable(new TextureRegion(iconAtlas, 4, 312, 460, 4));
 
 		title = new Label.LabelStyle(headline, cText);
 		normal = new Label.LabelStyle(body, cText);
@@ -254,6 +299,7 @@ final class MenuTheme implements Disposable {
 		accentStripV = solid.tint(cAccent);
 
 		pillBarBg = cardWithShadow(8, cCard, cRule);
+		// Radius <= 7 keeps NinePatch top+bottom cap height (<=16px) strictly below ~20px pill height (zero seam in Dark)
 		capsuleBg = roundedBordered(6, cCard, cRule);
 		capsuleOk = round(7, cTealSoft);
 		capsuleWarn = round(7, cAmberSoft);
@@ -270,6 +316,7 @@ final class MenuTheme implements Disposable {
 		alertError = round(8, cDangerSoft);
 		alertAccent = round(8, cAccentSoft);
 
+		// ToggleSwitch track height is 20px -> r=8 keeps cap height 18px <= 20px (zero overlap)
 		pillTrackOff = round(8, Color.valueOf(light ? "CBD7E6" : "243246"));
 		pillTrackOn = round(8, cAccentBright);
 		pillTrackDisabled = round(8, disabledFill);
@@ -277,6 +324,11 @@ final class MenuTheme implements Disposable {
 		sliderFill = round(3, cAccentBright);
 		sliderFillWarn = round(3, cGold);
 		segmentedBg = roundedBordered(8, cCard, cRule);
+
+		// Click-to-type numeric input pill states (Stitch E/F)
+		numInputIdle = roundedBordered(6, cPanelSoft, cRule);
+		numInputHover = roundedBordered(6, cCard, cBorderStrong);
+		numInputFocused = roundedThickBordered(cCard, cAccentBright);
 
 		keyWellBg = roundedBordered(8, cKeyWell, cKeyWellBorder);
 		keyCodeBox = roundedBordered(6, cControl, cBorderStrong);
@@ -454,24 +506,40 @@ final class MenuTheme implements Disposable {
 		return s;
 	}
 
+	private NinePatchDrawable scaledPatchDrawable(
+			int x, int y, int w, int h,
+			int left, int right, int top, int bottom,
+			Color color) {
+		final int s = atlasScale;
+		final NinePatch patch = new NinePatch(
+				new TextureRegion(uiAtlas, x * s, y * s, w * s, h * s),
+				left * s, right * s, top * s, bottom * s);
+		if (s > 1) {
+			patch.scale(1f / s, 1f / s);
+		}
+		patch.setColor(color);
+		patch.setPadding(0f, 0f, 0f, 0f);
+		final NinePatchDrawable out = new NinePatchDrawable(patch);
+		out.setMinWidth(0f);
+		out.setMinHeight(0f);
+		return out;
+	}
+
 	Drawable scratchKeycapDrawable(Color discColor, Color ringColor, boolean thickRim) {
-		if (atlas == null) {
+		if (uiAtlas == null) {
 			return solid.tint(discColor);
 		}
 		return new TurntableKeycapDrawable(circle.getRegion(), discColor, ringColor, thickRim);
 	}
 
 	Drawable sharpBordered(Color fill, Color border) {
-		if (atlas == null) {
+		if (uiAtlas == null) {
 			return solid.tint(fill);
 		}
 		final Drawable fillDraw = solid.tint(fill);
-		final NinePatch borderPatch = new NinePatch(new TextureRegion(atlas, 108, 356, 16, 16), 2, 2, 2, 2);
-		borderPatch.setColor(border);
-		borderPatch.setPadding(0, 0, 0, 0);
-		final NinePatchDrawable borderDraw = new NinePatchDrawable(borderPatch);
-		borderDraw.setMinWidth(0);
-		borderDraw.setMinHeight(0);
+		final NinePatchDrawable borderDraw = scaledPatchDrawable(
+				SHARP_BORDER_X, SHARP_BORDER_Y, SHARP_BORDER_SZ, SHARP_BORDER_SZ,
+				2, 2, 2, 2, border);
 		return new LayeredDrawable(fillDraw, borderDraw);
 	}
 
@@ -480,7 +548,7 @@ final class MenuTheme implements Disposable {
 	 */
 	Drawable roundedBordered(int radius, Color fill, Color border) {
 		final Drawable fillDraw = round(radius, fill);
-		if (atlas == null || border == null || border.a <= 0.005f) {
+		if (uiAtlas == null || border == null || border.a <= 0.005f) {
 			return fillDraw;
 		}
 		final int rx, ry, sz, split;
@@ -497,12 +565,21 @@ final class MenuTheme implements Disposable {
 		} else {
 			rx = BORDER_R12_X; ry = BORDER_R12_Y; sz = BORDER_R12_SZ; split = 13;
 		}
-		final NinePatch borderPatch = new NinePatch(new TextureRegion(atlas, rx, ry, sz, sz), split, split, split, split);
-		borderPatch.setColor(border);
-		borderPatch.setPadding(0, 0, 0, 0);
-		final NinePatchDrawable borderDraw = new NinePatchDrawable(borderPatch);
-		borderDraw.setMinWidth(0);
-		borderDraw.setMinHeight(0);
+		final NinePatchDrawable borderDraw = scaledPatchDrawable(rx, ry, sz, sz, split, split, split, split, border);
+		return new LayeredDrawable(fillDraw, borderDraw);
+	}
+
+	/**
+	 * Anti-aliased r=6 rounded fill + crisp 2px focus/lock border (reusing {@code LOCK_RIM_R6}).
+	 */
+	Drawable roundedThickBordered(Color fill, Color border) {
+		final Drawable fillDraw = round(6, fill);
+		if (uiAtlas == null || border == null || border.a <= 0.005f) {
+			return fillDraw;
+		}
+		final NinePatchDrawable borderDraw = scaledPatchDrawable(
+				LOCK_RIM_R6_X, LOCK_RIM_R6_Y, LOCK_RIM_R6_SZ, LOCK_RIM_R6_SZ,
+				8, 8, 8, 8, border);
 		return new LayeredDrawable(fillDraw, borderDraw);
 	}
 
@@ -511,19 +588,14 @@ final class MenuTheme implements Disposable {
 	 */
 	Drawable cardWithShadow(int radius, Color fill, Color border) {
 		final Drawable card = roundedBordered(radius, fill, border);
-		if (atlas == null) {
+		if (uiAtlas == null) {
 			return card;
 		}
 		final boolean light = mode == PaletteMode.LIGHT;
 		final Color shadowColor = light ? rgba(30, 43, 61, 0.06f) : rgba(0, 0, 0, 0.24f);
-		final NinePatch shadowPatch = new NinePatch(
-				new TextureRegion(atlas, CARD_SHADOW_X, CARD_SHADOW_Y, CARD_SHADOW_SZ, CARD_SHADOW_SZ),
-				15, 15, 15, 15);
-		shadowPatch.setColor(shadowColor);
-		shadowPatch.setPadding(0, 0, 0, 0);
-		final NinePatchDrawable shadowDraw = new NinePatchDrawable(shadowPatch);
-		shadowDraw.setMinWidth(0);
-		shadowDraw.setMinHeight(0);
+		final NinePatchDrawable shadowDraw = scaledPatchDrawable(
+				CARD_SHADOW_X, CARD_SHADOW_Y, CARD_SHADOW_SZ, CARD_SHADOW_SZ,
+				15, 15, 15, 15, shadowColor);
 		return new ShadowedCardDrawable(shadowDraw, card);
 	}
 
@@ -536,40 +608,29 @@ final class MenuTheme implements Disposable {
 	 */
 	Drawable keycapDrawable(Color fill, Color border, Color bottomLip, boolean thickBorder) {
 		final Drawable fillDraw = round(6, fill);
-		if (atlas == null) {
+		if (uiAtlas == null) {
 			return fillDraw;
 		}
-		final NinePatch lipPatch = new NinePatch(
-				new TextureRegion(atlas, KEY_LIP_R6_X, KEY_LIP_R6_Y, KEY_LIP_R6_SZ, KEY_LIP_R6_SZ),
-				7, 7, 7, 7);
-		lipPatch.setColor(bottomLip != null ? bottomLip : border);
-		lipPatch.setPadding(0, 0, 0, 0);
-		final NinePatchDrawable lipDraw = new NinePatchDrawable(lipPatch);
-		lipDraw.setMinWidth(0);
-		lipDraw.setMinHeight(0);
+		final NinePatchDrawable lipDraw = scaledPatchDrawable(
+				KEY_LIP_R6_X, KEY_LIP_R6_Y, KEY_LIP_R6_SZ, KEY_LIP_R6_SZ,
+				7, 7, 7, 7, bottomLip != null ? bottomLip : border);
 
 		final int rimX = thickBorder ? LOCK_RIM_R6_X : BORDER_R6_X;
 		final int rimY = thickBorder ? LOCK_RIM_R6_Y : BORDER_R6_Y;
 		final int rimSz = thickBorder ? LOCK_RIM_R6_SZ : BORDER_R6_SZ;
 		final int rimSplit = thickBorder ? 8 : 7;
-		final NinePatch rimPatch = new NinePatch(
-				new TextureRegion(atlas, rimX, rimY, rimSz, rimSz),
-				rimSplit, rimSplit, rimSplit, rimSplit);
-		rimPatch.setColor(border);
-		rimPatch.setPadding(0, 0, 0, 0);
-		final NinePatchDrawable rimDraw = new NinePatchDrawable(rimPatch);
-		rimDraw.setMinWidth(0);
-		rimDraw.setMinHeight(0);
+		final NinePatchDrawable rimDraw = scaledPatchDrawable(
+				rimX, rimY, rimSz, rimSz, rimSplit, rimSplit, rimSplit, rimSplit, border);
 
 		return new TriLayerDrawable(fillDraw, lipDraw, rimDraw);
 	}
 
 	/**
 	 * Anti-aliased 10-degree slanted parallelogram pill with 3px corner rounding and
-	 * safe 10px horizontal padding baked in so letters NEVER clip against slanted edges.
+	 * safe 10px logical horizontal padding baked in so letters NEVER clip against slanted edges.
 	 */
 	Drawable slanted(Color color) {
-		if (atlas == null) {
+		if (uiAtlas == null) {
 			final Drawable d = solid.tint(color);
 			d.setLeftWidth(10f);
 			d.setRightWidth(10f);
@@ -577,9 +638,13 @@ final class MenuTheme implements Disposable {
 			d.setMinHeight(0f);
 			return d;
 		}
+		final int s = atlasScale;
 		final NinePatch patch = new NinePatch(
-				new TextureRegion(atlas, SLANT_X, SLANT_Y, SLANT_W, SLANT_H),
-				12, 12, 5, 5);
+				new TextureRegion(uiAtlas, SLANT_X * s, SLANT_Y * s, SLANT_W * s, SLANT_H * s),
+				12 * s, 12 * s, 5 * s, 5 * s);
+		if (s > 1) {
+			patch.scale(1f / s, 1f / s);
+		}
 		patch.setColor(color);
 		patch.setPadding(10f, 10f, 0f, 0f);
 		final NinePatchDrawable out = new NinePatchDrawable(patch);
@@ -593,47 +658,41 @@ final class MenuTheme implements Disposable {
 	}
 
 	Drawable round(int radius, Color color) {
-		if (atlas == null) return solid.tint(color);
+		if (uiAtlas == null) return solid.tint(color);
 		final int clampedR = Math.max(3, Math.min(16, radius));
-		int size = clampedR * 2 + 3;
-		NinePatch patch = new NinePatch(new TextureRegion(atlas, clampedR * 42, 2, size, size),
-				clampedR + 1, clampedR + 1, clampedR + 1, clampedR + 1);
-		patch.setColor(color);
-		patch.setPadding(0, 0, 0, 0);
-		NinePatchDrawable out = new NinePatchDrawable(patch);
-		out.setMinWidth(0);
-		out.setMinHeight(0);
-		return out;
+		final int size = clampedR * 2 + 3;
+		final int split = clampedR + 1;
+		return scaledPatchDrawable(clampedR * 42, 2, size, size, split, split, split, split, color);
 	}
 
 	Image icon(Symbol symbol, Color tint) {
-		if (atlas == null) return new Image();
+		if (iconAtlas == null) return new Image();
 		int index = symbol.ordinal();
 		int rx = (index % 10) * 72;
 		int ry = index < 20 ? (48 + (index / 10) * 72) : 432;
-		Image icon = new Image(new TextureRegion(atlas, rx, ry, 72, 72));
+		Image icon = new Image(new TextureRegion(iconAtlas, rx, ry, 72, 72));
 		icon.setColor(tint);
 		icon.setTouchable(Touchable.disabled);
 		return icon;
 	}
 
 	TextureRegion iconRegion(Symbol symbol) {
-		if (atlas == null) return solid.getRegion();
+		if (iconAtlas == null) return solid.getRegion();
 		int index = symbol.ordinal();
 		int rx = (index % 10) * 72;
 		int ry = index < 20 ? (48 + (index / 10) * 72) : 432;
-		return new TextureRegion(atlas, rx, ry, 72, 72);
+		return new TextureRegion(iconAtlas, rx, ry, 72, 72);
 	}
 
 	Image waveform() {
-		Image image = atlas == null ? new Image() : new Image(new TextureRegion(atlas, 0, 200, 460, 100));
+		Image image = iconAtlas == null ? new Image() : new Image(new TextureRegion(iconAtlas, 0, 200, 460, 100));
 		image.setTouchable(Touchable.disabled);
 		return image;
 	}
 
 	/** Ready-to-place top-right dot-grid accent tinted to the active E Light / F Dark palette. */
 	Image dotGridImage() {
-		Image image = atlas == null ? new Image() : new Image(dotGrid);
+		Image image = uiAtlas == null ? new Image() : new Image(dotGrid);
 		image.setColor(mode == PaletteMode.LIGHT ? Color.WHITE : new Color(1f, 1f, 1f, 0.45f));
 		image.setTouchable(Touchable.disabled);
 		return image;
@@ -760,47 +819,91 @@ final class MenuTheme implements Disposable {
 		}
 	}
 
-	private static Texture makeAtlas() {
-		Pixmap pix = new Pixmap(ATLAS_W, ATLAS_H, Pixmap.Format.RGBA8888);
+	/**
+	 * Builds the non-mipmapped HiDPI UI primitives atlas at {@code (1024*scale) x (512*scale)}
+	 * with {@code Linear/Linear} filtering so 1px borders, keycaps, slanted pills, shadows,
+	 * dot-grid, and circles stay razor sharp without mipmap blur.
+	 */
+	private static Texture makeUiAtlas(int scale) {
+		final int s = Math.max(1, Math.min(3, scale));
+		final Pixmap pix = new Pixmap(ATLAS_W * s, ATLAS_H * s, Pixmap.Format.RGBA8888);
 		pix.setBlending(Pixmap.Blending.None);
 		try {
-			// y = 2..36, x = 0..719: rounded NinePatch solid masks (r = 3..16) + 1x1 white at (689, 19)
+			// Logical y = 2..36, x = 0..719: rounded NinePatch solid masks (r = 3..16) + 1x1 white at (689*s, 19*s)
 			for (int r = 3; r <= 16; r++) {
-				final int size = 2 * r + 3;
-				for (int y = 0; y < size; y++) {
-					for (int x = 0; x < size; x++) {
-						double dx = Math.max(0, Math.abs(x - r - 1) - 1);
-						double dy = Math.max(0, Math.abs(y - r - 1) - 1);
-						int a = (int) (255 * Math.min(1, Math.max(0, r + .5 - Math.sqrt(dx * dx + dy * dy))));
-						pix.drawPixel(r * 42 + x, y + 2, 0xffffff00 | a);
+				final int physSize = (2 * r + 3) * s;
+				drawRoundedSolidMask(pix, (r * 42) * s, 2 * s, physSize, r * (double) s);
+			}
+
+			// Logical y = 4..32, x = 732..942: anti-aliased rounded 1px borders (r = 4, 5, 6, 8, 10, 12),
+			// 2px lock/focus rim (r = 6), and 3px tactile bottom lip (r = 6)
+			final double stroke1 = 1.0 * s;
+			final double stroke2 = 2.0 * s;
+			drawRoundedBorderMask(pix, BORDER_R4_X * s, BORDER_R4_Y * s, BORDER_R4_SZ * s, 4.0 * s, stroke1);
+			drawRoundedBorderMask(pix, BORDER_R5_X * s, BORDER_R5_Y * s, BORDER_R5_SZ * s, 5.0 * s, stroke1);
+			drawRoundedBorderMask(pix, BORDER_R6_X * s, BORDER_R6_Y * s, BORDER_R6_SZ * s, 6.0 * s, stroke1);
+			drawRoundedBorderMask(pix, BORDER_R8_X * s, BORDER_R8_Y * s, BORDER_R8_SZ * s, 8.0 * s, stroke1);
+			drawRoundedBorderMask(pix, BORDER_R10_X * s, BORDER_R10_Y * s, BORDER_R10_SZ * s, 10.0 * s, stroke1);
+			drawRoundedBorderMask(pix, BORDER_R12_X * s, BORDER_R12_Y * s, BORDER_R12_SZ * s, 12.0 * s, stroke1);
+			drawRoundedBorderMask(pix, LOCK_RIM_R6_X * s, LOCK_RIM_R6_Y * s, LOCK_RIM_R6_SZ * s, 6.0 * s, stroke2);
+			drawKeycapBottomLipMask(pix, KEY_LIP_R6_X * s, KEY_LIP_R6_Y * s, KEY_LIP_R6_SZ * s, 6.0 * s, 3.0 * s);
+
+			// Logical y = 48..83, x = 732..767: soft rounded-10px drop-shadow mask (36*s x 36*s)
+			drawSoftShadowMask(pix, CARD_SHADOW_X * s, CARD_SHADOW_Y * s, CARD_SHADOW_SZ * s, 10.0 * s, 4.5 * s);
+
+			// Logical y = 96..131, x = 732..807: anti-aliased 10-degree slanted parallelogram pill (76*s x 36*s)
+			drawSlantedPillMask(pix, SLANT_X * s, SLANT_Y * s, SLANT_W * s, SLANT_H * s, 3.0 * s, s);
+
+			// Logical y = 200..309, x = 740..959: radial dot-grid with diagonal top-right alpha falloff (220*s x 110*s)
+			drawDotGridMask(pix, DOT_GRID_X * s, DOT_GRID_Y * s, DOT_GRID_W * s, DOT_GRID_H * s, s);
+
+			// Logical y = 324..347, x = 4..27: anti-aliased pure-white circle (24*s x 24*s)
+			final int circlePhys = CIRCLE_SZ * s;
+			final double circleHalf = (circlePhys - 1) * 0.5;
+			final double circleR = 11.2 * s;
+			for (int dy = 0; dy < circlePhys; dy++) {
+				for (int dx = 0; dx < circlePhys; dx++) {
+					final double dist = Math.hypot(dx - circleHalf, dy - circleHalf);
+					final int a = (int) Math.round(255.0 * Math.min(1.0, Math.max(0.0, circleR - dist)));
+					if (a > 0) {
+						pix.drawPixel(CIRCLE_X * s + dx, CIRCLE_Y * s + dy, 0xffffff00 | a);
 					}
 				}
 			}
 
-			// y = 4..32, x = 732..942: anti-aliased rounded 1px borders (r = 4, 5, 6, 8, 10, 12),
-			// 2px lock ring (r = 6), and 3px tactile bottom lip (r = 6)
-			drawRoundedBorderMask(pix, BORDER_R4_X, BORDER_R4_Y, BORDER_R4_SZ, 4.0, 1.15);
-			drawRoundedBorderMask(pix, BORDER_R5_X, BORDER_R5_Y, BORDER_R5_SZ, 5.0, 1.15);
-			drawRoundedBorderMask(pix, BORDER_R6_X, BORDER_R6_Y, BORDER_R6_SZ, 6.0, 1.15);
-			drawRoundedBorderMask(pix, BORDER_R8_X, BORDER_R8_Y, BORDER_R8_SZ, 8.0, 1.15);
-			drawRoundedBorderMask(pix, BORDER_R10_X, BORDER_R10_Y, BORDER_R10_SZ, 10.0, 1.15);
-			drawRoundedBorderMask(pix, BORDER_R12_X, BORDER_R12_Y, BORDER_R12_SZ, 12.0, 1.15);
-			drawRoundedBorderMask(pix, LOCK_RIM_R6_X, LOCK_RIM_R6_Y, LOCK_RIM_R6_SZ, 6.0, 2.25);
-			drawKeycapBottomLipMask(pix, KEY_LIP_R6_X, KEY_LIP_R6_Y, KEY_LIP_R6_SZ, 6.0, 3.0);
+			// Logical y = 356..423, x = 4..71: anti-aliased vinyl turntable disc (68*s x 68*s)
+			drawTurntableDisc(pix, TURNTABLE_X * s, TURNTABLE_Y * s, TURNTABLE_SZ * s, s);
 
-			// y = 48..83, x = 732..767: soft rounded-10px drop-shadow mask (36x36)
-			drawSoftShadowMask(pix, CARD_SHADOW_X, CARD_SHADOW_Y, CARD_SHADOW_SZ, 10.0, 4.5);
+			// Logical y = 356..371, x = 108..123: legacy 1px sharp rect border frame (16*s x 16*s)
+			final int sharpPhys = SHARP_BORDER_SZ * s;
+			for (int y = 0; y < sharpPhys; y++) {
+				for (int x = 0; x < sharpPhys; x++) {
+					if (x < s || x >= sharpPhys - s || y < s || y >= sharpPhys - s) {
+						pix.drawPixel(SHARP_BORDER_X * s + x, SHARP_BORDER_Y * s + y, 0xffffffff);
+					}
+				}
+			}
 
-			// y = 96..131, x = 732..807: anti-aliased 10-degree slanted parallelogram pill with 3px corner rounding (76x36)
-			drawSlantedPillMask(pix, SLANT_X, SLANT_Y, SLANT_W, SLANT_H, 3.0);
+			final Texture texture = new Texture(pix, false);
+			texture.setFilter(Texture.TextureFilter.Linear, Texture.TextureFilter.Linear);
+			return texture;
+		} finally {
+			pix.dispose();
+		}
+	}
 
-			// y = 200..309, x = 740..959: radial dot-grid with diagonal top-right alpha falloff (220x110)
-			drawDotGridMask(pix, DOT_GRID_X, DOT_GRID_Y, DOT_GRID_W, DOT_GRID_H);
-
-			// y = 48..191 (0..19) & y = 432..503 (20..29): 72x72 icons
+	/**
+	 * Builds the mipmapped 1024x512 icon & artwork atlas ({@link Symbol} icons at 3x, waveform,
+	 * and top accent strip) so small icons stay smooth under downscaling.
+	 */
+	private static Texture makeIconAtlas() {
+		final Pixmap pix = new Pixmap(ATLAS_W, ATLAS_H, Pixmap.Format.RGBA8888);
+		pix.setBlending(Pixmap.Blending.None);
+		try {
+			// y = 48..191 (0..19) & y = 432..503 (20..29): 72x72 icons drawn at 3x
 			pix.setColor(Color.WHITE);
-			for (Symbol s : Symbol.values()) {
-				drawIcon(new Pen(pix, s.ordinal()), s);
+			for (Symbol sym : Symbol.values()) {
+				drawIcon(new Pen(pix, sym.ordinal()), sym);
 			}
 
 			// y = 200..299: fixed sky-blue waveform artwork
@@ -827,34 +930,28 @@ final class MenuTheme implements Disposable {
 				pix.fillRectangle(4 + i, 312, 1, 4);
 			}
 
-			// y = 324..347: anti-aliased 24x24 pure-white circle at x = 4..28
-			for (int dy = 0; dy < 24; dy++) {
-				for (int dx = 0; dx < 24; dx++) {
-					double dist = Math.hypot(dx - 11.5, dy - 11.5);
-					int a = (int) Math.round(255.0 * Math.min(1.0, Math.max(0.0, 11.2 - dist)));
-					if (a > 0) {
-						pix.drawPixel(4 + dx, 324 + dy, 0xffffff00 | a);
-					}
-				}
-			}
-
-			// y = 356..423, x = 4..71: 68x68 anti-aliased vinyl turntable disc
-			drawTurntableDisc(pix, 4, 356, 68);
-
-			// y = 356..371, x = 108..123: legacy 1px sharp rect border frame (16x16)
-			for (int y = 0; y < 16; y++) {
-				for (int x = 0; x < 16; x++) {
-					if (x == 0 || x == 15 || y == 0 || y == 15) {
-						pix.drawPixel(108 + x, 356 + y, 0xffffffff);
-					}
-				}
-			}
-
-			Texture texture = new Texture(pix, true);
+			final Texture texture = new Texture(pix, true);
 			texture.setFilter(Texture.TextureFilter.MipMapLinearLinear, Texture.TextureFilter.Linear);
 			return texture;
 		} finally {
 			pix.dispose();
+		}
+	}
+
+	private static void drawRoundedSolidMask(Pixmap pix, int ox, int oy, int size, double r) {
+		final double half = (size - 1) * 0.5;
+		final double bx = half - r;
+		final double by = half - r;
+		for (int y = 0; y < size; y++) {
+			for (int x = 0; x < size; x++) {
+				final double qx = Math.abs(x - half) - bx;
+				final double qy = Math.abs(y - half) - by;
+				final double sd = Math.hypot(Math.max(qx, 0.0), Math.max(qy, 0.0)) + Math.min(Math.max(qx, qy), 0.0) - r;
+				final int a = (int) Math.round(255.0 * Math.min(1.0, Math.max(0.0, 0.5 - sd)));
+				if (a > 0) {
+					pix.drawPixel(ox + x, oy + y, 0xffffff00 | a);
+				}
+			}
 		}
 	}
 
@@ -879,7 +976,7 @@ final class MenuTheme implements Disposable {
 
 	/**
 	 * Anti-aliased bottom-lip mask (strictly inside the rounded-r keycap silhouette, bottom {@code lipHeight} px).
-	 * In Pixmap coordinates y=0 is top and y=size-1 is bottom, so the bottom 7px NinePatch strip keeps
+	 * In Pixmap coordinates y=0 is top and y=size-1 is bottom, so the bottom 7*S px NinePatch strip keeps
 	 * the lip height crisp and unstretched across all keycap heights.
 	 */
 	private static void drawKeycapBottomLipMask(Pixmap pix, int ox, int oy, int size, double r, double lipHeight) {
@@ -937,13 +1034,14 @@ final class MenuTheme implements Disposable {
 	 * Anti-aliased 10-degree slanted parallelogram pill with {@code cornerR} corner rounding,
 	 * strictly inset inside {@code [0, w) x [0, h)} so hitboxes never bleed into neighbors.
 	 */
-	private static void drawSlantedPillMask(Pixmap pix, int ox, int oy, int w, int h, double cornerR) {
+	private static void drawSlantedPillMask(Pixmap pix, int ox, int oy, int w, int h, double cornerR, int scale) {
+		final double inset = scale;
 		final double slope = Math.tan(Math.toRadians(10.0)); // ~0.1763
-		final double skew = (h - 2.0) * slope; // ~6.0 px
-		final double rectW = (w - 2.0) - skew;
-		final double rectH = h - 2.0;
-		final double cx = 1.0 + rectW * 0.5;
-		final double cy = 1.0 + rectH * 0.5;
+		final double skew = (h - 2.0 * inset) * slope;
+		final double rectW = (w - 2.0 * inset) - skew;
+		final double rectH = h - 2.0 * inset;
+		final double cx = inset + rectW * 0.5;
+		final double cy = inset + rectH * 0.5;
 		final double bx = rectW * 0.5 - cornerR;
 		final double by = rectH * 0.5 - cornerR;
 		for (int y = 0; y < h; y++) {
@@ -966,12 +1064,12 @@ final class MenuTheme implements Disposable {
 	}
 
 	/**
-	 * Procedural radial dot-grid matching Stitch {@code .ba-dot-grid}: 1.15px radius dots
-	 * spaced 14px apart with diagonal top-right to bottom-left alpha falloff.
+	 * Procedural radial dot-grid matching Stitch {@code .ba-dot-grid}: 1.15*S px radius dots
+	 * spaced 14*S px apart with diagonal top-right to bottom-left alpha falloff.
 	 */
-	private static void drawDotGridMask(Pixmap pix, int ox, int oy, int w, int h) {
-		final double spacing = 14.0;
-		final double dotR = 1.15;
+	private static void drawDotGridMask(Pixmap pix, int ox, int oy, int w, int h, int scale) {
+		final double spacing = 14.0 * scale;
+		final double dotR = 1.15 * scale;
 		for (int y = 0; y < h; y++) {
 			final double ny = y / (double) (h - 1); // 0 = top, 1 = bottom
 			for (int x = 0; x < w; x++) {
@@ -985,7 +1083,7 @@ final class MenuTheme implements Disposable {
 				final double gx = ((x + 0.5) % spacing) - spacing * 0.5;
 				final double gy = ((y + 0.5) % spacing) - spacing * 0.5;
 				final double dist = Math.hypot(gx, gy);
-				final double dotCov = Math.min(1.0, Math.max(0.0, dotR + 0.45 - dist));
+				final double dotCov = Math.min(1.0, Math.max(0.0, dotR + 0.5 - dist));
 				if (dotCov > 0.0) {
 					int a = (int) Math.round(255.0 * dotCov * gradAlpha);
 					if (a > 0) {
@@ -997,10 +1095,12 @@ final class MenuTheme implements Disposable {
 		}
 	}
 
-	private static void drawTurntableDisc(Pixmap pix, int ox, int oy, int size) {
+	private static void drawTurntableDisc(Pixmap pix, int ox, int oy, int size, int scale) {
+		final double s = scale;
 		final double c = (size - 1) * 0.5;
-		final double outerR = c - 1.0;
-		final double[] grooveRadii = { 29.0, 24.5, 20.0, 15.5 };
+		final double outerR = c - s;
+		final double[] grooveRadii = { 29.0 * s, 24.5 * s, 20.0 * s, 15.5 * s };
+		final double grooveHalf = 0.85 * s;
 		for (int dy = 0; dy < size; dy++) {
 			for (int dx = 0; dx < size; dx++) {
 				final double rx = dx - c;
@@ -1011,26 +1111,26 @@ final class MenuTheme implements Disposable {
 					continue;
 				}
 				double shade = 1.0;
-				if (dist > outerR - 1.5) {
+				if (dist > outerR - 1.5 * s) {
 					shade = 0.88;
 				}
 				for (double gr : grooveRadii) {
 					final double d = Math.abs(dist - gr);
-					if (d < 0.85) {
-						shade = Math.min(shade, 0.80 + 0.20 * (d / 0.85));
+					if (d < grooveHalf) {
+						shade = Math.min(shade, 0.80 + 0.20 * (d / grooveHalf));
 					}
 				}
-				if (dist >= 12.5 && dist <= outerR - 2.0) {
+				if (dist >= 12.5 * s && dist <= outerR - 2.0 * s) {
 					final double angle = Math.atan2(ry, rx);
 					final double sector = Math.abs(Math.sin(angle * 4.0));
 					if (sector < 0.045) {
 						shade = Math.min(shade, 0.90 + 0.10 * (sector / 0.045));
 					}
 				}
-				if (dist <= 11.5) {
-					if (dist >= 9.6) {
+				if (dist <= 11.5 * s) {
+					if (dist >= 9.6 * s) {
 						shade = Math.min(shade, 0.70);
-					} else if (dist <= 3.3) {
+					} else if (dist <= 3.3 * s) {
 						shade = 0.45;
 					} else {
 						shade = 0.86;
@@ -1166,11 +1266,18 @@ final class MenuTheme implements Disposable {
 
 	@Override
 	public void dispose() {
-		if (ownsResources && atlas != null) {
-			atlas.dispose();
-			body.dispose();
-			headline.dispose();
-			small.dispose();
+		if (ownsResources) {
+			if (uiAtlas != null) {
+				uiAtlas.dispose();
+			}
+			if (iconAtlas != null) {
+				iconAtlas.dispose();
+			}
+			if (uiAtlas != null || iconAtlas != null) {
+				body.dispose();
+				headline.dispose();
+				small.dispose();
+			}
 		}
 	}
 }

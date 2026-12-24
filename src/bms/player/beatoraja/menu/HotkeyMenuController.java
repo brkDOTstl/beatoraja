@@ -237,6 +237,14 @@ public final class HotkeyMenuController {
 		return persistPlayerConfig(key.label + "    " + key.format(settings.get(key)));
 	}
 
+	boolean setVisual(Tune key, int value) {
+		if (key == null) return false;
+		final CoreVisualSettings settings = getCoreVisualSettings();
+		settings.set(key, value);
+		dirty = true;
+		return persistPlayerConfig(key.label + "    " + key.format(settings.get(key)));
+	}
+
 	/** Held note bindings win over arrows. Key repeat never writes a profile on the render loop. */
 	public void applyArrowInput(BMSPlayerInputProcessor input) {
 		applyArrowInput(input, System.nanoTime());
@@ -458,9 +466,15 @@ public final class HotkeyMenuController {
 		if (deltaMs == 0 || main.getPlayerConfig() == null) {
 			return false;
 		}
-		final int current = getJudgeTimingMs();
+		return setJudgeTimingMs(getJudgeTimingMs() + deltaMs);
+	}
+
+	boolean setJudgeTimingMs(int targetMs) {
+		if (main.getPlayerConfig() == null) {
+			return false;
+		}
 		final int next = Math.max(PlayerConfig.JUDGETIMING_MIN,
-				Math.min(PlayerConfig.JUDGETIMING_MAX, current + deltaMs));
+				Math.min(PlayerConfig.JUDGETIMING_MAX, targetMs));
 		final SettingsResolver resolver = main.createSettingsResolver();
 		resolver.set(PlaySettingKey.JUDGETIMING, next, SettingTier.GLOBAL, getActiveMode(), getActiveSkinPath());
 		dirty = true;
@@ -592,7 +606,11 @@ public final class HotkeyMenuController {
 		if (deltaPercent == 0) {
 			return false;
 		}
-		final float next = round3(Math.max(0f, Math.min(1f, getLaneCover() + deltaPercent * 0.01f)));
+		return setLaneCover(getLaneCover() + deltaPercent * 0.01f);
+	}
+
+	boolean setLaneCover(float value) {
+		final float next = round3(Math.max(0f, Math.min(1f, Float.isFinite(value) ? value : getLaneCover())));
 		return writePlayKey(PlaySettingKey.LANECOVER, next,
 				MenuI18n.tf("hotkey.status.suddenVal", next * 100f));
 	}
@@ -616,7 +634,11 @@ public final class HotkeyMenuController {
 		if (deltaPercent == 0) {
 			return false;
 		}
-		final float next = round3(Math.max(0f, Math.min(1f, getLift() + deltaPercent * 0.01f)));
+		return setLift(getLift() + deltaPercent * 0.01f);
+	}
+
+	boolean setLift(float value) {
+		final float next = round3(Math.max(0f, Math.min(1f, Float.isFinite(value) ? value : getLift())));
 		return writePlayKey(PlaySettingKey.LIFT, next,
 				MenuI18n.tf("hotkey.status.liftVal", next * 100f));
 	}
@@ -640,7 +662,11 @@ public final class HotkeyMenuController {
 		if (deltaPercent == 0) {
 			return false;
 		}
-		final float next = round3(Math.max(0f, Math.min(1f, getHidden() + deltaPercent * 0.01f)));
+		return setHidden(getHidden() + deltaPercent * 0.01f);
+	}
+
+	boolean setHidden(float value) {
+		final float next = round3(Math.max(0f, Math.min(1f, Float.isFinite(value) ? value : getHidden())));
 		return writePlayKey(PlaySettingKey.HIDDEN, next,
 				MenuI18n.tf("hotkey.status.hiddenVal", next * 100f));
 	}

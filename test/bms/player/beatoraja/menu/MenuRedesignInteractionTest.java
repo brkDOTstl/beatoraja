@@ -31,6 +31,7 @@ import com.badlogic.gdx.Input.Keys;
 import com.badlogic.gdx.graphics.Texture;
 import com.badlogic.gdx.graphics.g2d.BitmapFont;
 import com.badlogic.gdx.graphics.g2d.TextureRegion;
+import com.badlogic.gdx.scenes.scene2d.InputEvent;
 import com.badlogic.gdx.scenes.scene2d.utils.TextureRegionDrawable;
 import com.badlogic.gdx.utils.Array;
 import com.badlogic.gdx.utils.Json;
@@ -123,8 +124,9 @@ public final class MenuRedesignInteractionTest {
 		testSection7ProceduralRefreshRateSyncedMotion();
 		testSection8TerseUiZeroTutorialWalls();
 		testSection9MenuI18nLocaleMatrixPersistenceAndBundleIntegrity();
+		testSection10Phase7F3HiDpiScalingTextInputGuardAndNumericInput();
 		System.out.println("MenuRedesignInteractionTest PASSED (" + passedSections
-				+ "/9 sections: setSettingValue 4-tier/clamp/no-op/PreviewGuard/disk-error/live-sync, "
+				+ "/10 sections: setSettingValue 4-tier/clamp/no-op/PreviewGuard/disk-error/live-sync, "
 				+ "dual-column 1-click direct switch & single-layer ESC, "
 				+ "LIVE_PLAY_MENU 0-LN-drop & swap-cancel ESC priority, "
 				+ "D2 #693 POPN_9K/POPN_5K mode resolution matrix, "
@@ -132,7 +134,8 @@ public final class MenuRedesignInteractionTest {
 				+ "View.MODS extension seam/1-layer ESC/duplicate & throwing isolation, "
 				+ "procedural 60..360Hz motion convergence, "
 				+ "terse UI zero tutorial walls, "
-				+ "7F.1 MenuI18n locale matrix/persistence/bundle & VL-Gothic glyph integrity)");
+				+ "7F.1 MenuI18n locale matrix/persistence/bundle & VL-Gothic glyph integrity, "
+				+ "7F.3 HiDPI rasterScale/textInputActive nav guard/NumericInput headless contract)");
 	}
 
 	// ============================================================================================
@@ -1036,6 +1039,160 @@ public final class MenuRedesignInteractionTest {
 		} finally {
 			MenuI18n.syncActive(savedActive);
 			TestFiles.deleteTree(tempDir);
+		}
+	}
+
+	// ============================================================================================
+	// Section 10: Phase 7F.3 HiDPI Scaling, textInputActive Nav Guard & NumericInput Headless Contract
+	// ============================================================================================
+
+	private static void testSection10Phase7F3HiDpiScalingTextInputGuardAndNumericInput() throws Exception {
+		// 1) InGameMenuOverlay.framebufferDensity & computeRasterScale
+		checkFloat(1.0f, InGameMenuOverlay.framebufferDensity(1280, 720, 1280, 720), "density 1280x720 @1x");
+		checkFloat(1.0f, InGameMenuOverlay.computeRasterScale(1280, 720, 1280, 720), "rasterScale 1280x720 @1x");
+		checkFloat(1.0f, InGameMenuOverlay.framebufferDensity(1920, 1080, 1920, 1080), "density 1920x1080 @1x");
+		checkFloat(1.2f, InGameMenuOverlay.computeRasterScale(1920, 1080, 1920, 1080), "rasterScale 1920x1080 @1x");
+		checkFloat(1.5f, InGameMenuOverlay.framebufferDensity(1920, 1080, 2880, 1620), "density 1920x1080 @1.5x");
+		checkFloat(1.8f, InGameMenuOverlay.computeRasterScale(1920, 1080, 2880, 1620), "rasterScale 1920x1080 @1.5x");
+		checkFloat(2.0f, InGameMenuOverlay.framebufferDensity(1920, 1080, 3840, 2160), "density 1920x1080 @2x");
+		checkFloat(2.4f, InGameMenuOverlay.computeRasterScale(1920, 1080, 3840, 2160), "rasterScale 1920x1080 @2x");
+		checkFloat(1.0f, InGameMenuOverlay.framebufferDensity(0, 720, 1280, 720), "density non-positive guard");
+		checkFloat(4.0f, InGameMenuOverlay.framebufferDensity(1000, 1000, 6000, 6000), "density capped at 4.0f");
+		checkFloat(3.5f, InGameMenuOverlay.computeRasterScale(3840, 2160, 15360, 8640), "rasterScale capped at 3.5f");
+
+		// 2) InGameMenuState.pollPrePlayNavigation returns NONE when isTextInputActive() == true
+		InGameMenuState navState = new InGameMenuState();
+		navState.openModal(false);
+		BMSPlayerInputProcessor input = KeyboardQueueTestSupport.input(new PlayerConfig().getMode7().getKeyboardConfig());
+		boolean[] keyStates = new boolean[BMSPlayerInputProcessor.KEYSTATE_SIZE];
+		long[] keyTimes = new long[BMSPlayerInputProcessor.KEYSTATE_SIZE];
+		keyStates[0] = true; // White key 1 -> CONFIRM when textInputActive == false
+		keyTimes[0] = 100L;
+		set(input, BMSPlayerInputProcessor.class, "keystate", keyStates);
+		set(input, BMSPlayerInputProcessor.class, "time", keyTimes);
+		navState.setTextInputActive(true);
+		check(navState.isTextInputActive(), "textInputActive must be true while menu is open");
+		checkEq(InGameMenuState.PrePlayNavAction.NONE,
+				navState.pollPrePlayNavigation(input, Mode.BEAT_7K, false, 1_000L),
+				"pollPrePlayNavigation must return NONE while textInputActive is true");
+		checkEq(EscLayerResult.IGNORED_TEXT_INPUT,
+				navState.resolveEscPress(false, false, false, false, null, null, null, null),
+				"resolveEscPress must return IGNORED_TEXT_INPUT while textInputActive is true");
+		navState.setTextInputActive(false);
+		check(!navState.isTextInputActive(), "textInputActive cleared");
+		checkEq(InGameMenuState.PrePlayNavAction.CONFIRM,
+				navState.pollPrePlayNavigation(input, Mode.BEAT_7K, false, 1_100L),
+				"pollPrePlayNavigation resumes normal CONFIRM once textInputActive is false");
+		navState.close();
+
+		// 3) MenuWidgets.NumericInput headless contract (commit, displayScale=100, negative, clamp, ESC cancel, disabled)
+		com.badlogic.gdx.Files prevFiles = Gdx.files;
+		Gdx.files = (com.badlogic.gdx.Files) Proxy.newProxyInstance(
+				com.badlogic.gdx.Files.class.getClassLoader(),
+				new Class<?>[] { com.badlogic.gdx.Files.class },
+				(proxy, method, args) -> null);
+		try {
+			MenuTheme theme = createHeadlessMenuTheme();
+			MenuWidgets.cancelAllNumericEdits();
+			check(!MenuWidgets.isAnyNumericEditing(), "clean initial NumericInput state");
+
+			// 3a) Integer commit + onEditStateChanged lifecycle
+			final double[] committed = { Double.NaN };
+			final List<Boolean> editEvents = new java.util.ArrayList<>();
+			MenuWidgets.NumericInput intInput = new MenuWidgets.NumericInput(
+					theme, 100, 3000, false, false, 1.0, "500 ms", () -> "500",
+					v -> committed[0] = v, editEvents::add);
+			intInput.enterEdit();
+			check(intInput.isEditing() && MenuWidgets.isAnyNumericEditing(), "intInput editing active");
+			fireNumericKeys(intInput, "467", Keys.ENTER);
+			check(!intInput.isEditing() && !MenuWidgets.isAnyNumericEditing(), "intInput exited editing on ENTER");
+			checkDouble(467.0, committed[0], "intInput committed 467");
+			checkEq(List.of(Boolean.TRUE, Boolean.FALSE), editEvents, "edit state transitions TRUE -> FALSE");
+
+			// 3b) Decimal percentage (displayScale = 100.0): typing "30.5" -> commits 0.305; clamping >100% -> 1.0
+			committed[0] = Double.NaN;
+			MenuWidgets.NumericInput pctInput = new MenuWidgets.NumericInput(
+					theme, 0.0, 1.0, true, false, 100.0, "20.0%", () -> "20.0",
+					v -> committed[0] = v);
+			pctInput.enterEdit();
+			fireNumericKeys(pctInput, "30.5", Keys.ENTER);
+			checkDouble(0.305, committed[0], "displayScale=100 decimal commit 30.5 -> 0.305");
+			pctInput.enterEdit();
+			fireNumericKeys(pctInput, "150", Keys.ENTER);
+			checkDouble(1.0, committed[0], "displayScale=100 clamps 150% -> 1.0");
+			pctInput.enterEdit();
+			fireNumericKeys(pctInput, "-5", Keys.ENTER); // allowNegative=false ignores '-' -> parses "5" -> 0.05
+			checkDouble(0.05, committed[0], "allowNegative=false ignores minus sign");
+
+			// 3c) Signed negative input + lower/upper clamp
+			committed[0] = Double.NaN;
+			MenuWidgets.NumericInput signedInput = new MenuWidgets.NumericInput(
+					theme, -200, 200, false, true, 1.0, "0 ms", () -> "0",
+					v -> committed[0] = v);
+			signedInput.enterEdit();
+			fireNumericKeys(signedInput, "-12", Keys.ENTER);
+			checkDouble(-12.0, committed[0], "signed commit -12");
+			signedInput.enterEdit();
+			fireNumericKeys(signedInput, "-999", Keys.ENTER);
+			checkDouble(-200.0, committed[0], "signed clamps -999 -> -200");
+
+			// 3d) ESCAPE cancel must NOT invoke onCommit
+			committed[0] = 42.0;
+			signedInput.enterEdit();
+			fireNumericKeys(signedInput, "123", Keys.ESCAPE);
+			check(!signedInput.isEditing() && !MenuWidgets.isAnyNumericEditing(), "ESCAPE exits edit mode");
+			checkDouble(42.0, committed[0], "ESCAPE cancel must NOT commit typed text");
+
+			// 3e) Disabled guard blocks enterEdit and cancels active edit
+			signedInput.enterEdit();
+			check(signedInput.isEditing(), "re-entered edit before disable");
+			signedInput.updateDisplay("42 ms", true, theme.secondary);
+			check(!signedInput.isEditing() && !MenuWidgets.isAnyNumericEditing(), "disabling cancels active edit");
+			signedInput.enterEdit();
+			check(!signedInput.isEditing() && !MenuWidgets.isAnyNumericEditing(), "disabled NumericInput ignores enterEdit");
+
+			passedSections++;
+		} finally {
+			MenuWidgets.cancelAllNumericEdits();
+			Gdx.files = prevFiles;
+		}
+	}
+
+	private static void fireNumericKeys(MenuWidgets.NumericInput input, String chars, int endKeycode) {
+		for (int i = 0; i < chars.length(); i++) {
+			char ch = chars.charAt(i);
+			int kc;
+			if (ch >= '0' && ch <= '9') {
+				kc = Keys.NUM_0 + (ch - '0');
+			} else if (ch == '.') {
+				kc = Keys.PERIOD;
+			} else if (ch == '-') {
+				kc = Keys.MINUS;
+			} else {
+				throw new IllegalArgumentException("Unsupported char: " + ch);
+			}
+			fireKeyDown(input, kc);
+		}
+		fireKeyDown(input, endKeycode);
+	}
+
+	private static void fireKeyDown(com.badlogic.gdx.scenes.scene2d.Actor actor, int keycode) {
+		InputEvent ev = new InputEvent();
+		ev.setType(InputEvent.Type.keyDown);
+		ev.setKeyCode(keycode);
+		ev.setTarget(actor);
+		actor.fire(ev);
+	}
+
+	private static void checkFloat(float expected, float actual, String msg) {
+		if (Math.abs(expected - actual) > 0.001f) {
+			throw new AssertionError("FAILED: " + msg + " (expected=" + expected + ", actual=" + actual + ")");
+		}
+	}
+
+	private static void checkDouble(double expected, double actual, String msg) {
+		if (Math.abs(expected - actual) > 1e-6) {
+			throw new AssertionError("FAILED: " + msg + " (expected=" + expected + ", actual=" + actual + ")");
 		}
 	}
 

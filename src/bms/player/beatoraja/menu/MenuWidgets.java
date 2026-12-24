@@ -3,15 +3,22 @@ package bms.player.beatoraja.menu;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Locale;
 import java.util.Objects;
 import java.util.function.Consumer;
+import java.util.function.DoubleConsumer;
 import java.util.function.IntConsumer;
 import java.util.function.IntFunction;
+import java.util.function.Supplier;
 
+import com.badlogic.gdx.Gdx;
+import com.badlogic.gdx.Input;
 import com.badlogic.gdx.graphics.Color;
 import com.badlogic.gdx.graphics.g2d.Batch;
 import com.badlogic.gdx.graphics.g2d.BitmapFont;
+import com.badlogic.gdx.graphics.g2d.GlyphLayout;
 import com.badlogic.gdx.graphics.g2d.TextureRegion;
+import com.badlogic.gdx.utils.Clipboard;
 import com.badlogic.gdx.scenes.scene2d.Actor;
 import com.badlogic.gdx.scenes.scene2d.InputEvent;
 import com.badlogic.gdx.scenes.scene2d.InputListener;
@@ -52,8 +59,45 @@ final class MenuWidgets {
 	private static int activeSliderDrags;
 	private static int activeKeyDrags;
 	private static final List<ScrollPane> heldScrollPanes = new ArrayList<>();
+	private static final List<NumericInput> activeEditors = new ArrayList<>();
 
 	private MenuWidgets() {
+	}
+
+	static boolean isShiftHeld() {
+		return Gdx.input != null
+				&& (Gdx.input.isKeyPressed(Input.Keys.SHIFT_LEFT)
+						|| Gdx.input.isKeyPressed(Input.Keys.SHIFT_RIGHT));
+	}
+
+	private static boolean isCtrlHeld() {
+		return Gdx.input != null
+				&& (Gdx.input.isKeyPressed(Input.Keys.CONTROL_LEFT)
+						|| Gdx.input.isKeyPressed(Input.Keys.CONTROL_RIGHT));
+	}
+
+	static boolean isAnyNumericEditing() {
+		return !activeEditors.isEmpty();
+	}
+
+	static void cancelAllNumericEdits() {
+		if (activeEditors.isEmpty()) {
+			return;
+		}
+		final List<NumericInput> copy = new ArrayList<>(activeEditors);
+		for (int i = 0; i < copy.size(); i++) {
+			copy.get(i).cancelEdit();
+		}
+	}
+
+	static void commitAllNumericEdits() {
+		if (activeEditors.isEmpty()) {
+			return;
+		}
+		final List<NumericInput> copy = new ArrayList<>(activeEditors);
+		for (int i = 0; i < copy.size(); i++) {
+			copy.get(i).commitEdit();
+		}
 	}
 
 	static boolean isAnySliderDragging() {
@@ -256,6 +300,605 @@ final class MenuWidgets {
 		}
 	}
 
+	// ---- NumericInput (Pure Scene2D Click-to-Type Editor, IME-Proof) ---------------------------
+
+	static final class NumericInput extends Table {
+		private static final float CARET_WIDTH = 1.5f;
+		private static final float CARET_BLINK_PERIOD = 0.53f;
+		private static final float PAD_X = 6f;
+		private static final float DEFAULT_HEIGHT = 26f;
+
+		private final MenuTheme theme;
+		private final double min;
+		private final double max;
+		private final boolean allowDecimal;
+		private final boolean allowNegative;
+		private final double displayScale;
+		private final Supplier<String> rawEditTextSupplier;
+		private final DoubleConsumer onCommit;
+		private final Consumer<Boolean> onEditStateChanged;
+
+		private final StringBuilder draft = new StringBuilder(16);
+		private final GlyphLayout textLayout = new GlyphLayout();
+		private final GlyphLayout prefixLayout = new GlyphLayout();
+
+		private String formattedText;
+		private Label.LabelStyle displayStyle;
+		private int alignment = Align.right;
+		private int caretPos;
+		private boolean selectAll;
+		private boolean editing;
+		private boolean hovered;
+		private boolean disabled;
+		private float blinkTime;
+
+		private InputListener stageOutsideClickListener;
+		private Stage attachedOutsideStage;
+
+		NumericInput(
+				MenuTheme theme,
+				double min,
+				double max,
+				boolean allowDecimal,
+				boolean allowNegative,
+				double displayScale,
+				String initialFormatted,
+				Supplier<String> rawEditTextSupplier,
+				DoubleConsumer onCommit) {
+			this(theme, min, max, allowDecimal, allowNegative, displayScale,
+					initialFormatted, rawEditTextSupplier, onCommit, null);
+		}
+
+		NumericInput(
+				MenuTheme theme,
+				double min,
+				double max,
+				boolean allowDecimal,
+				boolean allowNegative,
+				double displayScale,
+				String initialFormatted,
+				Supplier<String> rawEditTextSupplier,
+				DoubleConsumer onCommit,
+				Consumer<Boolean> onEditStateChanged) {
+			this.theme = Objects.requireNonNull(theme, "theme");
+			this.min = Math.min(min, max);
+			this.max = Math.max(min, max);
+			this.allowDecimal = allowDecimal;
+			this.allowNegative = allowNegative;
+			this.displayScale = (Double.isFinite(displayScale) && displayScale > 0.0) ? displayScale : 1.0;
+			this.formattedText = initialFormatted != null ? initialFormatted : "";
+			this.rawEditTextSupplier = rawEditTextSupplier;
+			this.onCommit = onCommit;
+			this.onEditStateChanged = onEditStateChanged;
+			this.displayStyle = theme.secondary;
+
+			setTouchable(Touchable.enabled);
+			addListener(new InputListener() {
+				@Override
+				public void enter(InputEvent event, float x, float y, int pointer, Actor fromActor) {
+					if (pointer == -1) {
+						hovered = true;
+					}
+				}
+
+				@Override
+				public void exit(InputEvent event, float x, float y, int pointer, Actor toActor) {
+					if (pointer == -1) {
+						hovered = false;
+					}
+				}
+
+				@Override
+				public boolean touchDown(InputEvent event, float x, float y, int pointer, int button) {
+					if (disabled || button != Input.Buttons.LEFT) {
+						return false;
+					}
+					if (!editing) {
+						enterEdit();
+					} else {
+						selectAll = true;
+						caretPos = draft.length();
+						blinkTime = 0f;
+					}
+					event.stop();
+					return true;
+				}
+
+				@Override
+				public boolean keyDown(InputEvent event, int keycode) {
+					if (!editing) {
+						return false;
+					}
+					return handleKeyDown(event, keycode);
+				}
+
+				@Override
+				public boolean keyTyped(InputEvent event, char character) {
+					if (!editing) {
+						return false;
+					}
+					event.stop();
+					return true;
+				}
+			});
+		}
+
+		void setAlignment(int alignment) {
+			this.alignment = alignment;
+		}
+
+		boolean isEditing() {
+			return editing;
+		}
+
+		boolean isDisabled() {
+			return disabled;
+		}
+
+		String getText() {
+			return editing ? draft.toString() : formattedText;
+		}
+
+		String getFormattedText() {
+			return formattedText;
+		}
+
+		void updateDisplay(String formattedText, boolean disabled, Label.LabelStyle style) {
+			this.formattedText = formattedText != null ? formattedText : "";
+			this.disabled = disabled;
+			if (style != null) {
+				this.displayStyle = style;
+			}
+			if (disabled && editing) {
+				cancelEdit();
+			}
+		}
+
+		void enterEdit() {
+			if (disabled || editing) {
+				return;
+			}
+			// Commit any other open numeric editor first so only one editor holds keyboard focus.
+			commitAllNumericEdits();
+
+			editing = true;
+			draft.setLength(0);
+			final String raw = rawEditTextSupplier != null ? rawEditTextSupplier.get() : formattedText;
+			if (raw != null) {
+				appendSanitized(raw, true);
+			}
+			caretPos = draft.length();
+			selectAll = draft.length() > 0;
+			blinkTime = 0f;
+
+			if (!activeEditors.contains(this)) {
+				activeEditors.add(this);
+			}
+			final Stage st = getStage();
+			if (st != null) {
+				st.setKeyboardFocus(this);
+				installOutsideClickListener(st);
+			}
+			if (onEditStateChanged != null) {
+				onEditStateChanged.accept(Boolean.TRUE);
+			}
+		}
+
+		void commitEdit() {
+			if (!editing) {
+				return;
+			}
+			final String raw = draft.toString().trim();
+			exitEdit();
+			if (raw.isEmpty() || "-".equals(raw) || ".".equals(raw) || "-.".equals(raw)) {
+				return;
+			}
+			final double parsed;
+			try {
+				parsed = Double.parseDouble(raw);
+			} catch (NumberFormatException ignored) {
+				return;
+			}
+			if (!Double.isFinite(parsed)) {
+				return;
+			}
+			final double minDisplay = min * displayScale;
+			final double maxDisplay = max * displayScale;
+			final double clampedDisplay = Math.max(minDisplay, Math.min(maxDisplay, parsed));
+			final double storageValue = Math.max(min, Math.min(max, clampedDisplay / displayScale));
+			if (onCommit != null) {
+				onCommit.accept(storageValue);
+			}
+		}
+
+		void cancelEdit() {
+			if (!editing) {
+				return;
+			}
+			exitEdit();
+		}
+
+		private void exitEdit() {
+			if (!editing) {
+				return;
+			}
+			editing = false;
+			selectAll = false;
+			draft.setLength(0);
+			caretPos = 0;
+			blinkTime = 0f;
+			activeEditors.remove(this);
+			uninstallOutsideClickListener();
+			final Stage st = getStage();
+			if (st != null && st.getKeyboardFocus() == this) {
+				st.setKeyboardFocus(null);
+			}
+			if (onEditStateChanged != null) {
+				onEditStateChanged.accept(Boolean.FALSE);
+			}
+		}
+
+		private void installOutsideClickListener(Stage st) {
+			uninstallOutsideClickListener();
+			attachedOutsideStage = st;
+			stageOutsideClickListener = new InputListener() {
+				@Override
+				public boolean touchDown(InputEvent event, float x, float y, int pointer, int button) {
+					if (!editing) {
+						return false;
+					}
+					final Actor target = event.getTarget();
+					if (target != null && (target == NumericInput.this || target.isDescendantOf(NumericInput.this))) {
+						return false;
+					}
+					commitEdit();
+					return false;
+				}
+			};
+			st.addCaptureListener(stageOutsideClickListener);
+		}
+
+		private void uninstallOutsideClickListener() {
+			if (attachedOutsideStage != null && stageOutsideClickListener != null) {
+				attachedOutsideStage.removeCaptureListener(stageOutsideClickListener);
+			}
+			attachedOutsideStage = null;
+			stageOutsideClickListener = null;
+		}
+
+		private boolean handleKeyDown(InputEvent event, int keycode) {
+			if (keycode == Input.Keys.ESCAPE) {
+				cancelEdit();
+				event.stop();
+				return true;
+			}
+			if (keycode == Input.Keys.ENTER || keycode == Input.Keys.NUMPAD_ENTER) {
+				commitEdit();
+				event.stop();
+				return true;
+			}
+			if (isCtrlHeld()) {
+				if (keycode == Input.Keys.A) {
+					selectAll = draft.length() > 0;
+					caretPos = draft.length();
+					blinkTime = 0f;
+					event.stop();
+					return true;
+				}
+				if (keycode == Input.Keys.V) {
+					final Clipboard cb = Gdx.app != null ? Gdx.app.getClipboard() : null;
+					final String contents = cb != null ? cb.getContents() : null;
+					if (contents != null && !contents.isEmpty()) {
+						insertSanitizedAtCaret(contents);
+					}
+					blinkTime = 0f;
+					event.stop();
+					return true;
+				}
+				return false;
+			}
+
+			if (!isShiftHeld() && keycode >= Input.Keys.NUM_0 && keycode <= Input.Keys.NUM_9) {
+				insertChar((char) ('0' + (keycode - Input.Keys.NUM_0)));
+				event.stop();
+				return true;
+			}
+			if (keycode >= Input.Keys.NUMPAD_0 && keycode <= Input.Keys.NUMPAD_9) {
+				insertChar((char) ('0' + (keycode - Input.Keys.NUMPAD_0)));
+				event.stop();
+				return true;
+			}
+			if ((!isShiftHeld() && keycode == Input.Keys.PERIOD) || keycode == Input.Keys.NUMPAD_DOT) {
+				if (allowDecimal) {
+					insertDecimalPoint();
+				}
+				event.stop();
+				return true;
+			}
+			if ((!isShiftHeld() && keycode == Input.Keys.MINUS) || keycode == Input.Keys.NUMPAD_SUBTRACT) {
+				if (allowNegative) {
+					insertMinusSign();
+				}
+				event.stop();
+				return true;
+			}
+			if (keycode == Input.Keys.BACKSPACE) {
+				if (selectAll) {
+					draft.setLength(0);
+					caretPos = 0;
+					selectAll = false;
+				} else if (caretPos > 0) {
+					draft.deleteCharAt(caretPos - 1);
+					caretPos--;
+				}
+				blinkTime = 0f;
+				event.stop();
+				return true;
+			}
+			if (keycode == Input.Keys.FORWARD_DEL) {
+				if (selectAll) {
+					draft.setLength(0);
+					caretPos = 0;
+					selectAll = false;
+				} else if (caretPos < draft.length()) {
+					draft.deleteCharAt(caretPos);
+				}
+				blinkTime = 0f;
+				event.stop();
+				return true;
+			}
+			if (keycode == Input.Keys.LEFT) {
+				if (selectAll) {
+					caretPos = 0;
+					selectAll = false;
+				} else if (caretPos > 0) {
+					caretPos--;
+				}
+				blinkTime = 0f;
+				event.stop();
+				return true;
+			}
+			if (keycode == Input.Keys.RIGHT) {
+				if (selectAll) {
+					caretPos = draft.length();
+					selectAll = false;
+				} else if (caretPos < draft.length()) {
+					caretPos++;
+				}
+				blinkTime = 0f;
+				event.stop();
+				return true;
+			}
+			if (keycode == Input.Keys.HOME) {
+				caretPos = 0;
+				selectAll = false;
+				blinkTime = 0f;
+				event.stop();
+				return true;
+			}
+			if (keycode == Input.Keys.END) {
+				caretPos = draft.length();
+				selectAll = false;
+				blinkTime = 0f;
+				event.stop();
+				return true;
+			}
+			// Consume non-modifier keys while editing so navigation/hotkeys never leak out.
+			if (keycode != Input.Keys.SHIFT_LEFT && keycode != Input.Keys.SHIFT_RIGHT
+					&& keycode != Input.Keys.CONTROL_LEFT && keycode != Input.Keys.CONTROL_RIGHT
+					&& keycode != Input.Keys.ALT_LEFT && keycode != Input.Keys.ALT_RIGHT) {
+				event.stop();
+				return true;
+			}
+			return false;
+		}
+
+		private void insertChar(char ch) {
+			if (selectAll) {
+				draft.setLength(0);
+				caretPos = 0;
+				selectAll = false;
+			}
+			if (draft.length() >= 14) {
+				return;
+			}
+			draft.insert(caretPos, ch);
+			caretPos++;
+			blinkTime = 0f;
+		}
+
+		private void insertDecimalPoint() {
+			if (selectAll) {
+				draft.setLength(0);
+				caretPos = 0;
+				selectAll = false;
+			}
+			if (draft.indexOf(".") >= 0 || draft.length() >= 14) {
+				return;
+			}
+			draft.insert(caretPos, '.');
+			caretPos++;
+			blinkTime = 0f;
+		}
+
+		private void insertMinusSign() {
+			if (selectAll) {
+				draft.setLength(0);
+				caretPos = 0;
+				selectAll = false;
+			}
+			if (caretPos != 0) {
+				return;
+			}
+			if (draft.length() > 0 && draft.charAt(0) == '-') {
+				return;
+			}
+			if (draft.length() >= 14) {
+				return;
+			}
+			draft.insert(0, '-');
+			caretPos = 1;
+			blinkTime = 0f;
+		}
+
+		private void insertSanitizedAtCaret(String text) {
+			if (selectAll) {
+				draft.setLength(0);
+				caretPos = 0;
+				selectAll = false;
+			}
+			for (int i = 0; i < text.length(); i++) {
+				final char ch = text.charAt(i);
+				if (ch >= '0' && ch <= '9') {
+					insertChar(ch);
+				} else if (ch == '.' && allowDecimal) {
+					insertDecimalPoint();
+				} else if (ch == '-' && allowNegative) {
+					insertMinusSign();
+				}
+			}
+		}
+
+		private void appendSanitized(String text, boolean fresh) {
+			boolean seenDot = !fresh && draft.indexOf(".") >= 0;
+			for (int i = 0; i < text.length(); i++) {
+				if (draft.length() >= 14) {
+					break;
+				}
+				final char ch = text.charAt(i);
+				if (ch >= '0' && ch <= '9') {
+					draft.append(ch);
+				} else if (ch == '.' && allowDecimal && !seenDot) {
+					draft.append('.');
+					seenDot = true;
+				} else if (ch == '-' && allowNegative && draft.length() == 0) {
+					draft.append('-');
+				}
+			}
+		}
+
+		@Override
+		public void act(float delta) {
+			super.act(delta);
+			if (!editing) {
+				return;
+			}
+			blinkTime += clampDt(delta);
+			final float fullCycle = CARET_BLINK_PERIOD * 2f;
+			if (blinkTime >= fullCycle) {
+				blinkTime -= fullCycle;
+			}
+		}
+
+		@Override
+		protected void setStage(Stage stage) {
+			if (stage == null) {
+				if (editing) {
+					cancelEdit();
+				} else {
+					uninstallOutsideClickListener();
+				}
+				hovered = false;
+			}
+			super.setStage(stage);
+		}
+
+		@Override
+		public float getPrefHeight() {
+			return DEFAULT_HEIGHT;
+		}
+
+		@Override
+		public float getMinHeight() {
+			return DEFAULT_HEIGHT;
+		}
+
+		@Override
+		public void draw(Batch batch, float parentAlpha) {
+			final Color prev = batch.getColor();
+			final float prevR = prev.r, prevG = prev.g, prevB = prev.b, prevA = prev.a;
+			final float alpha = getColor().a * parentAlpha;
+			final float x = getX();
+			final float y = getY();
+			final float w = getWidth();
+			final float h = getHeight();
+
+			final Drawable bg;
+			if (editing) {
+				bg = theme.numInputFocused;
+			} else if (!disabled && hovered) {
+				bg = theme.numInputHover;
+			} else {
+				bg = theme.numInputIdle;
+			}
+			batch.setColor(1f, 1f, 1f, disabled ? alpha * 0.65f : alpha);
+			bg.draw(batch, x, y, w, h);
+
+			final Label.LabelStyle st = editing ? theme.normal : (displayStyle != null ? displayStyle : theme.secondary);
+			final BitmapFont font = st.font != null ? st.font : theme.small;
+			final Color ink = st.fontColor != null ? st.fontColor : theme.cText;
+			final String shown = editing ? draft.toString() : formattedText;
+
+			final float innerX = x + PAD_X;
+			final float innerW = Math.max(1f, w - 2f * PAD_X);
+			textLayout.setText(font, shown);
+			final float textW = textLayout.width;
+			final float textH = font.getCapHeight();
+			final float drawX;
+			if ((alignment & Align.left) != 0) {
+				drawX = innerX;
+			} else if ((alignment & Align.center) != 0) {
+				drawX = innerX + (innerW - textW) * 0.5f;
+			} else {
+				drawX = innerX + innerW - textW;
+			}
+			final float clampedDrawX = textW > innerW ? (innerX + innerW - textW) : drawX;
+			final float drawY = y + (h + textH) * 0.5f;
+
+			final boolean useClip = getStage() != null;
+			boolean clipped = false;
+			if (useClip) {
+				batch.flush();
+				clipped = clipBegin(x + 2f, y + 1f, Math.max(1f, w - 4f), Math.max(1f, h - 2f));
+			}
+			if (!useClip || clipped) {
+				if (editing && selectAll && draft.length() > 0) {
+					final Color sel = theme.cAccentSoft;
+					batch.setColor(sel.r, sel.g, sel.b, sel.a * alpha);
+					final float selY = y + 4f;
+					final float selH = Math.max(4f, h - 8f);
+					theme.solid.draw(batch, clampedDrawX - 1f, selY, textW + 2f, selH);
+				}
+
+				font.setColor(ink.r, ink.g, ink.b, ink.a * alpha);
+				font.draw(batch, textLayout, clampedDrawX, drawY);
+
+				if (editing && blinkTime < CARET_BLINK_PERIOD) {
+					final int clampedCaret = Math.max(0, Math.min(caretPos, draft.length()));
+					final float caretOffset;
+					if (clampedCaret == 0) {
+						caretOffset = 0f;
+					} else if (clampedCaret == draft.length()) {
+						caretOffset = textW;
+					} else {
+						prefixLayout.setText(font, draft.substring(0, clampedCaret));
+						caretOffset = prefixLayout.width;
+					}
+					final float cx = Math.max(innerX, Math.min(innerX + innerW - CARET_WIDTH, clampedDrawX + caretOffset));
+					final Color acc = theme.cAccent;
+					batch.setColor(acc.r, acc.g, acc.b, alpha);
+					theme.solid.draw(batch, cx, y + 4f, CARET_WIDTH, Math.max(4f, h - 8f));
+				}
+				if (clipped) {
+					batch.flush();
+					clipEnd();
+				}
+			}
+
+			batch.setColor(prevR, prevG, prevB, prevA);
+		}
+	}
+
 	// ---- SmoothSlider --------------------------------------------------------------------------
 
 	static final class SmoothSlider extends Table {
@@ -272,7 +915,7 @@ final class MenuWidgets {
 		private final TextButton minusButton;
 		private final TextButton plusButton;
 		private final TrackActor trackActor;
-		private final Label valueLabel;
+		private final NumericInput valueInput;
 		private final Consumer<Float> onDragCommit;
 
 		private float value;
@@ -293,6 +936,58 @@ final class MenuWidgets {
 				Runnable onStepMinus,
 				Runnable onStepPlus,
 				Consumer<Float> onDragCommit) {
+			this(theme, min, max, step, initialValue, initialFormatted, valueWidth,
+					minusName, plusName, onStepMinus, onStepPlus, onDragCommit,
+					hasFractionalStep(step), Math.min(min, max) < 0f, 1.0, null, null, null);
+		}
+
+		SmoothSlider(
+				MenuTheme theme,
+				float min,
+				float max,
+				float step,
+				float initialValue,
+				String initialFormatted,
+				float valueWidth,
+				String minusName,
+				String plusName,
+				Runnable onStepMinus,
+				Runnable onStepPlus,
+				Consumer<Float> onDragCommit,
+				boolean allowDecimal,
+				boolean allowNegative,
+				double displayScale,
+				Supplier<String> rawEditTextSupplier,
+				Consumer<Boolean> onEditStateChanged,
+				String inputName) {
+			this(theme, min, max, step, initialValue, initialFormatted, valueWidth,
+					minusName, plusName, onStepMinus, onStepPlus, onDragCommit,
+					Math.min(min, max), Math.max(min, max),
+					allowDecimal, allowNegative, displayScale,
+					rawEditTextSupplier, onEditStateChanged, inputName);
+		}
+
+		SmoothSlider(
+				MenuTheme theme,
+				float min,
+				float max,
+				float step,
+				float initialValue,
+				String initialFormatted,
+				float valueWidth,
+				String minusName,
+				String plusName,
+				Runnable onStepMinus,
+				Runnable onStepPlus,
+				Consumer<Float> onDragCommit,
+				double inputMin,
+				double inputMax,
+				boolean allowDecimal,
+				boolean allowNegative,
+				double displayScale,
+				Supplier<String> rawEditTextSupplier,
+				Consumer<Boolean> onEditStateChanged,
+				String inputName) {
 			this.theme = Objects.requireNonNull(theme, "theme");
 			this.min = Math.min(min, max);
 			this.max = Math.max(min, max);
@@ -342,13 +1037,59 @@ final class MenuWidgets {
 				plusButton = null;
 			}
 
-			valueLabel = MenuTheme.truncate(initialFormatted != null ? initialFormatted : "", theme.secondary);
-			valueLabel.setAlignment(Align.right);
-			if (valueWidth > 0f) {
-				add(valueLabel).width(valueWidth).padLeft(8f);
-			} else {
-				add(valueLabel).minWidth(48f).padLeft(8f);
+			final double effInMin = Math.min(inputMin, inputMax);
+			final double effInMax = Math.max(inputMin, inputMax);
+			final double resolvedScale = (Double.isFinite(displayScale) && displayScale > 0.0) ? displayScale : 1.0;
+			final Supplier<String> effectiveSupplier = rawEditTextSupplier != null
+					? rawEditTextSupplier
+					: () -> formatDefaultRawValue(this.value * resolvedScale, allowDecimal);
+			valueInput = new NumericInput(
+					theme,
+					effInMin,
+					effInMax,
+					allowDecimal,
+					allowNegative,
+					resolvedScale,
+					initialFormatted != null ? initialFormatted : "",
+					effectiveSupplier,
+					committed -> {
+						final float typed = (float) Math.max(effInMin, Math.min(effInMax, committed));
+						final float trackClamped = clamp(typed);
+						this.value = trackClamped;
+						this.lastCommittedValue = trackClamped;
+						if (this.onDragCommit != null) {
+							this.onDragCommit.accept(typed);
+						}
+					},
+					onEditStateChanged);
+			valueInput.setAlignment(Align.right);
+			if (inputName != null) {
+				valueInput.setName(inputName);
 			}
+			if (valueWidth > 0f) {
+				add(valueInput).width(Math.max(52f, valueWidth)).height(BUTTON_SIZE).padLeft(6f);
+			} else {
+				add(valueInput).minWidth(56f).height(BUTTON_SIZE).padLeft(6f);
+			}
+		}
+
+		private static boolean hasFractionalStep(float step) {
+			return step > 0f && Math.abs(step - Math.rint(step)) > 1e-5f;
+		}
+
+		private static String formatDefaultRawValue(double displayValue, boolean allowDecimal) {
+			if (!allowDecimal) {
+				return Long.toString(Math.round(displayValue));
+			}
+			final String s = String.format(Locale.ROOT, "%.3f", displayValue);
+			int end = s.length();
+			while (end > 1 && s.charAt(end - 1) == '0') {
+				end--;
+			}
+			if (end > 1 && s.charAt(end - 1) == '.') {
+				end--;
+			}
+			return s.substring(0, end);
 		}
 
 		Actor getTrackActor() {
@@ -357,6 +1098,14 @@ final class MenuWidgets {
 
 		void setTrackName(String name) {
 			trackActor.setName(name);
+		}
+
+		NumericInput getValueInput() {
+			return valueInput;
+		}
+
+		void setValueInputName(String name) {
+			valueInput.setName(name);
 		}
 
 		float getValue() {
@@ -382,16 +1131,17 @@ final class MenuWidgets {
 			if (plusButton != null) {
 				plusButton.setDisabled(disabled);
 			}
-			valueLabel.setText(formattedText != null ? formattedText : "");
+			final Label.LabelStyle style;
 			if (disabled) {
-				valueLabel.setStyle(theme.faint);
+				style = theme.faint;
 			} else if (warnAccent) {
-				valueLabel.setStyle(theme.hint);
+				style = theme.hint;
 			} else if (highlightValue) {
-				valueLabel.setStyle(theme.accent);
+				style = theme.accent;
 			} else {
-				valueLabel.setStyle(theme.secondary);
+				style = theme.secondary;
 			}
+			valueInput.updateDisplay(formattedText, disabled, style);
 		}
 
 		private float clamp(float v) {

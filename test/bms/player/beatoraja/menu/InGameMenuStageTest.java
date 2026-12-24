@@ -93,6 +93,12 @@ public final class InGameMenuStageTest extends ApplicationAdapter {
 		int width = args.length >= 2 ? Integer.parseInt(args[0]) : 640;
 		int height = args.length >= 2 ? Integer.parseInt(args[1]) : 480;
 		Path screenshotDir = args.length >= 3 && !args[2].isBlank() ? Path.of(args[2]) : null;
+		if (screenshotDir == null) {
+			String propDir = System.getProperty("beatoraja.menuStageTest.screenshotDir");
+			if (propDir != null && !propDir.isBlank()) {
+				screenshotDir = Path.of(propDir);
+			}
+		}
 		var config = new Lwjgl3ApplicationConfiguration();
 		config.setTitle("Menu layout test");
 		config.setInitialVisible(false);
@@ -165,6 +171,9 @@ public final class InGameMenuStageTest extends ApplicationAdapter {
 
 			// Phase 7F: SmoothSlider continuous drag on PLAY_SLIDER_HISPEED (instance survives drag without rebuild!)
 			checkPlayHispeedSliderDrag(main);
+
+			// Phase 7F.3: Click-to-type NumericInput + fine-step -/+ + ESC cancel on PLAY_SETTINGS
+			checkPlaySettingsNumericInputAndFineSteps(main, state);
 
 			// Wide 2-col PLAY_SETTINGS fits Speed & Cover (rows 0..13) on screen 1; step down into Controls & Abort to verify scroll.
 			ScrollPane scroll = (ScrollPane) stage.getScrollFocus();
@@ -343,6 +352,23 @@ public final class InGameMenuStageTest extends ApplicationAdapter {
 
 		clickByName("SYSTEM_TAB_DISPLAY");
 		checkNoClippedButtonsOrMissingGlyphs("SYSTEM_SETTINGS:DISPLAY_CLEAN");
+		// Phase 7F.3: Click-to-type NumericInput on SYSTEM_SETTINGS (SYS_INPUT_MAX_FPS & SYS_INPUT_SYSTEM_VOLUME)
+		int origMaxFps = main.getConfig().getMaxFramePerSecond();
+		float origSysVol = main.getConfig().getAudioConfig().getSystemvolume();
+		typeIntoNumericInput("SYS_INPUT_MAX_FPS", "240", true, state);
+		check(main.getConfig().getMaxFramePerSecond() == 240,
+				"7F.3 SYS_INPUT_MAX_FPS expected 240, got " + main.getConfig().getMaxFramePerSecond());
+		clickByNameScrolled("SYSTEM_TAB_AUDIO");
+		typeIntoNumericInput("SYS_INPUT_SYSTEM_VOLUME", "51", true, state);
+		check(Math.abs(main.getConfig().getAudioConfig().getSystemvolume() - 0.51f) < 0.005f,
+				"7F.3 SYS_INPUT_SYSTEM_VOLUME expected 0.51, got " + main.getConfig().getAudioConfig().getSystemvolume());
+		// Restore original System Settings values cleanly
+		sys.setMaxFps(origMaxFps);
+		sys.setSystemVolume(origSysVol);
+		controller.markDirty();
+		overlay.draw();
+		clickByNameScrolled("SYSTEM_TAB_DISPLAY");
+		scrollToTop();
 		captureScreenshot("en-dark-09-system-settings.png");
 
 		clickByName("MENU_BACK");
@@ -556,14 +582,23 @@ public final class InGameMenuStageTest extends ApplicationAdapter {
 		clickByNameScrolled("RT_REROLL_PREVIEW");
 		checkNoClippedButtonsOrMissingGlyphs("RANDOM_TRAINER:SP_CONSTRAINED");
 
-		// 3) Training isolation banner & recovery + RT_SPEED_TRACK continuous drag
+		// 3) Training isolation banner & recovery + RT_SPEED_TRACK continuous drag + 7F.3 RT_INPUT_SPEED click-to-type
 		clickByNameScrolled("RT_SPEED_MINUS");
-		check(main.getPlayerConfig().getRandomTrainer().getTrainingSpeedPercent() == 95, "stage speed stepped to 95%");
-		check(findVisibleByName("RT_BANNER_RESET_TRAINING") != null, "training banner visible at 95% speed");
+		check(main.getPlayerConfig().getRandomTrainer().getTrainingSpeedPercent() == 99,
+				"7F.3 stage speed fine-stepped to 99%, got " + main.getPlayerConfig().getRandomTrainer().getTrainingSpeedPercent());
+		check(findVisibleByName("RT_BANNER_RESET_TRAINING") != null, "training banner visible at 99% speed");
 		checkNoClippedButtonsOrMissingGlyphs("RANDOM_TRAINER:TRAINING_SPEED_BANNER");
 		clickByNameScrolled("RT_BANNER_RESET_TRAINING");
 		check(findVisibleByName("RT_BANNER_RESET_TRAINING") == null, "training banner dismissed after RT_BANNER_RESET_TRAINING");
 		check(main.getPlayerConfig().getRandomTrainer().getTrainingSpeedPercent() == 100, "speed restored to 100%");
+
+		typeIntoNumericInput("RT_INPUT_SPEED", "93", true, state);
+		check(main.getPlayerConfig().getRandomTrainer().getTrainingSpeedPercent() == 93,
+				"7F.3 RT_INPUT_SPEED expected 93, got " + main.getPlayerConfig().getRandomTrainer().getTrainingSpeedPercent());
+		check(findVisibleByName("RT_BANNER_RESET_TRAINING") != null, "training banner visible at 93% speed");
+		clickByNameScrolled("RT_BANNER_RESET_TRAINING");
+		check(main.getPlayerConfig().getRandomTrainer().getTrainingSpeedPercent() == 100,
+				"7F.3 RT_BANNER_RESET_TRAINING restored speed to 100%");
 
 		Actor speedTrackBefore = scrollIntoView("RT_SPEED_TRACK");
 		int speedBeforeDrag = main.getPlayerConfig().getRandomTrainer().getTrainingSpeedPercent();
@@ -619,7 +654,7 @@ public final class InGameMenuStageTest extends ApplicationAdapter {
 		check(stage.touchDown((int) screenCenter.x, (int) screenCenter.y, 0, 0), "#690 click 1 down");
 		check(stage.touchUp((int) screenCenter.x, (int) screenCenter.y, 0, 0), "#690 click 1 up");
 		overlay.draw();
-		check(main.getPlayerConfig().getRandomTrainer().getTrainingSpeedPercent() == 95, "#690 click 1 -> 95%");
+		check(main.getPlayerConfig().getRandomTrainer().getTrainingSpeedPercent() == 99, "#690 click 1 -> 99%");
 		check(findVisibleByName("RT_BANNER_RESET_TRAINING") != null, "#690 alertBar training reset visible");
 		float scrollAfter1 = rtScroll.getScrollY();
 		float stageYAfter1 = speedMinusBefore.localToStageCoordinates(
@@ -634,7 +669,7 @@ public final class InGameMenuStageTest extends ApplicationAdapter {
 		check(stage.touchDown((int) screenCenter.x, (int) screenCenter.y, 0, 0), "#690 click 2 down");
 		check(stage.touchUp((int) screenCenter.x, (int) screenCenter.y, 0, 0), "#690 click 2 up");
 		overlay.draw();
-		check(main.getPlayerConfig().getRandomTrainer().getTrainingSpeedPercent() == 90, "#690 click 2 -> 90%");
+		check(main.getPlayerConfig().getRandomTrainer().getTrainingSpeedPercent() == 98, "#690 click 2 -> 98%");
 		float scrollAfter2 = rtScroll.getScrollY();
 		check(Math.abs(scrollAfter2 - scrollBefore) < 0.5f,
 				"#690 click 2 scroll jump: before=" + scrollBefore + " after=" + scrollAfter2);
@@ -1439,6 +1474,93 @@ public final class InGameMenuStageTest extends ApplicationAdapter {
 				"PLAY_SLIDER_HISPEED actor instance survived drag without rebuild");
 		// Reset scroll to top so subsequent DOWN nav test starts cleanly from row 0
 		scrollToTop();
+	}
+
+	private void checkPlaySettingsNumericInputAndFineSteps(MainController main, InGameMenuState state) {
+		SettingsResolver resolver = main.createSettingsResolver();
+		Mode mode = controller.getActiveMode();
+		String skinPath = "skin/menu-test.json";
+		float origHispeed = (Float) resolver.effectiveValue(PlaySettingKey.HISPEED, mode, skinPath);
+		int origDuration = (Integer) resolver.effectiveValue(PlaySettingKey.DURATION, mode, skinPath);
+		float origLanecover = (Float) resolver.effectiveValue(PlaySettingKey.LANECOVER, mode, skinPath);
+		int origJudgeTiming = (Integer) resolver.effectiveValue(PlaySettingKey.JUDGETIMING, mode, skinPath);
+
+		// 1) PLAY_INPUT_HISPEED -> "2.06" + ENTER
+		typeIntoNumericInput("PLAY_INPUT_HISPEED", "2.06", true, state);
+		float hs = (Float) resolver.effectiveValue(PlaySettingKey.HISPEED, mode, skinPath);
+		check(Math.abs(hs - 2.06f) < 0.001f, "7F.3 PLAY_INPUT_HISPEED expected 2.06, got " + hs);
+
+		// 2) PLAY_INPUT_DURATION -> "467" + ENTER, wide-range "2500" + ENTER, PLAY_MINUS_DURATION -> 2499, ESC cancel "123" -> still 2499 & menu open!
+		typeIntoNumericInput("PLAY_INPUT_DURATION", "467", true, state);
+		int dur = (Integer) resolver.effectiveValue(PlaySettingKey.DURATION, mode, skinPath);
+		check(dur == 467, "7F.3 PLAY_INPUT_DURATION expected 467, got " + dur);
+
+		typeIntoNumericInput("PLAY_INPUT_DURATION", "2500", true, state);
+		dur = (Integer) resolver.effectiveValue(PlaySettingKey.DURATION, mode, skinPath);
+		check(dur == 2500, "7F.3 PLAY_INPUT_DURATION wide-range expected 2500, got " + dur);
+
+		clickByNameScrolled("PLAY_MINUS_DURATION");
+		dur = (Integer) resolver.effectiveValue(PlaySettingKey.DURATION, mode, skinPath);
+		check(dur == 2499, "7F.3 PLAY_MINUS_DURATION fine 1ms step expected 2499, got " + dur);
+
+		typeIntoNumericInput("PLAY_INPUT_DURATION", "123", false, state);
+		dur = (Integer) resolver.effectiveValue(PlaySettingKey.DURATION, mode, skinPath);
+		check(dur == 2499 && state.isOpen() && controller.getCurrentView() == InGameMenuController.View.PLAY_SETTINGS,
+				"7F.3 PLAY_INPUT_DURATION ESC cancel must keep 2499 and leave menu open (dur=" + dur + ")");
+
+		// 3) PLAY_INPUT_LANECOVER -> "30.5" + ENTER -> 0.305f
+		typeIntoNumericInput("PLAY_INPUT_LANECOVER", "30.5", true, state);
+		float lc = (Float) resolver.effectiveValue(PlaySettingKey.LANECOVER, mode, skinPath);
+		check(Math.abs(lc - 0.305f) < 0.0005f, "7F.3 PLAY_INPUT_LANECOVER expected 0.305, got " + lc);
+
+		// 4) PLAY_INPUT_JUDGETIMING -> "-12" + ENTER -> -12
+		typeIntoNumericInput("PLAY_INPUT_JUDGETIMING", "-12", true, state);
+		int jt = (Integer) resolver.effectiveValue(PlaySettingKey.JUDGETIMING, mode, skinPath);
+		check(jt == -12, "7F.3 PLAY_INPUT_JUDGETIMING expected -12, got " + jt);
+
+		// Restore original play settings cleanly for deterministic subsequent assertions/screenshots
+		controller.setSettingValue(PlaySettingKey.HISPEED, origHispeed);
+		controller.setSettingValue(PlaySettingKey.DURATION, origDuration);
+		controller.setSettingValue(PlaySettingKey.LANECOVER, origLanecover);
+		controller.setSettingValue(PlaySettingKey.JUDGETIMING, origJudgeTiming);
+		overlay.draw();
+		check(!MenuWidgets.isAnyNumericEditing() && !state.isTextInputActive(),
+				"7F.3 no active numeric edit or textInputActive after PLAY_SETTINGS edits");
+		scrollToTop();
+	}
+
+	private void typeIntoNumericInput(String actorName, String text, boolean commit, InGameMenuState state) {
+		Actor input = scrollIntoView(actorName);
+		check(input instanceof MenuWidgets.NumericInput,
+				"Expected MenuWidgets.NumericInput for " + actorName + ", got " + input);
+		Vector2 at = input.localToScreenCoordinates(new Vector2(input.getWidth() / 2f, input.getHeight() / 2f));
+		check(stage.touchDown((int) at.x, (int) at.y, 0, 0), "down " + actorName);
+		stage.touchUp((int) at.x, (int) at.y, 0, 0);
+		overlay.draw();
+		check(MenuWidgets.isAnyNumericEditing() && state.isTextInputActive(),
+				actorName + " must enter edit mode and set state.isTextInputActive()");
+		for (int i = 0; i < text.length(); i++) {
+			char ch = text.charAt(i);
+			int keycode;
+			if (ch >= '0' && ch <= '9') {
+				keycode = com.badlogic.gdx.Input.Keys.NUM_0 + (ch - '0');
+			} else if (ch == '.') {
+				keycode = com.badlogic.gdx.Input.Keys.PERIOD;
+			} else if (ch == '-') {
+				keycode = com.badlogic.gdx.Input.Keys.MINUS;
+			} else {
+				throw new IllegalArgumentException("Unsupported numeric char: " + ch);
+			}
+			stage.keyDown(keycode);
+			stage.keyTyped(ch);
+			stage.keyUp(keycode);
+		}
+		int endKey = commit ? com.badlogic.gdx.Input.Keys.ENTER : com.badlogic.gdx.Input.Keys.ESCAPE;
+		stage.keyDown(endKey);
+		stage.keyUp(endKey);
+		overlay.draw();
+		check(!MenuWidgets.isAnyNumericEditing() && !state.isTextInputActive(),
+				actorName + " must exit edit mode and clear state.isTextInputActive()");
 	}
 
 	private void dragSliderTrack(Actor track, float startFrac, float midFrac, float endFrac) {

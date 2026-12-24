@@ -327,6 +327,10 @@ public final class InGameMenuState {
 		if (input == null || !inputMode.isModal()) {
 			return PrePlayNavAction.NONE;
 		}
+		if (isTextInputActive()) {
+			resetNavigationTracking();
+			return PrePlayNavAction.NONE;
+		}
 		final int[] roles = keyRolesForMode(mode);
 		final int limit = Math.min(roles.length, BMSPlayerInputProcessor.KEYSTATE_SIZE);
 

@@ -6,9 +6,12 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
+import java.util.function.DoubleConsumer;
+import java.util.function.Supplier;
 
 import com.badlogic.gdx.Gdx;
 import com.badlogic.gdx.graphics.Color;
+import com.badlogic.gdx.graphics.Texture;
 import com.badlogic.gdx.graphics.g2d.BitmapFont;
 import com.badlogic.gdx.graphics.g2d.GlyphLayout;
 import com.badlogic.gdx.graphics.g2d.freetype.FreeTypeFontGenerator;
@@ -47,12 +50,10 @@ public final class HotkeyMenuOverlay implements Disposable {
 	private final MainController main;
 	private final HotkeyMenuController controller;
 	private final Stage stage;
-	private final BitmapFont bodyFont;
-	private final BitmapFont titleFont;
-	private final BitmapFont smallFont;
-	private final MenuTheme darkTheme;
-	private final MenuTheme lightTheme;
+	private MenuTheme darkTheme;
+	private MenuTheme lightTheme;
 	private MenuTheme theme;
+	private float bakedRasterScale = 1f;
 
 	private final Table root;
 	private final Table contentFrame;
@@ -62,6 +63,8 @@ public final class HotkeyMenuOverlay implements Disposable {
 	private boolean lastBuiltLightTheme;
 	private int lastViewportWidth;
 	private int lastViewportHeight;
+	private int lastBackBufferWidth;
+	private int lastBackBufferHeight;
 	private boolean disposed;
 	private final GlyphLayout hintLayout = new GlyphLayout();
 	private final Matrix4 hintProjection = new Matrix4();
@@ -78,15 +81,8 @@ public final class HotkeyMenuOverlay implements Disposable {
 		this.controller = Objects.requireNonNull(controller, "controller");
 		this.stage = new Stage(new ScreenViewport());
 
-		final Config config = main.getConfig();
-		final String fontPath = config != null ? config.getSystemfontpath() : null;
-		this.bodyFont = createMenuFont(fontPath, 14);
-		this.titleFont = createMenuFont(fontPath, 16);
-		this.smallFont = createMenuFont(fontPath, 12);
 		updateHintFont();
-
-		this.darkTheme = new MenuTheme(bodyFont, titleFont, smallFont, MenuTheme.PaletteMode.DARK);
-		this.lightTheme = MenuTheme.withSharedAtlas(darkTheme, MenuTheme.PaletteMode.LIGHT);
+		rebuildThemesForScale(currentRasterScale());
 		this.lastBuiltLightTheme = isLightThemeActive();
 		this.theme = lastBuiltLightTheme ? lightTheme : darkTheme;
 
@@ -101,6 +97,62 @@ public final class HotkeyMenuOverlay implements Disposable {
 		this.root.setSize(controller.getPanelWidth(), controller.getPanelHeight());
 		this.root.setPosition(controller.getPanelX(), controller.getPanelY());
 		this.stage.addActor(root);
+	}
+
+	private static float currentRasterScale() {
+		if (Gdx.graphics == null || Gdx.graphics.getWidth() <= 0 || Gdx.graphics.getHeight() <= 0) {
+			return 1f;
+		}
+		final int lw = Gdx.graphics.getWidth();
+		final int lh = Gdx.graphics.getHeight();
+		final int bw = Gdx.graphics.getBackBufferWidth();
+		final int bh = Gdx.graphics.getBackBufferHeight();
+		if (bw <= 0 || bh <= 0) {
+			return 1f;
+		}
+		final float density = Math.max(1f, Math.min(4f, Math.max((float) bw / lw, (float) bh / lh)));
+		return Math.max(1f, Math.min(3.5f, density));
+	}
+
+	private void rebuildThemesForScale(float rasterScale) {
+		final Config config = main.getConfig();
+		final String fontPath = config != null ? config.getSystemfontpath() : null;
+		final BitmapFont body = createMenuFont(fontPath, 14, rasterScale);
+		final BitmapFont title = createMenuFont(fontPath, 16, rasterScale);
+		final BitmapFont small = createMenuFont(fontPath, 12, rasterScale);
+		final MenuTheme nextDark = new MenuTheme(body, title, small, MenuTheme.PaletteMode.DARK, rasterScale);
+		final MenuTheme nextLight = MenuTheme.withSharedAtlas(nextDark, MenuTheme.PaletteMode.LIGHT);
+		if (this.darkTheme != null) {
+			this.darkTheme.dispose();
+		}
+		this.darkTheme = nextDark;
+		this.lightTheme = nextLight;
+		this.bakedRasterScale = rasterScale;
+		this.theme = isLightThemeActive() ? lightTheme : darkTheme;
+	}
+
+	private boolean ensureThemeForCurrentDensity() {
+		if (Gdx.graphics == null) {
+			return false;
+		}
+		final float nextScale = currentRasterScale();
+		if (Math.abs(nextScale - bakedRasterScale) <= 0.04f) {
+			return false;
+		}
+		MenuWidgets.cancelAllNumericEdits();
+		onNumericEditStateChanged(false);
+		contentFrame.clearChildren();
+		rebuildThemesForScale(nextScale);
+		root.setBackground(theme.cardBg);
+		controller.markDirty();
+		return true;
+	}
+
+	private void onNumericEditStateChanged(boolean editing) {
+		final InGameMenuState state = main.getInGameMenuState();
+		if (state != null) {
+			state.setTextInputActive(editing || MenuWidgets.isAnyNumericEditing());
+		}
 	}
 
 	private boolean isLightThemeActive() {
@@ -119,6 +171,11 @@ public final class HotkeyMenuOverlay implements Disposable {
 		updateHintFont();
 		lastViewportWidth = width;
 		lastViewportHeight = height;
+		if (Gdx.graphics != null) {
+			lastBackBufferWidth = Gdx.graphics.getBackBufferWidth();
+			lastBackBufferHeight = Gdx.graphics.getBackBufferHeight();
+		}
+		ensureThemeForCurrentDensity();
 		stage.getViewport().update(width, height, true);
 		clampToViewport(width, height);
 		controller.markDirty();
@@ -163,21 +220,28 @@ public final class HotkeyMenuOverlay implements Disposable {
 		}
 		final int w = Gdx.graphics.getWidth();
 		final int h = Gdx.graphics.getHeight();
+		final int bw = Gdx.graphics.getBackBufferWidth();
+		final int bh = Gdx.graphics.getBackBufferHeight();
 		if (w <= 0 || h <= 0) {
 			return;
 		}
-		if (w != lastViewportWidth || h != lastViewportHeight) {
+		if (w != lastViewportWidth || h != lastViewportHeight || bw != lastBackBufferWidth || bh != lastBackBufferHeight) {
 			lastViewportWidth = w;
 			lastViewportHeight = h;
+			lastBackBufferWidth = bw;
+			lastBackBufferHeight = bh;
+			ensureThemeForCurrentDensity();
 			stage.getViewport().update(w, h, true);
 			clampToViewport(w, h);
 			controller.markDirty();
 		}
-		final HotkeyMenuController.Tab tab = controller.getActiveTab();
-		final MenuI18n.UiLanguage lang = MenuI18n.getActive();
-		final boolean isLight = isLightThemeActive();
-		if (controller.consumeDirty() || tab != lastBuiltTab || lang != lastBuiltLanguage || isLight != lastBuiltLightTheme) {
-			rebuild();
+		if (!MenuWidgets.isAnyNumericEditing()) {
+			final HotkeyMenuController.Tab tab = controller.getActiveTab();
+			final MenuI18n.UiLanguage lang = MenuI18n.getActive();
+			final boolean isLight = isLightThemeActive();
+			if (controller.consumeDirty() || tab != lastBuiltTab || lang != lastBuiltLanguage || isLight != lastBuiltLightTheme) {
+				rebuild();
+			}
 		}
 		stage.getViewport().apply();
 		stage.act(Math.min(Gdx.graphics.getDeltaTime(), 1f / 30f));
@@ -195,6 +259,7 @@ public final class HotkeyMenuOverlay implements Disposable {
 	}
 
 	private void rebuild() {
+		MenuWidgets.cancelAllNumericEdits();
 		final HotkeyMenuController.Tab tab = controller.getActiveTab();
 		final float savedScrollY = (activeScrollPane != null && tab == lastBuiltTab) ? activeScrollPane.getScrollY() : 0f;
 		lastBuiltTab = tab;
@@ -277,6 +342,8 @@ public final class HotkeyMenuOverlay implements Disposable {
 		}
 		final MenuWidgets.SegmentedBar<HotkeyMenuController.Tab> tabBar = new MenuWidgets.SegmentedBar<>(
 				theme, tabOptions, tab, 28f, nextTab -> {
+					MenuWidgets.cancelAllNumericEdits();
+					onNumericEditStateChanged(false);
 					controller.setActiveTab(nextTab);
 					rebuild();
 				}, true);
@@ -333,20 +400,36 @@ public final class HotkeyMenuOverlay implements Disposable {
 		final Table group = sectionTable();
 		group.add(new Label(MenuI18n.t("hotkey.ui.visualGroup"), theme.kicker)).left().padBottom(4f).row();
 
-		addSteppedRow(group, MenuI18n.t("hotkey.ui.bombAlpha"), pct(v.getBombAlpha()), true, true,
+		addNumericSteppedRow(group, MenuI18n.t("hotkey.ui.bombAlpha"), pct(v.getBombAlpha()),
+				CoreVisualSettings.ALPHA_MIN, CoreVisualSettings.ALPHA_MAX, false, false, 100.0,
+				() -> Integer.toString(Math.round(v.getBombAlpha() * 100f)),
+				val -> { controller.setBombAlpha((float) val); rebuild(); },
+				"HK_INPUT_BOMB_ALPHA", true, true,
 				() -> { controller.stepBombAlpha(-1); rebuild(); },
 				() -> { controller.stepBombAlpha(1); rebuild(); });
-		addSteppedRow(group, MenuI18n.t("hotkey.ui.bombScale"), pct(v.getBombScale()), true, false,
+		addNumericSteppedRow(group, MenuI18n.t("hotkey.ui.bombScale"), pct(v.getBombScale()),
+				CoreVisualSettings.SCALE_MIN, CoreVisualSettings.SCALE_MAX, false, false, 100.0,
+				() -> Integer.toString(Math.round(v.getBombScale() * 100f)),
+				val -> { controller.setBombScale((float) val); rebuild(); },
+				"HK_INPUT_BOMB_SCALE", true, false,
 				() -> { controller.stepBombScale(-1); rebuild(); },
 				() -> { controller.stepBombScale(1); rebuild(); });
-		addSteppedRow(group, MenuI18n.t("hotkey.ui.holdAlpha"), pct(v.getHoldAlpha()), true, false,
+		addNumericSteppedRow(group, MenuI18n.t("hotkey.ui.holdAlpha"), pct(v.getHoldAlpha()),
+				CoreVisualSettings.ALPHA_MIN, CoreVisualSettings.ALPHA_MAX, false, false, 100.0,
+				() -> Integer.toString(Math.round(v.getHoldAlpha() * 100f)),
+				val -> { controller.setHoldAlpha((float) val); rebuild(); },
+				"HK_INPUT_HOLD_ALPHA", true, false,
 				() -> { controller.stepHoldAlpha(-1); rebuild(); },
 				() -> { controller.stepHoldAlpha(1); rebuild(); });
-		addSteppedRow(group, MenuI18n.t("hotkey.ui.holdScale"), pct(v.getHoldScale()), true, false,
+		addNumericSteppedRow(group, MenuI18n.t("hotkey.ui.holdScale"), pct(v.getHoldScale()),
+				CoreVisualSettings.SCALE_MIN, CoreVisualSettings.SCALE_MAX, false, false, 100.0,
+				() -> Integer.toString(Math.round(v.getHoldScale() * 100f)),
+				val -> { controller.setHoldScale((float) val); rebuild(); },
+				"HK_INPUT_HOLD_SCALE", true, false,
 				() -> { controller.stepHoldScale(-1); rebuild(); },
 				() -> { controller.stepHoldScale(1); rebuild(); });
 
-		// Translucent lane cover row with quick 50%/100% toggle
+		// Translucent lane cover row with clickable numeric input + quick 50%/100% toggle
 		addHairline(group, 0f, 0f);
 		final Table lcRow = rowTable();
 		final Table lcLabelCol = new Table();
@@ -357,9 +440,16 @@ public final class HotkeyMenuOverlay implements Disposable {
 		lcLabelCol.add(liveTag()).left();
 		lcRow.add(lcLabelCol).growX().left().minWidth(0f).spaceRight(4f);
 		lcRow.add(button("-", theme.miniIconBtn, () -> { controller.stepLaneCoverAlpha(-1); rebuild(); })).size(24f, 24f);
-		final Label lcVal = new Label(pct(v.getLaneCoverAlpha()), theme.normal);
-		lcVal.setAlignment(Align.center);
-		lcRow.add(lcVal).width(44f);
+		final MenuWidgets.NumericInput lcInput = new MenuWidgets.NumericInput(
+				theme, CoreVisualSettings.ALPHA_MIN, CoreVisualSettings.ALPHA_MAX, false, false, 100.0,
+				pct(v.getLaneCoverAlpha()),
+				() -> Integer.toString(Math.round(v.getLaneCoverAlpha() * 100f)),
+				val -> { controller.setLaneCoverAlpha((float) val); rebuild(); },
+				this::onNumericEditStateChanged);
+		lcInput.setAlignment(Align.center);
+		lcInput.setName("HK_INPUT_LANE_COVER_ALPHA");
+		lcInput.updateDisplay(pct(v.getLaneCoverAlpha()), false, theme.normal);
+		lcRow.add(lcInput).width(52f).height(24f);
 		lcRow.add(button("+", theme.miniIconBtn, () -> { controller.stepLaneCoverAlpha(1); rebuild(); })).size(24f, 24f);
 		lcRow.add(button(v.getLaneCoverAlpha() > 0.75f ? "50%" : "100%", theme.quiet, () -> {
 			controller.toggleTranslucentLaneCover();
@@ -387,10 +477,34 @@ public final class HotkeyMenuOverlay implements Disposable {
 
 	private void addVisualTuning(Table group, CoreVisualSettings settings) {
 		for (var tune : CoreVisualSettings.Tune.values()) {
-			addSteppedRow(group, MenuI18n.t("hotkey.tune." + tune.name()), tune.format(settings.get(tune)), true, false,
-					() -> { controller.stepVisual(tune, -1); rebuild(); },
-					() -> { controller.stepVisual(tune, 1); rebuild(); });
+			if (tune == CoreVisualSettings.Tune.DARK) {
+				addSteppedRow(group, MenuI18n.t("hotkey.tune." + tune.name()), tune.format(settings.get(tune)), true, false,
+						() -> { controller.stepVisual(tune, -1); rebuild(); },
+						() -> { controller.stepVisual(tune, 1); rebuild(); });
+			} else {
+				final int[] range = tuneRange(tune);
+				final int curVal = settings.get(tune);
+				addNumericSteppedRow(group, MenuI18n.t("hotkey.tune." + tune.name()), tune.format(curVal),
+						range[0], range[1], false, range[0] < 0, 1.0,
+						() -> Integer.toString(controller.getCoreVisualSettings().get(tune)),
+						val -> { controller.setVisual(tune, (int) Math.round(val)); rebuild(); },
+						"HK_INPUT_" + tune.name(), true, false,
+						() -> { controller.stepVisual(tune, -1); rebuild(); },
+						() -> { controller.stepVisual(tune, 1); rebuild(); });
+			}
 		}
+	}
+
+	private static int[] tuneRange(CoreVisualSettings.Tune tune) {
+		return switch (tune) {
+			case LANE_X, JUDGE_X -> new int[] { -320, 320 };
+			case LANE_Y, JUDGE_Y -> new int[] { -240, 240 };
+			case LANE_WIDTH, LANE_HEIGHT -> new int[] { 50, 160 };
+			case NOTE_WIDTH, BEAM_HEIGHT -> new int[] { 25, 200 };
+			case NOTE_HEIGHT -> new int[] { 25, 300 };
+			case BEAM_ALPHA, JUDGE_ALPHA -> new int[] { 0, 100 };
+			case DARK -> new int[] { 0, 2 };
+		};
 	}
 
 	private void buildPlayTuningBody(Table body) {
@@ -405,9 +519,16 @@ public final class HotkeyMenuOverlay implements Disposable {
 		jtRow.add(jtLbl).growX().left().minWidth(0f).spaceRight(4f);
 		jtRow.add(button("-5", theme.miniIconBtn, () -> { controller.stepJudgeTiming(-5); rebuild(); })).size(30f, 24f);
 		jtRow.add(button("-1", theme.miniIconBtn, () -> { controller.stepJudgeTiming(-1); rebuild(); })).size(26f, 24f);
-		final Label jtVal = new Label(jtText, theme.emphasis);
-		jtVal.setAlignment(Align.center);
-		jtRow.add(jtVal).width(60f);
+		final MenuWidgets.NumericInput jtInput = new MenuWidgets.NumericInput(
+				theme, -500.0, 500.0, false, true, 1.0,
+				jtText,
+				() -> Integer.toString(controller.getJudgeTimingMs()),
+				val -> { controller.setJudgeTimingMs((int) Math.round(val)); rebuild(); },
+				this::onNumericEditStateChanged);
+		jtInput.setAlignment(Align.center);
+		jtInput.setName("HK_INPUT_JUDGE_OFFSET");
+		jtInput.updateDisplay(jtText, false, theme.emphasis);
+		jtRow.add(jtInput).width(62f).height(24f);
 		jtRow.add(button("+1", theme.miniIconBtn, () -> { controller.stepJudgeTiming(1); rebuild(); })).size(26f, 24f);
 		jtRow.add(button("+5", theme.miniIconBtn, () -> { controller.stepJudgeTiming(5); rebuild(); })).size(30f, 24f);
 		judgeGroup.add(jtRow).growX().row();
@@ -448,18 +569,18 @@ public final class HotkeyMenuOverlay implements Disposable {
 
 		final Table coverGroup = sectionTable();
 		coverGroup.add(new Label(MenuI18n.t("hotkey.ui.coverGroup"), theme.kicker)).left().padBottom(4f).row();
-		addCoverRow(coverGroup, "SUDDEN+", controller.isLaneCoverEnabled(), controller.getLaneCover(), true,
+		addCoverRow(coverGroup, "SUDDEN+", "HK_INPUT_LANECOVER", controller.isLaneCoverEnabled(), controller.getLaneCover(), true,
 				() -> { controller.toggleLaneCover(); rebuild(); },
-				() -> { controller.stepLaneCover(-1); rebuild(); },
-				() -> { controller.stepLaneCover(1); rebuild(); });
-		addCoverRow(coverGroup, "LIFT", controller.isLiftEnabled(), controller.getLift(), false,
+				val -> { controller.setLaneCover((float) val); rebuild(); },
+				() -> controller.getLaneCover());
+		addCoverRow(coverGroup, "LIFT", "HK_INPUT_LIFT", controller.isLiftEnabled(), controller.getLift(), false,
 				() -> { controller.toggleLift(); rebuild(); },
-				() -> { controller.stepLift(-1); rebuild(); },
-				() -> { controller.stepLift(1); rebuild(); });
-		addCoverRow(coverGroup, "HIDDEN", controller.isHiddenEnabled(), controller.getHidden(), false,
+				val -> { controller.setLift((float) val); rebuild(); },
+				() -> controller.getLift());
+		addCoverRow(coverGroup, "HIDDEN", "HK_INPUT_HIDDEN", controller.isHiddenEnabled(), controller.getHidden(), false,
 				() -> { controller.toggleHidden(); rebuild(); },
-				() -> { controller.stepHidden(-1); rebuild(); },
-				() -> { controller.stepHidden(1); rebuild(); });
+				val -> { controller.setHidden((float) val); rebuild(); },
+				() -> controller.getHidden());
 		body.add(coverGroup).growX().row();
 	}
 
@@ -517,6 +638,38 @@ public final class HotkeyMenuOverlay implements Disposable {
 		return t;
 	}
 
+	private void addNumericSteppedRow(
+			Table parent, String label, String valueText,
+			double min, double max, boolean allowDecimal, boolean allowNegative, double displayScale,
+			Supplier<String> rawSupplier, DoubleConsumer onCommit, String inputName,
+			boolean showLiveTag, boolean firstRow, Runnable dec, Runnable inc) {
+		if (!firstRow) {
+			addHairline(parent, 0f, 0f);
+		}
+		final Table row = rowTable();
+		final Table labelCol = new Table();
+		labelCol.left();
+		final Label lbl = new Label(label, theme.normal);
+		lbl.setEllipsis(true);
+		labelCol.add(lbl).minWidth(0f).left().spaceRight(showLiveTag ? 6f : 0f);
+		if (showLiveTag) {
+			labelCol.add(liveTag()).left();
+		}
+		final MenuWidgets.NumericInput input = new MenuWidgets.NumericInput(
+				theme, min, max, allowDecimal, allowNegative, displayScale,
+				valueText, rawSupplier, onCommit, this::onNumericEditStateChanged);
+		input.setAlignment(Align.center);
+		if (inputName != null) {
+			input.setName(inputName);
+		}
+		input.updateDisplay(valueText, false, theme.normal);
+		row.add(labelCol).growX().left().minWidth(0f).spaceRight(4f);
+		row.add(button("-", theme.miniIconBtn, dec)).size(24f, 24f);
+		row.add(input).width(56f).height(24f);
+		row.add(button("+", theme.miniIconBtn, inc)).size(24f, 24f);
+		parent.add(row).growX().row();
+	}
+
 	private void addSteppedRow(Table parent, String label, String valueText,
 			boolean showLiveTag, boolean firstRow, Runnable dec, Runnable inc) {
 		if (!firstRow) {
@@ -568,8 +721,8 @@ public final class HotkeyMenuOverlay implements Disposable {
 		parent.add(row).growX().row();
 	}
 
-	private void addCoverRow(Table parent, String name, boolean enabled, float value, boolean firstRow,
-			Runnable toggle, Runnable dec, Runnable inc) {
+	private void addCoverRow(Table parent, String name, String inputName, boolean enabled, float value, boolean firstRow,
+			Runnable toggle, DoubleConsumer onSetValue, Supplier<Float> valueSupplier) {
 		if (!firstRow) {
 			addHairline(parent, 0f, 0f);
 		}
@@ -582,11 +735,27 @@ public final class HotkeyMenuOverlay implements Disposable {
 		});
 		row.add(sw).spaceRight(6f);
 		row.add().growX();
-		row.add(button("-", theme.miniIconBtn, dec)).size(24f, 24f);
-		final Label val = new Label(String.format(Locale.ROOT, "%.1f%%", value * 100f), theme.normal);
-		val.setAlignment(Align.center);
-		row.add(val).width(54f);
-		row.add(button("+", theme.miniIconBtn, inc)).size(24f, 24f);
+		row.add(button("-", theme.miniIconBtn, () -> {
+			final float step = MenuWidgets.isShiftHeld() ? 0.01f : 0.001f;
+			onSetValue.accept(valueSupplier.get() - step);
+		})).size(24f, 24f);
+		final String formatted = String.format(Locale.ROOT, "%.1f%%", value * 100f);
+		final MenuWidgets.NumericInput input = new MenuWidgets.NumericInput(
+				theme, 0.0, 1.0, true, false, 100.0,
+				formatted,
+				() -> String.format(Locale.ROOT, "%.1f", valueSupplier.get() * 100f),
+				onSetValue,
+				this::onNumericEditStateChanged);
+		input.setAlignment(Align.center);
+		if (inputName != null) {
+			input.setName(inputName);
+		}
+		input.updateDisplay(formatted, false, theme.normal);
+		row.add(input).width(58f).height(24f);
+		row.add(button("+", theme.miniIconBtn, () -> {
+			final float step = MenuWidgets.isShiftHeld() ? 0.01f : 0.001f;
+			onSetValue.accept(valueSupplier.get() + step);
+		})).size(24f, 24f);
 		parent.add(row).growX().row();
 	}
 
@@ -666,34 +835,50 @@ public final class HotkeyMenuOverlay implements Disposable {
 	}
 
 	private static BitmapFont createMenuFont(String fontPath, int size) {
+		return createMenuFont(fontPath, size, 1f);
+	}
+
+	private static BitmapFont createMenuFont(String fontPath, int logicalSize, float rasterScale) {
+		final float clampedScale = Float.isFinite(rasterScale) ? Math.max(1f, Math.min(3.5f, rasterScale)) : 1f;
+		final int rasterSize = Math.max(8, Math.round(logicalSize * clampedScale));
 		final String[] cjkFallbacks = discoverSystemCjkFallbackFonts();
+		BitmapFont generated = null;
 		if (fontPath != null && !fontPath.isBlank() && Gdx.files != null) {
 			try {
 				final FreeTypeFontGenerator.FreeTypeFontParameter param = new FreeTypeFontGenerator.FreeTypeFontParameter();
-				param.size = size;
+				param.size = rasterSize;
+				param.hinting = FreeTypeFontGenerator.Hinting.Full;
+				param.minFilter = Texture.TextureFilter.Linear;
+				param.magFilter = Texture.TextureFilter.Linear;
 				param.incremental = true;
-				final BitmapFont generated = SystemFontFactory.createFont(Gdx.files.internal(fontPath), param, cjkFallbacks);
-				if (generated != null) {
-					return generated;
-				}
+				generated = SystemFontFactory.createFont(Gdx.files.internal(fontPath), param, cjkFallbacks);
 			} catch (RuntimeException e) {
 				java.util.logging.Logger.getGlobal().warning("Hotkey menu font unavailable: " + fontPath + " (" + e.getMessage() + ")");
 			}
 		}
-		if (cjkFallbacks.length > 0 && Gdx.files != null) {
+		if (generated == null && cjkFallbacks.length > 0 && Gdx.files != null) {
 			try {
 				final FreeTypeFontGenerator.FreeTypeFontParameter param = new FreeTypeFontGenerator.FreeTypeFontParameter();
-				param.size = size;
+				param.size = rasterSize;
+				param.hinting = FreeTypeFontGenerator.Hinting.Full;
+				param.minFilter = Texture.TextureFilter.Linear;
+				param.magFilter = Texture.TextureFilter.Linear;
 				param.incremental = true;
-				final BitmapFont generated = SystemFontFactory.createFont(Gdx.files.absolute(cjkFallbacks[0]), param, cjkFallbacks);
-				if (generated != null) {
-					return generated;
-				}
+				generated = SystemFontFactory.createFont(Gdx.files.absolute(cjkFallbacks[0]), param, cjkFallbacks);
 			} catch (RuntimeException e) {
 				java.util.logging.Logger.getGlobal().warning("Fallback CJK hotkey menu font unavailable: " + e.getMessage());
 			}
 		}
-		return new BitmapFont();
+		if (generated == null) {
+			generated = new BitmapFont();
+		}
+		if (clampedScale > 1.01f) {
+			generated.getData().setScale(1f / clampedScale);
+			generated.setUseIntegerPositions(false);
+		} else {
+			generated.setUseIntegerPositions(true);
+		}
+		return generated;
 	}
 
 	@Override
@@ -702,11 +887,10 @@ public final class HotkeyMenuOverlay implements Disposable {
 			return;
 		}
 		disposed = true;
+		MenuWidgets.cancelAllNumericEdits();
+		onNumericEditStateChanged(false);
 		stage.dispose();
 		if (hintFont != null) hintFont.dispose();
-		darkTheme.dispose();
-		bodyFont.dispose();
-		titleFont.dispose();
-		smallFont.dispose();
+		if (darkTheme != null) darkTheme.dispose();
 	}
 }

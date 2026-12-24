@@ -158,9 +158,12 @@ public final class InGameMenuOverlay implements Disposable {
 	private final MainController main;
 	private final InGameMenuController controller;
 	private final Stage stage;
-	private final MenuTheme darkTheme;
-	private final MenuTheme lightTheme;
+	private MenuTheme darkTheme;
+	private MenuTheme lightTheme;
 	private MenuTheme theme;
+	private float bakedRasterScale = 1f;
+	private int lastBackBufferWidth;
+	private int lastBackBufferHeight;
 	private Drawable dim, divider, activeStrip, transparent;
 	private TextButton.TextButtonStyle leaveRow, focusedRow, focusedRowCompact, focusedLeave;
 	private final Table centeredWrapper;
@@ -210,7 +213,14 @@ public final class InGameMenuOverlay implements Disposable {
 				return false;
 			}
 		});
-		darkTheme = createTheme(main, MenuTheme.PaletteMode.DARK);
+		final int initW = Gdx.graphics != null ? Gdx.graphics.getWidth() : 0;
+		final int initH = Gdx.graphics != null ? Gdx.graphics.getHeight() : 0;
+		final int initBbW = Gdx.graphics != null ? Gdx.graphics.getBackBufferWidth() : 0;
+		final int initBbH = Gdx.graphics != null ? Gdx.graphics.getBackBufferHeight() : 0;
+		bakedRasterScale = computeRasterScale(initW, initH, initBbW, initBbH);
+		lastBackBufferWidth = initBbW;
+		lastBackBufferHeight = initBbH;
+		darkTheme = createTheme(main, MenuTheme.PaletteMode.DARK, bakedRasterScale);
 		lightTheme = MenuTheme.withSharedAtlas(darkTheme, MenuTheme.PaletteMode.LIGHT);
 		centeredWrapper = new Table();
 		centeredWrapper.setFillParent(true);
@@ -221,6 +231,7 @@ public final class InGameMenuOverlay implements Disposable {
 			controller.handleBackAction();
 			rebuildIfNeeded(true);
 		}, controller::closeMenu);
+		skinSettingsPanel.setNumericEditStateListener(this::onNumericEditStateChanged);
 		Actor panel = skinSettingsPanel.getRootActor();
 		panel.setVisible(false);
 		stage.addActor(panel);
@@ -302,12 +313,25 @@ public final class InGameMenuOverlay implements Disposable {
 	}
 
 	static MenuTheme createTheme(MainController main, MenuTheme.PaletteMode mode) {
+		final float rasterScale = Gdx.graphics != null
+				? computeRasterScale(
+						Gdx.graphics.getWidth(), Gdx.graphics.getHeight(),
+						Gdx.graphics.getBackBufferWidth(), Gdx.graphics.getBackBufferHeight())
+				: 1f;
+		return createTheme(main, mode, rasterScale);
+	}
+
+	static MenuTheme createTheme(MainController main, MenuTheme.PaletteMode mode, float rasterScale) {
 		Config config = main.getConfig();
 		String face = config != null ? config.getSystemfontpath() : null;
 		String[] fallbacks = discoverSystemCjkFallbackFonts();
-		float scale = displayScale(Gdx.graphics.getWidth(), Gdx.graphics.getHeight());
-		return new MenuTheme(createMenuFont(face, 16, fallbacks, scale), createMenuFont(face, 22, fallbacks, scale),
-				createMenuFont(face, 13, fallbacks, scale), mode);
+		float effectiveScale = Float.isFinite(rasterScale) ? Math.max(1f, Math.min(3.5f, rasterScale)) : 1f;
+		return new MenuTheme(
+				createMenuFont(face, 16, fallbacks, effectiveScale),
+				createMenuFont(face, 22, fallbacks, effectiveScale),
+				createMenuFont(face, 13, fallbacks, effectiveScale),
+				mode,
+				effectiveScale);
 	}
 
 	MenuTheme theme() {
@@ -318,9 +342,27 @@ public final class InGameMenuOverlay implements Disposable {
 		return Math.max(1f, Math.min(2.5f, Math.min(width / 1600f, height / 900f)));
 	}
 
-	private static BitmapFont createMenuFont(String path, int size, String[] fallbacks, float scale) {
-		BitmapFont font = createMenuFont(path, Math.round(size * scale), fallbacks, size >= 21);
-		if (scale > 1f) font.getData().setScale(1f / scale);
+	static float framebufferDensity(int logicalW, int logicalH, int backBufferW, int backBufferH) {
+		if (logicalW <= 0 || logicalH <= 0 || backBufferW <= 0 || backBufferH <= 0) {
+			return 1f;
+		}
+		return Math.max(1f, Math.min(4f, Math.max((float) backBufferW / logicalW, (float) backBufferH / logicalH)));
+	}
+
+	static float computeRasterScale(int logicalW, int logicalH, int backBufferW, int backBufferH) {
+		return Math.max(1f, Math.min(3.5f,
+				displayScale(logicalW, logicalH) * framebufferDensity(logicalW, logicalH, backBufferW, backBufferH)));
+	}
+
+	private static BitmapFont createMenuFont(String path, int logicalSize, String[] fallbacks, float rasterScale) {
+		final int pixelSize = Math.max(8, Math.round(logicalSize * rasterScale));
+		final BitmapFont font = createMenuFont(path, pixelSize, fallbacks, logicalSize >= 21);
+		if (rasterScale > 1.01f) {
+			font.getData().setScale(1f / rasterScale);
+			font.setUseIntegerPositions(false);
+		} else {
+			font.setUseIntegerPositions(true);
+		}
 		return font;
 	}
 
@@ -328,6 +370,7 @@ public final class InGameMenuOverlay implements Disposable {
 		if (Gdx.files == null) return new BitmapFont();
 		FreeTypeFontGenerator.FreeTypeFontParameter param = new FreeTypeFontGenerator.FreeTypeFontParameter();
 		param.size = size;
+		param.hinting = FreeTypeFontGenerator.Hinting.Full;
 		param.minFilter = param.magFilter = com.badlogic.gdx.graphics.Texture.TextureFilter.Linear;
 		param.incremental = true;
 		boolean bundled = path == null || path.isBlank() || path.replace('\\', '/').endsWith("VL-Gothic-Regular.ttf");
@@ -361,6 +404,60 @@ public final class InGameMenuOverlay implements Disposable {
 		}
 	}
 
+	private void onNumericEditStateChanged(boolean editing) {
+		final InGameMenuState menuState = main.getInGameMenuState();
+		if (menuState != null) {
+			menuState.setTextInputActive(editing || MenuWidgets.isAnyNumericEditing());
+		}
+	}
+
+	private boolean ensureThemeForCurrentDensity() {
+		if (disposed || Gdx.graphics == null) {
+			return false;
+		}
+		final int w = Gdx.graphics.getWidth();
+		final int h = Gdx.graphics.getHeight();
+		final int bbW = Gdx.graphics.getBackBufferWidth();
+		final int bbH = Gdx.graphics.getBackBufferHeight();
+		if (w <= 0 || h <= 0) {
+			return false;
+		}
+		lastBackBufferWidth = bbW;
+		lastBackBufferHeight = bbH;
+		final float nextScale = computeRasterScale(w, h, bbW, bbH);
+		if (Math.abs(nextScale - bakedRasterScale) <= 0.04f) {
+			return false;
+		}
+		MenuWidgets.cancelAllNumericEdits();
+		onNumericEditStateChanged(false);
+		MenuWidgets.resetSliderDrags();
+		MenuWidgets.resetKeyDrags();
+		centeredWrapper.clearChildren();
+		inPlaceUpdaters.clear();
+		activeKeyDeck = null;
+		activeScrollPane = null;
+		activeContentTable = null;
+		playJudgeControlsBand = null;
+		warningBanner = null;
+		warningBannerCell = null;
+		statusCapsule = null;
+		statusCapsuleLabel = null;
+		lastWarningSnapshot = null;
+		focusedScrollTarget = null;
+
+		final MenuTheme oldDark = darkTheme;
+		darkTheme = createTheme(main, MenuTheme.PaletteMode.DARK, nextScale);
+		lightTheme = MenuTheme.withSharedAtlas(darkTheme, MenuTheme.PaletteMode.LIGHT);
+		bakedRasterScale = nextScale;
+		this.theme = null;
+		applyActiveTheme(controller.isLightMenuTheme());
+		lastStructuralKey = null;
+		if (oldDark != null) {
+			oldDark.dispose();
+		}
+		return true;
+	}
+
 	public Stage stage() {
 		return stage;
 	}
@@ -371,6 +468,7 @@ public final class InGameMenuOverlay implements Disposable {
 		}
 		lastViewportWidth = width;
 		lastViewportHeight = height;
+		ensureThemeForCurrentDensity();
 		ScreenViewport viewport = (ScreenViewport) stage.getViewport();
 		viewport.setUnitsPerPixel(1f / displayScale(width, height));
 		viewport.update(width, height, true);
@@ -388,10 +486,13 @@ public final class InGameMenuOverlay implements Disposable {
 		}
 		final int w = Gdx.graphics.getWidth();
 		final int h = Gdx.graphics.getHeight();
+		final int bbW = Gdx.graphics.getBackBufferWidth();
+		final int bbH = Gdx.graphics.getBackBufferHeight();
 		if (w <= 0 || h <= 0) {
 			return;
 		}
-		if (w != lastViewportWidth || h != lastViewportHeight) {
+		if (w != lastViewportWidth || h != lastViewportHeight
+				|| bbW != lastBackBufferWidth || bbH != lastBackBufferHeight) {
 			resize(w, h);
 		}
 		rebuildIfNeeded(false);
@@ -515,7 +616,7 @@ public final class InGameMenuOverlay implements Disposable {
 		final boolean dirty = controller.consumeDirty();
 		final boolean focusChanged = controller.consumeFocusChanged();
 
-		if (MenuWidgets.isAnySliderDragging() || MenuWidgets.isAnyKeyDragging()) {
+		if (MenuWidgets.isAnySliderDragging() || MenuWidgets.isAnyKeyDragging() || MenuWidgets.isAnyNumericEditing()) {
 			if (dirty || focusChanged) {
 				refreshInPlace(false);
 			}
@@ -591,6 +692,8 @@ public final class InGameMenuOverlay implements Disposable {
 
 		final Actor skinActor = skinSettingsPanel.getRootActor();
 		if (key.draggable()) {
+			MenuWidgets.cancelAllNumericEdits();
+			onNumericEditStateChanged(false);
 			MenuWidgets.resetSliderDrags();
 			MenuWidgets.resetKeyDrags();
 			activeKeyDeck = null;
@@ -647,6 +750,8 @@ public final class InGameMenuOverlay implements Disposable {
 	// ---- Dual-Column Stitch E/F Shell Builder --------------------------------------------------
 
 	private void rebuildDualColumnShell(StructuralKey key, float restoreScrollY, boolean scrollToFocus) {
+		MenuWidgets.cancelAllNumericEdits();
+		onNumericEditStateChanged(false);
 		centeredWrapper.clearChildren();
 		centeredWrapper.setVisible(true);
 		centeredWrapper.setBackground(key.menuInputMode() == MenuInputMode.MODAL ? dim : null);
@@ -2227,25 +2332,36 @@ public final class InGameMenuOverlay implements Disposable {
 		final float[] sliderSpec = playSliderSpec(key);
 		if (sliderSpec != null) {
 			final float initVal = initial.effectiveValue() instanceof Number n ? n.floatValue() : sliderSpec[0];
+			final float fineStep = sliderSpec[2];
+			final float shiftStep = sliderSpec[3];
+			final float roundScale = sliderSpec[4];
+			final boolean isPercent = key == PlaySettingKey.LANECOVER
+					|| key == PlaySettingKey.LIFT || key == PlaySettingKey.HIDDEN;
+			final boolean allowDecimal = key.type() == PlaySettingKey.Type.FLOAT;
+			final boolean allowNegative = key.min() < 0.0;
+			final double displayScale = isPercent ? 100.0 : 1.0;
 			final MenuWidgets.SmoothSlider slider = new MenuWidgets.SmoothSlider(
 					theme,
-					sliderSpec[0], sliderSpec[1], sliderSpec[2],
+					sliderSpec[0], sliderSpec[1], fineStep,
 					initVal, initial.formattedValue(),
-					compact ? 62f : 64f,
+					compact ? 66f : 70f,
 					"PLAY_MINUS_" + key.name(),
 					"PLAY_PLUS_" + key.name(),
-					() -> controller.stepSetting(key, -1),
-					() -> controller.stepSetting(key, 1),
-					v -> {
-						Object boxed = key.type() == PlaySettingKey.Type.INT
-								? Integer.valueOf(Math.round(v)) : Float.valueOf(v);
-						controller.setSettingValue(key, boxed);
-					});
+					() -> stepPlaySettingFine(key, -1, fineStep, shiftStep, roundScale),
+					() -> stepPlaySettingFine(key, 1, fineStep, shiftStep, roundScale),
+					v -> commitPlaySettingNumber(key, v, roundScale),
+					key.min(), key.max(),
+					allowDecimal,
+					allowNegative,
+					displayScale,
+					() -> formatPlayRawValue(key, isPercent),
+					this::onNumericEditStateChanged,
+					"PLAY_INPUT_" + key.name());
 			slider.setTrackName("PLAY_SLIDER_" + key.name());
 			if (compact || twoColCard) {
 				holder.add(slider).growX().minWidth(0f);
 			} else {
-				holder.add(slider).width(252f).right();
+				holder.add(slider).width(258f).right();
 			}
 			return row -> {
 				float v = row.effectiveValue() instanceof Number n ? n.floatValue() : sliderSpec[0];
@@ -2255,9 +2371,51 @@ public final class InGameMenuOverlay implements Disposable {
 			};
 		}
 
-		final TextButton minus = button(compact && (key == PlaySettingKey.FIX_HISPEED || key == PlaySettingKey.NOTE_VISIBILITY) ? "<" : "-",
+		final boolean isChoiceFallback = key == PlaySettingKey.FIX_HISPEED || key == PlaySettingKey.NOTE_VISIBILITY;
+		if (!isChoiceFallback) {
+			final float fineStep;
+			final float shiftStep;
+			final float roundScale;
+			if (key == PlaySettingKey.LANECOVER_MARGIN_LOW) {
+				fineStep = 0.001f; shiftStep = 0.01f; roundScale = 1000f;
+			} else if (key == PlaySettingKey.LANECOVER_MARGIN_HIGH) {
+				fineStep = 0.005f; shiftStep = 0.05f; roundScale = 1000f;
+			} else {
+				fineStep = 10f; shiftStep = 50f; roundScale = 1f;
+			}
+			final boolean allowDecimal = key.type() == PlaySettingKey.Type.FLOAT;
+			final boolean allowNegative = key.min() < 0.0;
+			final TextButton minus = button("-", theme.miniIconBtn,
+					() -> stepPlaySettingFine(key, -1, fineStep, shiftStep, roundScale), true);
+			minus.setName("PLAY_MINUS_" + key.name());
+			final TextButton plus = button("+", theme.miniIconBtn,
+					() -> stepPlaySettingFine(key, 1, fineStep, shiftStep, roundScale), true);
+			plus.setName("PLAY_PLUS_" + key.name());
+			final MenuWidgets.NumericInput numInput = new MenuWidgets.NumericInput(
+					theme,
+					key.min(), key.max(),
+					allowDecimal, allowNegative, 1.0,
+					initial.formattedValue(),
+					() -> formatPlayRawValue(key, false),
+					committed -> commitPlaySettingNumber(key, (float) committed, roundScale),
+					this::onNumericEditStateChanged);
+			numInput.setAlignment(Align.center);
+			numInput.setName("PLAY_INPUT_" + key.name());
+			holder.add(minus).size(26f, h).spaceRight(4f);
+			holder.add(numInput).width(compact ? 96f : 94f).height(h);
+			holder.add(plus).size(26f, h).padLeft(4f);
+			return row -> {
+				boolean editable = row.isEditableAtTarget();
+				minus.setDisabled(!editable);
+				plus.setDisabled(!editable);
+				numInput.updateDisplay(row.formattedValue(), !editable,
+						!editable ? theme.faint : (row.hasSessionOverride() ? theme.hint : theme.normal));
+			};
+		}
+
+		final TextButton minus = button(compact ? "<" : "-",
 				theme.miniIconBtn, () -> controller.stepSetting(key, -1), true);
-		final TextButton plus = button(compact && (key == PlaySettingKey.FIX_HISPEED || key == PlaySettingKey.NOTE_VISIBILITY) ? ">" : "+",
+		final TextButton plus = button(compact ? ">" : "+",
 				theme.miniIconBtn, () -> controller.stepSetting(key, 1), true);
 		final Label val = truncate(initial.formattedValue(), theme.normal);
 		val.setAlignment(Align.center);
@@ -2273,17 +2431,61 @@ public final class InGameMenuOverlay implements Disposable {
 		};
 	}
 
+	/** Returns { sliderMin, sliderMax, fineStep, shiftStep, roundScale } for continuous Play Settings. */
 	private static float[] playSliderSpec(PlaySettingKey key) {
 		return switch (key) {
-			case HISPEED -> new float[] { 0.5f, 10.0f, 0.05f };
-			case DURATION -> new float[] { 100f, 2000f, 10f };
-			case LANECOVER, LIFT, HIDDEN -> new float[] { 0.0f, 1.0f, 0.01f };
-			case HISPEED_MARGIN -> new float[] { 0.05f, 2.0f, 0.05f };
-			case CONSTANT_FADEIN_TIME -> new float[] { 0f, 1000f, 10f };
-			case JUDGETIMING -> new float[] { -200f, 200f, 1f };
-			case ESC_ABORT_PRESS_DURATION -> new float[] { 300f, 5000f, 100f };
+			case HISPEED -> new float[] { 0.5f, 10.0f, 0.01f, 0.10f, 100f };
+			case DURATION -> new float[] { 100f, 2000f, 1f, 10f, 1f };
+			case LANECOVER, LIFT, HIDDEN -> new float[] { 0.0f, 1.0f, 0.001f, 0.01f, 1000f };
+			case HISPEED_MARGIN -> new float[] { 0.05f, 2.0f, 0.01f, 0.10f, 100f };
+			case CONSTANT_FADEIN_TIME -> new float[] { 0f, 1000f, 1f, 10f, 1f };
+			case JUDGETIMING -> new float[] { -200f, 200f, 1f, 10f, 1f };
+			case ESC_ABORT_PRESS_DURATION -> new float[] { 300f, 5000f, 10f, 100f, 1f };
 			default -> null;
 		};
+	}
+
+	private Object readPlaySettingValue(PlaySettingKey key) {
+		for (InGameMenuController.SettingGroup group : InGameMenuController.SettingGroup.values()) {
+			final InGameMenuController.SettingRow row = findPlaySettingRow(group, key);
+			if (row != null && row.effectiveValue() != null) {
+				return row.effectiveValue();
+			}
+		}
+		return key.defaultValue();
+	}
+
+	private void stepPlaySettingFine(PlaySettingKey key, int dir, float fineStep, float shiftStep, float roundScale) {
+		final Object curObj = readPlaySettingValue(key);
+		final float cur = curObj instanceof Number n ? n.floatValue() : ((Number) key.defaultValue()).floatValue();
+		final float delta = dir * (MenuWidgets.isShiftHeld() ? shiftStep : fineStep);
+		commitPlaySettingNumber(key, cur + delta, roundScale);
+	}
+
+	private void commitPlaySettingNumber(PlaySettingKey key, float rawValue, float roundScale) {
+		if (key.type() == PlaySettingKey.Type.INT) {
+			final int clamped = Math.max((int) key.min(), Math.min((int) key.max(), Math.round(rawValue)));
+			controller.setSettingValue(key, Integer.valueOf(clamped));
+		} else {
+			final float rounded = roundScale > 0f ? (Math.round(rawValue * roundScale) / roundScale) : rawValue;
+			final float clamped = Math.max((float) key.min(), Math.min((float) key.max(), rounded));
+			controller.setSettingValue(key, Float.valueOf(clamped));
+		}
+	}
+
+	private String formatPlayRawValue(PlaySettingKey key, boolean isPercent) {
+		final Object val = readPlaySettingValue(key);
+		final float num = val instanceof Number n ? n.floatValue() : ((Number) key.defaultValue()).floatValue();
+		if (key.type() == PlaySettingKey.Type.INT) {
+			return Integer.toString(Math.round(num));
+		}
+		if (isPercent) {
+			return String.format(Locale.ROOT, "%.1f", num * 100f);
+		}
+		if (key == PlaySettingKey.LANECOVER_MARGIN_LOW || key == PlaySettingKey.LANECOVER_MARGIN_HIGH) {
+			return String.format(Locale.ROOT, "%.3f", num);
+		}
+		return String.format(Locale.ROOT, "%.2f", num);
 	}
 
 	private InGameMenuController.SettingRow findPlaySettingRow(
@@ -2855,22 +3057,28 @@ public final class InGameMenuOverlay implements Disposable {
 		final Label speedLbl = truncate(MenuI18n.t("rt.ui.speed"), theme.normal);
 		final MenuWidgets.SmoothSlider speedSlider = new MenuWidgets.SmoothSlider(
 				theme,
-				RandomTrainerConfig.SPEED_MIN, RandomTrainerConfig.SPEED_MAX, 5f,
+				RandomTrainerConfig.SPEED_MIN, RandomTrainerConfig.SPEED_MAX, 1f,
 				rtc.getTrainingSpeedPercent(), rtc.getTrainingSpeedPercent() + "%",
-				44f,
+				52f,
 				"RT_SPEED_MINUS", "RT_SPEED_PLUS",
 				() -> {
-					rt.stepTrainingSpeed(-1);
+					final int step = MenuWidgets.isShiftHeld() ? 5 : 1;
+					rt.setTrainingSpeedPercent(rt.getConfig().getTrainingSpeedPercent() - step);
 					controller.markDirty();
 				},
 				() -> {
-					rt.stepTrainingSpeed(1);
+					final int step = MenuWidgets.isShiftHeld() ? 5 : 1;
+					rt.setTrainingSpeedPercent(rt.getConfig().getTrainingSpeedPercent() + step);
 					controller.markDirty();
 				},
 				v -> {
 					rt.setTrainingSpeedPercent(Math.round(v));
 					controller.markDirty();
-				});
+				},
+				false, false, 1.0,
+				() -> Integer.toString(rt.getConfig().getTrainingSpeedPercent()),
+				this::onNumericEditStateChanged,
+				"RT_INPUT_SPEED");
 		speedSlider.setTrackName("RT_SPEED_TRACK");
 		final TextButton speedResetBtn = button(MenuI18n.t("rt.ui.speedReset"), theme.quiet, () -> {
 			rt.setTrainingSpeedPercent(RandomTrainerConfig.SPEED_DEFAULT);
@@ -3775,17 +3983,29 @@ public final class InGameMenuOverlay implements Disposable {
 		if (isVolumeSetting(id)) {
 			final float initVol = readVolumeValue(id);
 			final MenuWidgets.SmoothSlider slider = new MenuWidgets.SmoothSlider(
-					theme, 0f, 1f, SystemSettingsController.VOLUME_STEP,
+					theme, 0f, 1f, 0.01f,
 					initVol, initial.formattedValue(),
-					48f,
+					54f,
 					"SYS_MINUS_" + id.name(),
 					"SYS_PLUS_" + id.name(),
-					() -> { sys.step(id, -1); controller.markDirty(); },
-					() -> { sys.step(id, 1); controller.markDirty(); },
-					v -> {
-						applyVolumeValue(sys, id, v);
+					() -> {
+						final float delta = MenuWidgets.isShiftHeld() ? 0.05f : 0.01f;
+						applyVolumeValue(sys, id, Math.round((readVolumeValue(id) - delta) * 100f) / 100f);
 						controller.markDirty();
-					});
+					},
+					() -> {
+						final float delta = MenuWidgets.isShiftHeld() ? 0.05f : 0.01f;
+						applyVolumeValue(sys, id, Math.round((readVolumeValue(id) + delta) * 100f) / 100f);
+						controller.markDirty();
+					},
+					v -> {
+						applyVolumeValue(sys, id, Math.round(v * 100f) / 100f);
+						controller.markDirty();
+					},
+					true, false, 100.0,
+					() -> formatRawDecimal(readVolumeValue(id) * 100.0),
+					this::onNumericEditStateChanged,
+					"SYS_INPUT_" + id.name());
 			slider.setTrackName("SYS_SLIDER_" + id.name());
 			if (compact || twoColCard) {
 				holder.add(slider).growX().minWidth(0f);
@@ -3836,24 +4056,75 @@ public final class InGameMenuOverlay implements Disposable {
 			}
 			case STEPPER -> {
 				final boolean fine = !compact && !twoColCard && hasFineStep(id);
+				final boolean scrollDur = id == SystemSettingsController.SettingId.SCROLL_DURATION_LOW
+						|| id == SystemSettingsController.SettingId.SCROLL_DURATION_HIGH;
 				final TextButton coarseMinus = fine ? button("<<", theme.miniIconBtn, () -> {
 					sys.step(id, -1);
 					controller.markDirty();
 				}, true) : null;
 				final TextButton minus = button("-", theme.miniIconBtn, () -> {
-					if (fine) sys.stepFine(id, -1); else sys.step(id, -1);
+					if (scrollDur) {
+						final int delta = MenuWidgets.isShiftHeld() ? 10 : 1;
+						applySystemStepperValue(sys, id, readSystemStepperValue(id) - delta);
+					} else if (fine) {
+						sys.stepFine(id, -1);
+					} else {
+						sys.step(id, -1);
+					}
 					controller.markDirty();
 				}, true);
-				final Label val = truncate(initial.formattedValue(), theme.normal);
-				val.setAlignment(Align.center);
 				final TextButton plus = button("+", theme.miniIconBtn, () -> {
-					if (fine) sys.stepFine(id, 1); else sys.step(id, 1);
+					if (scrollDur) {
+						final int delta = MenuWidgets.isShiftHeld() ? 10 : 1;
+						applySystemStepperValue(sys, id, readSystemStepperValue(id) + delta);
+					} else if (fine) {
+						sys.stepFine(id, 1);
+					} else {
+						sys.step(id, 1);
+					}
 					controller.markDirty();
 				}, true);
 				final TextButton coarsePlus = fine ? button(">>", theme.miniIconBtn, () -> {
 					sys.step(id, 1);
 					controller.markDirty();
 				}, true) : null;
+				final int[] bounds = systemStepperBounds(id);
+				if (bounds != null) {
+					final MenuWidgets.NumericInput numInput = new MenuWidgets.NumericInput(
+							theme, bounds[0], bounds[1],
+							false, false, 1.0,
+							initial.formattedValue(),
+							() -> Integer.toString(readSystemStepperValue(id)),
+							committed -> {
+								applySystemStepperValue(sys, id, (int) Math.round(committed));
+								controller.markDirty();
+							},
+							this::onNumericEditStateChanged);
+					numInput.setAlignment(Align.center);
+					numInput.setName("SYS_INPUT_" + id.name());
+					if (fine) {
+						holder.add(coarseMinus).size(28f, h).spaceRight(3f);
+						holder.add(minus).size(25f, h).spaceRight(4f);
+						holder.add(numInput).width(92f).height(h);
+						holder.add(plus).size(25f, h).padLeft(4f).spaceRight(3f);
+						holder.add(coarsePlus).size(28f, h);
+					} else {
+						holder.add(minus).size(26f, h).spaceRight(4f);
+						holder.add(numInput).width(compact ? 90f : (twoColCard ? 74f : 104f)).height(h);
+						holder.add(plus).size(26f, h).padLeft(4f);
+					}
+					return row -> {
+						if (coarseMinus != null) coarseMinus.setDisabled(!row.enabled());
+						minus.setDisabled(!row.enabled());
+						plus.setDisabled(!row.enabled());
+						if (coarsePlus != null) coarsePlus.setDisabled(!row.enabled());
+						numInput.updateDisplay(row.formattedValue(), !row.enabled(),
+								!row.enabled() ? theme.faint
+										: (controller.getFocusedIndex() == idx && controller.isAdjustMode() ? theme.accent : theme.normal));
+					};
+				}
+				final Label val = truncate(initial.formattedValue(), theme.normal);
+				val.setAlignment(Align.center);
 				if (fine) {
 					holder.add(coarseMinus).size(28f, h).spaceRight(3f);
 					holder.add(minus).size(25f, h).spaceRight(4f);
@@ -3942,6 +4213,60 @@ public final class InGameMenuOverlay implements Disposable {
 			case BG_VOLUME -> sys.setBgVolume(v);
 			default -> {}
 		}
+	}
+
+	private static int[] systemStepperBounds(SystemSettingsController.SettingId id) {
+		return switch (id) {
+			case MAX_FPS -> new int[] { Config.MAX_FPS_MIN, Config.MAX_FPS_MAX };
+			case ANALOG_TICKS_PER_SCROLL -> new int[] { 1, 1000 };
+			case SCROLL_DURATION_LOW -> new int[] { 2, 1000 };
+			case SCROLL_DURATION_HIGH -> new int[] { 1, 1000 };
+			case BGA_FRAMESKIP -> new int[] { 0, 10 };
+			default -> null;
+		};
+	}
+
+	private int readSystemStepperValue(SystemSettingsController.SettingId id) {
+		final Config cfg = main.getConfig();
+		if (cfg == null) {
+			return 0;
+		}
+		final PendingSystemConfig pending = main.getPendingSystemConfig();
+		return switch (id) {
+			case MAX_FPS -> cfg.getMaxFramePerSecond();
+			case ANALOG_TICKS_PER_SCROLL -> pending != null
+					? pending.effectiveAnalogTicksPerScroll(cfg) : cfg.getAnalogTicksPerScroll();
+			case SCROLL_DURATION_LOW -> pending != null
+					? pending.effectiveScrollDurationLow(cfg) : cfg.getScrollDurationLow();
+			case SCROLL_DURATION_HIGH -> pending != null
+					? pending.effectiveScrollDurationHigh(cfg) : cfg.getScrollDurationHigh();
+			case BGA_FRAMESKIP -> cfg.getFrameskip();
+			default -> 0;
+		};
+	}
+
+	private static void applySystemStepperValue(
+			SystemSettingsController sys, SystemSettingsController.SettingId id, int value) {
+		switch (id) {
+			case MAX_FPS -> sys.setMaxFps(value);
+			case ANALOG_TICKS_PER_SCROLL -> sys.setAnalogTicksPerScroll(value);
+			case SCROLL_DURATION_LOW -> sys.setScrollDurationLow(value);
+			case SCROLL_DURATION_HIGH -> sys.setScrollDurationHigh(value);
+			case BGA_FRAMESKIP -> sys.setFrameskip(value);
+			default -> {}
+		}
+	}
+
+	private static String formatRawDecimal(double value) {
+		final String s = String.format(Locale.ROOT, "%.2f", value);
+		int end = s.length();
+		while (end > 1 && s.charAt(end - 1) == '0') {
+			end--;
+		}
+		if (end > 1 && s.charAt(end - 1) == '.') {
+			end--;
+		}
+		return s.substring(0, end);
 	}
 
 	private Label.LabelStyle timingStyle(SystemSettingsController.Timing timing) {
@@ -4414,10 +4739,11 @@ public final class InGameMenuOverlay implements Disposable {
 				final float max = (float) Math.max(item.min() + 0.001, item.max());
 				final float step = (float) (item.step() > 0 ? item.step() : 1.0);
 				final float initVal = (float) readModDouble(key, min);
+				final boolean allowDecimal = Math.abs(step - Math.rint(step)) > 1e-5f;
 				final MenuWidgets.SmoothSlider slider = new MenuWidgets.SmoothSlider(
 						theme, min, max, step,
 						initVal, formatModNumber(initVal, step, item.unit()),
-						52f,
+						56f,
 						"MOD_MINUS_" + key, "MOD_PLUS_" + key,
 						() -> {
 							double cur = readModDouble(key, min);
@@ -4432,7 +4758,12 @@ public final class InGameMenuOverlay implements Disposable {
 									item.label() + ": " + formatModNumber(next, step, item.unit()));
 						},
 						v -> applyModResult(ModMenuRegistry.safeApplyValue(mod, key, (double) v, currentModRevision()),
-								item.label() + ": " + formatModNumber(v, step, item.unit())));
+								item.label() + ": " + formatModNumber(v, step, item.unit())),
+						allowDecimal, min < 0f, 1.0,
+						() -> allowDecimal ? formatRawDecimal(readModDouble(key, min))
+								: Long.toString(Math.round(readModDouble(key, min))),
+						this::onNumericEditStateChanged,
+						"MOD_INPUT_" + key);
 				slider.setTrackName("MOD_SLIDER_" + key);
 				if (compact || twoColCard) {
 					ctrl.add(slider).growX().minWidth(0f);
@@ -4448,14 +4779,25 @@ public final class InGameMenuOverlay implements Disposable {
 				final double min = item.min();
 				final double max = Math.max(min, item.max());
 				final double step = item.step() > 0 ? item.step() : 1.0;
+				final boolean allowDecimal = Math.abs(step - Math.rint(step)) > 1e-5;
 				final TextButton minus = button("-", theme.miniIconBtn, () -> {
 					double next = Math.max(min, readModDouble(key, min) - step);
 					applyModResult(ModMenuRegistry.safeApplyValue(mod, key, next, currentModRevision()),
 							item.label() + ": " + formatModNumber(next, step, item.unit()));
 				}, true);
 				minus.setName("MOD_MINUS_" + key);
-				final Label valLbl = truncate(formatModNumber(readModDouble(key, min), step, item.unit()), theme.normal);
-				valLbl.setAlignment(Align.center);
+				final MenuWidgets.NumericInput numInput = new MenuWidgets.NumericInput(
+						theme, min, max,
+						allowDecimal, min < 0.0, 1.0,
+						formatModNumber(readModDouble(key, min), step, item.unit()),
+						() -> allowDecimal ? formatRawDecimal(readModDouble(key, min))
+								: Long.toString(Math.round(readModDouble(key, min))),
+						committed -> applyModResult(
+								ModMenuRegistry.safeApplyValue(mod, key, committed, currentModRevision()),
+								item.label() + ": " + formatModNumber(committed, step, item.unit())),
+						this::onNumericEditStateChanged);
+				numInput.setAlignment(Align.center);
+				numInput.setName("MOD_INPUT_" + key);
 				final TextButton plus = button("+", theme.miniIconBtn, () -> {
 					double next = Math.min(max, readModDouble(key, min) + step);
 					applyModResult(ModMenuRegistry.safeApplyValue(mod, key, next, currentModRevision()),
@@ -4463,13 +4805,13 @@ public final class InGameMenuOverlay implements Disposable {
 				}, true);
 				plus.setName("MOD_PLUS_" + key);
 				ctrl.add(minus).size(26f, btnH).spaceRight(4f);
-				ctrl.add(valLbl).width(compact ? 80f : 98f);
+				ctrl.add(numInput).width(compact ? 80f : 98f).height(btnH);
 				ctrl.add(plus).size(26f, btnH).padLeft(4f);
 				inPlaceUpdaters.add(() -> {
 					minus.setDisabled(ro);
 					plus.setDisabled(ro);
-					valLbl.setText(formatModNumber(readModDouble(key, min), step, item.unit()));
-					valLbl.setStyle(ro ? theme.faint : theme.normal);
+					numInput.updateDisplay(formatModNumber(readModDouble(key, min), step, item.unit()),
+							ro, ro ? theme.faint : theme.normal);
 				});
 			}
 			case SELECT -> {
@@ -4702,10 +5044,14 @@ public final class InGameMenuOverlay implements Disposable {
 	public void dispose() {
 		if (disposed) return;
 		disposed = true;
+		MenuWidgets.cancelAllNumericEdits();
+		onNumericEditStateChanged(false);
 		MenuWidgets.resetSliderDrags();
 		MenuWidgets.resetKeyDrags();
 		activeKeyDeck = null;
 		stage.dispose();
-		darkTheme.dispose();
+		if (darkTheme != null) {
+			darkTheme.dispose();
+		}
 	}
 }

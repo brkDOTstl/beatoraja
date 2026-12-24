@@ -1838,7 +1838,17 @@ public final class InGameMenuOverlay implements Disposable {
 				cardProfile.meta.setText(MenuI18n.tf("ui.root.profPending", controller.getPendingPlayerSwitchId()));
 				cardProfile.meta.setStyle(theme.hint);
 			} else {
-				cardProfile.meta.setText(MenuI18n.tf("ui.root.profLine2", shortSkinLabel(controller.getActiveSkinPath())));
+				String profMeta = MenuI18n.tf("ui.root.profLine2", shortSkinLabel(controller.getActiveSkinPath()));
+				final boolean lr2On = controller.isLr2Mode();
+				final boolean syncOn = controller.isSyncScoring();
+				if (lr2On && syncOn) {
+					profMeta += " · LR2+Dual";
+				} else if (lr2On) {
+					profMeta += " · LR2";
+				} else if (syncOn) {
+					profMeta += " · Dual";
+				}
+				cardProfile.meta.setText(profMeta);
 				cardProfile.meta.setStyle(theme.faint);
 			}
 		});
@@ -4385,9 +4395,110 @@ public final class InGameMenuOverlay implements Disposable {
 		content.add(grid).growX().row();
 	}
 
-	// ---- View.PLAYER_PROFILE (Single Card + Monogram Avatars + Hairline Rows) ------------------
+	// ---- View.PLAYER_PROFILE (Scoring & Rival + Player Switcher Cards) -------------------------
 
 	private void buildPlayerProfileBody(Table content, boolean compact) {
+		final Table scoringCard = new Table();
+		scoringCard.setBackground(theme.cardBg);
+		scoringCard.pad(compact ? 8f : 12f, compact ? 9f : 14f, compact ? 8f : 12f, compact ? 9f : 14f);
+		addCardHeader(scoringCard, MenuI18n.t("ui.profile.scoringTitle"), null);
+
+		final float rowPadV = compact ? 5f : 6f;
+		final float btnH = compact ? 25f : 27f;
+		final float valW = compact ? 114f : 176f;
+
+		// Row 1: LR2 Mode
+		final Table lr2Row = new Table();
+		lr2Row.setBackground(theme.row);
+		lr2Row.pad(rowPadV, 6f, rowPadV, 6f);
+		final Table lr2Text = new Table();
+		lr2Text.left();
+		lr2Text.add(truncate(MenuI18n.t("ui.profile.lr2Mode"), theme.normal)).growX().minWidth(0f).left().row();
+		lr2Text.add(truncate(MenuI18n.t("ui.profile.lr2ModeHint"), theme.faint)).growX().minWidth(0f).left().padTop(1f);
+		final MenuWidgets.ToggleSwitch lr2Switch = new MenuWidgets.ToggleSwitch(
+				theme, controller.isLr2Mode(), controller::setLr2Mode);
+		lr2Switch.setName("ESC_TOGGLE_LR2_MODE");
+		lr2Row.add(lr2Text).growX().minWidth(0f).left().padRight(8f);
+		lr2Row.add(lr2Switch).right();
+		scoringCard.add(lr2Row).growX().minWidth(0f).row();
+
+		addHairline(scoringCard);
+
+		// Row 2: Sync Scoring
+		final Table syncRow = new Table();
+		syncRow.setBackground(theme.row);
+		syncRow.pad(rowPadV, 6f, rowPadV, 6f);
+		final Table syncText = new Table();
+		syncText.left();
+		syncText.add(truncate(MenuI18n.t("ui.profile.syncScoring"), theme.normal)).growX().minWidth(0f).left().row();
+		syncText.add(truncate(MenuI18n.t("ui.profile.syncScoringHint"), theme.faint)).growX().minWidth(0f).left().padTop(1f);
+		final MenuWidgets.ToggleSwitch syncSwitch = new MenuWidgets.ToggleSwitch(
+				theme, controller.isSyncScoring(), controller::setSyncScoring);
+		syncSwitch.setName("ESC_TOGGLE_SYNC_SCORING");
+		syncRow.add(syncText).growX().minWidth(0f).left().padRight(8f);
+		syncRow.add(syncSwitch).right();
+		scoringCard.add(syncRow).growX().minWidth(0f).row();
+
+		addHairline(scoringCard);
+
+		// Row 3: Select Rival
+		final Table rivalRow = new Table();
+		rivalRow.setBackground(theme.row);
+		rivalRow.pad(rowPadV, 6f, rowPadV, 6f);
+		final Label rivalLbl = truncate(MenuI18n.t("ui.profile.selectRival"), theme.normal);
+		final Table rivalControls = new Table();
+		rivalControls.defaults().spaceRight(4f);
+		final TextButton rivalPrev = button("-", theme.miniIconBtn, () -> controller.stepSelectRival(-1), true);
+		rivalPrev.setName("ESC_RIVAL_PREV");
+		final Label rivalVal = truncate("", theme.normal);
+		rivalVal.setAlignment(Align.center);
+		rivalVal.setName("ESC_RIVAL_VALUE");
+		final TextButton rivalNext = button("+", theme.miniIconBtn, () -> controller.stepSelectRival(1), true);
+		rivalNext.setName("ESC_RIVAL_NEXT");
+		rivalControls.add(rivalPrev).size(26f, btnH);
+		rivalControls.add(rivalVal).width(valW);
+		rivalControls.add(rivalNext).size(26f, btnH).spaceRight(0f);
+		rivalRow.add(rivalLbl).growX().minWidth(0f).left().padRight(8f);
+		rivalRow.add(rivalControls).right();
+		scoringCard.add(rivalRow).growX().minWidth(0f).row();
+
+		addHairline(scoringCard);
+
+		// Row 4: Score Graph Target
+		final Table targetRow = new Table();
+		targetRow.setBackground(theme.row);
+		targetRow.pad(rowPadV, 6f, rowPadV, 6f);
+		final Label targetLbl = truncate(MenuI18n.t("ui.profile.scoreTarget"), theme.normal);
+		final Table targetControls = new Table();
+		targetControls.defaults().spaceRight(4f);
+		final TextButton targetPrev = button("-", theme.miniIconBtn, () -> controller.stepTarget(-1), true);
+		targetPrev.setName("ESC_TARGET_PREV");
+		final Label targetVal = truncate("", theme.normal);
+		targetVal.setAlignment(Align.center);
+		targetVal.setName("ESC_TARGET_VALUE");
+		final TextButton targetNext = button("+", theme.miniIconBtn, () -> controller.stepTarget(1), true);
+		targetNext.setName("ESC_TARGET_NEXT");
+		targetControls.add(targetPrev).size(26f, btnH);
+		targetControls.add(targetVal).width(valW);
+		targetControls.add(targetNext).size(26f, btnH).spaceRight(0f);
+		targetRow.add(targetLbl).growX().minWidth(0f).left().padRight(8f);
+		targetRow.add(targetControls).right();
+		scoringCard.add(targetRow).growX().minWidth(0f).row();
+
+		content.add(scoringCard).growX().padBottom(compact ? 8f : 10f).row();
+
+		inPlaceUpdaters.add(() -> {
+			lr2Switch.setChecked(controller.isLr2Mode());
+			syncSwitch.setChecked(controller.isSyncScoring());
+			final boolean rivalEnabled = controller.canSwitchSelectRival();
+			rivalPrev.setDisabled(!rivalEnabled);
+			rivalNext.setDisabled(!rivalEnabled);
+			rivalVal.setText(controller.getActiveSelectRivalLabel());
+			rivalVal.setStyle(rivalEnabled ? theme.normal : theme.faint);
+			targetVal.setText(controller.getActiveTargetLabel());
+			targetVal.setStyle(theme.normal);
+		});
+
 		final List<String> players = controller.getAvailablePlayerIds();
 		if (players.isEmpty()) {
 			final Table emptyCard = new Table();

@@ -328,8 +328,12 @@ public class StringPropertyFactory {
 		target(3, (state) -> {
 			if (state instanceof MusicSelector selector) {
 				String id = state.resource.getPlayerConfig().getTargetid();
+				if (TargetProperty.LOCAL_OPPOSITE_RULE_TARGET_ID.equals(id)) {
+					return state.resource.getPlayerConfig().isSyncScoring()
+							? TargetProperty.getTargetName(id) : "";
+				}
 				if (!selector.canCompareRealRival() && (id.startsWith("IR_") || id.startsWith("RIVAL_"))) return "";
-				return TargetProperty.getTargetName(state.resource.getPlayerConfig().getTargetid());					
+				return TargetProperty.getTargetName(id);
 			} else {
 				if ((state instanceof BMSPlayer || state instanceof AbstractResult) && !TargetProperty.isTargetAvailable(state)) return "";
 				final ScoreData target = state.resource.getTargetScoreData();

@@ -37,6 +37,7 @@ import bms.player.beatoraja.ScoreDatabaseAccessor.ScoreDataCollector;
 import bms.player.beatoraja.TestFiles;
 import bms.player.beatoraja.TimerManager;
 import bms.player.beatoraja.play.AbstractGrooveGauge;
+import bms.player.beatoraja.play.PrimaryScoringSelection;
 import bms.player.beatoraja.play.SecondaryScoringRule;
 import bms.player.beatoraja.play.TargetProperty;
 import bms.player.beatoraja.select.bar.Bar;
@@ -76,11 +77,13 @@ public final class VirtualOppositeRuleRivalTest {
 		testSection4TransientSqlExceptionVsGenuineAbsence();
 		testSection5PostPlayRefreshAndStaleAsyncBatchDiscard();
 		testSection6ReusedContainerBarAndDisplayableRivalSkinProperties();
+		testSection7HsfixFolderRivalAutoEnableAndLocalOppositeTarget();
 		System.out.println("VirtualOppositeRuleRivalTest PASSED (" + passedSections
-				+ "/6 sections: opt-in & real-rival isolation/cycling, bidirectional strict-null & zero self-score, "
+				+ "/7 sections: opt-in & real-rival isolation/cycling, bidirectional strict-null & zero self-score, "
 				+ "ScoreData.copy & cache mutation isolation, transient SQLException vs genuine absence, "
 				+ "post-play refreshAfterResult & stale async batch discard, "
-				+ "reused ContainerBar refresh & #536 displayable rival skin properties)");
+				+ "reused ContainerBar refresh & #536 displayable rival skin properties, "
+				+ "7F.4 hsfix folder/song/mixed-grade, folder STRING_RIVAL, syncScoring auto-enable, & LOCAL_OPPOSITE_RULE TargetProperty)");
 	}
 
 	// ---- Section 1 -----------------------------------------------------------------------------
@@ -895,6 +898,224 @@ public final class VirtualOppositeRuleRivalTest {
 						"Part A.5: syncScoring=false cleared virtual rival");
 				check(reusedBar.getRivalScore() == null,
 						"Part A.5: syncScoring=false clears reused bar rivalScore");
+
+				passedSections++;
+			}
+		} finally {
+			deleteRecursively(tempDir);
+		}
+	}
+
+	// ---- Section 7: Phase 7F.4 hsfix, folder STRING_RIVAL, syncScoring auto-enable, LOCAL_OPPOSITE_RULE TargetProperty ----
+
+	private static void testSection7HsfixFolderRivalAutoEnableAndLocalOppositeTarget() throws Exception {
+		Path tempDir = Files.createTempDirectory("phase7f4-sec7-");
+		try {
+			try (Fixture fx = new Fixture(tempDir)) {
+				BMSModel model7k = writeAndDecodeChart(tempDir, "s7_7k.bme",
+						"#PLAYER 1\n#BPM 120\n#RANK 2\n#TOTAL 400\n#WAV01 tap.wav\n#00111:01\n#00219:01\n");
+				BMSModel model14k = writeAndDecodeChart(tempDir, "s7_14k.bme",
+						"#PLAYER 3\n#BPM 120\n#RANK 2\n#TOTAL 400\n#WAV01 tap.wav\n#00111:01\n#00119:01\n#00121:01\n#00129:01\n");
+				BMSModel model24k = new BMSModel();
+				model24k.setMode(Mode.KEYBOARD_24K);
+				model24k.setSHA256("24".repeat(32));
+				model24k.setAllTimeLine(new bms.model.TimeLine[] { new bms.model.TimeLine(0, 0, Mode.KEYBOARD_24K.key) });
+
+				SongData song7k = new SongData(model7k, false);
+				SongData song14k = new SongData(model14k, false);
+				SongData song24k = new SongData(model24k, false);
+				song24k.setPath(tempDir.resolve("s7_24k.bme").toString());
+				SongData songBmson = new SongData(model7k, false);
+				songBmson.setPath(tempDir.resolve("s7_chart.bmson").toString());
+				songBmson.setSha256("b7".repeat(32));
+				SongData songCn = new SongData(model7k, false);
+				songCn.setFeature(SongData.FEATURE_CHARGENOTE);
+				songCn.setSha256("c7".repeat(32));
+
+				CourseData mixedCourse = new CourseData();
+				mixedCourse.setName("MixedCourse");
+				mixedCourse.setSong(new SongData[] { song7k, song14k });
+				GradeBar mixedGradeBar = new GradeBar(mixedCourse);
+
+				SongBar songBar7k = new SongBar(song7k);
+				SongBar songBar24k = new SongBar(song24k);
+				SongBar songBarBmson = new SongBar(songBmson);
+				SongBar songBarCn = new SongBar(songCn);
+				ContainerBar folderBar = new ContainerBar(fx.selector, "FolderA", new Bar[] { songBar7k });
+
+				fx.attachBarManager();
+				// 7A. IntegerPropertyFactory(55) (hsfix) on Folder, SongBar, and mixed-mode GradeBar
+				fx.player.getMode7().getPlayconfig().setFixhispeed(2);
+				fx.player.getMode14().getPlayconfig().setFixhispeed(3);
+				fx.player.setMode(Mode.BEAT_7K);
+				fx.resource.setSongdata(null);
+				var hsfix = IntegerPropertyFactory.getImageIndexProperty(55);
+				check(hsfix != null, "hsfix(55) image-index property exists");
+
+				set(fx.barManager, BarManager.class, "currentsongs", new Bar[] { folderBar, songBar7k, mixedGradeBar });
+				set(fx.barManager, BarManager.class, "selectedindex", 0); // DirectoryBar/Folder
+				checkEq(2, hsfix.get(fx.selector), "hsfix(55) on Folder with 7K mode returns 2 (NOT Integer.MIN_VALUE)");
+				fx.player.setMode(Mode.BEAT_14K);
+				checkEq(3, hsfix.get(fx.selector), "hsfix(55) on Folder with 14K mode returns 3");
+				fx.player.setMode(Mode.BEAT_7K);
+				set(fx.barManager, BarManager.class, "selectedindex", 1); // 7K SongBar
+				checkEq(2, hsfix.get(fx.selector), "hsfix(55) on 7K SongBar returns 2");
+				set(fx.barManager, BarManager.class, "selectedindex", 2); // mixed-mode GradeBar
+				checkEq(Integer.MIN_VALUE, hsfix.get(fx.selector), "hsfix(55) on mixed-mode GradeBar stays Integer.MIN_VALUE");
+
+				// 7B. Folder STRING_RIVAL (getRivalDisplayName) under virtual opposite-rule rival
+				fx.player.setSyncScoring(true);
+				fx.player.setLr2Mode(false);
+				set(fx.selector, MusicSelector.class, "manager", null);
+				fx.selector.setRival(fx.rivals.getLocalOppositeRuleRivalInformation());
+				fx.attachBarManager();
+				var stringRival = StringPropertyFactory.getStringProperty(SkinProperty.STRING_RIVAL);
+				check(stringRival != null, "STRING_RIVAL property exists");
+
+				set(fx.barManager, BarManager.class, "currentsongs",
+						new Bar[] { folderBar, songBar7k, mixedGradeBar, songBarBmson, songBar24k, songBarCn });
+				set(fx.barManager, BarManager.class, "selectedindex", 0); // Folder
+				checkEq(VirtualOppositeRuleScoreCache.LABEL_LR2, stringRival.get(fx.selector),
+						"Folder STRING_RIVAL shows LOCAL (LR2) under BEATORAJA + syncScoring");
+				fx.player.setLr2Mode(true);
+				checkEq(VirtualOppositeRuleScoreCache.LABEL_BEATORAJA, stringRival.get(fx.selector),
+						"Folder STRING_RIVAL shows LOCAL (beatoraja) under LR2 + syncScoring");
+				fx.player.setLr2Mode(false);
+
+				set(fx.barManager, BarManager.class, "selectedindex", 1); // Eligible 7K SongBar
+				checkEq(VirtualOppositeRuleScoreCache.LABEL_LR2, stringRival.get(fx.selector),
+						"Eligible 7K SongBar STRING_RIVAL shows LOCAL (LR2)");
+				set(fx.barManager, BarManager.class, "selectedindex", 2); // GradeBar
+				checkEq("", stringRival.get(fx.selector), "GradeBar STRING_RIVAL stays empty");
+				set(fx.barManager, BarManager.class, "selectedindex", 3); // BMSON
+				checkEq("", stringRival.get(fx.selector), "BMSON SongBar STRING_RIVAL stays empty");
+				set(fx.barManager, BarManager.class, "selectedindex", 4); // 24K
+				checkEq("", stringRival.get(fx.selector), "24K SongBar STRING_RIVAL stays empty");
+				set(fx.barManager, BarManager.class, "selectedindex", 5); // CN
+				checkEq("", stringRival.get(fx.selector), "CN SongBar STRING_RIVAL stays empty");
+
+				// 7C. Auto-enable virtual rival on syncScoring false -> true, respect explicit setRival(null), preserve real rivals
+				set(fx.selector, MusicSelector.class, "manager", null); // avoid full skin/barRenderer updateBar in headless stub
+				fx.player.setSyncScoring(false);
+				fx.selector.onScoringRuleConfigChanged();
+				check(fx.selector.getRival() == null && !fx.selector.isVirtualOppositeRuleRivalActive(),
+						"syncScoring=false clears virtual rival");
+
+				fx.player.setSyncScoring(true);
+				fx.selector.onScoringRuleConfigChanged();
+				check(fx.selector.isVirtualOppositeRuleRivalActive(),
+						"syncScoring false -> true auto-enables virtual rival when rival == null");
+
+				// Explicit manual clear must be respected until syncScoring cycles OFF -> ON
+				fx.selector.setRival(null);
+				check(fx.selector.getRival() == null, "explicit setRival(null) clears virtual rival");
+				fx.selector.onScoringRuleConfigChanged();
+				check(fx.selector.getRival() == null,
+						"re-reconciling while syncScoring stays true respects explicit setRival(null)");
+
+				fx.player.setSyncScoring(false);
+				fx.selector.onScoringRuleConfigChanged();
+				fx.player.setSyncScoring(true);
+				fx.selector.onScoringRuleConfigChanged();
+				check(fx.selector.isVirtualOppositeRuleRivalActive(),
+						"cycling syncScoring false -> true re-auto-enables virtual rival");
+
+				// Real rival preserved untouched across syncScoring toggles
+				PlayerInformation realA = makeRivalInfo("real-a", "RealA");
+				injectRealRivals(fx.rivals, new PlayerInformation[] { realA }, new ScoreDataCache[] { emptyCache() });
+				fx.selector.setRival(realA);
+				fx.player.setSyncScoring(false);
+				fx.selector.onScoringRuleConfigChanged();
+				fx.player.setSyncScoring(true);
+				fx.selector.onScoringRuleConfigChanged();
+				check(fx.selector.getRival() == realA && !fx.selector.isVirtualOppositeRuleRivalActive(),
+						"real rival preserved untouched across syncScoring false -> true");
+
+				// 7D. TargetProperty.LOCAL_OPPOSITE_RULE_TARGET_ID + STRING_TARGET (id=3)
+				TargetProperty oppTarget = TargetProperty.getTargetProperty(TargetProperty.LOCAL_OPPOSITE_RULE_TARGET_ID);
+				check(oppTarget != null, "LOCAL_OPPOSITE_RULE TargetProperty resolved");
+				fx.player.setSyncScoring(true);
+				fx.player.setLr2Mode(false);
+				checkEq(VirtualOppositeRuleScoreCache.LABEL_LR2, oppTarget.getName(fx.main),
+						"LOCAL_OPPOSITE_RULE getName under BEATORAJA == LOCAL (LR2)");
+				fx.player.setLr2Mode(true);
+				checkEq(VirtualOppositeRuleScoreCache.LABEL_BEATORAJA, oppTarget.getName(fx.main),
+						"LOCAL_OPPOSITE_RULE getName under LR2 == LOCAL (beatoraja)");
+
+				// Unplayed eligible 7K chart under BEATORAJA -> "NO DATA" with 0 LR2 DB files created!
+				fx.player.setLr2Mode(false);
+				fx.resource.setBMSModel(model7k);
+				fx.resource.setSongdata(song7k);
+				fx.resource.setPrimaryScoringSelection(PrimaryScoringSelection.standard());
+				ScoreData scoringObj = new ScoreData(Mode.BEAT_7K);
+				scoringObj.setNotes(model7k.getTotalNotes());
+
+				Path lr2Db = fx.playerDir.resolve("score_lr2.db");
+				check(!Files.exists(lr2Db), "precondition: score_lr2.db absent");
+				ScoreData noDataTarget = oppTarget.getTarget(fx.main, scoringObj);
+				check(noDataTarget != null && "NO DATA".equals(noDataTarget.getPlayer()),
+						"unplayed opposite rule returns NO DATA target, got " + (noDataTarget != null ? noDataTarget.getPlayer() : "null"));
+				check(!Files.exists(lr2Db), "LOCAL_OPPOSITE_RULE read-only lookup creates 0 LR2 DB files");
+
+				// Write BEATORAJA EX=2 and LR2 EX=4 -> verify bidirectional lookup
+				writeBeatorajaScore(fx.data, model7k, 0, 1, 0, ClearType.Easy); // EX=2
+				writeLr2Attempt(fx.data, model7k.getSHA256(), 0, 2, 0, ClearType.Hard); // EX=4
+
+				ScoreData fromBeatoraja = oppTarget.getTarget(fx.main, scoringObj);
+				check(fromBeatoraja != null && VirtualOppositeRuleScoreCache.LABEL_LR2.equals(fromBeatoraja.getPlayer())
+								&& fromBeatoraja.getExscore() == 4,
+						"BEATORAJA -> LOCAL_OPPOSITE_RULE returns LR2 best EX=4, got " + fromBeatoraja);
+
+				fx.player.setLr2Mode(true);
+				fx.resource.setPrimaryScoringSelection(
+						PrimaryScoringSelection.preview(SecondaryScoringRule.LR2, model7k, AbstractGrooveGauge.NORMAL));
+				ScoreData fromLr2 = oppTarget.getTarget(fx.main, scoringObj);
+				check(fromLr2 != null && VirtualOppositeRuleScoreCache.LABEL_BEATORAJA.equals(fromLr2.getPlayer())
+								&& fromLr2.getExscore() == 2,
+						"LR2 -> LOCAL_OPPOSITE_RULE returns BEATORAJA best EX=2, got " + fromLr2);
+
+				// Null guards: syncScoring=false, course, LR2-ineligible chart, and LR2 fallback (never self-compare!)
+				fx.player.setSyncScoring(false);
+				check(oppTarget.getTarget(fx.main, scoringObj) == null, "LOCAL_OPPOSITE_RULE null when syncScoring=false");
+				fx.player.setSyncScoring(true);
+
+				fx.resource.setCourseBMSModels(new BMSModel[] { model7k });
+				check(oppTarget.getTarget(fx.main, scoringObj) == null, "LOCAL_OPPOSITE_RULE null on courses");
+				fx.resource.setCourseBMSModels(null);
+
+				// LR2-mode fallback (lr2Mode=true, effective=BEATORAJA) must NOT self-compare
+				fx.player.setLr2Mode(true);
+				fx.resource.setPrimaryScoringSelection(PrimaryScoringSelection.standard());
+				check(oppTarget.getTarget(fx.main, scoringObj) == null,
+						"LOCAL_OPPOSITE_RULE null on LR2 fallback to BEATORAJA (no self-compare)");
+
+				// BEATORAJA-mode on LR2-ineligible 24K chart must return null
+				fx.player.setLr2Mode(false);
+				fx.resource.setBMSModel(model24k);
+				fx.resource.setSongdata(song24k);
+				check(oppTarget.getTarget(fx.main, scoringObj) == null,
+						"LOCAL_OPPOSITE_RULE null on LR2-ineligible 24K chart");
+
+				// STRING_TARGET (id=3) displays LOCAL (LR2) / LOCAL (beatoraja) under both rules when syncScoring=true, "" when false
+				fx.resource.setBMSModel(model7k);
+				fx.resource.setSongdata(song7k);
+				fx.player.setTargetid(TargetProperty.LOCAL_OPPOSITE_RULE_TARGET_ID);
+				fx.player.setSyncScoring(true);
+				fx.main.refreshTargetList();
+				var stringTarget = StringPropertyFactory.getStringProperty(3);
+				check(stringTarget != null, "STRING_TARGET(3) exists");
+
+				fx.player.setLr2Mode(false);
+				fx.main.refreshTargetList();
+				checkEq(VirtualOppositeRuleScoreCache.LABEL_LR2, stringTarget.get(fx.selector),
+						"STRING_TARGET(3) shows LOCAL (LR2) under BEATORAJA + syncScoring");
+				fx.player.setLr2Mode(true);
+				fx.main.refreshTargetList();
+				checkEq(VirtualOppositeRuleScoreCache.LABEL_BEATORAJA, stringTarget.get(fx.selector),
+						"STRING_TARGET(3) shows LOCAL (beatoraja) under LR2 + syncScoring");
+				fx.player.setSyncScoring(false);
+				checkEq("", stringTarget.get(fx.selector),
+						"STRING_TARGET(3) returns empty string when syncScoring=false");
 
 				passedSections++;
 			}

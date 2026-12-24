@@ -55,6 +55,7 @@ import bms.player.beatoraja.PlaySide;
 import bms.player.beatoraja.PlayerConfig;
 import bms.player.beatoraja.PlayerResource;
 import bms.player.beatoraja.Resolution;
+import bms.player.beatoraja.RivalDataAccessor;
 import bms.model.BMSModel;
 import bms.model.Mode;
 import bms.player.beatoraja.pattern.RandomTrainerConfig;
@@ -126,6 +127,7 @@ public final class InGameMenuStageTest extends ApplicationAdapter {
 			InGameMenuState state = new InGameMenuState();
 			set(main, MainController.class, "config", appConfig);
 			set(main, MainController.class, "player", player);
+			set(main, MainController.class, "rivals", new RivalDataAccessor());
 			set(main, MainController.class, "inGameMenuState", state);
 			setSystemConfigPath(main, tempDir.resolve("config_sys.json"));
 			PlayerResource stageResource = allocate(PlayerResource.class);
@@ -220,6 +222,9 @@ public final class InGameMenuStageTest extends ApplicationAdapter {
 
 			// Wave 4 + 7F.1: View.SYSTEM_SETTINGS across all 4 tabs + UI Language mouse/keyboard + pending-restart banner
 			checkSystemSettingsStage(main, state);
+
+			// Phase 7F.4: View.PLAYER_PROFILE Scoring & Rival card (LR2 / SyncScoring / Select Rival / Target)
+			checkPlayerProfileScoringAndRivalStage(main, state);
 
 			// Phase 7B-2 + 7F v2 + 7F.1: View.RANDOM_TRAINER (#690, #780, #792, #793, #701/#703/#716 24K piano, SC/RANDOM+, EN/JA toolbox)
 			checkRandomTrainerStage(main, state, stageModel, select);
@@ -374,6 +379,49 @@ public final class InGameMenuStageTest extends ApplicationAdapter {
 		clickByName("MENU_BACK");
 		check(controller.getCurrentView() == InGameMenuController.View.ROOT && state.isOpen(),
 				"header back button returns from SYSTEM_SETTINGS to ROOT");
+	}
+
+	private void checkPlayerProfileScoringAndRivalStage(MainController main, InGameMenuState state) {
+		clickByName("PLAYER_PROFILE");
+		check(controller.getCurrentView() == InGameMenuController.View.PLAYER_PROFILE, "player profile click");
+		scrollToTop();
+		check(findVisibleByName("ESC_TOGGLE_LR2_MODE") != null
+						&& findVisibleByName("ESC_TOGGLE_SYNC_SCORING") != null
+						&& findVisibleByName("ESC_RIVAL_PREV") != null
+						&& findVisibleByName("ESC_RIVAL_VALUE") != null
+						&& findVisibleByName("ESC_RIVAL_NEXT") != null
+						&& findVisibleByName("ESC_TARGET_PREV") != null
+						&& findVisibleByName("ESC_TARGET_VALUE") != null
+						&& findVisibleByName("ESC_TARGET_NEXT") != null,
+				"7F.4 PLAYER_PROFILE Scoring & Rival actors must all be visible");
+		checkNoClippedButtonsOrMissingGlyphs("PLAYER_PROFILE:INITIAL");
+
+		String origTargetId = main.getPlayerConfig().getTargetid();
+		main.refreshTargetList();
+
+		// Toggle syncScoring ON -> verify player.isSyncScoring() == true
+		clickByNameScrolled("ESC_TOGGLE_SYNC_SCORING");
+		check(main.getPlayerConfig().isSyncScoring(),
+				"7F.4 clicking ESC_TOGGLE_SYNC_SCORING enables syncScoring");
+
+		// Step target via ESC_TARGET_NEXT -> verify targetid updates
+		clickByNameScrolled("ESC_TARGET_NEXT");
+		check(!java.util.Objects.equals(origTargetId, main.getPlayerConfig().getTargetid()),
+				"7F.4 clicking ESC_TARGET_NEXT stepped targetid from " + origTargetId);
+		checkNoClippedButtonsOrMissingGlyphs("PLAYER_PROFILE:SYNC_ON");
+
+		// Restore cleanly (lr2Mode=false, syncScoring=false, original targetid) so screenshots stay deterministic
+		controller.setLr2Mode(false);
+		controller.setSyncScoring(false);
+		main.getPlayerConfig().setTargetid(origTargetId);
+		main.refreshTargetList();
+		overlay.draw();
+		check(!main.getPlayerConfig().isLr2Mode() && !main.getPlayerConfig().isSyncScoring(),
+				"7F.4 restored lr2Mode=false, syncScoring=false");
+
+		clickByName("MENU_BACK");
+		check(controller.getCurrentView() == InGameMenuController.View.ROOT && state.isOpen(),
+				"header back button returns from PLAYER_PROFILE to ROOT");
 	}
 
 	private void checkRandomTrainerStage(MainController main, InGameMenuState state, BMSModel stageModel, MusicSelector select) throws Exception {

@@ -49,8 +49,10 @@ import bms.player.beatoraja.PlayDataAccessor;
 import bms.player.beatoraja.PlayModeConfig;
 import bms.player.beatoraja.PlayConfig;
 import bms.player.beatoraja.PlayerConfig;
+import bms.player.beatoraja.PlayerInformation;
 import bms.player.beatoraja.PlayerResource;
 import bms.player.beatoraja.ReplayData;
+import bms.player.beatoraja.RivalDataAccessor;
 import bms.player.beatoraja.TestFiles;
 import bms.player.beatoraja.TimerManager;
 import bms.player.beatoraja.input.BMSPlayerInputProcessor;
@@ -74,10 +76,13 @@ import bms.player.beatoraja.menu.ModMenuRegistry.StatusValue;
 import bms.player.beatoraja.pattern.RandomTrainerConfig;
 import bms.player.beatoraja.play.BMSPlayer;
 import bms.player.beatoraja.play.LaneRenderer;
+import bms.player.beatoraja.play.TargetProperty;
 import bms.player.beatoraja.preview.PreviewGuard;
 import bms.player.beatoraja.preview.PreviewSandbox;
 import bms.player.beatoraja.select.BarManager;
 import bms.player.beatoraja.select.MusicSelector;
+import bms.player.beatoraja.select.PrimaryScoreDataCache;
+import bms.player.beatoraja.select.VirtualOppositeRuleScoreCache;
 import bms.player.beatoraja.select.bar.Bar;
 import bms.player.beatoraja.select.bar.GradeBar;
 import bms.player.beatoraja.select.bar.SongBar;
@@ -125,8 +130,9 @@ public final class MenuRedesignInteractionTest {
 		testSection8TerseUiZeroTutorialWalls();
 		testSection9MenuI18nLocaleMatrixPersistenceAndBundleIntegrity();
 		testSection10Phase7F3HiDpiScalingTextInputGuardAndNumericInput();
+		testSection11Phase7F4ScoringRulesSelectRivalAndTargetController();
 		System.out.println("MenuRedesignInteractionTest PASSED (" + passedSections
-				+ "/10 sections: setSettingValue 4-tier/clamp/no-op/PreviewGuard/disk-error/live-sync, "
+				+ "/11 sections: setSettingValue 4-tier/clamp/no-op/PreviewGuard/disk-error/live-sync, "
 				+ "dual-column 1-click direct switch & single-layer ESC, "
 				+ "LIVE_PLAY_MENU 0-LN-drop & swap-cancel ESC priority, "
 				+ "D2 #693 POPN_9K/POPN_5K mode resolution matrix, "
@@ -135,7 +141,8 @@ public final class MenuRedesignInteractionTest {
 				+ "procedural 60..360Hz motion convergence, "
 				+ "terse UI zero tutorial walls, "
 				+ "7F.1 MenuI18n locale matrix/persistence/bundle & VL-Gothic glyph integrity, "
-				+ "7F.3 HiDPI rasterScale/textInputActive nav guard/NumericInput headless contract)");
+				+ "7F.3 HiDPI rasterScale/textInputActive nav guard/NumericInput headless contract, "
+				+ "7F.4 ESC scoring rules/select rival/target controller)");
 	}
 
 	// ============================================================================================
@@ -958,7 +965,7 @@ public final class MenuRedesignInteractionTest {
 			checkEq(enKeys, jaKeys, "EN and JA resource bundles must have 100% key parity");
 			checkEq(enKeys, zhKeys, "EN and ZH resource bundles must have 100% key parity");
 			checkEq(enKeys, MenuI18n.keys(MenuI18n.UiLanguage.ZH), "MenuI18n.keys(ZH) matches ZH bundle");
-			check(enKeys.size() == 812, "expected 812 i18n keys in all 3 bundles, got " + enKeys.size());
+			check(enKeys.size() == 825, "expected 825 i18n keys in all 3 bundles, got " + enKeys.size());
 
 			// Key Stitch E/F Chinese spot checks
 			checkEq("中文", MenuI18n.t(MenuI18n.UiLanguage.EN, "menu.lang.pref.zh"), "EN menu.lang.pref.zh == 中文");
@@ -1155,6 +1162,106 @@ public final class MenuRedesignInteractionTest {
 		} finally {
 			MenuWidgets.cancelAllNumericEdits();
 			Gdx.files = prevFiles;
+		}
+	}
+
+	// ============================================================================================
+	// Section 11: Phase 7F.4 ESC Menu Scoring Rules, Select Rival & Target Controller
+	// ============================================================================================
+
+	private static void testSection11Phase7F4ScoringRulesSelectRivalAndTargetController() throws Exception {
+		Path tempDir = Files.createTempDirectory("phase7f4-sec11-");
+		MenuI18n.UiLanguage savedLang = MenuI18n.getActive();
+		try {
+			MenuI18n.syncActive(MenuI18n.UiLanguage.EN);
+			try (Fixture fx = new Fixture(tempDir, "ScoringUser")) {
+				PrimaryScoreDataCache primaryCache = new PrimaryScoreDataCache(fx.pda, fx.playerConfig);
+				VirtualOppositeRuleScoreCache virtualCache = new VirtualOppositeRuleScoreCache(fx.pda, fx.playerConfig, primaryCache);
+				RivalDataAccessor rivals = new RivalDataAccessor();
+				rivals.bindLocalOppositeRuleRival(fx.playerConfig, virtualCache);
+				set(fx.main, MainController.class, "rivals", rivals);
+				set(fx.selector, MusicSelector.class, "scorecache", primaryCache);
+				set(fx.selector, MusicSelector.class, "manager", null); // avoid BarRenderer in headless test
+				fx.main.refreshTargetList();
+
+				InGameMenuController menu = fx.menuController;
+				menu.setMenuLanguage("EN");
+
+				// 1) isLr2Mode / setLr2Mode / toggleLr2Mode + persistence
+				check(!menu.isLr2Mode(), "lr2Mode starts false");
+				check(menu.setLr2Mode(true) && menu.isLr2Mode() && fx.playerConfig.isLr2Mode(), "setLr2Mode(true)");
+				check(menu.setLr2Mode(true) && menu.isLr2Mode(), "setLr2Mode(true) idempotent succeeds");
+				check(menu.toggleLr2Mode() && !menu.isLr2Mode() && !fx.playerConfig.isLr2Mode(), "toggleLr2Mode() -> false");
+
+				// 2) isSyncScoring / setSyncScoring / toggleSyncScoring + auto-enable virtual rival + target reset to MAX
+				check(!menu.isSyncScoring(), "syncScoring starts false");
+				check(menu.setSyncScoring(true) && menu.isSyncScoring() && fx.playerConfig.isSyncScoring(), "setSyncScoring(true)");
+				check(fx.selector.isVirtualOppositeRuleRivalActive(),
+						"enabling syncScoring via ESC menu auto-enables virtual rival on MusicSelector");
+
+				// Step target until LOCAL_OPPOSITE_RULE is selected
+				boolean reachedLocalOpp = false;
+				for (int i = 0; i < 32; i++) {
+					if (TargetProperty.LOCAL_OPPOSITE_RULE_TARGET_ID.equals(fx.playerConfig.getTargetid())) {
+						reachedLocalOpp = true;
+						break;
+					}
+					check(menu.stepTarget(1), "stepTarget(+1) succeeds");
+				}
+				check(reachedLocalOpp, "stepTarget(+1) reaches LOCAL_OPPOSITE_RULE when syncScoring=true");
+				checkEq(VirtualOppositeRuleScoreCache.LABEL_LR2, menu.getActiveTargetLabel(),
+						"getActiveTargetLabel() returns LOCAL (LR2) under BEATORAJA primary");
+				check(menu.setLr2Mode(true), "switch to LR2 primary");
+				checkEq(VirtualOppositeRuleScoreCache.LABEL_BEATORAJA, menu.getActiveTargetLabel(),
+						"getActiveTargetLabel() returns LOCAL (beatoraja) under LR2 primary");
+
+				// Disabling syncScoring resets LOCAL_OPPOSITE_RULE target back to "MAX" & clears virtual rival!
+				check(menu.toggleSyncScoring() && !menu.isSyncScoring(), "toggleSyncScoring() -> false");
+				checkEq("MAX", fx.playerConfig.getTargetid(),
+						"disabling syncScoring resets LOCAL_OPPOSITE_RULE targetid back to MAX");
+				check(fx.selector.getRival() == null && !fx.selector.isVirtualOppositeRuleRivalActive(),
+						"disabling syncScoring clears virtual rival");
+
+				// 3) canSwitchSelectRival / getActiveSelectRivalLabel / stepSelectRival (+1 / -1)
+				check(menu.canSwitchSelectRival(), "canSwitchSelectRival true in MusicSelector");
+				checkEq(MenuI18n.t(MenuI18n.UiLanguage.EN, "menu.profile.rivalNone"), menu.getActiveSelectRivalLabel(),
+						"rival label == None when no rival selected");
+
+				check(menu.setSyncScoring(true), "re-enable syncScoring");
+				checkEq(VirtualOppositeRuleScoreCache.LABEL_BEATORAJA, menu.getActiveSelectRivalLabel(),
+						"virtual rival auto-selected -> LOCAL (beatoraja) under LR2 primary");
+				check(menu.stepSelectRival(1), "stepSelectRival(+1) Virtual -> None");
+				check(fx.selector.getRival() == null, "rival cleared to None");
+				check(menu.stepSelectRival(-1), "stepSelectRival(-1) None -> Virtual");
+				check(fx.selector.isVirtualOppositeRuleRivalActive(), "stepSelectRival(-1) wraps back to Virtual");
+
+				// Outside MusicSelector (e.g., BMSPlayer): canSwitchSelectRival == false & label == Select only
+				set(fx.main, MainController.class, "current", fx.player);
+				check(!menu.canSwitchSelectRival(), "canSwitchSelectRival false during BMSPlayer");
+				checkEq(MenuI18n.t(MenuI18n.UiLanguage.EN, "menu.profile.rivalSelectOnly"), menu.getActiveSelectRivalLabel(),
+						"rival label shows select-only outside MusicSelector");
+				check(!menu.stepSelectRival(1), "stepSelectRival refuses outside MusicSelector");
+
+				// Disk-write rollback on setLr2Mode / setSyncScoring / stepTarget
+				set(fx.main, MainController.class, "current", fx.selector);
+				Path blocker = tempDir.resolve("scoring-disk-blocker");
+				Files.writeString(blocker, "blocker");
+				fx.config.setPlayerpath(blocker.toString());
+				boolean beforeLr2 = fx.playerConfig.isLr2Mode();
+				check(!menu.setLr2Mode(!beforeLr2) && fx.playerConfig.isLr2Mode() == beforeLr2,
+						"setLr2Mode rolls back on disk failure");
+				boolean beforeSync = fx.playerConfig.isSyncScoring();
+				check(!menu.setSyncScoring(!beforeSync) && fx.playerConfig.isSyncScoring() == beforeSync,
+						"setSyncScoring rolls back on disk failure");
+				String beforeTarget = fx.playerConfig.getTargetid();
+				check(!menu.stepTarget(1) && beforeTarget.equals(fx.playerConfig.getTargetid()),
+						"stepTarget rolls back on disk failure");
+
+				passedSections++;
+			}
+		} finally {
+			MenuI18n.syncActive(savedLang);
+			TestFiles.deleteTree(tempDir);
 		}
 	}
 

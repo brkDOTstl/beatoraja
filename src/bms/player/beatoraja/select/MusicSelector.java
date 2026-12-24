@@ -109,6 +109,8 @@ public class MusicSelector extends MainState {
 
 	private ScoreDataCache scorecache;
 	private int scoringContext;
+	private boolean lastObservedSyncScoring;
+	private boolean userClearedVirtualRival;
 	private MessageRenderer.Message scoringRuleNotice;
 	private ScoreDataCache rivalcache;
 	private FolderLampIndex folderLampIndex = new FolderLampIndex();
@@ -148,9 +150,19 @@ public class MusicSelector extends MainState {
 		final PrimaryScoreDataCache primaryCache = new PrimaryScoreDataCache(pda, main.getPlayerConfig());
 		scorecache = primaryCache;
 		scoringContext = primaryCache.selectionContext();
-		if (main.getRivalDataAccessor() != null) {
-			main.getRivalDataAccessor().bindLocalOppositeRuleRival(
+		final RivalDataAccessor rivals = main.getRivalDataAccessor();
+		if (rivals != null) {
+			rivals.bindLocalOppositeRuleRival(
 					this.config, new VirtualOppositeRuleScoreCache(pda, this.config, primaryCache));
+		}
+		lastObservedSyncScoring = this.config != null && this.config.isSyncScoring();
+		if (lastObservedSyncScoring && this.rival == null && rivals != null) {
+			final PlayerInformation virtualInfo = rivals.getLocalOppositeRuleRivalInformation();
+			final ScoreDataCache virtualCache = rivals.getLocalOppositeRuleRivalScoreCache();
+			if (virtualInfo != null && virtualCache != null) {
+				this.rival = virtualInfo;
+				this.rivalcache = virtualCache;
+			}
 		}
 		
 		try (var timing = StartupDiagnostics.measure(StartupDiagnostics.Step.SELECT_BAR_INIT)) {
@@ -213,6 +225,11 @@ public class MusicSelector extends MainState {
 				this.rivalcache = null;
 			}
 		}
+		if (rival == null && config != null && config.isSyncScoring()) {
+			userClearedVirtualRival = true;
+		} else if (rival != null) {
+			userClearedVirtualRival = false;
+		}
 		if (this.rival == null && resource != null) {
 			resource.setRivalScoreData(null);
 		}
@@ -249,8 +266,11 @@ public class MusicSelector extends MainState {
 		if (virtualCache != null) {
 			virtualCache.onScoringContextChanged();
 		}
-		if (isVirtualOppositeRuleRivalActive()) {
-			if (config == null || !config.isSyncScoring()) {
+		final boolean syncNow = config != null && config.isSyncScoring();
+		if (!syncNow) {
+			userClearedVirtualRival = false;
+			lastObservedSyncScoring = false;
+			if (isVirtualOppositeRuleRivalActive()) {
 				this.rival = null;
 				this.rivalcache = null;
 				if (resource != null) {
@@ -258,11 +278,46 @@ public class MusicSelector extends MainState {
 				}
 				return true;
 			}
+			return false;
+		}
+		if (!lastObservedSyncScoring) {
+			userClearedVirtualRival = false;
+		}
+		lastObservedSyncScoring = true;
+		if (isVirtualOppositeRuleRivalActive()) {
 			if (virtualCache != null) {
 				this.rival.setName(virtualCache.activeRivalName());
 			}
+			return false;
+		}
+		if (this.rival == null && !userClearedVirtualRival) {
+			final RivalDataAccessor rivals = main != null ? main.getRivalDataAccessor() : null;
+			final PlayerInformation virtualInfo = rivals != null ? rivals.getLocalOppositeRuleRivalInformation() : null;
+			final ScoreDataCache boundCache = rivals != null ? rivals.getLocalOppositeRuleRivalScoreCache() : null;
+			if (virtualInfo != null && boundCache != null) {
+				this.rival = virtualInfo;
+				this.rivalcache = boundCache;
+				return true;
+			}
 		}
 		return false;
+	}
+
+	/**
+	 * Live refresh hook invoked when {@code lr2Mode} or {@code syncScoring} is toggled from the
+	 * in-game ESC menu while {@link MusicSelector} is active.
+	 */
+	public boolean onScoringRuleConfigChanged() {
+		if (scorecache instanceof PrimaryScoreDataCache cache) {
+			scoringContext = cache.selectionContext();
+		}
+		reconcileVirtualRivalOnContextChange();
+		if (manager != null) {
+			manager.markStructureDirty();
+			manager.updateBar();
+		}
+		updateScoringRuleNotice();
+		return true;
 	}
 
 	@Override
@@ -331,21 +386,30 @@ public class MusicSelector extends MainState {
 		return true;
 	}
 	public String getRivalDisplayName() {
-		if (!canCompareRival() || rival == null) {
+		if (rival == null) {
 			return "";
 		}
 		if (isVirtualOppositeRuleRivalActive()) {
-			final VirtualOppositeRuleScoreCache virtualCache = getBoundVirtualRivalCache();
-			if (virtualCache != null) {
-				final Bar selected = getSelectedBar();
-				if (selected instanceof SongBar song && song.existsSong()) {
-					final String label = virtualCache.oppositeRuleLabel(song.getSongData(), config.getLnmode());
-					if (label != null && !label.isEmpty()) {
-						return label;
-					}
-				}
-				return virtualCache.activeRivalName();
+			if (config == null || !config.isSyncScoring()) {
+				return "";
 			}
+			final VirtualOppositeRuleScoreCache virtualCache = getBoundVirtualRivalCache();
+			final Bar selected = getSelectedBar();
+			if (selected instanceof SongBar song && song.existsSong()) {
+				if (virtualCache == null || !virtualCache.canCompare(song.getSongData(), config.getLnmode())) {
+					return "";
+				}
+				final String label = virtualCache.oppositeRuleLabel(song.getSongData(), config.getLnmode());
+				return (label != null && !label.isEmpty()) ? label : virtualCache.activeRivalName();
+			}
+			if (selected instanceof GradeBar || selected instanceof RandomCourseBar) {
+				return "";
+			}
+			return virtualCache != null ? virtualCache.activeRivalName()
+					: (rival.getName() != null ? rival.getName() : "");
+		}
+		if (!canCompareRival()) {
+			return "";
 		}
 		return rival.getName() != null ? rival.getName() : "";
 	}

@@ -1374,6 +1374,10 @@ public class IntegerPropertyFactory {
 		}),
 
 		hsfix(55, (state) -> {
+			if (state instanceof MusicSelector selector) {
+				final PlayConfig pc = selector.getSelectedBarPlayConfig();
+				return pc != null ? pc.getFixhispeed() : Integer.MIN_VALUE;
+			}
 			if (state.resource.getSongdata() != null) {
 				SongData song = state.resource.getSongdata();
 				PlayConfig pc = state.resource.getPlayerConfig().getPlayConfig(song.getMode())

@@ -1089,11 +1089,7 @@ public final class MainController {
 
 		input.startPolling();
 
-		Array<String> targetlist = new Array<String>(player.getTargetlist());
-		for(int i = 0;i < rivals.getRivalCount();i++) {
-			targetlist.add("RIVAL_" + (i + 1));
-		}
-		TargetProperty.setTargets(targetlist.toArray(String.class), this);
+		refreshTargetList();
 
 		Gdx.gl.glClearColor(0, 0, 0, 1);
 
@@ -1110,6 +1106,32 @@ public final class MainController {
 		if(ir.length > 0) {
 			messageRenderer.addMessage(ir.length + " IR Connection Succeed" ,5000, Color.GREEN, 1);
 		}
+	}
+
+	/**
+	 * Rebuilds the active {@link TargetProperty} target list from {@code player.getTargetlist()},
+	 * configured real rivals ({@code RIVAL_1..N}), and {@link TargetProperty#LOCAL_OPPOSITE_RULE_TARGET_ID}
+	 * when {@code syncScoring} is enabled. Resets {@code targetid} to {@code "MAX"} if {@code syncScoring}
+	 * was disabled while targeting the local opposite rule.
+	 */
+	public void refreshTargetList() {
+		if (player == null) {
+			return;
+		}
+		Array<String> targetlist = new Array<String>(player.getTargetlist());
+		if (rivals != null) {
+			for (int i = 0; i < rivals.getRivalCount(); i++) {
+				targetlist.add("RIVAL_" + (i + 1));
+			}
+		}
+		if (player.isSyncScoring()) {
+			if (!targetlist.contains(TargetProperty.LOCAL_OPPOSITE_RULE_TARGET_ID, false)) {
+				targetlist.add(TargetProperty.LOCAL_OPPOSITE_RULE_TARGET_ID);
+			}
+		} else if (TargetProperty.LOCAL_OPPOSITE_RULE_TARGET_ID.equals(player.getTargetid())) {
+			player.setTargetid("MAX");
+		}
+		TargetProperty.setTargets(targetlist.toArray(String.class), this);
 	}
 
 	private long prevtime;

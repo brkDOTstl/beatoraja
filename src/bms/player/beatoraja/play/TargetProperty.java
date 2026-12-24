@@ -22,6 +22,8 @@ import bms.player.beatoraja.select.ScoreDataCache;
  */
 public abstract class TargetProperty {
 
+    public static final String LOCAL_OPPOSITE_RULE_TARGET_ID = "LOCAL_OPPOSITE_RULE";
+
     /** A response may only update the exact play and target that requested it. */
     record PendingTarget(MainController main, bms.player.beatoraja.PlayerResource resource, bms.model.BMSModel model,
             bms.player.beatoraja.ReplayData replay, ScoreData target) {
@@ -117,6 +119,9 @@ public abstract class TargetProperty {
     	if(target == null) {
     		target = InternetRankingTargetProperty.getTargetProperty(id);
     	}
+        if (target == null && LOCAL_OPPOSITE_RULE_TARGET_ID.equals(id)) {
+            target = new LocalOppositeRuleTargetProperty();
+        }
     	if(target == null && "RANK_NEXT".equals(id)) {
     		target = new NextRankTargetProperty();
     	}
@@ -691,5 +696,154 @@ class InternetRankingTargetProperty extends TargetProperty {
     	NEXT, RANK, RANKRATE
     }
 
+}
+
+/**
+ * Local opposite-rule score target ({@code LOCAL (LR2)} when playing under beatoraja primary,
+ * {@code LOCAL (beatoraja)} when playing under LR2 primary) when {@code syncScoring} is enabled.
+ */
+class LocalOppositeRuleTargetProperty extends TargetProperty {
+
+    LocalOppositeRuleTargetProperty() {
+        super(LOCAL_OPPOSITE_RULE_TARGET_ID);
+    }
+
+    @Override
+    public String getName(MainController main) {
+        return (main != null && main.getPlayerConfig() != null && main.getPlayerConfig().isLr2Mode())
+                ? "LOCAL (beatoraja)" : "LOCAL (LR2)";
+    }
+
+    @Override
+    public ScoreData getTarget(MainController main) {
+        resetTarget();
+        if (main == null) {
+            return null;
+        }
+        final bms.player.beatoraja.PlayerResource resource = main.getPlayerResource();
+        final bms.player.beatoraja.PlayerConfig config = main.getPlayerConfig();
+        if (resource == null || config == null || !config.isSyncScoring() || resource.getCourseBMSModels() != null) {
+            return null;
+        }
+        final bms.player.beatoraja.PlayDataAccessor pda = main.getPlayDataAccessor();
+        if (pda == null) {
+            return null;
+        }
+        final bms.player.beatoraja.song.SongData song = resource.getSongdata();
+        final bms.model.BMSModel model = resource.getBMSModel();
+        final PrimaryScoringSelection selection = resource.getPrimaryScoringSelection();
+        final SecondaryScoringRule primary = selection != null ? selection.effective() : SecondaryScoringRule.BEATORAJA;
+
+        final SecondaryScoringRule opposite;
+        if (primary == SecondaryScoringRule.LR2) {
+            opposite = SecondaryScoringRule.BEATORAJA;
+        } else if (config.isLr2Mode()) {
+            // LR2 primary fell back to BEATORAJA on an LR2-ineligible chart; never compare against self.
+            return null;
+        } else if (!isLr2EligibleForOpposite(song, model, config)) {
+            return null;
+        } else {
+            opposite = SecondaryScoringRule.LR2;
+        }
+
+        final String sha256 = (model != null && model.getSHA256() != null && !model.getSHA256().isEmpty())
+                ? model.getSHA256()
+                : (song != null ? song.getSha256() : null);
+        if (sha256 == null || sha256.isEmpty()) {
+            return null;
+        }
+        final boolean hasUndefinedLn = model != null
+                ? model.containsUndefinedLongNote()
+                : (song != null && song.hasUndefinedLongNote());
+        final int effectiveLnMode = hasUndefinedLn
+                ? (model != null ? model.getLntype() : config.getLnmode())
+                : 0;
+
+        ScoreData oppScore = null;
+        try {
+            oppScore = pda.findRuleBestReadOnly(opposite, sha256, effectiveLnMode);
+        } catch (java.sql.SQLException e) {
+            java.util.logging.Logger.getGlobal().log(java.util.logging.Level.WARNING,
+                    "Could not read local opposite-rule target score for " + opposite.id(), e);
+        }
+
+        if (oppScore != null) {
+            targetScore.setPlayer(opposite == SecondaryScoringRule.LR2 ? "LOCAL (LR2)" : "LOCAL (beatoraja)");
+            copyTargetJudgments(oppScore, songNotes(main));
+            if (scoring != null && scoring.getNativeScore() >= 0) {
+                final int oppMax = Math.max(1, (oppScore.getNotes() > 0 ? oppScore.getNotes() : songNotes(main)) * 2);
+                final int scaled = (int) Math.round((double) oppScore.getExscore() * scoring.getRuleMaxScore() / oppMax);
+                targetScore.setNativeScore(scaled);
+                targetScore.setNativeMaxScore(scoring.getRuleMaxScore());
+            }
+        } else {
+            targetScore.setPlayer("NO DATA");
+            targetScore.setOption(0);
+        }
+        return targetScore;
+    }
+
+    private static boolean isLr2EligibleForOpposite(
+            bms.player.beatoraja.song.SongData song,
+            bms.model.BMSModel model,
+            bms.player.beatoraja.PlayerConfig config) {
+        final int mappedGauge = LunaticRave2GrooveGauge.mapBeatorajaGauge(config.getGauge());
+        if (model != null) {
+            final bms.model.Mode mode = model.getMode();
+            if (mode != null && bms.player.beatoraja.pattern.KeyModeConvert.Setting.of(config).target(mode) != null) {
+                return false;
+            }
+            return PrimaryScoringSelection.preview(SecondaryScoringRule.LR2, model, mappedGauge).effective()
+                    == SecondaryScoringRule.LR2;
+        }
+        if (song == null) {
+            return false;
+        }
+        final bms.model.Mode mode = resolveSongMode(song);
+        if (mode != null && bms.player.beatoraja.pattern.KeyModeConvert.Setting.of(config).target(mode) != null) {
+            return false;
+        }
+        final boolean keys = mode == bms.model.Mode.BEAT_5K || mode == bms.model.Mode.BEAT_7K
+                || mode == bms.model.Mode.POPN_9K || mode == bms.model.Mode.BEAT_10K
+                || mode == bms.model.Mode.BEAT_14K;
+        if (!keys) {
+            return false;
+        }
+        final boolean supportedGauge = mappedGauge == AbstractGrooveGauge.NORMAL
+                || mappedGauge == AbstractGrooveGauge.EASY
+                || mappedGauge == AbstractGrooveGauge.HARD
+                || mappedGauge == AbstractGrooveGauge.EXHARD
+                || mappedGauge == AbstractGrooveGauge.HAZARD;
+        if (!supportedGauge) {
+            return false;
+        }
+        final boolean bms = song.getPath() == null
+                || !song.getPath().toLowerCase(java.util.Locale.ROOT).endsWith(".bmson");
+        if (!bms) {
+            return false;
+        }
+        return !song.hasChargeNote() && !song.hasHellChargeNote()
+                && (!song.hasUndefinedLongNote() || config.getLnmode() == 0);
+    }
+
+    private static bms.model.Mode resolveSongMode(bms.player.beatoraja.song.SongData song) {
+        if (song == null) {
+            return null;
+        }
+        final int id = song.getMode();
+        if (id == bms.model.Mode.POPN_9K.id) {
+            final bms.model.BMSModel m = song.getBMSModel();
+            if (m != null && m.getMode() == bms.model.Mode.POPN_5K) {
+                return bms.model.Mode.POPN_5K;
+            }
+            return bms.model.Mode.POPN_9K;
+        }
+        for (bms.model.Mode m : bms.model.Mode.values()) {
+            if (m.id == id) {
+                return m;
+            }
+        }
+        return null;
+    }
 }
 

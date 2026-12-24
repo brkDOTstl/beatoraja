@@ -16,10 +16,13 @@ import bms.player.beatoraja.MainState;
 import bms.player.beatoraja.PlayConfig;
 import bms.player.beatoraja.PlaySide;
 import bms.player.beatoraja.PlayerConfig;
+import bms.player.beatoraja.PlayerInformation;
 import bms.player.beatoraja.PlayerResource;
+import bms.player.beatoraja.RivalDataAccessor;
 import bms.player.beatoraja.pattern.RandomTrainerConfig;
 import bms.player.beatoraja.play.BMSPlayer;
 import bms.player.beatoraja.play.PlayProvenance;
+import bms.player.beatoraja.play.TargetProperty;
 import bms.player.beatoraja.preview.PreviewGuard;
 import bms.player.beatoraja.result.CourseResult;
 import bms.player.beatoraja.result.MusicResult;
@@ -27,6 +30,8 @@ import bms.player.beatoraja.select.BarManager;
 import bms.player.beatoraja.select.BarSorter;
 import bms.player.beatoraja.select.MusicSelectCommand;
 import bms.player.beatoraja.select.MusicSelector;
+import bms.player.beatoraja.select.ScoreDataCache;
+import bms.player.beatoraja.select.VirtualOppositeRuleScoreCache;
 import bms.player.beatoraja.select.bar.Bar;
 import bms.player.beatoraja.select.bar.SongBar;
 import bms.player.beatoraja.select.bar.TableBar;
@@ -1582,6 +1587,265 @@ public final class InGameMenuController {
 		}
 		dirty = true;
 		return ok;
+	}
+
+	// ---- Scoring Rules, Select Rival & Score Graph Target (PLAYER_PROFILE) ---------------------
+
+	public boolean isLr2Mode() {
+		final PlayerConfig player = main.getPlayerConfig();
+		return player != null && player.isLr2Mode();
+	}
+
+	public boolean setLr2Mode(boolean enabled) {
+		if (PreviewGuard.blocks("lr2Mode write")) {
+			setStatus(MenuI18n.t("common.previewNoSave"), true);
+			dirty = true;
+			return false;
+		}
+		final Config config = main.getConfig();
+		final PlayerConfig player = main.getPlayerConfig();
+		if (config == null || player == null) {
+			setStatus(MenuI18n.t("common.playerUnavailable"), true);
+			dirty = true;
+			return false;
+		}
+		final boolean previous = player.isLr2Mode();
+		if (previous == enabled) {
+			setStatus(MenuI18n.tf("menu.profile.lr2ModeStatus",
+					MenuI18n.t(enabled ? "common.on" : "common.off")), false);
+			dirty = true;
+			return true;
+		}
+		player.setLr2Mode(enabled);
+		if (!PlayerConfig.writeWithResult(config.getPlayerpath(), player)) {
+			player.setLr2Mode(previous);
+			setStatus(MenuI18n.t("common.savePlayerFailed"), true);
+			dirty = true;
+			return false;
+		}
+		main.refreshTargetList();
+		if (main.getCurrentState() instanceof MusicSelector selector) {
+			selector.onScoringRuleConfigChanged();
+		}
+		setStatus(MenuI18n.tf("menu.profile.lr2ModeStatus",
+				MenuI18n.t(enabled ? "common.on" : "common.off")), false);
+		dirty = true;
+		return true;
+	}
+
+	public boolean toggleLr2Mode() {
+		return setLr2Mode(!isLr2Mode());
+	}
+
+	public boolean isSyncScoring() {
+		final PlayerConfig player = main.getPlayerConfig();
+		return player != null && player.isSyncScoring();
+	}
+
+	public boolean setSyncScoring(boolean enabled) {
+		if (PreviewGuard.blocks("syncScoring write")) {
+			setStatus(MenuI18n.t("common.previewNoSave"), true);
+			dirty = true;
+			return false;
+		}
+		final Config config = main.getConfig();
+		final PlayerConfig player = main.getPlayerConfig();
+		if (config == null || player == null) {
+			setStatus(MenuI18n.t("common.playerUnavailable"), true);
+			dirty = true;
+			return false;
+		}
+		final boolean previous = player.isSyncScoring();
+		final String previousTargetId = player.getTargetid();
+		if (previous == enabled) {
+			setStatus(MenuI18n.tf("menu.profile.syncScoringStatus",
+					MenuI18n.t(enabled ? "common.on" : "common.off")), false);
+			dirty = true;
+			return true;
+		}
+		player.setSyncScoring(enabled);
+		if (!enabled && TargetProperty.LOCAL_OPPOSITE_RULE_TARGET_ID.equals(previousTargetId)) {
+			player.setTargetid("MAX");
+		}
+		if (!PlayerConfig.writeWithResult(config.getPlayerpath(), player)) {
+			player.setSyncScoring(previous);
+			player.setTargetid(previousTargetId);
+			setStatus(MenuI18n.t("common.savePlayerFailed"), true);
+			dirty = true;
+			return false;
+		}
+		main.refreshTargetList();
+		if (main.getCurrentState() instanceof MusicSelector selector) {
+			selector.onScoringRuleConfigChanged();
+		}
+		setStatus(MenuI18n.tf("menu.profile.syncScoringStatus",
+				MenuI18n.t(enabled ? "common.on" : "common.off")), false);
+		dirty = true;
+		return true;
+	}
+
+	public boolean toggleSyncScoring() {
+		return setSyncScoring(!isSyncScoring());
+	}
+
+	public boolean canSwitchSelectRival() {
+		return main.getCurrentState() instanceof MusicSelector;
+	}
+
+	public String getActiveSelectRivalLabel() {
+		if (!(main.getCurrentState() instanceof MusicSelector selector)) {
+			return MenuI18n.t("menu.profile.rivalSelectOnly");
+		}
+		final PlayerInformation rival = selector.getRival();
+		if (rival == null) {
+			return MenuI18n.t("menu.profile.rivalNone");
+		}
+		final ScoreDataCache rivalCache = selector.getRivalScoreDataCache();
+		if (rivalCache instanceof VirtualOppositeRuleScoreCache virtualCache) {
+			return virtualCache.activeRivalName();
+		}
+		final RivalDataAccessor rivals = main.getRivalDataAccessor();
+		if (rivals != null && rivals.isBoundLocalOppositeRuleRival(rival)) {
+			final PlayerConfig player = main.getPlayerConfig();
+			return player != null && player.isLr2Mode()
+					? VirtualOppositeRuleScoreCache.LABEL_BEATORAJA
+					: VirtualOppositeRuleScoreCache.LABEL_LR2;
+		}
+		final String name = rival.getName();
+		return (name != null && !name.isBlank()) ? name : MenuI18n.t("menu.profile.rivalNone");
+	}
+
+	public boolean stepSelectRival(int delta) {
+		if (!(main.getCurrentState() instanceof MusicSelector selector)) {
+			setStatus(MenuI18n.t("menu.profile.rivalSelectOnly"), true);
+			dirty = true;
+			return false;
+		}
+		final RivalDataAccessor rivals = main.getRivalDataAccessor();
+		final int realCount = rivals != null ? rivals.getRivalCount() : 0;
+		final PlayerConfig player = main.getPlayerConfig();
+		final PlayerInformation virtualRival = (rivals != null && player != null && player.isSyncScoring())
+				? rivals.getLocalOppositeRuleRivalInformation()
+				: null;
+		final int totalCount = realCount + (virtualRival != null ? 1 : 0);
+		final PlayerInformation current = selector.getRival();
+		int index = -1;
+		for (int i = 0; i < realCount; i++) {
+			if (current == rivals.getRivalInformation(i)) {
+				index = i;
+				break;
+			}
+		}
+		if (index == -1 && virtualRival != null && rivals.isBoundLocalOppositeRuleRival(current)) {
+			index = realCount;
+		}
+		final int step = delta >= 0 ? 1 : -1;
+		index = Math.floorMod(index + 1 + step, totalCount + 1) - 1;
+		final PlayerInformation next = index == -1 ? null
+				: (index < realCount ? rivals.getRivalInformation(index) : virtualRival);
+		selector.setRival(next);
+		setStatus(MenuI18n.tf("menu.profile.rivalStatus", getActiveSelectRivalLabel()), false);
+		dirty = true;
+		return true;
+	}
+
+	public String getActiveTargetLabel() {
+		final PlayerConfig player = main.getPlayerConfig();
+		final String rawId = player != null ? player.getTargetid() : null;
+		final String id = (rawId != null && !rawId.isBlank()) ? rawId : "MAX";
+		if (TargetProperty.LOCAL_OPPOSITE_RULE_TARGET_ID.equals(id)) {
+			final String registeredName = TargetProperty.getTargetName(id);
+			if (registeredName != null && !registeredName.isBlank()) {
+				return registeredName;
+			}
+			return player != null && player.isLr2Mode()
+					? VirtualOppositeRuleScoreCache.LABEL_BEATORAJA
+					: VirtualOppositeRuleScoreCache.LABEL_LR2;
+		}
+		final String name = TargetProperty.getTargetName(id);
+		if (name != null && !name.isBlank()) {
+			return name;
+		}
+		final TargetProperty prop = TargetProperty.getTargetProperty(id);
+		if (prop != null && id.equals(prop.id)) {
+			final String propName = prop.getName(main);
+			if (propName != null && !propName.isBlank()) {
+				return propName;
+			}
+		}
+		return id;
+	}
+
+	public boolean stepTarget(int delta) {
+		if (PreviewGuard.blocks("targetid write")) {
+			setStatus(MenuI18n.t("common.previewNoSave"), true);
+			dirty = true;
+			return false;
+		}
+		final Config config = main.getConfig();
+		final PlayerConfig player = main.getPlayerConfig();
+		if (config == null || player == null) {
+			setStatus(MenuI18n.t("common.playerUnavailable"), true);
+			dirty = true;
+			return false;
+		}
+		final List<String> targets = resolveAvailableTargetIds(player);
+		if (targets.isEmpty()) {
+			setStatus(MenuI18n.t("common.optionUnavailable"), true);
+			dirty = true;
+			return false;
+		}
+		final String previousTargetId = player.getTargetid();
+		final int idx = previousTargetId != null ? targets.indexOf(previousTargetId) : -1;
+		final int step = delta >= 0 ? 1 : -1;
+		final int nextIdx = idx >= 0
+				? Math.floorMod(idx + step, targets.size())
+				: (step > 0 ? 0 : targets.size() - 1);
+		final String nextTargetId = targets.get(nextIdx);
+		if (Objects.equals(previousTargetId, nextTargetId)) {
+			setStatus(MenuI18n.tf("menu.profile.targetStatus", getActiveTargetLabel()), false);
+			dirty = true;
+			return true;
+		}
+		player.setTargetid(nextTargetId);
+		if (!PlayerConfig.writeWithResult(config.getPlayerpath(), player)) {
+			player.setTargetid(previousTargetId);
+			setStatus(MenuI18n.t("common.savePlayerFailed"), true);
+			dirty = true;
+			return false;
+		}
+		setStatus(MenuI18n.tf("menu.profile.targetStatus", getActiveTargetLabel()), false);
+		dirty = true;
+		return true;
+	}
+
+	private List<String> resolveAvailableTargetIds(PlayerConfig player) {
+		final List<String> result = new ArrayList<>();
+		final String[] registered = TargetProperty.getTargets();
+		if (registered != null && registered.length > 0) {
+			for (String id : registered) {
+				if (id != null && !id.isBlank() && !result.contains(id)) {
+					result.add(id);
+				}
+			}
+		}
+		if (result.isEmpty() && player != null) {
+			final String[] configured = player.getTargetlist();
+			if (configured != null) {
+				for (String id : configured) {
+					if (id != null && !id.isBlank() && !result.contains(id)) {
+						result.add(id);
+					}
+				}
+			}
+			if (player.isSyncScoring() && !result.contains(TargetProperty.LOCAL_OPPOSITE_RULE_TARGET_ID)) {
+				result.add(TargetProperty.LOCAL_OPPOSITE_RULE_TARGET_ID);
+			}
+		}
+		if (result.isEmpty()) {
+			result.add("MAX");
+		}
+		return result;
 	}
 
 	// ---- Modal / Pre-Play Controller Navigation ------------------------------------------------

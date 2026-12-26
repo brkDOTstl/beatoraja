@@ -1697,6 +1697,9 @@ public final class InGameMenuOverlay implements Disposable {
 						&& sys.getStatusMessage() != null && !sys.getStatusMessage().isBlank()) {
 					status = sys.getStatusMessage();
 					statusError = sys.isStatusError();
+				} else if (view == InGameMenuController.View.KEY_CONFIG && kc != null && kc.hasActiveConflict()) {
+					status = MenuI18n.t("kc.ui.tileConflict");
+					statusError = true;
 				} else if (view == InGameMenuController.View.KEY_CONFIG && kc != null
 						&& kc.getStatusMessage() != null && !kc.getStatusMessage().isBlank()) {
 					status = kc.getStatusMessage();
@@ -1782,7 +1785,8 @@ public final class InGameMenuOverlay implements Disposable {
 			String err = null;
 			if (view == InGameMenuController.View.SYSTEM_SETTINGS && sys != null && sys.isStatusError()) {
 				err = sys.getStatusMessage();
-			} else if (view == InGameMenuController.View.KEY_CONFIG && kc != null && kc.isStatusError()) {
+			} else if (view == InGameMenuController.View.KEY_CONFIG && kc != null && kc.isStatusError()
+					&& !kc.hasActiveConflict()) {
 				err = kc.getStatusMessage();
 			} else if (view == InGameMenuController.View.RANDOM_TRAINER && rt != null && rt.isStatusError()) {
 				err = rt.getStatusMessage();
@@ -6615,7 +6619,7 @@ public final class InGameMenuOverlay implements Disposable {
 		}
 		slots.add(KeyConfigMenuController.DeviceSlot.MIDI);
 
-		final boolean condInline = !compact && contentW >= 820f;
+		final boolean condInline = !compact && contentW >= 920f;
 		final List<SlotRowRef> slotRows = new ArrayList<>(slots.size());
 		for (int i = 0; i < slots.size(); i++) {
 			if (i > 0) addHairline(slotsCard);
@@ -6679,46 +6683,35 @@ public final class InGameMenuOverlay implements Disposable {
 			clearBtn.setName("KC_CLEAR_" + slot.name());
 
 			final Cell<Table> condCell;
-			if (compact) {
+			if (compact || !condInline) {
 				final Table topLine = new Table();
 				topLine.left();
 				topLine.add(slotDot).size(8f).spaceRight(5f);
-				topLine.add(slotLbl).width(68f).left().spaceRight(5f);
-				topLine.add(devNamePill).growX().minWidth(0f).height(btnH - 3f);
+				topLine.add(slotLbl).width(116f).left().spaceRight(5f);
+				topLine.add(devNamePill).growX().minWidth(0f).height(btnH - 2f).spaceRight(5f);
+				topLine.add(bindBtn).height(btnH - 1f).spaceRight(4f);
+				topLine.add(clearBtn).height(btnH - 1f).right();
 				sRow.add(topLine).growX().minWidth(0f).padBottom(4f).row();
 
 				final Table botLine = new Table();
 				botLine.left();
-				botLine.add(c1Pill).uniformX().growX().minWidth(0f).height(btnH - 2f).spaceRight(4f);
-				botLine.add(c2Pill).uniformX().growX().minWidth(0f).height(btnH - 2f).spaceRight(5f);
-				botLine.add(bindBtn).height(btnH - 1f).spaceRight(4f);
-				botLine.add(clearBtn).height(btnH - 1f).right();
+				botLine.add(c1Pill).uniformX().growX().minWidth(0f).height(btnH - 2f).spaceRight(6f);
+				botLine.add(c2Pill).uniformX().growX().minWidth(0f).height(btnH - 2f);
 				sRow.add(botLine).growX().minWidth(0f).row();
 				condCell = sRow.add(condPill).left().height(0f).padTop(0f);
 			} else {
 				final Table mainLine = new Table();
 				mainLine.left();
 				mainLine.add(slotDot).size(8f).spaceRight(6f);
-				mainLine.add(slotLbl).width(78f).left().padRight(6f);
-				mainLine.add(devNamePill).width(contentW >= 920f ? 170f : 126f).height(btnH - 2f).padRight(8f);
-				mainLine.add(c1Pill).width(contentW >= 920f ? 124f : 96f).height(btnH - 2f).padRight(5f);
-				mainLine.add(c2Pill).width(contentW >= 920f ? 124f : 96f).height(btnH - 2f).padRight(6f);
+				mainLine.add(slotLbl).width(116f).left().padRight(6f);
+				mainLine.add(devNamePill).width(140f).height(btnH - 2f).padRight(8f);
+				mainLine.add(c1Pill).width(170f).height(btnH - 2f).padRight(5f);
+				mainLine.add(c2Pill).width(170f).height(btnH - 2f).padRight(6f);
 				mainLine.add().growX().minWidth(4f);
-				if (condInline) {
-					condCell = mainLine.add(condPill).width(0f).padRight(0f);
-				} else {
-					condCell = null;
-				}
+				condCell = mainLine.add(condPill).width(0f).padRight(0f);
 				mainLine.add(bindBtn).minWidth(54f).height(btnH).padRight(4f);
 				mainLine.add(clearBtn).minWidth(48f).height(btnH).right();
 				sRow.add(mainLine).growX().minWidth(0f).row();
-				if (!condInline) {
-					final Cell<Table> subCell = sRow.add(condPill).left().height(0f).padTop(0f);
-					slotRows.add(new SlotRowRef(slot, sRow, devNameLbl, devNamePill, c1Pill, c2Pill,
-							condPill, condLbl, subCell, false, bindBtn, clearBtn));
-					slotsCard.add(sRow).growX().minWidth(0f).row();
-					continue;
-				}
 			}
 			slotsCard.add(sRow).growX().minWidth(0f).row();
 			slotRows.add(new SlotRowRef(slot, sRow, devNameLbl, devNamePill, c1Pill, c2Pill,
@@ -6931,7 +6924,9 @@ public final class InGameMenuOverlay implements Disposable {
 				boundStateLbl.setStyle(theme.error);
 			} else {
 				boundStatePill.setBackground(boundDevices > 0 ? theme.tagKicker : theme.tagNeutral);
-				boundStateLbl.setText(MenuI18n.tf("kc.ui.boundDevicesCount", boundDevices));
+				boundStateLbl.setText(boundDevices == 1
+						? MenuI18n.t("kc.ui.boundDeviceSingle")
+						: MenuI18n.tf("kc.ui.boundDevicesCount", boundDevices));
 				boundStateLbl.setStyle(boundDevices > 0 ? theme.accent : theme.faint);
 			}
 			onlineCountLbl.setText(MenuI18n.tf("kc.ui.onlineDevicesCount",

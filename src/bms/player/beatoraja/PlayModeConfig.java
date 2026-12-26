@@ -370,13 +370,16 @@ public final class PlayModeConfig {
     /** Copies all input bindings (keyboard, controllers across backends, MIDI, mouse scratch) from {@code source}. */
     public void copyInputsFrom(PlayModeConfig source, Mode mode) {
         if (source == null) return;
+        final ControllerBackend prevBackend = this.controllerBackend;
         final PlayModeConfig copy = source.copyInputs();
         this.keyboard = copy.keyboard;
         this.controller = copy.controller;
         this.sdlController = copy.sdlController;
         this.sdlRawController = copy.sdlRawController;
         this.midi = copy.midi;
-        this.controllerBackend = copy.controllerBackend;
+        this.controllerBackend = prevBackend != null
+                ? prevBackend
+                : (copy.controllerBackend != null ? copy.controllerBackend : ControllerBackend.JINPUT);
         this.validateInputs(mode != null ? mode : Mode.BEAT_7K);
     }
 
@@ -384,6 +387,7 @@ public final class PlayModeConfig {
         var json = new com.badlogic.gdx.utils.Json();
         var copy = json.fromJson(PlayModeConfig.class, json.toJson(this));
         copy.playconfig = null;
+        copy.controllerBackend = this.controllerBackend != null ? this.controllerBackend : ControllerBackend.JINPUT;
         return copy;
     }
 

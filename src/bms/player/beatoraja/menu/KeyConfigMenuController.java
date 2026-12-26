@@ -767,7 +767,7 @@ public final class KeyConfigMenuController {
 		}
 		activeConflict = null;
 		stopAllCapturesQuietly();
-		final PlayModeSnapshot snapshot = PlayModeSnapshot.capture(activePlayModeConfig);
+		final PlayModeSnapshot snapshot = PlayModeSnapshot.capture(activePlayModeConfig, MODE_HINT[mode]);
 		final ControllerConfig c0 = controllerConfigs[0];
 		final ControllerConfig c1 = controllerConfigs[1];
 		final String n0 = c0.getName() != null ? c0.getName() : "";
@@ -1238,7 +1238,7 @@ public final class KeyConfigMenuController {
 		activeConflict = null;
 		stopAllCapturesQuietly();
 		selectedRow = rowIndex;
-		final PlayModeSnapshot snapshot = PlayModeSnapshot.capture(activePlayModeConfig);
+		final PlayModeSnapshot snapshot = PlayModeSnapshot.capture(activePlayModeConfig, MODE_HINT[mode]);
 		final int keyIndex = KEYSA[mode][rowIndex];
 		final int col = activeBindingColumn;
 		switch (targetSlot) {
@@ -1281,8 +1281,8 @@ public final class KeyConfigMenuController {
 		}
 		activeConflict = null;
 		stopAllCapturesQuietly();
-		final PlayModeSnapshot snapshot = PlayModeSnapshot.capture(activePlayModeConfig);
 		final Mode activeMode = MODE_HINT[mode];
+		final PlayModeSnapshot snapshot = PlayModeSnapshot.capture(activePlayModeConfig, activeMode);
 		switch (slot) {
 			case KEYBOARD -> {
 				keyboardConfig.setKeyAssign(activeMode, true);
@@ -1349,7 +1349,7 @@ public final class KeyConfigMenuController {
 			}
 		}
 		final String nextName = controllers[idx == controllers.length ? 0 : (idx + 1) % controllers.length].getName();
-		final PlayModeSnapshot snapshot = PlayModeSnapshot.capture(activePlayModeConfig);
+		final PlayModeSnapshot snapshot = PlayModeSnapshot.capture(activePlayModeConfig, MODE_HINT[mode]);
 		controllerConfigs[device].setName(nextName);
 		activePlayModeConfig.setController(controllerConfigs);
 		return persistWithRollback(
@@ -1551,7 +1551,7 @@ public final class KeyConfigMenuController {
 					}
 					final int slot = deviceSelectionSlot;
 					final String deviceName = controller.getName();
-					final PlayModeSnapshot snapshot = PlayModeSnapshot.capture(activePlayModeConfig);
+					final PlayModeSnapshot snapshot = PlayModeSnapshot.capture(activePlayModeConfig, MODE_HINT[mode]);
 					controllerConfigs[slot].setName(deviceName);
 					activePlayModeConfig.setController(controllerConfigs);
 					stopAllCapturesQuietly();
@@ -1629,7 +1629,7 @@ public final class KeyConfigMenuController {
 						dirty = true;
 						return true;
 					}
-					final PlayModeSnapshot snapshot = PlayModeSnapshot.capture(activePlayModeConfig);
+					final PlayModeSnapshot snapshot = PlayModeSnapshot.capture(activePlayModeConfig, MODE_HINT[mode]);
 					clearKeyboardOnly(keyCodeIndex, col);
 					setKeyboardOnly(keyCodeIndex, col, pressedKey);
 					stopAllCapturesQuietly();
@@ -1656,7 +1656,7 @@ public final class KeyConfigMenuController {
 						dirty = true;
 						return true;
 					}
-					final PlayModeSnapshot snapshot = PlayModeSnapshot.capture(activePlayModeConfig);
+					final PlayModeSnapshot snapshot = PlayModeSnapshot.capture(activePlayModeConfig, MODE_HINT[mode]);
 					clearKeyboardOnly(keyCodeIndex, 0);
 					setMouseScratchOnly(keyCodeIndex, scratchCode);
 					stopAllCapturesQuietly();
@@ -1713,7 +1713,7 @@ public final class KeyConfigMenuController {
 							dirty = true;
 							return true;
 						}
-						final PlayModeSnapshot snapshot = PlayModeSnapshot.capture(activePlayModeConfig);
+						final PlayModeSnapshot snapshot = PlayModeSnapshot.capture(activePlayModeConfig, MODE_HINT[mode]);
 						setControllerSlotOnly(matchedSlot, keyCodeIndex, col, button);
 						stopAllCapturesQuietly();
 						final String btnName = BMControllerInputProcessor.BMKeys.toString(button);
@@ -1754,7 +1754,7 @@ public final class KeyConfigMenuController {
 						dirty = true;
 						return true;
 					}
-					final PlayModeSnapshot snapshot = PlayModeSnapshot.capture(activePlayModeConfig);
+					final PlayModeSnapshot snapshot = PlayModeSnapshot.capture(activePlayModeConfig, MODE_HINT[mode]);
 					setMidiOnly(keyCodeIndex, col, midiKey);
 					stopAllCapturesQuietly();
 					final String midiName = midiKey.toString();
@@ -2533,15 +2533,11 @@ public final class KeyConfigMenuController {
 
 		private PlayModeSnapshot(PlayModeConfig savedCopy, Mode snapshotMode) {
 			this.savedCopy = savedCopy;
-			this.snapshotMode = snapshotMode != null ? snapshotMode : Mode.BEAT_7K;
-		}
-
-		static PlayModeSnapshot capture(PlayModeConfig pc) {
-			return capture(pc, Mode.BEAT_7K);
+			this.snapshotMode = Objects.requireNonNull(snapshotMode, "snapshotMode");
 		}
 
 		static PlayModeSnapshot capture(PlayModeConfig pc, Mode mode) {
-			return new PlayModeSnapshot(pc != null ? pc.copyInputs() : null, mode);
+			return new PlayModeSnapshot(pc != null ? pc.copyInputs() : null, Objects.requireNonNull(mode, "mode"));
 		}
 
 		void restore(PlayModeConfig pc) {

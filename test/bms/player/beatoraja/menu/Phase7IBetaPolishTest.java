@@ -89,10 +89,12 @@ public final class Phase7IBetaPolishTest {
 		testSection4ControllerDeviceMemoryDeterministicAssignmentAndSwap();
 		testSection5LiveTestFeedbackAndCaptureMute();
 		testSection6SkinSettingsDirectSelectionAndI18nSimplifiedChinese();
-		System.out.println("Phase7IBetaPolishTest PASSED (" + passedSections + "/6 sections, "
+		testSection7AllModesSidesBackendsRollbackMatrixAndI18nPolish();
+		System.out.println("Phase7IBetaPolishTest PASSED (" + passedSections + "/7 sections, "
 				+ passedChecks + " checks: 60-case dual-col queue matrix, 4x2 cross-device hold merge & MIDI controls, "
 				+ "permanent 1P/2P input split + 1-8 slots + per-device 2-col model, "
-				+ "SP/DP controller memory/hot-plug/swap, live test feedback, SkinSettings direct select + 3-way i18n)");
+				+ "SP/DP controller memory/hot-plug/swap, live test feedback, SkinSettings direct select + 3-way i18n, "
+				+ "50-case mode/side/backend save-failure rollback matrix)");
 	}
 
 	// ============================================================================================
@@ -976,6 +978,127 @@ public final class Phase7IBetaPolishTest {
 				String val = zhProps.getProperty(key);
 				check(val != null && !val.contains("\u6b63\u898f"),
 						"InGameMenu_zh.properties must have zero traditional seiki at key=" + key);
+			}
+			// JA & EN D9 #1011 polish spot checks
+			checkEq("\u30b9\u30ed\u30c3\u30c8", jaProps.getProperty("kc.ui.profileLabel"), "JA kc.ui.profileLabel");
+			checkEq("1P \u00b7 \u6b63\u898f", jaProps.getProperty("kc.ui.side1pTag"), "JA kc.ui.side1pTag");
+			checkEq("1 device bound", enProps.getProperty("kc.ui.boundDeviceSingle"), "EN kc.ui.boundDeviceSingle");
+		} finally {
+			TestFiles.deleteTree(tempDir);
+		}
+		passedSections++;
+	}
+
+	// ============================================================================================
+	// Section 7: 50-Case (Mode x PlaySide x ControllerBackend) Save-Failure Rollback Matrix (#1022/#1025)
+	// ============================================================================================
+
+	private static void testSection7AllModesSidesBackendsRollbackMatrixAndI18nPolish() throws Exception {
+		final Object[][] modeSides = new Object[][] {
+				{ Mode.BEAT_5K, PlaySide.P1, 7 },
+				{ Mode.BEAT_5K, PlaySide.P2, 7 },
+				{ Mode.BEAT_7K, PlaySide.P1, 9 },
+				{ Mode.BEAT_7K, PlaySide.P2, 9 },
+				{ Mode.POPN_9K, PlaySide.P1, 9 },
+				{ Mode.BEAT_10K, PlaySide.P1, 14 },
+				{ Mode.BEAT_14K, PlaySide.P1, 18 },
+				{ Mode.KEYBOARD_24K, PlaySide.P1, 26 },
+				{ Mode.KEYBOARD_24K, PlaySide.P2, 26 },
+				{ Mode.KEYBOARD_24K_DOUBLE, PlaySide.P1, 52 }
+		};
+		final ControllerBackend[] backends = new ControllerBackend[] {
+				ControllerBackend.JINPUT,
+				ControllerBackend.SDL,
+				ControllerBackend.SDL_ASYNC,
+				ControllerBackend.SDL_RAW,
+				ControllerBackend.SDL_RAW_ASYNC
+		};
+
+		Path tempDir = Files.createTempDirectory("phase7i-sec7-");
+		try {
+			Path blockingFile = tempDir.resolve("not-a-directory");
+			Files.writeString(blockingFile, "block-save");
+
+			for (Object[] ms : modeSides) {
+				final Mode mode = (Mode) ms[0];
+				final PlaySide side = (PlaySide) ms[1];
+				final int expectedKeys = (Integer) ms[2];
+				for (ControllerBackend backend : backends) {
+					final String label = mode + "/" + side + "/" + backend;
+					Path caseDir = Files.createDirectories(tempDir.resolve(mode.name() + "_" + side.name() + "_" + backend.name()));
+					try (MenuFixture fx = new MenuFixture(caseDir, "RBUser")) {
+						fx.playerConfig.selectControllerBackend(backend);
+						PlayModeConfig pm = fx.playerConfig.getPlayInputConfig(mode, side);
+						checkEq(expectedKeys, pm.getKeyboardConfig().getKeyAssign().length, label + " initial kb len");
+
+						pm.getKeyboardConfig().getKeyAssign()[0] = Keys.Z;
+						pm.getKeyboardConfig().ensureSecondaryKeyAssign()[0] = Keys.A;
+						ControllerConfig[] ctrls = pm.getController();
+						check(ctrls != null && ctrls.length == mode.player, label + " initial ctrl bank len");
+						for (int c = 0; c < ctrls.length; c++) {
+							ctrls[c].setName("Pad-" + backend.name() + "-" + (c + 1));
+							ctrls[c].getKeyAssign()[0] = 3 + c;
+							ctrls[c].ensureSecondaryKeyAssign()[0] = 7 + c;
+							if (expectedKeys > 5) {
+								ctrls[c].getKeyAssign()[5] = 11 + c;
+								ctrls[c].ensureSecondaryKeyAssign()[5] = 15 + c;
+							}
+						}
+						pm.getMidiConfig().getKeys()[0] = new MidiConfig.Input(MidiConfig.Input.Type.NOTE, 60);
+						pm.getMidiConfig().ensureSecondaryKeys()[0] = new MidiConfig.Input(MidiConfig.Input.Type.NOTE, 62);
+						fx.playerConfig.syncActivePlayInputToSlotBank(mode, side);
+
+						fx.menuState.openModal(false);
+						fx.menuController.openView(View.KEY_CONFIG);
+						KeyConfigMenuController kc = fx.menuController.getKeyConfigMenuController();
+						kc.selectMode(mode);
+						if (PlaySide.supports(mode)) {
+							kc.switchPlaySide(side);
+						}
+
+						// Point playerpath to regular file to force atomic save failure
+						fx.config.setPlayerpath(blockingFile.toString());
+
+						// 1) clearSlot save failure must preserve exact object, backend, all keys, 2nd col, and ctrl names
+						check(!kc.clearSlot(0, DeviceSlot.KEYBOARD), label + " clearSlot fails on unwritable dir");
+						check(kc.isStatusError(), label + " clearSlot sets error status");
+						PlayModeConfig afterClear = fx.playerConfig.getPlayInputConfig(mode, side);
+						check(afterClear == pm, label + " PlayModeConfig must NOT be reconstructed");
+						checkEq(expectedKeys, afterClear.getKeyboardConfig().getKeyAssign().length, label + " kb len preserved");
+						checkEq(Keys.Z, afterClear.getKeyboardConfig().getKeyAssign()[0], label + " kb col1 restored");
+						checkEq(Keys.A, afterClear.getKeyboardConfig().ensureSecondaryKeyAssign()[0], label + " kb col2 restored");
+						ControllerConfig[] afterCtrls = afterClear.getController();
+						check(afterCtrls != null && afterCtrls.length == mode.player, label + " ctrl bank preserved");
+						for (int c = 0; c < afterCtrls.length; c++) {
+							checkEq("Pad-" + backend.name() + "-" + (c + 1), afterCtrls[c].getName(),
+									label + " ctrl[" + c + "] name preserved (backend stayed " + backend + ")");
+							checkEq(3 + c, afterCtrls[c].getKeyAssign()[0], label + " ctrl[" + c + "] col1 restored");
+							checkEq(7 + c, afterCtrls[c].ensureSecondaryKeyAssign()[0], label + " ctrl[" + c + "] col2 restored");
+							if (expectedKeys > 5) {
+								checkEq(11 + c, afterCtrls[c].getKeyAssign()[5], label + " ctrl[" + c + "] key5 col1 restored");
+								checkEq(15 + c, afterCtrls[c].ensureSecondaryKeyAssign()[5], label + " ctrl[" + c + "] key5 col2 restored");
+							}
+						}
+						checkEq(60, afterClear.getMidiConfig().getKeys()[0].value, label + " midi col1 restored");
+						checkEq(62, afterClear.getMidiConfig().ensureSecondaryKeys()[0].value, label + " midi col2 restored");
+
+						// 2) restoreDefaults save failure must also preserve backend and all bindings
+						check(!kc.restoreDefaults(DeviceSlot.KEYBOARD), label + " restoreDefaults fails on unwritable dir");
+						checkEq(Keys.Z, afterClear.getKeyboardConfig().getKeyAssign()[0], label + " restoreDefaults kb col1 restored");
+						checkEq(Keys.A, afterClear.getKeyboardConfig().ensureSecondaryKeyAssign()[0], label + " restoreDefaults kb col2 restored");
+						checkEq("Pad-" + backend.name() + "-1", afterClear.getController()[0].getName(),
+								label + " restoreDefaults ctrl0 name/backend preserved");
+
+						// 3) For DP modes, swapControllerSides save failure must also preserve both controllers & backend
+						if (mode.player == 2) {
+							check(!kc.swapControllerSides(), label + " swapControllerSides fails on unwritable dir");
+							checkEq("Pad-" + backend.name() + "-1", afterClear.getController()[0].getName(),
+									label + " swap rollback ctrl0 name");
+							checkEq("Pad-" + backend.name() + "-2", afterClear.getController()[1].getName(),
+									label + " swap rollback ctrl1 name");
+						}
+					}
+				}
 			}
 		} finally {
 			TestFiles.deleteTree(tempDir);

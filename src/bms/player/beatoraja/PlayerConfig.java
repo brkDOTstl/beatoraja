@@ -435,6 +435,11 @@ public final class PlayerConfig {
 				bank.slots[bank.activeSlot] = live.copyInputs();
 			}
 		}
+		for (int i = 0; i < bank.slots.length; i++) {
+			if (bank.slots[i] != null) {
+				bank.slots[i].selectControllerBackend(controllerBackend, m);
+			}
+		}
 		return bank;
 	}
 
@@ -691,6 +696,18 @@ public final class PlayerConfig {
 		if (rightSideInput != null) {
 			for (int i = 0; i < Math.min(rightSideInput.length, SIDE_MODES.length); i++)
 				if (rightSideInput[i] != null) rightSideInput[i].selectControllerBackend(controllerBackend, SIDE_MODES[i]);
+		}
+		if (keyBindingBanks != null) {
+			for (Map.Entry<String, KeyBindingSlotBank> entry : keyBindingBanks.entrySet()) {
+				final KeyBindingSlotBank bank = entry.getValue();
+				if (bank == null || bank.slots == null) continue;
+				final Mode bankMode = parseModeFromBankKey(entry.getKey());
+				for (PlayModeConfig slotCfg : bank.slots) {
+					if (slotCfg != null) {
+						slotCfg.selectControllerBackend(controllerBackend, bankMode);
+					}
+				}
+			}
 		}
     }
 

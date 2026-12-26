@@ -182,6 +182,11 @@ public final class InGameMenuController {
 		}
 	}
 
+	public enum PlaySettingsPage {
+		SPEED_AND_COVER,
+		JUDGE_AND_CONTROLS
+	}
+
 	public record SettingRow(
 			PlaySettingKey key,
 			SettingGroup group,
@@ -224,6 +229,10 @@ public final class InGameMenuController {
 	private final ModMenuRegistry modMenuRegistry = new ModMenuRegistry();
 
 	private View currentView = View.ROOT;
+	private PlaySettingsPage playSettingsPage = PlaySettingsPage.SPEED_AND_COVER;
+	private boolean rootQuickSpeedOpen;
+	private int rootQuickSpeedFocusIndex = 0;
+	private PlaySettingKey sourcePopoverKey = null;
 	private Mode selectedMode = Mode.BEAT_7K;
 	private SettingTier explicitEditTarget = null; // null = follow resolved saveTarget
 	private SettingTier presetApplyTarget = SettingTier.MODE;
@@ -468,6 +477,10 @@ public final class InGameMenuController {
 	 */
 	public void onMenuModeChanged(MenuInputMode nextMode) {
 		setAdjustMode(false);
+		rootQuickSpeedOpen = false;
+		rootQuickSpeedFocusIndex = 0;
+		playSettingsPage = PlaySettingsPage.SPEED_AND_COVER;
+		sourcePopoverKey = null;
 		randomTrainerMenuController.cancelSwapSelection();
 		clearModDetailAndBumpEpoch();
 		focusedIndex = 0;
@@ -503,7 +516,11 @@ public final class InGameMenuController {
 			clearModDetailAndBumpEpoch();
 		}
 		setAdjustMode(false);
+		sourcePopoverKey = null;
 		syncViewFromMenuState();
+		if (currentView == View.PLAY_SETTINGS) {
+			playSettingsPage = PlaySettingsPage.SPEED_AND_COVER;
+		}
 		focusedIndex = 0;
 		focusChanged = true;
 		dirty = true;
@@ -564,6 +581,9 @@ public final class InGameMenuController {
 			clearModDetailAndBumpEpoch();
 		}
 		setAdjustMode(false);
+		rootQuickSpeedOpen = false;
+		rootQuickSpeedFocusIndex = 0;
+		sourcePopoverKey = null;
 		clearStatus();
 		// Normalize sub-layer stack: ROOT = depth 1, any tab = depth 2.
 		while (state.getTopSubLayer() != null) {
@@ -581,6 +601,7 @@ public final class InGameMenuController {
 			} else {
 				state.setDraggablePanelActive(false);
 				if (resolved == View.PLAY_SETTINGS) {
+					playSettingsPage = PlaySettingsPage.SPEED_AND_COVER;
 					syncInitialMode();
 				} else if (resolved == View.RANDOM_TRAINER) {
 					randomTrainerMenuController.onOpened();
@@ -601,9 +622,96 @@ public final class InGameMenuController {
 		openView(View.SKIN_SETTINGS);
 	}
 
+	public PlaySettingsPage getPlaySettingsPage() {
+		return playSettingsPage;
+	}
+
+	public void setPlaySettingsPage(PlaySettingsPage page) {
+		if (page == null || page == playSettingsPage) {
+			return;
+		}
+		playSettingsPage = page;
+		sourcePopoverKey = null;
+		setAdjustMode(false);
+		focusedIndex = page == PlaySettingsPage.SPEED_AND_COVER ? 0 : SettingGroup.SPEED_AND_COVER.keys().size();
+		focusChanged = true;
+		dirty = true;
+	}
+
+	public void openPlaySettingsPage(PlaySettingsPage page) {
+		final PlaySettingsPage targetPage = page != null ? page : PlaySettingsPage.SPEED_AND_COVER;
+		openView(View.PLAY_SETTINGS);
+		if (currentView == View.PLAY_SETTINGS) {
+			playSettingsPage = targetPage;
+			sourcePopoverKey = null;
+			focusedIndex = targetPage == PlaySettingsPage.SPEED_AND_COVER ? 0 : SettingGroup.SPEED_AND_COVER.keys().size();
+			focusChanged = true;
+			dirty = true;
+		}
+	}
+
+	public boolean isRootQuickSpeedOpen() {
+		return rootQuickSpeedOpen;
+	}
+
+	public int getRootQuickSpeedFocusIndex() {
+		return rootQuickSpeedFocusIndex;
+	}
+
+	public void setRootQuickSpeedOpen(boolean open) {
+		if (rootQuickSpeedOpen != open) {
+			rootQuickSpeedOpen = open;
+			rootQuickSpeedFocusIndex = 0;
+			dirty = true;
+		}
+	}
+
+	public void toggleRootQuickSpeed() {
+		setRootQuickSpeedOpen(!rootQuickSpeedOpen);
+	}
+
+	public PlaySettingKey getSourcePopoverKey() {
+		return sourcePopoverKey;
+	}
+
+	public void toggleSourcePopover(PlaySettingKey key) {
+		final PlaySettingKey next = (key == null || key == sourcePopoverKey) ? null : key;
+		if (sourcePopoverKey != next) {
+			sourcePopoverKey = next;
+			dirty = true;
+		}
+	}
+
+	public void closeSourcePopover() {
+		if (sourcePopoverKey != null) {
+			sourcePopoverKey = null;
+			dirty = true;
+		}
+	}
+
+	public boolean hasAnySessionOverrides() {
+		for (SettingRow row : getSettingRows()) {
+			if (row.hasSessionOverride()) {
+				return true;
+			}
+		}
+		return false;
+	}
+
 	private boolean consumePendingBackInteraction() {
 		if (adjustMode) {
 			setAdjustMode(false);
+			dirty = true;
+			return true;
+		}
+		if (getCurrentView() == View.ROOT && rootQuickSpeedOpen) {
+			rootQuickSpeedOpen = false;
+			rootQuickSpeedFocusIndex = 0;
+			dirty = true;
+			return true;
+		}
+		if (getCurrentView() == View.PLAY_SETTINGS && sourcePopoverKey != null) {
+			sourcePopoverKey = null;
 			dirty = true;
 			return true;
 		}
@@ -638,6 +746,10 @@ public final class InGameMenuController {
 		}
 		final InGameMenuState.EscLayerResult result = state.handleBack();
 		syncViewFromMenuState();
+		sourcePopoverKey = null;
+		if (currentView == View.PLAY_SETTINGS) {
+			playSettingsPage = PlaySettingsPage.SPEED_AND_COVER;
+		}
 		focusedIndex = 0;
 		focusChanged = true;
 		dirty = true;
@@ -654,6 +766,10 @@ public final class InGameMenuController {
 		randomTrainerMenuController.cancelSwapSelection();
 		clearModDetailAndBumpEpoch();
 		setAdjustMode(false);
+		rootQuickSpeedOpen = false;
+		rootQuickSpeedFocusIndex = 0;
+		playSettingsPage = PlaySettingsPage.SPEED_AND_COVER;
+		sourcePopoverKey = null;
 		final InGameMenuState state = main.getInGameMenuState();
 		if (state != null) {
 			state.close();
@@ -1944,6 +2060,10 @@ public final class InGameMenuController {
 	}
 
 	private void handleRootNav(InGameMenuState.PrePlayNavAction action) {
+		if (rootQuickSpeedOpen) {
+			handleRootQuickSpeedNav(action);
+			return;
+		}
 		final List<RootAction> actions = getRootActions();
 		if (actions.isEmpty()) {
 			return;
@@ -1965,6 +2085,25 @@ public final class InGameMenuController {
 				} else {
 					setStatus(selected.hint().isEmpty() ? MenuI18n.t("common.optionUnavailable") : selected.hint(), true);
 				}
+			}
+			default -> {
+			}
+		}
+	}
+
+	private void handleRootQuickSpeedNav(InGameMenuState.PrePlayNavAction action) {
+		switch (action) {
+			case UP, DOWN -> {
+				rootQuickSpeedFocusIndex = rootQuickSpeedFocusIndex == 0 ? 1 : 0;
+				focusChanged = true;
+				dirty = true;
+			}
+			case LEFT -> stepSetting(rootQuickSpeedFocusIndex == 0 ? PlaySettingKey.HISPEED : PlaySettingKey.DURATION, -1);
+			case RIGHT -> stepSetting(rootQuickSpeedFocusIndex == 0 ? PlaySettingKey.HISPEED : PlaySettingKey.DURATION, 1);
+			case CONFIRM -> {
+				rootQuickSpeedOpen = false;
+				rootQuickSpeedFocusIndex = 0;
+				dirty = true;
 			}
 			default -> {
 			}
@@ -2079,12 +2218,20 @@ public final class InGameMenuController {
 		switch (action) {
 			case UP -> {
 				setAdjustMode(false);
+				sourcePopoverKey = null;
 				focusedIndex = Math.floorMod(focusedIndex - 1, rows.size());
+				playSettingsPage = focusedIndex < SettingGroup.SPEED_AND_COVER.keys().size()
+						? PlaySettingsPage.SPEED_AND_COVER
+						: PlaySettingsPage.JUDGE_AND_CONTROLS;
 				focusChanged = true;
 			}
 			case DOWN -> {
 				setAdjustMode(false);
+				sourcePopoverKey = null;
 				focusedIndex = Math.floorMod(focusedIndex + 1, rows.size());
+				playSettingsPage = focusedIndex < SettingGroup.SPEED_AND_COVER.keys().size()
+						? PlaySettingsPage.SPEED_AND_COVER
+						: PlaySettingsPage.JUDGE_AND_CONTROLS;
 				focusChanged = true;
 			}
 			case LEFT -> stepSetting(focusedKey, -1);

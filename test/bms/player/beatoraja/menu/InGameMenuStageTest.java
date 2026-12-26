@@ -171,28 +171,46 @@ public final class InGameMenuStageTest extends ApplicationAdapter {
 					"missing primary sidebar menu entries");
 			verifyZeroClippedSidebarNavButtons("EN:ROOT");
 			captureScreenshot("en-dark-01-root-dashboard.png");
+
+			// Phase 7G: Overview Quick-Speed drawer + Judge Timing shortcut (Real-GL)
+			checkRootQuickSpeedAndJudgeShortcut(main, state);
+
 			clickByName("PLAY_SETTINGS");
 			check(controller.getCurrentView() == InGameMenuController.View.PLAY_SETTINGS, "settings click");
+			clickByNameScrolled("PLAY_TAB_SPEED");
+			scrollToTop();
+			checkNoClippedButtonsOrMissingGlyphs("EN_DARK:PLAY_SETTINGS_SPEED");
+			if (targetWidth >= 1024 && targetHeight >= 720) {
+				verifyPlaySettingsFirstScreenPageFlip("EN_DARK:PLAY_SETTINGS_SPEED");
+			}
 			captureScreenshot("en-dark-02-play-settings.png");
 
 			// Phase 7F: SmoothSlider continuous drag on PLAY_SLIDER_HISPEED (instance survives drag without rebuild!)
 			checkPlayHispeedSliderDrag(main);
 
-			// Phase 7F.3: Click-to-type NumericInput + fine-step -/+ + ESC cancel on PLAY_SETTINGS
+			// Phase 7F.3 + 7F.6 + 7G: Click-to-type NumericInput + fine-step + Page 1/Page 2 tabs + PLAY_PAGE_FLIP
 			checkPlaySettingsNumericInputAndFineSteps(main, state);
 
-			// Wide 2-col PLAY_SETTINGS fits Speed & Cover (rows 0..13) on screen 1; step down into Controls & Abort to verify scroll.
+			// Phase 7G: DOWN nav from row 0 across row 14 auto-syncs SPEED_AND_COVER -> JUDGE_AND_CONTROLS!
+			controller.setPlaySettingsPage(InGameMenuController.PlaySettingsPage.SPEED_AND_COVER);
+			overlay.draw();
 			ScrollPane scroll = (ScrollPane) stage.getScrollFocus();
 			for (int i = 0; i < 21; i++) {
 				controller.handleNavAction(InGameMenuState.PrePlayNavAction.DOWN);
 				overlay.draw();
 				scroll = (ScrollPane) stage.getScrollFocus();
-				if (controller.getFocusedIndex() >= 18 && scroll.getScrollY() > 0f) {
+				if (controller.getFocusedIndex() >= 18) {
 					break;
 				}
 			}
-			check(scroll.getScrollY() > 0f, "focus did not scroll (focusedIndex=" + controller.getFocusedIndex()
-					+ ", maxY=" + scroll.getMaxY() + ")");
+			check(controller.getPlaySettingsPage() == InGameMenuController.PlaySettingsPage.JUDGE_AND_CONTROLS
+					&& controller.getFocusedIndex() >= 14,
+					"DOWN nav must auto-sync PLAY_SETTINGS to JUDGE_AND_CONTROLS (page="
+							+ controller.getPlaySettingsPage() + ", focused=" + controller.getFocusedIndex() + ")");
+			if (scroll.getMaxY() > 1f) {
+				check(scroll.getScrollY() > 0f, "focus did not scroll when scrollable (focusedIndex="
+						+ controller.getFocusedIndex() + ", maxY=" + scroll.getMaxY() + ")");
+			}
 			String label = controller.getSettingRows().get(controller.getFocusedIndex()).label();
 			Actor focused = visible().stream().filter(a -> a instanceof Label l && l.getText().toString().equals(label))
 					.findFirst().orElseThrow();
@@ -208,6 +226,8 @@ public final class InGameMenuStageTest extends ApplicationAdapter {
 			main.toggleInGameMenu();
 			check(!controller.isAdjustMode() && controller.getCurrentView() == InGameMenuController.View.PLAY_SETTINGS,
 					"ESC skipped a layer");
+			controller.setPlaySettingsPage(InGameMenuController.PlaySettingsPage.SPEED_AND_COVER);
+			overlay.draw();
 
 			// Phase 7F: Dual-column 1-click direct cross-view switching without returning through ROOT!
 			clickByName("RANDOM_TRAINER");
@@ -1004,19 +1024,24 @@ public final class InGameMenuStageTest extends ApplicationAdapter {
 		check(rt.toggleLockAtSlot(0, 1), "lock slot 1='6' before live lang/theme switch");
 
 		clickByName("PLAY_SETTINGS");
+		controller.setPlaySettingsPage(InGameMenuController.PlaySettingsPage.SPEED_AND_COVER);
+		overlay.draw();
 		ScrollPane playScroll = (ScrollPane) stage.getScrollFocus();
-		for (int i = 0; i < 21; i++) {
+		for (int i = 0; i < 13; i++) {
 			controller.handleNavAction(InGameMenuState.PrePlayNavAction.DOWN);
 			overlay.draw();
 			playScroll = (ScrollPane) stage.getScrollFocus();
-			if (controller.getFocusedIndex() >= 18 && playScroll.getScrollY() > 0f) {
+			if (playScroll.getScrollY() > 0f) {
 				break;
 			}
 		}
 		float scrollBeforeLang = playScroll.getScrollY();
 		int focusBeforeLang = controller.getFocusedIndex();
-		check(scrollBeforeLang > 0f, "PLAY_SETTINGS scrolled before live language switch (focusedIndex="
-				+ focusBeforeLang + ", maxY=" + playScroll.getMaxY() + ")");
+		InGameMenuController.PlaySettingsPage pageBeforeLang = controller.getPlaySettingsPage();
+		if (playScroll.getMaxY() > 2f) {
+			check(scrollBeforeLang > 0f, "PLAY_SETTINGS scrolled before live language switch (focusedIndex="
+					+ focusBeforeLang + ", maxY=" + playScroll.getMaxY() + ")");
+		}
 		controller.setMenuLanguage("JA");
 		overlay.draw();
 		ScrollPane playScrollAfterLang = (ScrollPane) stage.getScrollFocus();
@@ -1024,15 +1049,16 @@ public final class InGameMenuStageTest extends ApplicationAdapter {
 				"live EN -> JA switch preserved PLAY_SETTINGS scrollY (before=" + scrollBeforeLang
 						+ ", after=" + playScrollAfterLang.getScrollY() + ")");
 		check(controller.getCurrentView() == InGameMenuController.View.PLAY_SETTINGS
-				&& controller.getFocusedIndex() == focusBeforeLang,
-				"live EN -> JA switch preserved view and focus");
+				&& controller.getFocusedIndex() == focusBeforeLang
+				&& controller.getPlaySettingsPage() == pageBeforeLang,
+				"live EN -> JA switch preserved view, page, and focus");
 		check("3617425".equals(RandomTrainerConfig.formatLaneDigits(rt.getEffectiveFixedLanes(0)))
 				&& rt.getEffectiveLockedPositions(0)[1] == 5,
 				"live EN -> JA switch preserved key-order and locks");
 		verifyZeroClippedSidebarNavButtons("JA:PLAY_SETTINGS");
 		checkNoClippedButtonsOrMissingGlyphs("JA_DARK:PLAY_SETTINGS");
 
-		// Also verify live EN -> ZH switch preserves scrollY, view, focus, key-order & locks!
+		// Also verify live EN -> ZH switch preserves scrollY, view, page, focus, key-order & locks!
 		controller.setMenuLanguage("EN");
 		overlay.draw();
 		float scrollBeforeZh = ((ScrollPane) stage.getScrollFocus()).getScrollY();
@@ -1043,8 +1069,9 @@ public final class InGameMenuStageTest extends ApplicationAdapter {
 				"live EN -> ZH switch preserved PLAY_SETTINGS scrollY (before=" + scrollBeforeZh
 						+ ", after=" + playScrollAfterZh.getScrollY() + ")");
 		check(controller.getCurrentView() == InGameMenuController.View.PLAY_SETTINGS
-				&& controller.getFocusedIndex() == focusBeforeLang,
-				"live EN -> ZH switch preserved view and focus");
+				&& controller.getFocusedIndex() == focusBeforeLang
+				&& controller.getPlaySettingsPage() == pageBeforeLang,
+				"live EN -> ZH switch preserved view, page, and focus");
 		check("3617425".equals(RandomTrainerConfig.formatLaneDigits(rt.getEffectiveFixedLanes(0)))
 				&& rt.getEffectiveLockedPositions(0)[1] == 5,
 				"live EN -> ZH switch preserved key-order and locks");
@@ -1067,16 +1094,28 @@ public final class InGameMenuStageTest extends ApplicationAdapter {
 		check(Math.abs(playScrollAfter.getScrollY() - scrollBeforeTheme) < 1.5f,
 				"theme toggle preserved PLAY_SETTINGS scrollY (before=" + scrollBeforeTheme
 						+ ", after=" + playScrollAfter.getScrollY() + ")");
+		clickByNameScrolled("PLAY_TAB_SPEED");
 		scrollToTop();
 		checkNoClippedButtonsOrMissingGlyphs("EN_LIGHT:PLAY_SETTINGS");
 		captureScreenshot("en-light-02-play-settings.png");
 
-		// EN Light Root
+		clickByNameScrolled("PLAY_TAB_JUDGE");
+		scrollToTop();
+		checkNoClippedButtonsOrMissingGlyphs("EN_LIGHT:PLAY_SETTINGS_JUDGE");
+		captureScreenshot("en-light-02b-play-settings-judge.png");
+		clickByNameScrolled("PLAY_TAB_SPEED");
+
+		// EN Light Root + Quick Speed
 		clickByName("MENU_BACK");
 		check(controller.getCurrentView() == InGameMenuController.View.ROOT, "returned to EN Light ROOT");
 		verifyZeroClippedSidebarNavButtons("EN_LIGHT:ROOT");
 		checkNoClippedButtonsOrMissingGlyphs("EN_LIGHT:ROOT");
 		captureScreenshot("en-light-01-root-dashboard.png");
+		clickByNameScrolled("ROOT_BTN_QUICK_SPEED");
+		scrollToTop();
+		checkNoClippedButtonsOrMissingGlyphs("EN_LIGHT:ROOT_QUICKSPEED");
+		captureScreenshot("en-light-01b-overview-quickspeed.png");
+		clickByNameScrolled("ROOT_QUICK_SPEED_DONE");
 
 		// EN Light Random Trainer: 7K 3617425, 7K LCK+GRP, 7K+SC, 24K Piano
 		clickByName("RANDOM_TRAINER");
@@ -1147,6 +1186,22 @@ public final class InGameMenuStageTest extends ApplicationAdapter {
 		verifyZeroClippedSidebarNavButtons("JA_LIGHT:ROOT");
 		checkNoClippedButtonsOrMissingGlyphs("JA_LIGHT:ROOT");
 		captureScreenshot("ja-light-01-root-dashboard.png");
+		clickByNameScrolled("ROOT_BTN_QUICK_SPEED");
+		scrollToTop();
+		checkNoClippedButtonsOrMissingGlyphs("JA_LIGHT:ROOT_QUICKSPEED");
+		captureScreenshot("ja-light-01b-overview-quickspeed.png");
+		clickByNameScrolled("ROOT_QUICK_SPEED_DONE");
+
+		clickByName("PLAY_SETTINGS");
+		clickByNameScrolled("PLAY_TAB_SPEED");
+		scrollToTop();
+		checkNoClippedButtonsOrMissingGlyphs("JA_LIGHT:PLAY_SETTINGS");
+		captureScreenshot("ja-light-02-play-settings.png");
+		clickByNameScrolled("PLAY_TAB_JUDGE");
+		scrollToTop();
+		checkNoClippedButtonsOrMissingGlyphs("JA_LIGHT:PLAY_SETTINGS_JUDGE");
+		captureScreenshot("ja-light-02b-play-settings-judge.png");
+		clickByNameScrolled("PLAY_TAB_SPEED");
 
 		clickByName("SYSTEM_SETTINGS");
 		clickByName("SYSTEM_TAB_DISPLAY");
@@ -1172,6 +1227,17 @@ public final class InGameMenuStageTest extends ApplicationAdapter {
 		main.getPlayerConfig().setRandom(prevLightRandom);
 		clickByNameScrolled("RT_RESET_ALL");
 
+		clickByName("PLAY_SETTINGS");
+		clickByNameScrolled("PLAY_TAB_SPEED");
+		scrollToTop();
+		checkNoClippedButtonsOrMissingGlyphs("JA_DARK:PLAY_SETTINGS");
+		captureScreenshot("ja-dark-02-play-settings.png");
+		clickByNameScrolled("PLAY_TAB_JUDGE");
+		scrollToTop();
+		checkNoClippedButtonsOrMissingGlyphs("JA_DARK:PLAY_SETTINGS_JUDGE");
+		captureScreenshot("ja-dark-02b-play-settings-judge.png");
+		clickByNameScrolled("PLAY_TAB_SPEED");
+
 		clickByName("SYSTEM_SETTINGS");
 		clickByName("SYSTEM_TAB_DISPLAY");
 		checkNoClippedButtonsOrMissingGlyphs("JA_DARK:SYSTEM_SETTINGS");
@@ -1181,6 +1247,11 @@ public final class InGameMenuStageTest extends ApplicationAdapter {
 		verifyZeroClippedSidebarNavButtons("JA_DARK:ROOT");
 		checkNoClippedButtonsOrMissingGlyphs("JA_DARK:ROOT");
 		captureScreenshot("ja-dark-01-root-dashboard.png");
+		clickByNameScrolled("ROOT_BTN_QUICK_SPEED");
+		scrollToTop();
+		checkNoClippedButtonsOrMissingGlyphs("JA_DARK:ROOT_QUICKSPEED");
+		captureScreenshot("ja-dark-01b-overview-quickspeed.png");
+		clickByNameScrolled("ROOT_QUICK_SPEED_DONE");
 
 		// 4) ZH Light (Day E) & ZH Dark (Dusk F) full module verification + 1280x720 captures!
 		captureZhLightAndDarkShowcase(main, state, stageModel, rt, prevLightRandom);
@@ -1255,17 +1326,28 @@ public final class InGameMenuStageTest extends ApplicationAdapter {
 		}
 		check(controller.isLightMenuTheme(), "ZH showcase starts in Light (Day E)");
 
-		// 01 Overview
+		// 01 Overview + Quick Speed
 		clickByName("NAV_ROOT");
 		verifyZeroClippedSidebarNavButtons("ZH_LIGHT:ROOT");
 		checkNoClippedButtonsOrMissingGlyphs("ZH_LIGHT:ROOT");
 		captureScreenshot("zh-light-01-overview.png");
+		clickByNameScrolled("ROOT_BTN_QUICK_SPEED");
+		scrollToTop();
+		checkNoClippedButtonsOrMissingGlyphs("ZH_LIGHT:ROOT_QUICKSPEED");
+		captureScreenshot("zh-light-01b-overview-quickspeed.png");
+		clickByNameScrolled("ROOT_QUICK_SPEED_DONE");
 
-		// 02 Play Settings
+		// 02 Play Settings (Page 1 Speed & Cover + Page 2 Judge & Controls)
 		clickByName("PLAY_SETTINGS");
+		clickByNameScrolled("PLAY_TAB_SPEED");
 		scrollToTop();
 		checkNoClippedButtonsOrMissingGlyphs("ZH_LIGHT:PLAY_SETTINGS");
 		captureScreenshot("zh-light-02-play-settings.png");
+		clickByNameScrolled("PLAY_TAB_JUDGE");
+		scrollToTop();
+		checkNoClippedButtonsOrMissingGlyphs("ZH_LIGHT:PLAY_SETTINGS_JUDGE");
+		captureScreenshot("zh-light-02b-play-settings-judge.png");
+		clickByNameScrolled("PLAY_TAB_SPEED");
 
 		// 03 RT 7K 3617425
 		clickByName("RANDOM_TRAINER");
@@ -1370,16 +1452,27 @@ public final class InGameMenuStageTest extends ApplicationAdapter {
 		clickByName("MENU_THEME_TOGGLE");
 		check(!controller.isLightMenuTheme(), "switched to ZH Dark (Dusk F)");
 
-		// 01 Overview (Dark)
+		// 01 Overview + Quick Speed (Dark)
 		verifyZeroClippedSidebarNavButtons("ZH_DARK:ROOT");
 		checkNoClippedButtonsOrMissingGlyphs("ZH_DARK:ROOT");
 		captureScreenshot("zh-dark-01-overview.png");
+		clickByNameScrolled("ROOT_BTN_QUICK_SPEED");
+		scrollToTop();
+		checkNoClippedButtonsOrMissingGlyphs("ZH_DARK:ROOT_QUICKSPEED");
+		captureScreenshot("zh-dark-01b-overview-quickspeed.png");
+		clickByNameScrolled("ROOT_QUICK_SPEED_DONE");
 
-		// 02 Play Settings (Dark)
+		// 02 Play Settings (Dark: Page 1 Speed & Cover + Page 2 Judge & Controls)
 		clickByName("PLAY_SETTINGS");
+		clickByNameScrolled("PLAY_TAB_SPEED");
 		scrollToTop();
 		checkNoClippedButtonsOrMissingGlyphs("ZH_DARK:PLAY_SETTINGS");
 		captureScreenshot("zh-dark-02-play-settings.png");
+		clickByNameScrolled("PLAY_TAB_JUDGE");
+		scrollToTop();
+		checkNoClippedButtonsOrMissingGlyphs("ZH_DARK:PLAY_SETTINGS_JUDGE");
+		captureScreenshot("zh-dark-02b-play-settings-judge.png");
+		clickByNameScrolled("PLAY_TAB_SPEED");
 
 		// 03 RT 7K 3617425 (Dark)
 		clickByName("RANDOM_TRAINER");
@@ -1579,6 +1672,111 @@ public final class InGameMenuStageTest extends ApplicationAdapter {
 				List.of(new ModMenuRegistry.ModGroup("g1", "Core Settings", items)), backend, null));
 	}
 
+	private void checkRootQuickSpeedAndJudgeShortcut(MainController main, InGameMenuState state) {
+		SettingsResolver resolver = main.createSettingsResolver();
+		Mode mode = controller.getActiveMode();
+		String skinPath = "skin/menu-test.json";
+		int origDuration = (Integer) resolver.effectiveValue(PlaySettingKey.DURATION, mode, skinPath);
+
+		check(controller.getCurrentView() == InGameMenuController.View.ROOT && !controller.isRootQuickSpeedOpen(),
+				"7G starts on View.ROOT with Quick Speed closed");
+		clickByNameScrolled("ROOT_BTN_QUICK_SPEED");
+		check(controller.isRootQuickSpeedOpen() && findVisibleByName("ROOT_QUICK_SPEED_CARD") != null,
+				"7G ROOT_BTN_QUICK_SPEED opens ROOT_QUICK_SPEED_CARD");
+		scrollToTop();
+		checkNoClippedButtonsOrMissingGlyphs("EN_DARK:ROOT_QUICKSPEED");
+		captureScreenshot("en-dark-01b-overview-quickspeed.png");
+
+		typeIntoNumericInput("ROOT_QS_INPUT_DURATION", "290", true, state);
+		int durAfter = (Integer) resolver.effectiveValue(PlaySettingKey.DURATION, mode, skinPath);
+		check(durAfter == 484, "7G ROOT_QS_INPUT_DURATION GN 290 expected 484ms, got " + durAfter);
+		controller.setSettingValue(PlaySettingKey.DURATION, origDuration);
+		overlay.draw();
+
+		// T835 #1000: defaultSaveTarget=SESSION + explicitEditTarget=GLOBAL (shadowed by MODE) ->
+		// ROOT_QS_TITLE shows GLOBAL (never SESSION!), ROOT_QS_TARGET_DURATION shows GLOBAL, ROOT_QS_SHADOW_DURATION visible!
+		SettingTier origDefaultSave = controller.getDefaultSaveTarget();
+		SettingTier origExplicitEdit = controller.getExplicitEditTarget();
+		try {
+			controller.setExplicitEditTarget(SettingTier.MODE);
+			controller.setSettingValue(PlaySettingKey.DURATION, 467);
+			controller.setDefaultSaveTarget(SettingTier.SESSION);
+			controller.setExplicitEditTarget(SettingTier.GLOBAL);
+			overlay.draw();
+
+			Actor qsTitleActor = findVisibleByName("ROOT_QS_TITLE");
+			check(qsTitleActor instanceof Label, "#1000 ROOT_QS_TITLE must be visible Label");
+			String qsTitleText = ((Label) qsTitleActor).getText().toString();
+			String expectedGlobal = InGameMenuController.formatExplicitEditTarget(SettingTier.GLOBAL);
+			String sessionLabel = InGameMenuController.formatDefaultSaveTarget(SettingTier.SESSION);
+			check(qsTitleText.contains(expectedGlobal) && !qsTitleText.contains(sessionLabel),
+					"#1000 ROOT_QS_TITLE must show explicit GLOBAL ('" + expectedGlobal
+							+ "') and NOT SESSION ('" + sessionLabel + "'), got: '" + qsTitleText + "'");
+
+			Actor qsTargetDur = findVisibleByName("ROOT_QS_TARGET_DURATION");
+			check(qsTargetDur instanceof Label, "#1000 ROOT_QS_TARGET_DURATION must be visible Label");
+			String targetText = ((Label) qsTargetDur).getText().toString();
+			check(targetText.contains(MenuI18n.t("ui.play.pill.global")),
+					"#1000 ROOT_QS_TARGET_DURATION must reflect Global write target, got: '" + targetText + "'");
+
+			Actor qsShadowDur = findVisibleByName("ROOT_QS_SHADOW_DURATION");
+			check(qsShadowDur instanceof Label && !((Label) qsShadowDur).getText().toString().isBlank(),
+					"#1000 ROOT_QS_SHADOW_DURATION must be visible when MODE shadows explicit GLOBAL");
+			checkNoClippedButtonsOrMissingGlyphs("EN_DARK:ROOT_QUICKSPEED_GLOBAL_SHADOW");
+		} finally {
+			controller.setExplicitEditTarget(SettingTier.MODE);
+			controller.setSettingValue(PlaySettingKey.DURATION, origDuration);
+			controller.setDefaultSaveTarget(origDefaultSave);
+			controller.setExplicitEditTarget(origExplicitEdit);
+			overlay.draw();
+		}
+
+		// handleBackAction() closes Quick Speed while keeping View.ROOT open!
+		InGameMenuState.EscLayerResult backRes = controller.handleBackAction();
+		overlay.draw();
+		check(backRes == InGameMenuState.EscLayerResult.NONE
+				&& !controller.isRootQuickSpeedOpen()
+				&& state.isOpen()
+				&& controller.getCurrentView() == InGameMenuController.View.ROOT,
+				"7G handleBackAction() closes Quick Speed drawer while keeping View.ROOT open");
+
+		// ROOT_BTN_JUDGE_TIMING jumps straight to PLAY_SETTINGS Page 2 (JUDGE_AND_CONTROLS)
+		clickByNameScrolled("ROOT_BTN_JUDGE_TIMING");
+		check(controller.getCurrentView() == InGameMenuController.View.PLAY_SETTINGS
+				&& controller.getPlaySettingsPage() == InGameMenuController.PlaySettingsPage.JUDGE_AND_CONTROLS
+				&& controller.getFocusedIndex() >= 14,
+				"7G ROOT_BTN_JUDGE_TIMING opens PLAY_SETTINGS on JUDGE_AND_CONTROLS (focused="
+						+ controller.getFocusedIndex() + ")");
+		scrollToTop();
+		checkNoClippedButtonsOrMissingGlyphs("EN_DARK:PLAY_SETTINGS_JUDGE");
+		captureScreenshot("en-dark-02b-play-settings-judge.png");
+
+		// Return to ROOT cleanly so subsequent PLAY_SETTINGS entry starts from Page 1
+		clickByName("MENU_BACK");
+		check(controller.getCurrentView() == InGameMenuController.View.ROOT && state.isOpen(),
+				"7G MENU_BACK returns from JUDGE_AND_CONTROLS to ROOT");
+	}
+
+	private void verifyPlaySettingsFirstScreenPageFlip(String ctx) {
+		ScrollPane sp = (ScrollPane) stage.getScrollFocus();
+		check(sp != null, ctx + " ScrollPane missing");
+		sp.validate();
+		check(sp.getScrollY() <= 0.5f, ctx + " expected scrollY == 0, got " + sp.getScrollY());
+		Actor band = findVisibleByName("PLAY_PAGE_BAND");
+		Actor flip = findVisibleByName("PLAY_PAGE_FLIP");
+		check(band != null && flip != null, ctx + " PLAY_PAGE_BAND and PLAY_PAGE_FLIP must be visible");
+		Vector2 spBot = sp.localToStageCoordinates(new Vector2(0f, 0f));
+		Vector2 spTop = sp.localToStageCoordinates(new Vector2(0f, sp.getHeight()));
+		for (Actor a : new Actor[] { band, flip }) {
+			Vector2 aBot = a.localToStageCoordinates(new Vector2(0f, 0f));
+			Vector2 aTop = a.localToStageCoordinates(new Vector2(0f, a.getHeight()));
+			check(aBot.y >= spBot.y - 1f && aTop.y <= spTop.y + 1f,
+					ctx + " #998 " + a.getName() + " must fit in first screen at scrollY=0 (actor=["
+							+ aBot.y + ", " + aTop.y + "], scrollPane=[" + spBot.y + ", " + spTop.y
+							+ "], maxY=" + sp.getMaxY() + ")");
+		}
+	}
+
 	private void checkPlayHispeedSliderDrag(MainController main) {
 		SettingsResolver resolver = main.createSettingsResolver();
 		float before = (Float) resolver.effectiveValue(PlaySettingKey.HISPEED, controller.getActiveMode(), "skin/menu-test.json");
@@ -1639,10 +1837,40 @@ public final class InGameMenuStageTest extends ApplicationAdapter {
 		float lc = (Float) resolver.effectiveValue(PlaySettingKey.LANECOVER, mode, skinPath);
 		check(Math.abs(lc - 0.305f) < 0.0005f, "7F.3 PLAY_INPUT_LANECOVER expected 0.305, got " + lc);
 
-		// 4) PLAY_INPUT_JUDGETIMING -> "-12" + ENTER -> -12
+		// 3B) T835 #998: Inline Source Popover (PLAY_SOURCE_HISPEED -> PLAY_SOURCE_POPOVER -> PLAY_ROW_CLOSE)
+		clickByNameScrolled("PLAY_SOURCE_HISPEED");
+		check(controller.getSourcePopoverKey() == PlaySettingKey.HISPEED
+				&& findVisibleByName("PLAY_SOURCE_POPOVER") != null
+				&& findVisibleByName("PLAY_ROW_FOLLOW") != null
+				&& findVisibleByName("PLAY_ROW_DEFAULT") != null
+				&& findVisibleByName("PLAY_ROW_CLOSE") != null,
+				"#998 clicking PLAY_SOURCE_HISPEED opens PLAY_SOURCE_POPOVER with FOLLOW/DEFAULT/CLOSE");
+		checkNoClippedButtonsOrMissingGlyphs("PLAY_SETTINGS:SOURCE_POPOVER");
+		clickByNameScrolled("PLAY_ROW_CLOSE");
+		check(controller.getSourcePopoverKey() == null
+				&& findVisibleByName("PLAY_SOURCE_POPOVER") == null
+				&& controller.getCurrentView() == InGameMenuController.View.PLAY_SETTINGS,
+				"#998 clicking PLAY_ROW_CLOSE dismisses PLAY_SOURCE_POPOVER cleanly while staying on PLAY_SETTINGS");
+
+		// 4) Phase 7G: Switch to Page 2 (PLAY_TAB_JUDGE) -> verify page, focusedIndex >= 14, PLAY_JUDGE_SUMMARY_CARD -> edit JUDGETIMING -> flip back via PLAY_PAGE_FLIP
+		clickByNameScrolled("PLAY_TAB_JUDGE");
+		check(controller.getPlaySettingsPage() == InGameMenuController.PlaySettingsPage.JUDGE_AND_CONTROLS
+				&& controller.getFocusedIndex() >= 14,
+				"7G PLAY_TAB_JUDGE switches to JUDGE_AND_CONTROLS with focusedIndex >= 14 (got "
+						+ controller.getFocusedIndex() + ")");
+		check(findVisibleByName("PLAY_JUDGE_SUMMARY_CARD") != null,
+				"7G PLAY_JUDGE_SUMMARY_CARD must be visible on Page 2");
+		checkNoClippedButtonsOrMissingGlyphs("PLAY_SETTINGS:PAGE_JUDGE");
+
 		typeIntoNumericInput("PLAY_INPUT_JUDGETIMING", "-12", true, state);
 		int jt = (Integer) resolver.effectiveValue(PlaySettingKey.JUDGETIMING, mode, skinPath);
 		check(jt == -12, "7F.3 PLAY_INPUT_JUDGETIMING expected -12, got " + jt);
+
+		clickByNameScrolled("PLAY_PAGE_FLIP");
+		check(controller.getPlaySettingsPage() == InGameMenuController.PlaySettingsPage.SPEED_AND_COVER
+				&& controller.getFocusedIndex() < 14
+				&& controller.getSettingRows().size() == 21,
+				"7G PLAY_PAGE_FLIP returns to SPEED_AND_COVER with focusedIndex < 14 and total rows == 21");
 
 		// Restore original play settings cleanly for deterministic subsequent assertions/screenshots
 		controller.setSettingValue(PlaySettingKey.HISPEED, origHispeed);

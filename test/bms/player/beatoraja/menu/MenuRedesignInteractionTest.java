@@ -138,8 +138,9 @@ public final class MenuRedesignInteractionTest {
 		testSection10Phase7F3HiDpiScalingTextInputGuardAndNumericInput();
 		testSection11Phase7F4ScoringRulesSelectRivalAndTargetController();
 		testSection12Phase7F6GreenNumberAndKeyConfigMenuController();
+		testSection13Phase7GPlaySettingsPagesRootQuickSpeedAndIcons();
 		System.out.println("MenuRedesignInteractionTest PASSED (" + passedSections
-				+ "/12 sections: setSettingValue 4-tier/clamp/no-op/PreviewGuard/disk-error/live-sync, "
+				+ "/13 sections: setSettingValue 4-tier/clamp/no-op/PreviewGuard/disk-error/live-sync, "
 				+ "dual-column 1-click direct switch & single-layer ESC, "
 				+ "LIVE_PLAY_MENU 0-LN-drop & swap-cancel ESC priority, "
 				+ "D2 #693 POPN_9K/POPN_5K mode resolution matrix, "
@@ -150,7 +151,8 @@ public final class MenuRedesignInteractionTest {
 				+ "7F.1 MenuI18n locale matrix/persistence/bundle & VL-Gothic glyph integrity, "
 				+ "7F.3 HiDPI rasterScale/textInputActive nav guard/NumericInput headless contract, "
 				+ "7F.4 ESC scoring rules/select rival/target controller, "
-				+ "7F.6 lossless 5:3 Green Number & native KeyConfigMenuController + dual-device persistence)");
+				+ "7F.6 lossless 5:3 Green Number & native KeyConfigMenuController + dual-device persistence, "
+				+ "7G PlaySettingsPage/QuickSpeed/hasAnySessionOverrides/MenuTheme.Symbol 24..29 + T835 #997/#998/#999)");
 	}
 
 	// ============================================================================================
@@ -973,7 +975,7 @@ public final class MenuRedesignInteractionTest {
 			checkEq(enKeys, jaKeys, "EN and JA resource bundles must have 100% key parity");
 			checkEq(enKeys, zhKeys, "EN and ZH resource bundles must have 100% key parity");
 			checkEq(enKeys, MenuI18n.keys(MenuI18n.UiLanguage.ZH), "MenuI18n.keys(ZH) matches ZH bundle");
-			check(enKeys.size() == 878, "expected 878 i18n keys in all 3 bundles, got " + enKeys.size());
+			check(enKeys.size() == 924, "expected 924 i18n keys in all 3 bundles, got " + enKeys.size());
 
 			// Key Stitch E/F Chinese spot checks
 			checkEq("中文", MenuI18n.t(MenuI18n.UiLanguage.EN, "menu.lang.pref.zh"), "EN menu.lang.pref.zh == 中文");
@@ -1492,6 +1494,208 @@ public final class MenuRedesignInteractionTest {
 			}
 		} finally {
 			MenuI18n.syncActive(savedLang);
+			TestFiles.deleteTree(tempDir);
+		}
+	}
+
+	// ============================================================================================
+	// Section 13: Phase 7G PlaySettingsPage, Root Quick-Speed Drawer, hasAnySessionOverrides, Symbol 24..29
+	// ============================================================================================
+
+	private static void testSection13Phase7GPlaySettingsPagesRootQuickSpeedAndIcons() throws Exception {
+		Path tempDir = Files.createTempDirectory("phase7g-sec13-");
+		try (Fixture fx = new Fixture(tempDir, "Phase7GUser")) {
+			InGameMenuController menu = fx.menuController;
+			InGameMenuState state = fx.menuState;
+			set(fx.main, MainController.class, "current", fx.selector);
+
+			// 13A. MenuTheme.Symbol exact ordinals 24..29 (total 30)
+			MenuTheme.Symbol[] syms = MenuTheme.Symbol.values();
+			checkEq(30, syms.length, "MenuTheme.Symbol must have exactly 30 icons (0..29)");
+			checkEq(24, MenuTheme.Symbol.SPEED.ordinal(), "Symbol.SPEED ordinal == 24");
+			checkEq(25, MenuTheme.Symbol.COVER_TOP.ordinal(), "Symbol.COVER_TOP ordinal == 25");
+			checkEq(26, MenuTheme.Symbol.COVER_LIFT.ordinal(), "Symbol.COVER_LIFT ordinal == 26");
+			checkEq(27, MenuTheme.Symbol.COVER_HIDDEN.ordinal(), "Symbol.COVER_HIDDEN ordinal == 27");
+			checkEq(28, MenuTheme.Symbol.JUDGE_TIMING.ordinal(), "Symbol.JUDGE_TIMING ordinal == 28");
+			checkEq(29, MenuTheme.Symbol.OVERRIDE_LAYER.ordinal(), "Symbol.OVERRIDE_LAYER ordinal == 29");
+
+			// 13B. PlaySettingsPage switching, openPlaySettingsPage, and UP/DOWN auto-sync across all 21 rows
+			state.openModal(false);
+			checkEq(InGameMenuController.PlaySettingsPage.SPEED_AND_COVER, menu.getPlaySettingsPage(),
+					"default PlaySettingsPage == SPEED_AND_COVER");
+			menu.openView(View.PLAY_SETTINGS);
+			checkEq(21, menu.getSettingRows().size(), "total PLAY_SETTINGS rows == 21 (14 + 7)");
+			checkEq(InGameMenuController.PlaySettingsPage.SPEED_AND_COVER, menu.getPlaySettingsPage(),
+					"PLAY_SETTINGS starts on SPEED_AND_COVER");
+			checkEq(0, menu.getFocusedIndex(), "initial focusedIndex == 0");
+
+			menu.setPlaySettingsPage(InGameMenuController.PlaySettingsPage.JUDGE_AND_CONTROLS);
+			checkEq(InGameMenuController.PlaySettingsPage.JUDGE_AND_CONTROLS, menu.getPlaySettingsPage(),
+					"setPlaySettingsPage(JUDGE_AND_CONTROLS)");
+			checkEq(14, menu.getFocusedIndex(), "JUDGE_AND_CONTROLS aligns focusedIndex to 14");
+
+			menu.setPlaySettingsPage(InGameMenuController.PlaySettingsPage.SPEED_AND_COVER);
+			checkEq(InGameMenuController.PlaySettingsPage.SPEED_AND_COVER, menu.getPlaySettingsPage(),
+					"setPlaySettingsPage(SPEED_AND_COVER)");
+			checkEq(0, menu.getFocusedIndex(), "SPEED_AND_COVER aligns focusedIndex to 0");
+
+			// Step DOWN across all 21 rows -> auto-syncs page so focus NEVER lands on a hidden page!
+			for (int expectedIdx = 1; expectedIdx < 21; expectedIdx++) {
+				menu.handleNavAction(InGameMenuState.PrePlayNavAction.DOWN);
+				checkEq(expectedIdx, menu.getFocusedIndex(), "DOWN nav focusedIndex == " + expectedIdx);
+				InGameMenuController.PlaySettingsPage expectedPage = expectedIdx < 14
+						? InGameMenuController.PlaySettingsPage.SPEED_AND_COVER
+						: InGameMenuController.PlaySettingsPage.JUDGE_AND_CONTROLS;
+				checkEq(expectedPage, menu.getPlaySettingsPage(),
+						"DOWN nav auto-synced playSettingsPage at row " + expectedIdx);
+			}
+			// Step UP back from row 20 -> 0 -> auto-syncs back to SPEED_AND_COVER at row 13!
+			for (int expectedIdx = 19; expectedIdx >= 0; expectedIdx--) {
+				menu.handleNavAction(InGameMenuState.PrePlayNavAction.UP);
+				checkEq(expectedIdx, menu.getFocusedIndex(), "UP nav focusedIndex == " + expectedIdx);
+				InGameMenuController.PlaySettingsPage expectedPage = expectedIdx < 14
+						? InGameMenuController.PlaySettingsPage.SPEED_AND_COVER
+						: InGameMenuController.PlaySettingsPage.JUDGE_AND_CONTROLS;
+				checkEq(expectedPage, menu.getPlaySettingsPage(),
+						"UP nav auto-synced playSettingsPage at row " + expectedIdx);
+			}
+
+			// openPlaySettingsPage(JUDGE_AND_CONTROLS) from ROOT opens View.PLAY_SETTINGS on Page 2 directly
+			menu.openView(View.ROOT);
+			menu.openPlaySettingsPage(InGameMenuController.PlaySettingsPage.JUDGE_AND_CONTROLS);
+			checkEq(View.PLAY_SETTINGS, menu.getCurrentView(), "openPlaySettingsPage opens View.PLAY_SETTINGS");
+			checkEq(InGameMenuController.PlaySettingsPage.JUDGE_AND_CONTROLS, menu.getPlaySettingsPage(),
+					"openPlaySettingsPage lands on JUDGE_AND_CONTROLS");
+			checkEq(14, menu.getFocusedIndex(), "openPlaySettingsPage(JUDGE_AND_CONTROLS) focuses row 14");
+
+			// 13C. hasAnySessionOverrides() lifecycle: false -> true after SESSION edit -> false after undoAllSession()
+			check(!menu.hasAnySessionOverrides(), "hasAnySessionOverrides() false cleanly before SESSION edit");
+			menu.setExplicitEditTarget(SettingTier.SESSION);
+			check(menu.setSettingValue(PlaySettingKey.HISPEED, 3.25f), "write HISPEED to SESSION tier");
+			check(menu.hasAnySessionOverrides(), "hasAnySessionOverrides() true after SESSION edit");
+			check(menu.undoAllSession(), "undoAllSession() clears SESSION overrides");
+			check(!menu.hasAnySessionOverrides(), "hasAnySessionOverrides() false after undoAllSession()");
+			menu.setExplicitEditTarget(null);
+
+			// 13D. rootQuickSpeedOpen lifecycle & ESC priority
+			menu.openView(View.ROOT);
+			check(!menu.isRootQuickSpeedOpen(), "rootQuickSpeedOpen starts false on ROOT");
+			menu.toggleRootQuickSpeed();
+			check(menu.isRootQuickSpeedOpen(), "toggleRootQuickSpeed() opens Quick Speed drawer");
+			checkEq(EscLayerResult.NONE, menu.handleBackAction(),
+					"1st back while Quick Speed open closes drawer only (NONE)");
+			check(!menu.isRootQuickSpeedOpen() && state.isOpen() && menu.getCurrentView() == View.ROOT,
+					"1st back closed Quick Speed while keeping View.ROOT open");
+			checkEq(EscLayerResult.CLOSED_MENU, menu.handleBackAction(),
+					"2nd back on ROOT closes menu cleanly");
+			check(!state.isOpen(), "menu closed after 2nd back");
+
+			// openView(...) and closeMenu() auto-reset rootQuickSpeedOpen == false
+			state.openModal(false);
+			menu.setRootQuickSpeedOpen(true);
+			check(menu.isRootQuickSpeedOpen(), "setRootQuickSpeedOpen(true)");
+			menu.openView(View.PLAY_SETTINGS);
+			check(!menu.isRootQuickSpeedOpen(), "openView(PLAY_SETTINGS) auto-resets rootQuickSpeedOpen");
+			menu.openView(View.ROOT);
+			menu.setRootQuickSpeedOpen(true);
+			menu.closeMenu();
+			check(!menu.isRootQuickSpeedOpen() && !state.isOpen(), "closeMenu() auto-resets rootQuickSpeedOpen");
+
+			// 13E. T835 #997 (ReopenCheck): explicit Judge entry + all 4 normal re-entry paths reset to SPEED_AND_COVER row 0
+			state.openModal(false);
+			SettingsResolver resolver = fx.main.createSettingsResolver();
+			Mode activeMode = menu.getActiveMode();
+			String activeSkin = menu.getActiveSkinPath();
+			menu.setExplicitEditTarget(SettingTier.SESSION);
+			menu.openPlaySettingsPage(InGameMenuController.PlaySettingsPage.JUDGE_AND_CONTROLS);
+			checkEq(InGameMenuController.PlaySettingsPage.JUDGE_AND_CONTROLS, menu.getPlaySettingsPage(),
+					"#997 explicit Judge entry lands on JUDGE_AND_CONTROLS");
+			checkEq(14, menu.getFocusedIndex(), "#997 explicit Judge entry focuses row 14 (JUDGETIMING)");
+			float hsBeforeJudge = (Float) resolver.effectiveValue(PlaySettingKey.HISPEED, activeMode, activeSkin);
+			int jtBeforeJudge = (Integer) resolver.effectiveValue(PlaySettingKey.JUDGETIMING, activeMode, activeSkin);
+			menu.handleNavAction(InGameMenuState.PrePlayNavAction.RIGHT);
+			float hsAfterJudge = (Float) resolver.effectiveValue(PlaySettingKey.HISPEED, activeMode, activeSkin);
+			int jtAfterJudge = (Integer) resolver.effectiveValue(PlaySettingKey.JUDGETIMING, activeMode, activeSkin);
+			check(jtAfterJudge != jtBeforeJudge && Math.abs(hsAfterJudge - hsBeforeJudge) < 1e-5f,
+					"#997 RIGHT on explicit Judge entry modifies JUDGETIMING and leaves HISPEED untouched");
+
+			// All 4 normal re-entry paths from Judge page MUST land on SPEED_AND_COVER row 0 (HISPEED)
+			Runnable[] reopenPaths = new Runnable[] {
+					() -> { menu.handleBackAction(); menu.executeRootAction(RootActionId.PLAY_SETTINGS); },
+					() -> { menu.openView(View.ROOT); menu.openView(View.PLAY_SETTINGS); },
+					() -> { menu.openView(View.PRESETS); menu.executeRootAction(RootActionId.PLAY_SETTINGS); },
+					() -> { menu.executeRootAction(RootActionId.PLAY_SETTINGS); }
+			};
+			for (int p = 0; p < reopenPaths.length; p++) {
+				menu.openPlaySettingsPage(InGameMenuController.PlaySettingsPage.JUDGE_AND_CONTROLS);
+				checkEq(InGameMenuController.PlaySettingsPage.JUDGE_AND_CONTROLS, menu.getPlaySettingsPage(),
+						"#997 path " + p + " setup on Judge page");
+				reopenPaths[p].run();
+				checkEq(View.PLAY_SETTINGS, menu.getCurrentView(), "#997 path " + p + " on PLAY_SETTINGS");
+				checkEq(InGameMenuController.PlaySettingsPage.SPEED_AND_COVER, menu.getPlaySettingsPage(),
+						"#997 path " + p + " resets to SPEED_AND_COVER");
+				checkEq(0, menu.getFocusedIndex(), "#997 path " + p + " resets focusedIndex to 0");
+				float hs0 = (Float) resolver.effectiveValue(PlaySettingKey.HISPEED, activeMode, activeSkin);
+				int jt0 = (Integer) resolver.effectiveValue(PlaySettingKey.JUDGETIMING, activeMode, activeSkin);
+				menu.handleNavAction(InGameMenuState.PrePlayNavAction.RIGHT);
+				float hs1 = (Float) resolver.effectiveValue(PlaySettingKey.HISPEED, activeMode, activeSkin);
+				int jt1 = (Integer) resolver.effectiveValue(PlaySettingKey.JUDGETIMING, activeMode, activeSkin);
+				check(hs1 > hs0 + 0.001f && jt1 == jt0,
+						"#997 path " + p + " RIGHT modifies visible HISPEED and leaves JUDGETIMING untouched");
+			}
+			menu.undoAllSession();
+			menu.setExplicitEditTarget(null);
+
+			// 13F. T835 #999 (DrawerCheck): Quick-Speed keyboard/controller nav & CONFIRM isolation
+			menu.openView(View.ROOT);
+			checkEq(0, menu.getFocusedIndex(), "#999 ROOT focusedIndex == 0 (RESUME)");
+			menu.setExplicitEditTarget(SettingTier.SESSION);
+			menu.toggleRootQuickSpeed();
+			check(menu.isRootQuickSpeedOpen(), "#999 toggleRootQuickSpeed opens drawer");
+			checkEq(0, menu.getRootQuickSpeedFocusIndex(), "#999 Quick-Speed focus starts on 0 (HISPEED)");
+			checkEq(0, menu.getFocusedIndex(), "#999 ROOT focusedIndex preserved (0)");
+
+			float drawerHsBefore = (Float) resolver.effectiveValue(PlaySettingKey.HISPEED, activeMode, activeSkin);
+			menu.handleNavAction(InGameMenuState.PrePlayNavAction.RIGHT);
+			float drawerHsAfter = (Float) resolver.effectiveValue(PlaySettingKey.HISPEED, activeMode, activeSkin);
+			check(drawerHsAfter > drawerHsBefore + 0.001f && menu.isRootQuickSpeedOpen(),
+					"#999 RIGHT increments HISPEED while drawer stays open");
+
+			menu.handleNavAction(InGameMenuState.PrePlayNavAction.DOWN);
+			checkEq(1, menu.getRootQuickSpeedFocusIndex(), "#999 DOWN moves Quick-Speed focus to 1 (DURATION)");
+			int drawerDurBefore = (Integer) resolver.effectiveValue(PlaySettingKey.DURATION, activeMode, activeSkin);
+			menu.handleNavAction(InGameMenuState.PrePlayNavAction.RIGHT);
+			int drawerDurAfter = (Integer) resolver.effectiveValue(PlaySettingKey.DURATION, activeMode, activeSkin);
+			check(drawerDurAfter != drawerDurBefore && menu.isRootQuickSpeedOpen(),
+					"#999 RIGHT on focus 1 steps DURATION while drawer stays open");
+
+			menu.handleNavAction(InGameMenuState.PrePlayNavAction.CONFIRM);
+			check(!menu.isRootQuickSpeedOpen() && state.isOpen() && menu.getCurrentView() == View.ROOT,
+					"#999 CONFIRM closes Quick-Speed drawer ONLY and keeps menu open (never triggers RESUME)");
+			checkEq(EscLayerResult.CLOSED_MENU, menu.handleBackAction(),
+					"#999 next handleBackAction closes menu cleanly");
+			check(!state.isOpen(), "#999 menu closed after next back");
+			menu.undoAllSession();
+			menu.setExplicitEditTarget(null);
+
+			// 13G. T835 #998 (PLAY_SOURCE_* popover state, ESC isolation, & page-switch auto-clear)
+			state.openModal(false);
+			menu.openView(View.PLAY_SETTINGS);
+			check(menu.getSourcePopoverKey() == null, "#998 sourcePopoverKey starts null");
+			menu.toggleSourcePopover(PlaySettingKey.HISPEED);
+			checkEq(PlaySettingKey.HISPEED, menu.getSourcePopoverKey(), "#998 toggleSourcePopover(HISPEED)");
+			checkEq(EscLayerResult.NONE, menu.handleBackAction(),
+					"#998 handleBackAction clears popover ONLY (NONE)");
+			check(menu.getSourcePopoverKey() == null && state.isOpen() && menu.getCurrentView() == View.PLAY_SETTINGS,
+					"#998 popover cleared while remaining on PLAY_SETTINGS");
+			menu.toggleSourcePopover(PlaySettingKey.HISPEED);
+			checkEq(PlaySettingKey.HISPEED, menu.getSourcePopoverKey(), "#998 re-opened popover");
+			menu.setPlaySettingsPage(InGameMenuController.PlaySettingsPage.JUDGE_AND_CONTROLS);
+			check(menu.getSourcePopoverKey() == null, "#998 switching PlaySettingsPage auto-clears sourcePopoverKey");
+			menu.closeMenu();
+
+			passedSections++;
+		} finally {
 			TestFiles.deleteTree(tempDir);
 		}
 	}

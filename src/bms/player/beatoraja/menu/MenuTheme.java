@@ -56,7 +56,8 @@ final class MenuTheme implements Disposable {
 	enum Symbol {
 		PLAY, RETRY, STOP, MIXER, LAYERS, PRESET, USER, POWER, BACK, NEXT,
 		CLOSE, GRIP, SOUND, KEYS, SYSTEM, HOME, RANDOM, RESET, LOCK, LIBRARY,
-		PLUG, FLIP, SUN, MOON
+		PLUG, FLIP, SUN, MOON,
+		SPEED, COVER_TOP, COVER_LIFT, COVER_HIDDEN, JUDGE_TIMING, OVERRIDE_LAYER
 	}
 
 	// Base logical atlas layout constants (uiAtlas is scaled by atlasScale S in 1..3; iconAtlas stays 1024x512)
@@ -713,6 +714,15 @@ final class MenuTheme implements Disposable {
 		return badge;
 	}
 
+	Table solidBadge(String text, Label.LabelStyle style, Drawable surface) {
+		Table badge = new Table();
+		badge.setBackground(surface);
+		badge.pad(2f, 6f, 2f, 6f);
+		badge.add(new Label(text, style));
+		badge.setTouchable(Touchable.disabled);
+		return badge;
+	}
+
 	private static final class LayeredDrawable extends BaseDrawable {
 		private final Drawable base;
 		private final Drawable overlay;
@@ -1149,10 +1159,20 @@ final class MenuTheme implements Disposable {
 			this(p, (i % 10) * 72, i < 20 ? (48 + (i / 10) * 72) : 432);
 		}
 		void dot(int a, int b) { pix.fillCircle(x + 3 * a, y + 3 * b, 3); }
+		void dot(float a, float b) { pix.fillCircle(x + Math.round(3f * a), y + Math.round(3f * b), 3); }
 		void line(int... points) {
 			for (int i = 2; i < points.length; i += 2) {
 				int x0 = x + 3 * points[i - 2], y0 = y + 3 * points[i - 1];
 				int dx = 3 * (points[i] - points[i - 2]), dy = 3 * (points[i + 1] - points[i - 1]);
+				int n = Math.max(1, Math.max(Math.abs(dx), Math.abs(dy)));
+				for (int j = 0; j <= n; j++) pix.fillCircle(x0 + dx * j / n, y0 + dy * j / n, 2);
+			}
+		}
+		void line(float... points) {
+			for (int i = 2; i < points.length; i += 2) {
+				int x0 = x + Math.round(3f * points[i - 2]), y0 = y + Math.round(3f * points[i - 1]);
+				int x1 = x + Math.round(3f * points[i]), y1 = y + Math.round(3f * points[i + 1]);
+				int dx = x1 - x0, dy = y1 - y0;
 				int n = Math.max(1, Math.max(Math.abs(dx), Math.abs(dy)));
 				for (int j = 0; j <= n; j++) pix.fillCircle(x0 + dx * j / n, y0 + dy * j / n, 2);
 			}
@@ -1163,6 +1183,11 @@ final class MenuTheme implements Disposable {
 				pix.fillCircle(x + cx * 3 + (int) Math.round(3 * radius * Math.cos(rad)),
 						y + cy * 3 + (int) Math.round(3 * radius * Math.sin(rad)), 2);
 			}
+		}
+		void fillAlphaRect(int ox, int oy, int w, int h, float alpha) {
+			pix.setColor(1f, 1f, 1f, alpha);
+			pix.fillRectangle(x + ox, y + oy, w, h);
+			pix.setColor(Color.WHITE);
 		}
 	}
 
@@ -1260,6 +1285,41 @@ final class MenuTheme implements Disposable {
 			case MOON -> {
 				p.arc(12, 12, 7, 45, 315);
 				p.arc(15, 11, 5, 65, 295);
+			}
+			case SPEED -> {
+				p.arc(12, 13, 9, -220, 40);
+				p.line(12, 13, 17, 8);
+				p.dot(12, 13);
+				p.line(7, 18, 17, 18);
+			}
+			case COVER_TOP -> {
+				p.fillAlphaRect(18, 15, 36, 18, 0.38f);
+				p.line(5, 4, 19, 4, 19, 20, 5, 20, 5, 4);
+				p.line(5, 12, 19, 12);
+			}
+			case COVER_LIFT -> {
+				p.fillAlphaRect(18, 42, 36, 18, 0.38f);
+				p.line(5, 4, 19, 4, 19, 20, 5, 20, 5, 4);
+				p.line(12, 11, 12, 6);
+				p.line(9, 9, 12, 6, 15, 9);
+			}
+			case COVER_HIDDEN -> {
+				p.fillAlphaRect(18, 42, 36, 18, 0.38f);
+				p.line(5, 4, 19, 4, 19, 20, 5, 20, 5, 4);
+				p.line(7, 11, 10, 11);
+				p.line(14, 11, 17, 11);
+			}
+			case JUDGE_TIMING -> {
+				p.line(12, 4, 12, 20);
+				p.line(12, 7, 17, 12, 12, 17, 7, 12, 12, 7);
+				p.line(4, 12, 6, 12);
+				p.line(18, 12, 20, 12);
+			}
+			case OVERRIDE_LAYER -> {
+				p.line(12f, 5f, 19.5f, 8.6f, 12f, 12.2f, 4.5f, 8.6f, 12f, 5f);
+				p.line(4.5f, 12.6f, 12f, 16.2f, 19.5f, 12.6f);
+				p.line(4.5f, 16.4f, 12f, 20f, 19.5f, 16.4f);
+				p.dot(19.5f, 4.2f);
 			}
 		}
 	}

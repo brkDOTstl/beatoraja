@@ -15,12 +15,16 @@ import bms.player.beatoraja.PlayModeConfig.ControllerConfig;
 import bms.player.beatoraja.PlayModeConfig.KeyboardConfig;
 import bms.player.beatoraja.audio.*;
 import bms.player.beatoraja.input.controller.*;
+import bms.player.beatoraja.input.keyboard.KeyBoardInputProcesseor;
 import bms.player.beatoraja.input.keyboard.KeyboardShortcut;
 import bms.player.beatoraja.input.keyboard.RawKeyboardQueue;
+import bms.player.beatoraja.input.midi.MidiInputProcessor;
 import bms.player.beatoraja.play.*;
 import com.badlogic.gdx.Gdx;
 import com.badlogic.gdx.Input;
+import com.badlogic.gdx.controllers.Controller;
 import com.badlogic.gdx.controllers.ControllerManager;
+import com.badlogic.gdx.utils.Array;
 import static bms.player.beatoraja.input.KeyboardQueueTestSupport.set;
 import static bms.player.beatoraja.skin.SkinProperty.TIMER_PLAY;
 
@@ -41,7 +45,8 @@ public final class Phase4CInputLockAndPipelineTest {
             PulseMixer sink = new PulseMixer();
             pipeline(sink, false, 1);
             pipeline(sink, true, 2);
-            System.out.println("Phase4CInputLockAndPipelineTest passed (hardwareLatencyMeasured=false)");
+            multiDeviceOverlapAndBoundaryGuards();
+            System.out.println("Phase4CInputLockAndPipelineTest passed (hardwareLatencyMeasured=false, 7F.6.1 multi-device overlap=OK)");
         } finally {
             BMSPlayerInputProcessor.controllerPollRunner = runner;
             Gdx.input = previous;
@@ -282,6 +287,314 @@ public final class Phase4CInputLockAndPipelineTest {
     }
 
     private static void check(boolean ok, String message) { if (!ok) throw new AssertionError(message); }
+
+    // -------------------------------------------------------------------------
+    // Phase 7F.6.1 (T819): Multi-device overlapping LN holds & boundary guards
+    // -------------------------------------------------------------------------
+    private static void multiDeviceOverlapAndBoundaryGuards() throws Exception {
+        final long T_PRESS_A = 2_000_000L;
+        final long T_PRESS_B = 2_100_000L;
+        final long T_PRESS_C = 2_200_000L;
+        final long T_REL_A = 2_300_000L;
+        final long T_REL_B = 2_600_000L;
+        final long T_REL_FINAL = 3_010_000L;
+
+        Input previousInput = Gdx.input;
+        PollingLwjgl3Input polling = KeyboardQueueTestSupport.headlessRawPollingInput(new RawKeyboardQueue());
+        set(polling, PollingLwjgl3Input.class, "suppressedKeys", new boolean[256]);
+        set(polling, com.badlogic.gdx.AbstractInput.class, "pressedKeys", new boolean[Input.Keys.MAX_KEYCODE + 1]);
+        Gdx.input = polling;
+
+        PlayerConfig player = new PlayerConfig();
+        PlayModeConfig mode7 = player.getMode7();
+        Arrays.fill(mode7.getKeyboardConfig().getKeyAssign(), -1);
+        mode7.getKeyboardConfig().getKeyAssign()[0] = Input.Keys.Z;
+        mode7.getKeyboardConfig().getKeyAssign()[1] = Input.Keys.S;
+        mode7.getKeyboardConfig().setDuration(0);
+        mode7.getKeyboardConfig().getMouseScratchConfig().setMouseScratchEnabled(false);
+
+        BMSPlayerInputProcessor input = KeyboardQueueTestSupport.input(new Config(), player, new Array<Controller>());
+        try {
+            ControllerConfig c1Cfg = new ControllerConfig(new int[] { 0, 1, -1, -1, -1, -1, -1, -1, -1 }, -1, -1);
+            c1Cfg.setName("OverlapCtrl1");
+            c1Cfg.setDuration(0);
+            ControllerConfig c2Cfg = new ControllerConfig(new int[] { 0, 1, -1, -1, -1, -1, -1, -1, -1 }, -1, -1);
+            c2Cfg.setName("OverlapCtrl2");
+            c2Cfg.setDuration(0);
+
+            BMControllerInputProcessor ctrl1 = new BMControllerInputProcessor(input, "OverlapCtrl1", null, c1Cfg);
+            BMControllerInputProcessor ctrl2 = new BMControllerInputProcessor(input, "OverlapCtrl2", null, c2Cfg);
+            ctrl1.setEnable(true);
+            ctrl2.setEnable(true);
+            set(input, BMSPlayerInputProcessor.class, "bminput", new BMControllerInputProcessor[] { ctrl1, ctrl2 });
+
+            KeyBoardInputProcesseor kb = input.getKeyBoardInputProcesseor();
+            kb.setConfig(mode7.getKeyboardConfig());
+            MidiInputProcessor midi = (MidiInputProcessor) field(input, "midiinput");
+
+            // Local emitter interface for clean parameterized single & multi-source overlap checks.
+            @FunctionalInterface
+            interface EdgeEmitter {
+                void emit(int lane, long time, boolean pressed);
+            }
+            EdgeEmitter emitKb = (lane, t, p) -> input.keyboardKeyChanged(t, lane, p);
+            EdgeEmitter emitC1 = (lane, t, p) -> input.controllerKeyChanged(ctrl1, t, lane, p);
+            EdgeEmitter emitC2 = (lane, t, p) -> input.controllerKeyChanged(ctrl2, t, lane, p);
+            EdgeEmitter emitMs = (lane, t, p) -> input.mouseScratchKeyChanged(kb, t, lane, p);
+            EdgeEmitter emitMidi = (lane, t, p) -> input.keyChanged(midi, t, lane, p);
+
+            // Helper: reset clean armed judge window for lane 0 & 1
+            Runnable resetArmed = () -> {
+                input.setOverlayInput(false);
+                input.setEnable(true);
+                input.resetAllKeyState();
+                input.setStartTime(1_000_000L);
+                input.beginInputJudge(new int[] { 0, 1 }, new int[] { 0, 1 }, new int[] { 0, 1 }, false);
+                drainAndApply(input);
+            };
+
+            // 1) Single-device baselines: Keyboard, Controller 1, Controller 2, MIDI
+            String[] singleNames = { "Keyboard", "Controller1", "Controller2", "MIDI" };
+            EdgeEmitter[] singleEmitters = { emitKb, emitC1, emitC2, emitMidi };
+            for (int s = 0; s < singleNames.length; s++) {
+                resetArmed.run();
+                singleEmitters[s].emit(0, T_PRESS_A, true);
+                check(input.getKeyState(0), singleNames[s] + " baseline press sets keystate=true");
+                var pressBatch = drainAndApply(input);
+                check(pressBatch.size == 1 && pressBatch.keys[0] == 0 && pressBatch.pressed[0]
+                                && pressBatch.times[0] == T_PRESS_A,
+                        singleNames[s] + " baseline press queued once at T_PRESS_A");
+                check(input.getJudgeEventQueue().held(0), singleNames[s] + " baseline queue held(0)=true");
+
+                singleEmitters[s].emit(0, T_REL_FINAL, false);
+                check(!input.getKeyState(0), singleNames[s] + " baseline release sets keystate=false");
+                var relBatch = drainAndApply(input);
+                check(relBatch.size == 1 && relBatch.keys[0] == 0 && !relBatch.pressed[0]
+                                && relBatch.times[0] == T_REL_FINAL,
+                        singleNames[s] + " baseline release queued once at T_REL_FINAL");
+                check(!input.getJudgeEventQueue().held(0), singleNames[s] + " baseline queue held(0)=false");
+
+                KeyInputLog[] log = input.getKeyInputLog();
+                check(log.length == 2
+                                && log[0].isPressed() && log[0].getTime() == T_PRESS_A && log[0].getKeycode() == 0
+                                && !log[1].isPressed() && log[1].getTime() == T_REL_FINAL && log[1].getKeycode() == 0,
+                        singleNames[s] + " baseline keylog must have exact [+2000ms, -3010ms]");
+            }
+
+            // 2) Two-source overlapping holds across ALL device pairs & orders:
+            //    Press A @ 2000ms, Press B @ 2100ms, Release A @ 2300ms (MUST stay held, 0 release),
+            //    Release B @ 3010ms (MUST emit single release @ 3010ms & held(0)=false)
+            Object[][] pairs = {
+                    { "KB+C1", emitKb, emitC1 },
+                    { "C1+KB", emitC1, emitKb },
+                    { "C1+C2", emitC1, emitC2 },
+                    { "C2+C1", emitC2, emitC1 },
+                    { "KB+MouseScratch", emitKb, emitMs },
+                    { "MouseScratch+KB", emitMs, emitKb },
+                    { "KB+MIDI", emitKb, emitMidi },
+                    { "MIDI+KB", emitMidi, emitKb }
+            };
+            for (Object[] pair : pairs) {
+                String label = (String) pair[0];
+                EdgeEmitter first = (EdgeEmitter) pair[1];
+                EdgeEmitter second = (EdgeEmitter) pair[2];
+
+                resetArmed.run();
+                first.emit(0, T_PRESS_A, true);
+                check(input.getKeyState(0), label + ": press A -> keystate=true");
+                var b1 = drainAndApply(input);
+                check(b1.size == 1 && b1.pressed[0] && b1.times[0] == T_PRESS_A, label + ": press A queued");
+                check(input.getJudgeEventQueue().held(0), label + ": held(0)=true after A press");
+
+                second.emit(0, T_PRESS_B, true);
+                check(input.getKeyState(0), label + ": press B -> keystate remains true");
+                var b2 = drainAndApply(input);
+                check(b2.size == 0, label + ": overlapping press B emits 0 duplicate queue edges");
+                check(input.getKeyInputLog().length == 1, label + ": overlapping press B emits 0 duplicate keylog edges");
+
+                first.emit(0, T_REL_A, false);
+                check(input.getKeyState(0), label + ": release A while B held MUST keep keystate=true");
+                var b3 = drainAndApply(input);
+                check(b3.size == 0, label + ": release A while B held MUST emit 0 queue release edges");
+                check(input.getJudgeEventQueue().held(0), label + ": held(0) MUST remain true after A release");
+                check(input.getKeyInputLog().length == 1, label + ": release A while B held MUST emit 0 keylog release");
+
+                second.emit(0, T_REL_FINAL, false);
+                check(!input.getKeyState(0), label + ": release B (last source) MUST flip keystate=false");
+                var b4 = drainAndApply(input);
+                check(b4.size == 1 && b4.keys[0] == 0 && !b4.pressed[0] && b4.times[0] == T_REL_FINAL,
+                        label + ": final release MUST emit single queue release at T_REL_FINAL");
+                check(!input.getJudgeEventQueue().held(0), label + ": held(0) MUST become false after final release");
+
+                KeyInputLog[] log = input.getKeyInputLog();
+                check(log.length == 2
+                                && log[0].isPressed() && log[0].getTime() == T_PRESS_A
+                                && !log[1].isPressed() && log[1].getTime() == T_REL_FINAL,
+                        label + ": keylog must contain exactly [+2000ms, -3010ms]");
+            }
+
+            // Also verify MIDI-only lane (lane 5, NOT assigned on KB/Controller -> non-queued in JudgeEventQueue)
+            // stays non-queued without breaking keystate/keylog
+            resetArmed.run();
+            check(!input.getJudgeEventQueue().isQueued(5), "lane 5 must not be queued in JudgeEventQueue");
+            emitMidi.emit(5, T_PRESS_A, true);
+            check(input.getKeyState(5), "MIDI-only non-queued lane press sets keystate=true");
+            emitMidi.emit(5, T_REL_FINAL, false);
+            check(!input.getKeyState(5) && drainAndApply(input).size == 0 && input.getKeyInputLog().length == 2,
+                    "MIDI-only non-queued lane updates keystate & keylog without queueing");
+
+            // 3) 3-source overlap: Keyboard + Controller 1 + MIDI
+            resetArmed.run();
+            emitKb.emit(0, T_PRESS_A, true);
+            check(drainAndApply(input).size == 1 && input.getKeyState(0), "3-src: KB press");
+            emitC1.emit(0, T_PRESS_B, true);
+            emitMidi.emit(0, T_PRESS_C, true);
+            check(drainAndApply(input).size == 0 && input.getKeyInputLog().length == 1, "3-src: C1+MIDI overlap quiet");
+            emitKb.emit(0, T_REL_A, false);
+            check(input.getKeyState(0) && drainAndApply(input).size == 0 && input.getKeyInputLog().length == 1,
+                    "3-src: KB release keeps lane held (C1+MIDI still held)");
+            emitC1.emit(0, T_REL_B, false);
+            check(input.getKeyState(0) && drainAndApply(input).size == 0 && input.getKeyInputLog().length == 1,
+                    "3-src: C1 release keeps lane held (MIDI still held)");
+            emitMidi.emit(0, T_REL_FINAL, false);
+            var b3Final = drainAndApply(input);
+            check(!input.getKeyState(0) && !input.getJudgeEventQueue().held(0)
+                            && b3Final.size == 1 && !b3Final.pressed[0] && b3Final.times[0] == T_REL_FINAL,
+                    "3-src: final MIDI release delivers single release at T_REL_FINAL and clears queue held(0)");
+            check(input.getKeyInputLog().length == 2 && input.getKeyInputLog()[1].getTime() == T_REL_FINAL,
+                    "3-src: keylog has exact 2 edges [+2000ms, -3010ms]");
+
+            // 4) Boundary: Window focus loss (!active) while Controller 1 + Keyboard BOTH hold lane 0
+            resetArmed.run();
+            emitKb.emit(0, T_PRESS_A, true);
+            emitC1.emit(0, T_PRESS_B, true);
+            check(drainAndApply(input).size == 1 && input.getKeyState(0), "focus-loss setup: KB+C1 held");
+            input.windowActivityChanged(false);
+            var focusRel = drainAndApply(input);
+            check(!input.getKeyState(0) && !input.getJudgeEventQueue().held(0),
+                    "focus-loss clears keystate & queue held(0)");
+            check(focusRel.size == 1 && focusRel.keys[0] == 0 && !focusRel.pressed[0],
+                    "focus-loss emits single clean release for dual-held lane");
+            check(input.getKeyInputLog().length == 2 && !input.getKeyInputLog()[1].isPressed(),
+                    "focus-loss appends single release to keylog");
+            // Restore focus -> fresh single-source KB press + release must NOT be stuck by old C1 bit!
+            input.windowActivityChanged(true);
+            emitKb.emit(0, 4_000_000L, true);
+            check(input.getKeyState(0) && drainAndApply(input).size == 1, "post-focus-restore fresh KB press");
+            emitKb.emit(0, 4_100_000L, false);
+            var postFocusRel = drainAndApply(input);
+            check(!input.getKeyState(0) && !input.getJudgeEventQueue().held(0)
+                            && postFocusRel.size == 1 && !postFocusRel.pressed[0],
+                    "post-focus-restore single KB release succeeds with zero stuck controller bit");
+
+            // 5) Boundary: overlayInput == true
+            // 5a) Public setOverlayInput(true) releases dual-held lane cleanly via updateInputActivity() and ignores new presses
+            resetArmed.run();
+            emitKb.emit(0, T_PRESS_A, true);
+            emitC1.emit(0, T_PRESS_B, true);
+            check(drainAndApply(input).size == 1 && input.getKeyState(0), "overlay public setup: KB+C1 held");
+            input.setOverlayInput(true);
+            var overlayAutoRel = drainAndApply(input);
+            check(!input.getKeyState(0) && !input.getJudgeEventQueue().held(0)
+                            && overlayAutoRel.size == 1 && overlayAutoRel.keys[0] == 0 && !overlayAutoRel.pressed[0],
+                    "setOverlayInput(true) releases dual-held lane cleanly once");
+            emitC2.emit(0, 2_250_000L, true);
+            emitKb.emit(1, 2_250_000L, true);
+            check(!input.getKeyState(0) && !input.getKeyState(1) && drainAndApply(input).size == 0,
+                    "setOverlayInput(true) ignores new presses on lane 0 and lane 1");
+            input.setOverlayInput(false);
+            // Fresh single KB press+release after overlay closes has zero stuck bits
+            emitKb.emit(0, 4_500_000L, true);
+            emitKb.emit(0, 4_600_000L, false);
+            var afterOverlay = drainAndApply(input);
+            check(!input.getKeyState(0) && !input.getJudgeEventQueue().held(0)
+                            && afterOverlay.size == 2 && afterOverlay.pressed[0] && !afterOverlay.pressed[1],
+                    "post-setOverlayInput(false) single KB press+release has zero stuck bits");
+
+            // 5b) Direct overlayInput flag guard in applySourceEdge: ignores new presses (no source bit set)
+            //     while releases still clear source bits and release cleanly when last source releases
+            resetArmed.run();
+            emitKb.emit(0, T_PRESS_A, true);
+            emitC1.emit(0, T_PRESS_B, true);
+            check(drainAndApply(input).size == 1 && input.getKeyState(0), "overlay guard setup: KB+C1 held");
+            set(input, BMSPlayerInputProcessor.class, "overlayInput", true);
+            emitC2.emit(0, 2_250_000L, true);
+            emitKb.emit(1, 2_250_000L, true);
+            check(!input.getKeyState(1) && drainAndApply(input).size == 0,
+                    "overlayInput ignores new presses on unheld lane 1");
+            emitKb.emit(0, T_REL_A, false);
+            check(input.getKeyState(0) && drainAndApply(input).size == 0,
+                    "overlayInput allows KB release without prematurely dropping C1 hold");
+            emitC1.emit(0, T_REL_FINAL, false);
+            var overlayRel = drainAndApply(input);
+            check(!input.getKeyState(0) && !input.getJudgeEventQueue().held(0)
+                            && overlayRel.size == 1 && !overlayRel.pressed[0] && overlayRel.times[0] == T_REL_FINAL,
+                    "overlayInput releases lane cleanly when last pre-overlay source releases (no stuck C2 bit)");
+            set(input, BMSPlayerInputProcessor.class, "overlayInput", false);
+
+            // 6) Boundary: resetAllKeyState() clears all source bits cleanly
+            resetArmed.run();
+            emitKb.emit(0, T_PRESS_A, true);
+            emitC1.emit(0, T_PRESS_B, true);
+            input.resetAllKeyState();
+            check(!input.getKeyState(0), "resetAllKeyState clears keystate");
+            input.beginInputJudge(new int[] { 0 }, new int[] { 0 }, false);
+            emitKb.emit(0, 5_000_000L, true);
+            emitKb.emit(0, 5_100_000L, false);
+            var afterReset = drainAndApply(input);
+            check(!input.getKeyState(0) && !input.getJudgeEventQueue().held(0)
+                            && afterReset.size == 2 && afterReset.pressed[0] && !afterReset.pressed[1],
+                    "post-resetAllKeyState single KB press+release has zero stuck C1 bit");
+
+            // 7) Boundary: setPlayConfig(...) clears trailing lanes (i >= kbkeys.length) including source masks
+            resetArmed.run();
+            int trailingLane = 20;
+            check(trailingLane >= mode7.getKeyboardConfig().getKeyAssign().length, "lane 20 is trailing for 7K");
+            emitKb.emit(trailingLane, T_PRESS_A, true);
+            emitC1.emit(trailingLane, T_PRESS_B, true);
+            check(input.getKeyState(trailingLane), "trailing lane 20 dual-held before setPlayConfig");
+            input.setPlayConfig(mode7);
+            check(!input.getKeyState(trailingLane), "setPlayConfig clears trailing lane 20 keystate");
+            emitKb.emit(trailingLane, 6_000_000L, true);
+            emitKb.emit(trailingLane, 6_100_000L, false);
+            check(!input.getKeyState(trailingLane),
+                    "trailing lane 20 single KB release succeeds after setPlayConfig (no stuck C1 bit)");
+
+            // 8) Boundary: replayInput / setKeyState(...) parity (including overriding prior live source bits)
+            resetArmed.run();
+            emitKb.emit(0, T_PRESS_A, true);
+            emitC1.emit(0, T_PRESS_B, true);
+            input.resetAllKeyState();
+            input.setStartTime(1_000_000L);
+            input.beginInputJudge(new int[] { 0 }, null, true);
+            drainAndApply(input);
+            input.setKeyState(0, true, T_PRESS_A);
+            check(input.getKeyState(0), "replay setKeyState(true) sets keystate=true");
+            var repPress = drainAndApply(input);
+            check(repPress.size == 1 && repPress.pressed[0] && repPress.times[0] == T_PRESS_A
+                            && input.getJudgeEventQueue().held(0),
+                    "replay setKeyState(true) queues press cleanly");
+            input.setKeyState(0, false, T_REL_FINAL);
+            check(!input.getKeyState(0), "replay setKeyState(false) sets keystate=false");
+            var repRel = drainAndApply(input);
+            check(repRel.size == 1 && !repRel.pressed[0] && repRel.times[0] == T_REL_FINAL
+                            && !input.getJudgeEventQueue().held(0),
+                    "replay setKeyState(false) queues release cleanly");
+        } finally {
+            input.dispose();
+            Gdx.input = previousInput;
+        }
+    }
+
+    private static JudgeEventQueue.Batch drainAndApply(BMSPlayerInputProcessor input) {
+        var batch = new JudgeEventQueue.Batch();
+        var q = input.getJudgeEventQueue();
+        q.drain(batch);
+        for (int i = 0; i < batch.size; i++) {
+            q.apply(batch.keys[i], batch.pressed[i]);
+        }
+        return batch;
+    }
 
     // Use the existing synthetic one-note chart and its actual judge thread. The
     // only replacement is the AudioDriver sink: each note has a distinct impulse.

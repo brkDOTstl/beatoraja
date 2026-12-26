@@ -134,11 +134,26 @@ public class BMSPlayerInputProcessor {
 	}
 
 	public  static final int KEYSTATE_SIZE = 256;
+	private static final long SOURCE_KEYBOARD = 1L << 0;
+	private static final long SOURCE_MOUSE_SCRATCH = 1L << 1;
+	private static final long SOURCE_MIDI = 1L << 2;
+	private static final long SOURCE_SYNTHETIC = 1L << 3;
+	private static final int CONTROLLER_BIT_OFFSET = 4;
+	private static final long SOURCE_OTHER = 1L << 63;
+
 	/**
 	 * 各キーのON/OFF状態
 	 * 全モードの入力が収まる大きさにしておく
 	 */
 	private boolean[] keystate = new boolean[KEYSTATE_SIZE];
+	/**
+	 * Per-lane bitmask of held input sources so overlapping holds across multiple
+	 * bound devices stay held until the last active source releases.
+	 * Lazily allocated so {@code Unsafe}-allocated test fixtures stay null-safe.
+	 */
+	private long[] keySourceMask = new long[KEYSTATE_SIZE];
+	private java.util.IdentityHashMap<BMControllerInputProcessor, Long> controllerSourceMasks = new java.util.IdentityHashMap<>();
+	private int nextControllerSourceBit = CONTROLLER_BIT_OFFSET;
 	/**
 	 * 各キーの最終更新時間
 	 */
@@ -348,6 +363,7 @@ public class BMSPlayerInputProcessor {
 	public void setKeyState(int id, boolean pressed, long time) {
 		synchronized (keyboardJudgeQueue) {
 			if(id >= 0 && id < keystate.length) {
+				ensureKeySourceMask()[id] = pressed ? SOURCE_SYNTHETIC : 0L;
 				keystate[id] = pressed;
 				this.time[id] = time;
 				keyboardJudgeQueue.offer(id, pressed, time);
@@ -388,9 +404,12 @@ public class BMSPlayerInputProcessor {
 	 * 全てのキー状態をリセットする
 	 */
 	public void resetAllKeyState() {
-		Arrays.fill(keystate, false);
-		Arrays.fill(time, Long.MIN_VALUE);
-		keyboardJudgeQueue.clear();
+		synchronized (keyboardJudgeQueue) {
+			if (keySourceMask != null) Arrays.fill(keySourceMask, 0L);
+			Arrays.fill(keystate, false);
+			Arrays.fill(time, Long.MIN_VALUE);
+			keyboardJudgeQueue.clear();
+		}
 		if (Gdx.input instanceof PollingLwjgl3Input input && input.getDiagnostics() != null)
 			input.getDiagnostics().clearGameSlots();
 	}
@@ -414,9 +433,13 @@ public class BMSPlayerInputProcessor {
 
 	public void setPlayConfig(PlayModeConfig playconfig) {
 		int[] kbkeys = playconfig.getKeyboardConfig().getKeyAssign();
-		for(int i = kbkeys.length;i < keystate.length;i++) {
-			keystate[i] = false;
-			time[i] = Long.MIN_VALUE;
+		synchronized (keyboardJudgeQueue) {
+			long[] masks = keySourceMask;
+			for(int i = kbkeys.length;i < keystate.length;i++) {
+				if (masks != null && i < masks.length) masks[i] = 0L;
+				keystate[i] = false;
+				time[i] = Long.MIN_VALUE;
+			}
 		}
 		
 		int kbcount = countAssignedKeys(kbkeys);
@@ -550,33 +573,118 @@ public class BMSPlayerInputProcessor {
 
     public void keyboardKeyChanged(long presstime, int key, boolean pressed,
             KeyboardTimingTrace.Accepted trace) {
-        queuedKeyChanged(kbinput, presstime, key, pressed, trace);
+        synchronized (keyboardJudgeQueue) {
+            applySourceEdge(kbinput, SOURCE_KEYBOARD, presstime, key, pressed, true, trace);
+        }
     }
 
     /** Accepts a translated controller edge on the input polling thread. */
     public void controllerKeyChanged(BMControllerInputProcessor device, long presstime, int key, boolean pressed) {
         if (controllerBaseline && (pressed || replayInput)) return;
-        queuedKeyChanged(device, presstime, key, pressed);
+        synchronized (keyboardJudgeQueue) {
+            final long sourceBit = device != null ? sourceMaskFor(device, false) : SOURCE_OTHER;
+            applySourceEdge(device, sourceBit, presstime, key, pressed, true, null);
+        }
     }
 
     public void mouseScratchKeyChanged(KeyBoardInputProcesseor device, long presstime, int key, boolean pressed) {
-        queuedKeyChanged(device, presstime, key, pressed);
+        synchronized (keyboardJudgeQueue) {
+            applySourceEdge(device, SOURCE_MOUSE_SCRATCH, presstime, key, pressed, true, null);
+        }
     }
 
-    private void queuedKeyChanged(BMSPlayerInputDevice device, long presstime, int key, boolean pressed) {
-        queuedKeyChanged(device, presstime, key, pressed, null);
+    private long[] ensureKeySourceMask() {
+        long[] mask = keySourceMask;
+        if (mask == null || mask.length < keystate.length) {
+            mask = new long[Math.max(KEYSTATE_SIZE, keystate.length)];
+            keySourceMask = mask;
+        }
+        return mask;
     }
 
-    private void queuedKeyChanged(BMSPlayerInputDevice device, long presstime, int key, boolean pressed,
-            KeyboardTimingTrace.Accepted trace) {
-		synchronized (keyboardJudgeQueue) {
-			if (enable && (!overlayInput || !pressed) && keystate[key] != pressed) {
-				keyChanged(device, presstime, key, pressed);
-				keyboardJudgeQueue.offer(key, pressed, presstime, replayInput ? null : trace);
-				checkKeyboardQueueOverflow();
-			}
-		}
-	}
+    private long sourceMaskFor(BMSPlayerInputDevice device, boolean mouseScratch) {
+        if (mouseScratch) {
+            return SOURCE_MOUSE_SCRATCH;
+        }
+        if (device == null) {
+            return SOURCE_SYNTHETIC;
+        }
+        if (device == kbinput || device.type == Type.KEYBOARD) {
+            return SOURCE_KEYBOARD;
+        }
+        if (device instanceof BMControllerInputProcessor controller) {
+            java.util.IdentityHashMap<BMControllerInputProcessor, Long> map = controllerSourceMasks;
+            if (map == null) {
+                map = new java.util.IdentityHashMap<>();
+                controllerSourceMasks = map;
+            }
+            Long existing = map.get(controller);
+            if (existing != null) {
+                return existing;
+            }
+            if (nextControllerSourceBit < CONTROLLER_BIT_OFFSET) {
+                nextControllerSourceBit = CONTROLLER_BIT_OFFSET;
+            }
+            final long mask = nextControllerSourceBit < 63 ? (1L << nextControllerSourceBit++) : SOURCE_OTHER;
+            map.put(controller, mask);
+            return mask;
+        }
+        if (device == midiinput || device.type == Type.MIDI) {
+            return SOURCE_MIDI;
+        }
+        return SOURCE_OTHER;
+    }
+
+    private void applySourceEdge(BMSPlayerInputDevice device, long sourceBit, long presstime, int key,
+            boolean pressed, boolean offerToQueue, KeyboardTimingTrace.Accepted trace) {
+        if (key < 0 || key >= keystate.length || !enable || (overlayInput && pressed)) {
+            return;
+        }
+        final long[] masks = ensureKeySourceMask();
+        final long beforeMask = masks[key];
+        final long afterMask = pressed ? (beforeMask | sourceBit) : (beforeMask & ~sourceBit);
+        masks[key] = afterMask;
+        final boolean nextState = pressed ? true : (beforeMask == 0L ? false : afterMask != 0L);
+        if (keystate[key] != nextState) {
+            if (device instanceof BMControllerInputProcessor controller)
+                controller.recordGameWrite(time[key] != Long.MIN_VALUE);
+            if (device == kbinput && Gdx.input instanceof PollingLwjgl3Input input && input.getDiagnostics() != null)
+                input.getDiagnostics().gameWrite(key, time[key] != Long.MIN_VALUE, System.nanoTime());
+            keystate[key] = nextState;
+            time[key] = presstime;
+            lastKeyDevice = device;
+            if (starttime != 0) {
+                if (device != null && device.type != null) {
+                    this.type = device.type;
+                }
+                keylog.add(presstime - microMarginTime, key, nextState);
+            }
+            if (offerToQueue || keyboardJudgeQueue.isQueued(key)) {
+                keyboardJudgeQueue.offer(key, nextState, presstime, replayInput ? null : trace);
+                checkKeyboardQueueOverflow();
+            }
+        }
+    }
+
+    private void forceReleaseLaneLocked(BMSPlayerInputDevice device, long presstime, int key) {
+        final long[] masks = keySourceMask;
+        if (masks != null && key < masks.length) {
+            masks[key] = 0L;
+        }
+        if (!enable || !keystate[key]) {
+            return;
+        }
+        if (device == kbinput && Gdx.input instanceof PollingLwjgl3Input input && input.getDiagnostics() != null)
+            input.getDiagnostics().gameWrite(key, time[key] != Long.MIN_VALUE, System.nanoTime());
+        keystate[key] = false;
+        time[key] = presstime;
+        lastKeyDevice = device;
+        if (starttime != 0) {
+            keylog.add(presstime - microMarginTime, key, false);
+        }
+        keyboardJudgeQueue.offer(key, false, presstime, null);
+        checkKeyboardQueueOverflow();
+    }
 
 	private void checkKeyboardQueueOverflow() {
 		if (keyboardJudgeQueue.isOverflowed() && !keyboardQueueFaultReported) {
@@ -626,23 +734,8 @@ public class BMSPlayerInputProcessor {
 	}
 	
 	protected void keyChanged(BMSPlayerInputDevice device, long presstime, int i, boolean pressed) {
-		if (!enable || (overlayInput && pressed)) {
-			return;
-		}
-		if (keystate[i] != pressed) {
-			if (device instanceof BMControllerInputProcessor controller)
-				controller.recordGameWrite(time[i] != Long.MIN_VALUE);
-			if (device == kbinput && Gdx.input instanceof PollingLwjgl3Input input && input.getDiagnostics() != null)
-				input.getDiagnostics().gameWrite(i, time[i] != Long.MIN_VALUE, System.nanoTime());
-			keystate[i] = pressed;
-			time[i] = presstime;
-			lastKeyDevice = device;
-			if (starttime != 0) {
-				if (device != null && device.type != null) {
-					this.type = device.type;
-				}
-				keylog.add(presstime - microMarginTime, i, pressed);
-			}
+		synchronized (keyboardJudgeQueue) {
+			applySourceEdge(device, sourceMaskFor(device, false), presstime, i, pressed, false, null);
 		}
 	}
 
@@ -1001,8 +1094,12 @@ public class BMSPlayerInputProcessor {
 		windowInputActive = active;
 		if (!active && !replayInput) {
 			long now = System.nanoTime() / 1000 - starttime;
-			for (int key = 0; key < keystate.length; key++)
-				if (keystate[key]) queuedKeyChanged(kbinput, now, key, false);
+			synchronized (keyboardJudgeQueue) {
+				long[] masks = keySourceMask;
+				for (int key = 0; key < keystate.length; key++)
+					if (keystate[key] || (masks != null && key < masks.length && masks[key] != 0L))
+						forceReleaseLaneLocked(kbinput, now, key);
+			}
 			startPressed = selectPressed = functionPressed = mousepressed = mousedragged = false;
             controllerStartMask = controllerSelectMask = controllerFunctionMask = 0;
 			mouseMoved = false;
@@ -1040,9 +1137,12 @@ public class BMSPlayerInputProcessor {
 					inputBoundaryGeneration++;
 					enable = false;
 					if (bminput != null) for (BMControllerInputProcessor controller : bminput) controller.setEnable(false);
-					Arrays.fill(keystate, false);
-					Arrays.fill(time, Long.MIN_VALUE);
-					keyboardJudgeQueue.end();
+					synchronized (keyboardJudgeQueue) {
+						if (keySourceMask != null) Arrays.fill(keySourceMask, 0L);
+						Arrays.fill(keystate, false);
+						Arrays.fill(time, Long.MIN_VALUE);
+						keyboardJudgeQueue.end();
+					}
 				}
 			} finally {
 				if (controllerManager != null) controllerManager.dispose();

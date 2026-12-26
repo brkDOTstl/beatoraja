@@ -69,7 +69,7 @@ public final class PlayerResource {
 	}
 
 	public PlaySide getPlaySide() {
-		return pconfig.isIndependentPlaySides() && mode != null && mode.mode != BMSPlayerMode.Mode.REPLAY
+		return mode != null && mode.mode != BMSPlayerMode.Mode.REPLAY
 				&& model != null && PlaySide.supports(model.getMode()) && playSide == PlaySide.P2 ? PlaySide.P2 : PlaySide.P1;
 	}
 	/**

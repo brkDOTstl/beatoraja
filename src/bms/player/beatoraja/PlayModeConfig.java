@@ -146,6 +146,11 @@ public final class PlayModeConfig {
                 int[] resized = new int[keys]; Arrays.fill(resized, -1);
                 System.arraycopy(c.keys, 0, resized, 0, Math.min(c.keys.length, keys)); c.keys = resized;
             }
+            if (c.secondaryKeys != null && c.secondaryKeys.length != keys) {
+                int[] resized = new int[keys]; Arrays.fill(resized, -1);
+                System.arraycopy(c.secondaryKeys, 0, resized, 0, Math.min(c.secondaryKeys.length, keys));
+                c.secondaryKeys = resized;
+            }
             c.name = c.name != null ? c.name : "";
             c.duration = MathUtils.clamp(c.duration, INPUT_DURATION_MIN, INPUT_DURATION_MAX);
             c.analogScratchMode = MathUtils.clamp(c.analogScratchMode, 0, 1);
@@ -203,7 +208,16 @@ public final class PlayModeConfig {
             keyboard.setKeyAssign(mode, !isMidiMode(mode));
         }
         if (keyboard.keys.length != keys) {
-            keyboard.keys = Arrays.copyOf(keyboard.keys, keys);
+            int[] resized = new int[keys];
+            Arrays.fill(resized, -1);
+            System.arraycopy(keyboard.keys, 0, resized, 0, Math.min(keyboard.keys.length, keys));
+            keyboard.keys = resized;
+        }
+        if (keyboard.secondaryKeys != null && keyboard.secondaryKeys.length != keys) {
+            int[] resized = new int[keys];
+            Arrays.fill(resized, -1);
+            System.arraycopy(keyboard.secondaryKeys, 0, resized, 0, Math.min(keyboard.secondaryKeys.length, keys));
+            keyboard.secondaryKeys = resized;
         }
         keyboard.duration = MathUtils.clamp(keyboard.duration, INPUT_DURATION_MIN, INPUT_DURATION_MAX);
 
@@ -244,17 +258,129 @@ public final class PlayModeConfig {
         if (midi.keys.length != keys) {
             midi.keys = Arrays.copyOf(midi.keys, keys);
         }
+        if (midi.secondaryKeys != null && midi.secondaryKeys.length != keys) {
+            midi.secondaryKeys = Arrays.copyOf(midi.secondaryKeys, keys);
+        }
 
         // Keep Keyboard, Controller, and MIDI bindings independent across devices.
         for (int i = 0; i < midi.getKeys().length; i++) {
             validateMidiInput(midi.getKeys()[i]);
         }
+        if (midi.secondaryKeys != null) {
+            for (int i = 0; i < midi.secondaryKeys.length; i++) {
+                validateMidiInput(midi.secondaryKeys[i]);
+            }
+        }
         validateMidiInput(midi.start);
         validateMidiInput(midi.select);
         validateMidiInput(midi.function);
+        validateMidiInput(midi.secondaryStart);
+        validateMidiInput(midi.secondarySelect);
+        validateMidiInput(midi.secondaryFunction);
     }
 
-    PlayModeConfig copyInputs() {
+    /**
+     * Creates an explicit default configuration for the given key-binding profile slot:
+     * <ul>
+     *   <li>Slot 0 (Slot 1): Keyboard defaults only (controllers &amp; MIDI unbound).</li>
+     *   <li>Slot 1 (Slot 2): Controller defaults only (keyboard &amp; MIDI unbound).</li>
+     *   <li>Slot 2 (Slot 3): MIDI defaults only (keyboard &amp; controllers unbound).</li>
+     *   <li>Slots 3..7 (Slots 4–8): Completely empty (all devices unbound).</li>
+     * </ul>
+     * Never invoked automatically during load/migration/validation.
+     */
+    public static PlayModeConfig createSlotDefault(Mode mode, int slotIndex, ControllerBackend backend) {
+        final Mode targetMode = mode != null ? mode : Mode.BEAT_7K;
+        final PlayModeConfig cfg = new PlayModeConfig(targetMode);
+        cfg.playconfig = null;
+        cfg.selectControllerBackend(backend != null ? backend : ControllerBackend.JINPUT, targetMode);
+        cfg.clearAllInputBindings(targetMode);
+        if (slotIndex == 0) {
+            cfg.keyboard.setKeyAssign(targetMode, true);
+        } else if (slotIndex == 1) {
+            final ControllerConfig[] active = cfg.getController();
+            if (active != null) {
+                for (int i = 0; i < active.length; i++) {
+                    if (active[i] != null) {
+                        active[i].setKeyAssign(targetMode, i, true);
+                    }
+                }
+            }
+        } else if (slotIndex == 2) {
+            cfg.midi.setKeyAssign(targetMode, true);
+        }
+        cfg.validateInputs(targetMode);
+        return cfg;
+    }
+
+    /** Clears every primary and secondary key binding across Keyboard, Controllers, MIDI, and MouseScratch. */
+    public void clearAllInputBindings(Mode mode) {
+        final int keys = keyCount(mode != null ? mode : Mode.BEAT_7K);
+        if (keyboard == null) {
+            keyboard = new KeyboardConfig(mode != null ? mode : Mode.BEAT_7K, false);
+        }
+        keyboard.keys = new int[keys];
+        Arrays.fill(keyboard.keys, -1);
+        keyboard.secondaryKeys = null;
+        keyboard.start = -1;
+        keyboard.select = -1;
+        keyboard.function = -1;
+        keyboard.secondaryStart = -1;
+        keyboard.secondarySelect = -1;
+        keyboard.secondaryFunction = -1;
+        if (keyboard.mouseScratchConfig != null) {
+            keyboard.mouseScratchConfig.keys = new int[keys];
+            Arrays.fill(keyboard.mouseScratchConfig.keys, -1);
+            keyboard.mouseScratchConfig.start = -1;
+            keyboard.mouseScratchConfig.select = -1;
+            keyboard.mouseScratchConfig.function = -1;
+        }
+        clearControllerBank(controller, keys);
+        clearControllerBank(sdlController, keys);
+        clearControllerBank(sdlRawController, keys);
+        if (midi == null) {
+            midi = new MidiConfig(mode != null ? mode : Mode.BEAT_7K, false);
+        }
+        midi.keys = new MidiConfig.Input[keys];
+        midi.secondaryKeys = null;
+        midi.start = null;
+        midi.select = null;
+        midi.function = null;
+        midi.secondaryStart = null;
+        midi.secondarySelect = null;
+        midi.secondaryFunction = null;
+    }
+
+    private static void clearControllerBank(ControllerConfig[] bank, int keys) {
+        if (bank == null) return;
+        for (ControllerConfig c : bank) {
+            if (c == null) continue;
+            c.keys = new int[keys];
+            Arrays.fill(c.keys, -1);
+            c.secondaryKeys = null;
+            c.start = -1;
+            c.select = -1;
+            c.function = -1;
+            c.secondaryStart = -1;
+            c.secondarySelect = -1;
+            c.secondaryFunction = -1;
+        }
+    }
+
+    /** Copies all input bindings (keyboard, controllers across backends, MIDI, mouse scratch) from {@code source}. */
+    public void copyInputsFrom(PlayModeConfig source, Mode mode) {
+        if (source == null) return;
+        final PlayModeConfig copy = source.copyInputs();
+        this.keyboard = copy.keyboard;
+        this.controller = copy.controller;
+        this.sdlController = copy.sdlController;
+        this.sdlRawController = copy.sdlRawController;
+        this.midi = copy.midi;
+        this.controllerBackend = copy.controllerBackend;
+        this.validateInputs(mode != null ? mode : Mode.BEAT_7K);
+    }
+
+    public PlayModeConfig copyInputs() {
         var json = new com.badlogic.gdx.utils.Json();
         var copy = json.fromJson(PlayModeConfig.class, json.toJson(this));
         copy.playconfig = null;
@@ -328,11 +454,19 @@ public final class PlayModeConfig {
 
         private int[] keys;
 
+        private int[] secondaryKeys;
+
         private int start;
 
         private int select;
 
         private int function = -1;
+
+        private int secondaryStart = -1;
+
+        private int secondarySelect = -1;
+
+        private int secondaryFunction = -1;
 
         private int duration = 16;
 
@@ -353,6 +487,27 @@ public final class PlayModeConfig {
             return keys;
         }
 
+        public int[] getSecondaryKeyAssign() {
+            return secondaryKeys;
+        }
+
+        public int[] ensureSecondaryKeyAssign() {
+            final int len = keys != null ? keys.length : 0;
+            if (secondaryKeys == null || secondaryKeys.length != len) {
+                final int[] next = new int[len];
+                Arrays.fill(next, -1);
+                if (secondaryKeys != null) {
+                    System.arraycopy(secondaryKeys, 0, next, 0, Math.min(secondaryKeys.length, len));
+                }
+                secondaryKeys = next;
+            }
+            return secondaryKeys;
+        }
+
+        public void setSecondaryKeyAssign(int[] secondaryKeys) {
+            this.secondaryKeys = secondaryKeys;
+        }
+
         public int getStart() {
             return start;
         }
@@ -363,6 +518,30 @@ public final class PlayModeConfig {
 
         public int getFunction() {
             return function;
+        }
+
+        public int getSecondaryStart() {
+            return secondaryStart;
+        }
+
+        public void setSecondaryStart(int start) {
+            this.secondaryStart = start;
+        }
+
+        public int getSecondarySelect() {
+            return secondarySelect;
+        }
+
+        public void setSecondarySelect(int select) {
+            this.secondarySelect = select;
+        }
+
+        public int getSecondaryFunction() {
+            return secondaryFunction;
+        }
+
+        public void setSecondaryFunction(int function) {
+            this.secondaryFunction = function;
         }
 
         public void setKeyAssign(Mode mode, boolean enable) {
@@ -583,11 +762,19 @@ public final class PlayModeConfig {
 
         private int[] keys;
 
+        private int[] secondaryKeys;
+
         private int start;
 
         private int select;
 
         private int function = -1;
+
+        private int secondaryStart = -1;
+
+        private int secondarySelect = -1;
+
+        private int secondaryFunction = -1;
 
         private int duration = 16;
         /**
@@ -654,6 +841,27 @@ public final class PlayModeConfig {
             return keys;
         }
 
+        public int[] getSecondaryKeyAssign() {
+            return secondaryKeys;
+        }
+
+        public int[] ensureSecondaryKeyAssign() {
+            final int len = keys != null ? keys.length : 0;
+            if (secondaryKeys == null || secondaryKeys.length != len) {
+                final int[] next = new int[len];
+                Arrays.fill(next, -1);
+                if (secondaryKeys != null) {
+                    System.arraycopy(secondaryKeys, 0, next, 0, Math.min(secondaryKeys.length, len));
+                }
+                secondaryKeys = next;
+            }
+            return secondaryKeys;
+        }
+
+        public void setSecondaryKeyAssign(int[] secondaryKeys) {
+            this.secondaryKeys = secondaryKeys;
+        }
+
         public int getStart() {
             return start;
         }
@@ -664,6 +872,30 @@ public final class PlayModeConfig {
 
         public int getFunction() {
             return function;
+        }
+
+        public int getSecondaryStart() {
+            return secondaryStart;
+        }
+
+        public void setSecondaryStart(int start) {
+            this.secondaryStart = start;
+        }
+
+        public int getSecondarySelect() {
+            return secondarySelect;
+        }
+
+        public void setSecondarySelect(int select) {
+            this.secondarySelect = select;
+        }
+
+        public int getSecondaryFunction() {
+            return secondaryFunction;
+        }
+
+        public void setSecondaryFunction(int function) {
+            this.secondaryFunction = function;
         }
 
         public void setKeyAssign(Mode mode, int player, boolean enable) {
@@ -791,9 +1023,13 @@ public final class PlayModeConfig {
         }
 
         private Input[] keys;
+        private Input[] secondaryKeys;
         private Input start;
         private Input select;
         private Input function = null;
+        private Input secondaryStart = null;
+        private Input secondarySelect = null;
+        private Input secondaryFunction = null;
 
         public Input[] getKeys() {
             return keys;
@@ -801,6 +1037,26 @@ public final class PlayModeConfig {
 
         public void setKeys(Input[] keys) {
             this.keys = keys;
+        }
+
+        public Input[] getSecondaryKeys() {
+            return secondaryKeys;
+        }
+
+        public Input[] ensureSecondaryKeys() {
+            final int len = keys != null ? keys.length : 0;
+            if (secondaryKeys == null || secondaryKeys.length != len) {
+                final Input[] next = new Input[len];
+                if (secondaryKeys != null) {
+                    System.arraycopy(secondaryKeys, 0, next, 0, Math.min(secondaryKeys.length, len));
+                }
+                secondaryKeys = next;
+            }
+            return secondaryKeys;
+        }
+
+        public void setSecondaryKeys(Input[] secondaryKeys) {
+            this.secondaryKeys = secondaryKeys;
         }
 
         public Input getStart() {
@@ -813,6 +1069,30 @@ public final class PlayModeConfig {
 
         public Input getFunction() {
             return function;
+        }
+
+        public Input getSecondaryStart() {
+            return secondaryStart;
+        }
+
+        public void setSecondaryStart(Input input) {
+            secondaryStart = input;
+        }
+
+        public Input getSecondarySelect() {
+            return secondarySelect;
+        }
+
+        public void setSecondarySelect(Input input) {
+            secondarySelect = input;
+        }
+
+        public Input getSecondaryFunction() {
+            return secondaryFunction;
+        }
+
+        public void setSecondaryFunction(Input input) {
+            secondaryFunction = input;
         }
 
         public void setStart(Input input) {

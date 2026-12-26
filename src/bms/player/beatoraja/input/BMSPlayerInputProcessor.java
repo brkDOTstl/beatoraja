@@ -135,10 +135,12 @@ public class BMSPlayerInputProcessor {
 
 	public  static final int KEYSTATE_SIZE = 256;
 	private static final long SOURCE_KEYBOARD = 1L << 0;
-	private static final long SOURCE_MOUSE_SCRATCH = 1L << 1;
-	private static final long SOURCE_MIDI = 1L << 2;
-	private static final long SOURCE_SYNTHETIC = 1L << 3;
-	private static final int CONTROLLER_BIT_OFFSET = 4;
+	private static final long SOURCE_KEYBOARD_ALT = 1L << 1;
+	private static final long SOURCE_MOUSE_SCRATCH = 1L << 2;
+	private static final long SOURCE_MIDI = 1L << 3;
+	private static final long SOURCE_MIDI_ALT = 1L << 4;
+	private static final long SOURCE_SYNTHETIC = 1L << 5;
+	private static final int CONTROLLER_BIT_OFFSET = 6;
 	private static final long SOURCE_OTHER = 1L << 63;
 
 	/**
@@ -191,6 +193,9 @@ public class BMSPlayerInputProcessor {
 	private volatile boolean startPressed;
 	private volatile boolean selectPressed;
 	private volatile boolean functionPressed;
+	private volatile int sharedStartMask;
+	private volatile int sharedSelectMask;
+	private volatile int sharedFunctionMask;
     private volatile int controllerStartMask;
     private volatile int controllerSelectMask;
     private volatile int controllerFunctionMask;
@@ -216,6 +221,7 @@ public class BMSPlayerInputProcessor {
 
     /** Consume all controls when leaving play, including controller sources. */
     public synchronized void resetStartSelect() {
+        sharedStartMask = sharedSelectMask = sharedFunctionMask = 0;
         startPressed = selectPressed = functionPressed = false;
         controllerStartMask = controllerSelectMask = controllerFunctionMask = 0;
     }
@@ -272,30 +278,107 @@ public class BMSPlayerInputProcessor {
 		activeKeyboardFunctionKey = config.getFunction();
 	}
 
+	private volatile BMControllerInputProcessor[] activeSlotControllers = new BMControllerInputProcessor[0];
+
+	public BMControllerInputProcessor getActiveControllerForSlot(int slotIndex) {
+		final BMControllerInputProcessor[] snapshot = activeSlotControllers;
+		return snapshot != null && slotIndex >= 0 && slotIndex < snapshot.length ? snapshot[slotIndex] : null;
+	}
+
 	public void setControllerConfig(ControllerConfig[] configs) {
 		synchronized (kbinput) {
 			inputBoundaryGeneration++;
 			currentControllerConfigs = configs;
-			boolean[] b = new boolean[configs.length];
+			if (configs == null || configs.length == 0) {
+				activeSlotControllers = new BMControllerInputProcessor[0];
+				for (BMControllerInputProcessor controller : bminput) {
+					controller.setEnable(false);
+				}
+				return;
+			}
+			final BMControllerInputProcessor[] slotBindings = new BMControllerInputProcessor[configs.length];
+			final boolean[] slotAssigned = new boolean[configs.length];
+			final boolean[] controllerAssigned = new boolean[bminput.length];
 			for (BMControllerInputProcessor controller : bminput) {
 				controller.setEnable(false);
-				for(int i = 0;i < configs.length;i++) {
-					if(b[i]) {
+			}
+
+			// Pass 1: exact remembered-name matches FIRST so DP controllers keep their saved
+			// 1P/2P side and never jump sides when the other controller is disconnected.
+			for (int c = 0; c < bminput.length; c++) {
+				final BMControllerInputProcessor controller = bminput[c];
+				if (controller == null || !controller.isConnected()) {
+					continue;
+				}
+				for (int i = 0; i < configs.length; i++) {
+					if (slotAssigned[i] || configs[i] == null) {
 						continue;
 					}
-					if(configs[i].getName() == null || configs[i].getName().length() == 0) {
-						configs[i].setName(controller.getName());
-					}
-					if(matchesControllerName(configs[i].getName(), controller.getName())) {
-						controller.setControlSide(i == 0 ? 0 : 1);
-						controller.setConfig(configs[i]);
-						controller.setEnable(true);
-						b[i] = true;
+					final String savedName = configs[i].getName();
+					if (savedName != null && !savedName.isEmpty()
+							&& matchesControllerName(savedName, controller.getName())) {
+						bindControllerToSlot(controller, configs[i], i, slotBindings, slotAssigned, controllerAssigned, c);
 						break;
 					}
 				}
 			}
+
+			// Pass 2: assign remaining connected controllers to blank/uninitialized slots first
+			// in deterministic discovery order (1st discovered -> 1P, 2nd discovered -> 2P) and record their names.
+			for (int c = 0; c < bminput.length; c++) {
+				final BMControllerInputProcessor controller = bminput[c];
+				if (controllerAssigned[c] || controller == null || !controller.isConnected()) {
+					continue;
+				}
+				for (int i = 0; i < configs.length; i++) {
+					if (slotAssigned[i] || configs[i] == null) {
+						continue;
+					}
+					final String savedName = configs[i].getName();
+					if (savedName == null || savedName.isEmpty()) {
+						configs[i].setName(controller.getName());
+						bindControllerToSlot(controller, configs[i], i, slotBindings, slotAssigned, controllerAssigned, c);
+						break;
+					}
+				}
+			}
+
+			// Pass 3: runtime fallback without wiping saved button numbers:
+			// - SP (1 controller slot): any connected controller seamlessly takes over slot 0.
+			// - DP (2+ controller slots): brand-new unmatched controllers fill remaining open slots
+			//   strictly in discovery order (1st -> lowest open slot, 2nd -> next open slot), while
+			//   remembered controllers bound in Pass 1 never change sides.
+			for (int c = 0; c < bminput.length; c++) {
+				final BMControllerInputProcessor controller = bminput[c];
+				if (controllerAssigned[c] || controller == null || !controller.isConnected()) {
+					continue;
+				}
+				for (int i = 0; i < configs.length; i++) {
+					if (slotAssigned[i] || configs[i] == null) {
+						continue;
+					}
+					bindControllerToSlot(controller, configs[i], i, slotBindings, slotAssigned, controllerAssigned, c);
+					break;
+				}
+			}
+			activeSlotControllers = slotBindings;
 		}
+	}
+
+	private static void bindControllerToSlot(
+			BMControllerInputProcessor controller,
+			ControllerConfig config,
+			int slotIndex,
+			BMControllerInputProcessor[] slotBindings,
+			boolean[] slotAssigned,
+			boolean[] controllerAssigned,
+			int controllerIndex) {
+		controller.setControlSide(slotIndex == 0 ? 0 : 1);
+		controller.setConfig(config);
+		controller.setEnable(true);
+		slotBindings[slotIndex] = controller;
+		slotAssigned[slotIndex] = true;
+		controllerAssigned[controllerIndex] = true;
 	}
 
 	public void setMidiConfig(MidiConfig config) {
@@ -310,6 +393,7 @@ public class BMSPlayerInputProcessor {
 			setControllerConfig(config.getController());
 			setMidiConfig(config.getMidiConfig());
 			resetAllKeyState();
+			sharedStartMask = sharedSelectMask = sharedFunctionMask = 0;
 			startPressed = selectPressed = functionPressed = false;
             controllerStartMask = controllerSelectMask = controllerFunctionMask = 0;
 			Arrays.fill(isAnalog, false);
@@ -433,29 +517,46 @@ public class BMSPlayerInputProcessor {
 
 	public void setPlayConfig(PlayModeConfig playconfig) {
 		int[] kbkeys = playconfig.getKeyboardConfig().getKeyAssign();
+		final long releaseTime = starttime != 0 ? (System.nanoTime() / 1000L - starttime) : Long.MIN_VALUE;
 		synchronized (keyboardJudgeQueue) {
 			long[] masks = keySourceMask;
-			for(int i = kbkeys.length;i < keystate.length;i++) {
-				if (masks != null && i < masks.length) masks[i] = 0L;
-				keystate[i] = false;
-				time[i] = Long.MIN_VALUE;
+			for (int i = 0; i < keystate.length; i++) {
+				if (keystate[i] || (masks != null && i < masks.length && masks[i] != 0L)) {
+					if (i < kbkeys.length) {
+						forceReleaseLaneLocked(lastKeyDevice, releaseTime, i);
+					} else {
+						if (masks != null && i < masks.length) masks[i] = 0L;
+						keystate[i] = false;
+						time[i] = Long.MIN_VALUE;
+					}
+				}
 			}
 		}
 		
-		int kbcount = countAssignedKeys(kbkeys);
+		int kbcount = countAssignedKeys(kbkeys)
+				+ countAssignedKeys(playconfig.getKeyboardConfig().getSecondaryKeyAssign());
 		
 		int cocount = 0;
 		for (ControllerConfig cc : playconfig.getController()) {
 			if (cc != null) {
-				cocount += countAssignedKeys(cc.getKeyAssign());
+				cocount += countAssignedKeys(cc.getKeyAssign())
+						+ countAssignedKeys(cc.getSecondaryKeyAssign());
 			}
 		}
 				
 		MidiConfig.Input[] mikeys = playconfig.getMidiConfig().getKeys();
+		MidiConfig.Input[] miSecKeys = playconfig.getMidiConfig().getSecondaryKeys();
 		int micount = 0;
 		for(int i = 0;i < mikeys.length;i++) {
 			if(mikeys[i] != null) {
 				micount++;
+			}
+		}
+		if (miSecKeys != null) {
+			for (int i = 0; i < miSecKeys.length; i++) {
+				if (miSecKeys[i] != null) {
+					micount++;
+				}
 			}
 		}
 		
@@ -568,22 +669,40 @@ public class BMSPlayerInputProcessor {
 	}
 
 	public void keyboardKeyChanged(long presstime, int key, boolean pressed) {
-        keyboardKeyChanged(presstime, key, pressed, null);
+        keyboardKeyChanged(presstime, key, pressed, null, 0);
     }
 
     public void keyboardKeyChanged(long presstime, int key, boolean pressed,
             KeyboardTimingTrace.Accepted trace) {
+        keyboardKeyChanged(presstime, key, pressed, trace, 0);
+    }
+
+    public void keyboardKeyChanged(long presstime, int key, boolean pressed,
+            KeyboardTimingTrace.Accepted trace, int bindingColumn) {
         synchronized (keyboardJudgeQueue) {
-            applySourceEdge(kbinput, SOURCE_KEYBOARD, presstime, key, pressed, true, trace);
+            final long sourceBit = bindingColumn == 1 ? SOURCE_KEYBOARD_ALT : SOURCE_KEYBOARD;
+            applySourceEdge(kbinput, sourceBit, presstime, key, pressed, true, trace);
         }
     }
 
     /** Accepts a translated controller edge on the input polling thread. */
     public void controllerKeyChanged(BMControllerInputProcessor device, long presstime, int key, boolean pressed) {
+        controllerKeyChanged(device, presstime, key, pressed, 0);
+    }
+
+    public void controllerKeyChanged(BMControllerInputProcessor device, long presstime, int key, boolean pressed,
+            int bindingColumn) {
         if (controllerBaseline && (pressed || replayInput)) return;
         synchronized (keyboardJudgeQueue) {
-            final long sourceBit = device != null ? sourceMaskFor(device, false) : SOURCE_OTHER;
+            final long sourceBit = device != null ? sourceMaskFor(device, false, bindingColumn) : SOURCE_OTHER;
             applySourceEdge(device, sourceBit, presstime, key, pressed, true, null);
+        }
+    }
+
+    public void midiKeyChanged(long presstime, int key, boolean pressed, int bindingColumn) {
+        synchronized (keyboardJudgeQueue) {
+            final long sourceBit = bindingColumn == 1 ? SOURCE_MIDI_ALT : SOURCE_MIDI;
+            applySourceEdge(midiinput, sourceBit, presstime, key, pressed, false, null);
         }
     }
 
@@ -603,6 +722,10 @@ public class BMSPlayerInputProcessor {
     }
 
     private long sourceMaskFor(BMSPlayerInputDevice device, boolean mouseScratch) {
+        return sourceMaskFor(device, mouseScratch, 0);
+    }
+
+    private long sourceMaskFor(BMSPlayerInputDevice device, boolean mouseScratch, int bindingColumn) {
         if (mouseScratch) {
             return SOURCE_MOUSE_SCRATCH;
         }
@@ -610,7 +733,7 @@ public class BMSPlayerInputProcessor {
             return SOURCE_SYNTHETIC;
         }
         if (device == kbinput || device.type == Type.KEYBOARD) {
-            return SOURCE_KEYBOARD;
+            return bindingColumn == 1 ? SOURCE_KEYBOARD_ALT : SOURCE_KEYBOARD;
         }
         if (device instanceof BMControllerInputProcessor controller) {
             java.util.IdentityHashMap<BMControllerInputProcessor, Long> map = controllerSourceMasks;
@@ -619,18 +742,26 @@ public class BMSPlayerInputProcessor {
                 controllerSourceMasks = map;
             }
             Long existing = map.get(controller);
+            long baseMask;
             if (existing != null) {
-                return existing;
+                baseMask = existing;
+            } else {
+                if (nextControllerSourceBit < CONTROLLER_BIT_OFFSET) {
+                    nextControllerSourceBit = CONTROLLER_BIT_OFFSET;
+                }
+                baseMask = nextControllerSourceBit + 1 < 63 ? (1L << nextControllerSourceBit) : SOURCE_OTHER;
+                if (nextControllerSourceBit + 1 < 63) {
+                    nextControllerSourceBit += 2;
+                }
+                map.put(controller, baseMask);
             }
-            if (nextControllerSourceBit < CONTROLLER_BIT_OFFSET) {
-                nextControllerSourceBit = CONTROLLER_BIT_OFFSET;
+            if (baseMask == SOURCE_OTHER) {
+                return SOURCE_OTHER;
             }
-            final long mask = nextControllerSourceBit < 63 ? (1L << nextControllerSourceBit++) : SOURCE_OTHER;
-            map.put(controller, mask);
-            return mask;
+            return bindingColumn == 1 ? (baseMask << 1) : baseMask;
         }
         if (device == midiinput || device.type == Type.MIDI) {
-            return SOURCE_MIDI;
+            return bindingColumn == 1 ? SOURCE_MIDI_ALT : SOURCE_MIDI;
         }
         return SOURCE_OTHER;
     }
@@ -783,7 +914,16 @@ public class BMSPlayerInputProcessor {
 	}
 
 	public void startChanged(boolean pressed) {
-		startPressed = pressed && !overlayInput;
+		updateSharedStart(1 << 0, pressed);
+	}
+
+	public void midiStartChanged(boolean pressed, int bindingColumn) {
+		updateSharedStart(bindingColumn == 1 ? (1 << 2) : (1 << 1), pressed);
+	}
+
+	private synchronized void updateSharedStart(int bit, boolean pressed) {
+		sharedStartMask = (pressed && !overlayInput) ? (sharedStartMask | bit) : (sharedStartMask & ~bit);
+		startPressed = sharedStartMask != 0;
 	}
 
 	public boolean startPressed() {
@@ -799,11 +939,39 @@ public class BMSPlayerInputProcessor {
 	}
 
 	public void setSelectPressed(boolean selectPressed) {
-		this.selectPressed = selectPressed && !overlayInput;
+		updateSharedSelect(1 << 0, selectPressed);
+	}
+
+	public void midiSelectChanged(boolean pressed, int bindingColumn) {
+		updateSharedSelect(bindingColumn == 1 ? (1 << 2) : (1 << 1), pressed);
+	}
+
+	private synchronized void updateSharedSelect(int bit, boolean pressed) {
+		sharedSelectMask = (pressed && !overlayInput) ? (sharedSelectMask | bit) : (sharedSelectMask & ~bit);
+		this.selectPressed = sharedSelectMask != 0;
 	}
 
 	public void functionChanged(boolean pressed) {
-		this.functionPressed = pressed && !overlayInput;
+		updateSharedFunction(1 << 0, pressed);
+	}
+
+	public void midiFunctionChanged(boolean pressed, int bindingColumn) {
+		updateSharedFunction(bindingColumn == 1 ? (1 << 2) : (1 << 1), pressed);
+	}
+
+	private synchronized void updateSharedFunction(int bit, boolean pressed) {
+		sharedFunctionMask = (pressed && !overlayInput) ? (sharedFunctionMask | bit) : (sharedFunctionMask & ~bit);
+		this.functionPressed = sharedFunctionMask != 0;
+	}
+
+	public synchronized void clearMidiControls() {
+		final int midiBits = (1 << 1) | (1 << 2);
+		sharedStartMask &= ~midiBits;
+		sharedSelectMask &= ~midiBits;
+		sharedFunctionMask &= ~midiBits;
+		startPressed = sharedStartMask != 0;
+		selectPressed = sharedSelectMask != 0;
+		functionPressed = sharedFunctionMask != 0;
 	}
 
 	public boolean isFunctionPressed() {
@@ -984,13 +1152,65 @@ public class BMSPlayerInputProcessor {
     }
 
     private void applyNewControllerConfig(BMControllerInputProcessor added) {
-        for (var settings : currentControllerConfigs) {
-            if (settings.getName() == null || settings.getName().isEmpty()) settings.setName(added.getName());
-            if (matchesControllerName(settings.getName(), added.getName())) {
+        if (added == null || currentControllerConfigs == null || currentControllerConfigs.length == 0) {
+            return;
+        }
+        final int n = currentControllerConfigs.length;
+        BMControllerInputProcessor[] slots = activeSlotControllers;
+        if (slots == null || slots.length != n) {
+            slots = new BMControllerInputProcessor[n];
+        } else {
+            slots = slots.clone();
+        }
+        // Clear any stale disconnected slot reference before matching.
+        for (int i = 0; i < n; i++) {
+            if (slots[i] != null && !slots[i].isConnected()) {
+                slots[i] = null;
+            }
+        }
+        // Pass 1: exact remembered-name match into an open slot (or replacing a runtime fallback on its remembered slot).
+        for (int i = 0; i < n; i++) {
+            final ControllerConfig settings = currentControllerConfigs[i];
+            if (settings == null) continue;
+            final String saved = settings.getName();
+            if (saved != null && !saved.isEmpty() && matchesControllerName(saved, added.getName())) {
+                if (slots[i] == null || !matchesControllerName(saved, slots[i].getName())) {
+                    if (slots[i] != null) {
+                        slots[i].setEnable(false);
+                    }
+                    added.setControlSide(i == 0 ? 0 : 1);
+                    added.setConfig(settings);
+                    added.setEnable(true);
+                    slots[i] = added;
+                    activeSlotControllers = slots;
+                    return;
+                }
+            }
+        }
+        // Pass 2: blank/uninitialized slot gets the newly attached device and remembers its name.
+        for (int i = 0; i < n; i++) {
+            final ControllerConfig settings = currentControllerConfigs[i];
+            if (settings == null || slots[i] != null) continue;
+            if (settings.getName() == null || settings.getName().isEmpty()) {
+                settings.setName(added.getName());
+                added.setControlSide(i == 0 ? 0 : 1);
                 added.setConfig(settings);
                 added.setEnable(true);
+                slots[i] = added;
+                activeSlotControllers = slots;
                 return;
             }
+        }
+        // Pass 3: open slot fallback (SP auto-takeover / DP open-slot deterministic assignment) without wiping saved names.
+        for (int i = 0; i < n; i++) {
+            final ControllerConfig settings = currentControllerConfigs[i];
+            if (settings == null || slots[i] != null) continue;
+            added.setControlSide(i == 0 ? 0 : 1);
+            added.setConfig(settings);
+            added.setEnable(true);
+            slots[i] = added;
+            activeSlotControllers = slots;
+            return;
         }
     }
 
@@ -1100,6 +1320,7 @@ public class BMSPlayerInputProcessor {
 					if (keystate[key] || (masks != null && key < masks.length && masks[key] != 0L))
 						forceReleaseLaneLocked(kbinput, now, key);
 			}
+			sharedStartMask = sharedSelectMask = sharedFunctionMask = 0;
 			startPressed = selectPressed = functionPressed = mousepressed = mousedragged = false;
             controllerStartMask = controllerSelectMask = controllerFunctionMask = 0;
 			mouseMoved = false;

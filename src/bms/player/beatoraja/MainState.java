@@ -34,6 +34,9 @@ public abstract class MainState {
 
 	private Stage stage;
 	private boolean lastMenuSkinPersistFailed;
+	private long lastMenuSkinLoadMs;
+	private long lastMenuSkinReplaceMs;
+	private long lastMenuSkinPersistMs;
 	
 	public final TimerManager timer;
 	
@@ -260,14 +263,33 @@ public abstract class MainState {
 		return lastMenuSkinPersistFailed;
 	}
 
+	public long getLastMenuSkinLoadMs() {
+		return lastMenuSkinLoadMs;
+	}
+
+	public long getLastMenuSkinReplaceMs() {
+		return lastMenuSkinReplaceMs;
+	}
+
+	public long getLastMenuSkinPersistMs() {
+		return lastMenuSkinPersistMs;
+	}
+
 	protected final void setLastMenuSkinPersistFailed(boolean failed) {
 		this.lastMenuSkinPersistFailed = failed;
+	}
+
+	protected final void setLastMenuSkinTimingMs(long loadMs, long replaceMs, long persistMs) {
+		this.lastMenuSkinLoadMs = Math.max(0L, loadMs);
+		this.lastMenuSkinReplaceMs = Math.max(0L, replaceMs);
+		this.lastMenuSkinPersistMs = Math.max(0L, persistMs);
 	}
 
 	/** Test seam of {@link #applyInGameMenuSkinChange(SkinHeader, SkinConfig.Property)} with an injected loader. */
 	protected boolean applyInGameMenuSkinChange(SkinHeader target, SkinConfig.Property draft,
 			BiFunction<SkinType, SkinConfig, Skin> loader) {
 		setLastMenuSkinPersistFailed(false);
+		setLastMenuSkinTimingMs(0L, 0L, 0L);
 		if (loader == null || !canSwitchSkinFromMenu() || resource == null || resource.getPlayerConfig() == null) {
 			return false;
 		}
@@ -289,23 +311,31 @@ public abstract class MainState {
 		final SkinConfig candidateConfig = new SkinConfig(path);
 		candidateConfig.setProperties(properties);
 		Skin loaded;
+		final long loadStartNs = System.nanoTime();
 		try {
 			loaded = loader.apply(type, candidateConfig);
 		} catch (RuntimeException | LinkageError failure) {
+			lastMenuSkinLoadMs = Math.max(0L, (System.nanoTime() - loadStartNs) / 1_000_000L);
 			java.util.logging.Logger.getGlobal().log(java.util.logging.Level.WARNING, "In-game menu skin load failed: " + path, failure);
 			return false;
 		}
+		lastMenuSkinLoadMs = Math.max(0L, (System.nanoTime() - loadStartNs) / 1_000_000L);
 		if (loaded == null || !acceptsMenuSkin(loaded) || (switching && !SkinCatalog.supports(loaded.header, type))) {
 			if (loaded != null) disposeMenuCandidate(loaded);
 			java.util.logging.Logger.getGlobal().warning("In-game menu skin could not load: " + path);
 			return false;
 		}
-		if (!tryReplaceSkin(loaded)) {
+		final long replaceStartNs = System.nanoTime();
+		final boolean replaced = tryReplaceSkin(loaded);
+		lastMenuSkinReplaceMs = Math.max(0L, (System.nanoTime() - replaceStartNs) / 1_000_000L);
+		if (!replaced) {
 			return false;
 		}
 		storeMenuSkinSelection(profile, type, side, configured, path, switching, saved, properties);
 		if (resource.getConfig() != null && !bms.player.beatoraja.preview.PreviewGuard.blocks("player config write")) {
+			final long persistStartNs = System.nanoTime();
 			final boolean persisted = PlayerConfig.writeWithResult(resource.getConfig().getPlayerpath(), profile);
+			lastMenuSkinPersistMs = Math.max(0L, (System.nanoTime() - persistStartNs) / 1_000_000L);
 			setLastMenuSkinPersistFailed(!persisted);
 		}
 		return true;

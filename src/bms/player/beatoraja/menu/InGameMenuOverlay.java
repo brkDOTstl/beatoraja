@@ -46,6 +46,7 @@ import bms.player.beatoraja.MainController;
 import bms.player.beatoraja.MainState;
 import bms.player.beatoraja.PlayConfig;
 import bms.player.beatoraja.PlaySide;
+import bms.player.beatoraja.PlayerConfig;
 import bms.player.beatoraja.PlayerResource;
 import bms.player.beatoraja.input.BMSPlayerInputProcessor;
 import bms.player.beatoraja.menu.MenuTheme.Symbol;
@@ -93,6 +94,8 @@ public final class InGameMenuOverlay implements Disposable {
 			boolean kcHasCtrl2,
 			boolean kcMirrorView,
 			boolean kcHasConflict,
+			boolean kcHasPendingEmptySlot,
+			boolean kcHasPendingDeleteSlot,
 			InGameMenuController.PlaySettingsPage playPage,
 			PlaySettingKey sourcePopoverKey,
 			boolean rootQuickSpeed,
@@ -129,6 +132,8 @@ public final class InGameMenuOverlay implements Disposable {
 				boolean kcHasCtrl2,
 				boolean kcMirrorView,
 				boolean kcHasConflict,
+				boolean kcHasPendingEmptySlot,
+				boolean kcHasPendingDeleteSlot,
 				InGameMenuController.PlaySettingsPage playPage,
 				PlaySettingKey sourcePopoverKey,
 				boolean rootQuickSpeed,
@@ -156,6 +161,8 @@ public final class InGameMenuOverlay implements Disposable {
 					&& this.kcHasCtrl2 == kcHasCtrl2
 					&& this.kcMirrorView == kcMirrorView
 					&& this.kcHasConflict == kcHasConflict
+					&& this.kcHasPendingEmptySlot == kcHasPendingEmptySlot
+					&& this.kcHasPendingDeleteSlot == kcHasPendingDeleteSlot
 					&& this.playPage == playPage
 					&& this.sourcePopoverKey == sourcePopoverKey
 					&& this.rootQuickSpeed == rootQuickSpeed
@@ -180,6 +187,15 @@ public final class InGameMenuOverlay implements Disposable {
 	}
 
 	private record WarningSnapshot(int kind, String message, String buttonLabel, String buttonName) {
+	}
+
+	private record PendingDeleteSlotContext(String playerId, Mode mode, PlaySide side, int slotIndex) {
+		boolean matches(String curPlayerId, Mode curMode, PlaySide curSide, int curSlotIndex) {
+			return Objects.equals(playerId, curPlayerId)
+					&& mode == curMode
+					&& side == curSide
+					&& slotIndex == curSlotIndex;
+		}
 	}
 
 	private final MainController main;
@@ -212,6 +228,8 @@ public final class InGameMenuOverlay implements Disposable {
 	private Label statusCapsuleLabel;
 	private boolean hideIdleStatusCapsule;
 	private int lastKeyConfigOnlineMask = -1;
+	private long lastKeyConfigLivePressMask;
+	private PendingDeleteSlotContext pendingDeleteProfileSlot;
 	private WarningSnapshot lastWarningSnapshot;
 	private Actor focusedScrollTarget;
 	private MenuWidgets.KeyDeckWidget activeKeyDeck;
@@ -235,7 +253,7 @@ public final class InGameMenuOverlay implements Disposable {
 		stage.addCaptureListener(new InputListener() {
 			@Override
 			public boolean keyDown(InputEvent event, int keycode) {
-				if (keycode == Input.Keys.ESCAPE && cancelActiveKeyDrag()) {
+				if (keycode == Input.Keys.ESCAPE && consumeTransientEscape()) {
 					event.stop();
 					return true;
 				}
@@ -305,6 +323,37 @@ public final class InGameMenuOverlay implements Disposable {
 		return false;
 	}
 
+	/**
+	 * Peels strictly one transient overlay popup on ESC (active key drag, open SkinSettings
+	 * dropdown popover, or pending KeyConfig empty-slot prompt) before the host closes a layer.
+	 */
+	public boolean consumeTransientEscape() {
+		if (cancelActiveKeyDrag()) {
+			return true;
+		}
+		if (skinSettingsPanel != null && skinSettingsPanel.isDropdownOpen()) {
+			return skinSettingsPanel.closeDropdown();
+		}
+		if (controller.getCurrentView() == InGameMenuController.View.KEY_CONFIG
+				&& pendingDeleteProfileSlot != null) {
+			pendingDeleteProfileSlot = null;
+			controller.markDirty();
+			return true;
+		}
+		if (controller.getCurrentView() == InGameMenuController.View.KEY_CONFIG
+				&& controller.getKeyConfigMenuController() != null
+				&& controller.getKeyConfigMenuController().getPendingEmptyProfileSlot() >= 0) {
+			controller.getKeyConfigMenuController().clearPendingEmptyProfileSlot();
+			controller.markDirty();
+			return true;
+		}
+		return false;
+	}
+
+	public SkinSettingsPanel skinSettingsPanel() {
+		return skinSettingsPanel;
+	}
+
 	MenuWidgets.KeyDeckWidget activeKeyDeck() {
 		return activeKeyDeck;
 	}
@@ -367,12 +416,14 @@ public final class InGameMenuOverlay implements Disposable {
 		String face = config != null ? config.getSystemfontpath() : null;
 		String[] fallbacks = discoverSystemCjkFallbackFonts();
 		float effectiveScale = Float.isFinite(rasterScale) ? Math.max(1f, Math.min(3.5f, rasterScale)) : 1f;
-		return new MenuTheme(
-				createMenuFont(face, 16, fallbacks, effectiveScale),
-				createMenuFont(face, 22, fallbacks, effectiveScale),
-				createMenuFont(face, 13, fallbacks, effectiveScale),
-				mode,
-				effectiveScale);
+		// Recipe E (msyh.ttc + AutoSlight + gamma=1.0 + renderCount=1 + prewarm + physical-pixel snap)
+		// for body/small, paired with Recipe G (msyhbd.ttc) strictly for headings and emphasized buttons.
+		final BitmapFont body = CrispMenuFont.create(face, 16, fallbacks, effectiveScale, false);
+		final BitmapFont headline = CrispMenuFont.create(face, 22, fallbacks, effectiveScale, true);
+		final BitmapFont small = CrispMenuFont.create(face, 13, fallbacks, effectiveScale, false);
+		final BitmapFont bodyBold = CrispMenuFont.create(face, 16, fallbacks, effectiveScale, true);
+		final BitmapFont smallBold = CrispMenuFont.create(face, 13, fallbacks, effectiveScale, true);
+		return new MenuTheme(body, headline, small, bodyBold, smallBold, mode, effectiveScale);
 	}
 
 	MenuTheme theme() {
@@ -492,6 +543,7 @@ public final class InGameMenuOverlay implements Disposable {
 		statusCapsuleLabel = null;
 		hideIdleStatusCapsule = false;
 		lastKeyConfigOnlineMask = -1;
+		lastKeyConfigLivePressMask = 0L;
 		lastWarningSnapshot = null;
 		focusedScrollTarget = null;
 
@@ -567,13 +619,16 @@ public final class InGameMenuOverlay implements Disposable {
 			final KeyConfigMenuController kc = controller.getKeyConfigMenuController();
 			if (kc != null) {
 				final int curMask = computeKeyConfigOnlineMask(kc);
-				if (curMask != lastKeyConfigOnlineMask) {
+				final long livePressMask = computeKeyConfigLivePressMask(kc);
+				if (curMask != lastKeyConfigOnlineMask || livePressMask != lastKeyConfigLivePressMask) {
 					lastKeyConfigOnlineMask = curMask;
+					lastKeyConfigLivePressMask = livePressMask;
 					refreshInPlace(false);
 				}
 			}
 		} else {
 			lastKeyConfigOnlineMask = -1;
+			lastKeyConfigLivePressMask = 0L;
 		}
 		stage.getViewport().apply();
 		stage.act(Math.min(Gdx.graphics.getDeltaTime(), 1f / 30f));
@@ -631,6 +686,8 @@ public final class InGameMenuOverlay implements Disposable {
 			boolean kcHasCtrl2,
 			boolean kcMirrorView,
 			boolean kcHasConflict,
+			boolean kcHasPendingEmptySlot,
+			boolean kcHasPendingDeleteSlot,
 			InGameMenuController.PlaySettingsPage playPage,
 			PlaySettingKey sourcePopoverKey,
 			boolean rootQuickSpeed,
@@ -670,6 +727,8 @@ public final class InGameMenuOverlay implements Disposable {
 				kcHasCtrl2,
 				kcMirrorView,
 				kcHasConflict,
+				kcHasPendingEmptySlot,
+				kcHasPendingDeleteSlot,
 				playPage,
 				sourcePopoverKey,
 				rootQuickSpeed,
@@ -729,6 +788,21 @@ public final class InGameMenuOverlay implements Disposable {
 		final boolean kcHasCtrl2 = isKc && kc.hasController2();
 		final boolean kcMirrorView = isKc && kc.isMirrorView();
 		final boolean kcHasConflict = isKc && kc.hasActiveConflict();
+		final boolean kcHasPendingEmptySlot = isKc && kc.getPendingEmptyProfileSlot() >= 0;
+		if (pendingDeleteProfileSlot != null) {
+			final boolean stillValid = isKc
+					&& kc.getActiveTab() == KeyConfigMenuController.Tab.PLAY_KEYS
+					&& kc.getPopulatedProfileSlotCount() > 1
+					&& pendingDeleteProfileSlot.matches(
+							controller.getActivePlayerId(),
+							kc.getActiveMode(),
+							kc.getActivePlaySide(),
+							kc.getActiveProfileSlot());
+			if (!stillValid) {
+				pendingDeleteProfileSlot = null;
+			}
+		}
+		final boolean kcHasPendingDeleteSlot = isKc && pendingDeleteProfileSlot != null;
 		final InGameMenuController.PlaySettingsPage playPage = view == InGameMenuController.View.PLAY_SETTINGS
 				? controller.getPlaySettingsPage() : null;
 		final PlaySettingKey sourcePopoverKey = view == InGameMenuController.View.PLAY_SETTINGS
@@ -757,6 +831,7 @@ public final class InGameMenuOverlay implements Disposable {
 				&& lastBuiltScreen == currentScreen
 				&& lastStructuralKey.matchesLightweight(
 						view, sysTab, kcTab, kcModeLabel, kcHasCtrl2, kcMirrorView, kcHasConflict,
+						kcHasPendingEmptySlot, kcHasPendingDeleteSlot,
 						playPage, sourcePopoverKey, rootQuickSpeed,
 						rtMode, rtSide, visualDeckSide, rtArr, rtScratch, rtGroup, rtLock,
 						playMode, stageW, stageH, inputMode, draggable, lightTheme, uiLanguage, menuLangPref,
@@ -766,6 +841,7 @@ public final class InGameMenuOverlay implements Disposable {
 
 		final StructuralKey key = computeStructuralKey(
 				view, sys, sysTab, kcTab, kcModeLabel, kcHasCtrl2, kcMirrorView, kcHasConflict,
+				kcHasPendingEmptySlot, kcHasPendingDeleteSlot,
 				playPage, sourcePopoverKey, rootQuickSpeed,
 				rt, rtMode, rtSide, visualDeckSide, rtArr, rtScratch, rtGroup, rtLock,
 				playMode, stageW, stageH, inputMode, draggable, lightTheme, uiLanguage, menuLangPref,
@@ -3298,6 +3374,7 @@ public final class InGameMenuOverlay implements Disposable {
 
 		final MenuWidgets.KeyDeckWidget deck = new MenuWidgets.KeyDeckWidget(
 				theme, activeMode, visualDeckSide, rtc.isIncludeScratch(), compact,
+				is24k ? Math.max(440f, contentW - (compact ? 24f : 44f)) : 0f,
 				slotIdx -> {
 					rt.clickLaneSlot(slotIdx);
 					controller.markDirty();
@@ -3452,6 +3529,15 @@ public final class InGameMenuOverlay implements Disposable {
 			band1.add(card2P).width(side == 1 ? activeW : inactiveW).top().fillY();
 			content.add(band1).growX().row();
 			band1FocusContainer = side == 0 ? card1P : card2P;
+		} else if (recentGrid == null && (previewHolder == null || legacyConstrained)) {
+			// Clean full-width SP key card without empty half-width history card bloat (#1000/#1001).
+			final Table keyCard = new Table();
+			keyCard.setBackground(theme.cardBg);
+			keyCard.pad(10f);
+			keyCard.top().left();
+			keyCard.add(keyWell).growX().minWidth(0f).row();
+			content.add(keyCard).growX().row();
+			band1FocusContainer = keyCard;
 		} else {
 			// Wide SP: Left Card (~58% width = active 1P keyWell) | Right Card (~42% = Recent / Sample summary)
 			final float leftW = Math.max(510f, Math.round(contentW * 0.57f));
@@ -3612,7 +3698,7 @@ public final class InGameMenuOverlay implements Disposable {
 		shiftRightBtn.setName("RT_PRESET_SHIFT_RIGHT");
 		shiftRightBtn.getLabel().setEllipsis(true);
 
-		final TextButton randomOnceBtn = button(MenuI18n.t("rt.ui.randomOnce"), theme.primary, () -> {
+		final TextButton randomOnceBtn = button(MenuI18n.t("rt.ui.randomOnce"), theme.primarySmall, () -> {
 			rt.applyRandomPreset(side);
 			controller.markDirty();
 		}, true);
@@ -3802,7 +3888,7 @@ public final class InGameMenuOverlay implements Disposable {
 		}, true);
 		judgePlus.setName("RT_JUDGE_PLUS");
 		judgeControls.add(judgeMinus).size(26f, btnH - 2f);
-		judgeControls.add(judgeVal).width(compact ? 110f : 132f);
+		judgeControls.add(judgeVal).width(compact ? 116f : 154f).height(btnH - 2f);
 		judgeControls.add(judgePlus).size(26f, btnH - 2f).spaceRight(0f);
 		judgeRow.add(judgeLbl).growX().minWidth(0f).left().padRight(6f);
 		judgeRow.add(judgeControls).right();
@@ -3949,7 +4035,7 @@ public final class InGameMenuOverlay implements Disposable {
 
 			shiftLeftBtn.setStyle(fId == RandomTrainerMenuController.RowId.PRESET_SHIFT_LEFT ? theme.focusAction : theme.quiet);
 			shiftRightBtn.setStyle(fId == RandomTrainerMenuController.RowId.PRESET_SHIFT_RIGHT ? theme.focusAction : theme.quiet);
-			randomOnceBtn.setStyle(theme.primary);
+			randomOnceBtn.setStyle(theme.primarySmall);
 			fromReplayBtn.setStyle(fId == RandomTrainerMenuController.RowId.PRESET_FROM_REPLAY ? theme.focusAction : theme.quiet);
 			resetSideBtn.setStyle(fId == RandomTrainerMenuController.RowId.RESET_SIDE ? theme.focusAction : theme.quiet);
 			resetTrainBtn.setStyle(fId == RandomTrainerMenuController.RowId.RESET_TRAINING ? theme.focusAction : theme.quiet);
@@ -5788,14 +5874,131 @@ public final class InGameMenuOverlay implements Disposable {
 	private record SlotRowRef(
 			KeyConfigMenuController.DeviceSlot slot,
 			Table row,
-			Label valueLbl,
-			Table valuePill,
+			Label devNameLbl,
+			Table devNamePill,
+			TextButton col1Btn,
+			TextButton col2Btn,
 			Table condPill,
 			Label condLbl,
 			Cell<Table> condCell,
 			boolean condInline,
 			TextButton bindBtn,
 			TextButton clearBtn) {
+	}
+
+	/**
+	 * Patterned turntable disc that rotates clockwise on F-SCR and counter-clockwise on R-SCR
+	 * during non-capturing live test feedback while keeping the centered 1P/2P badge upright (#1058).
+	 */
+	static final class RotatingTurntableActor extends Table {
+		private final MenuTheme theme;
+		private final KeyConfigMenuController kc;
+		private final int side;
+		private final String sideText;
+		private final GlyphLayout hubLayout = new GlyphLayout();
+		private float angleDeg;
+		private float pulseRemainingDeg;
+		private int lastSpinDir;
+		private int lastProfileSlot = -1;
+
+		RotatingTurntableActor(MenuTheme theme, KeyConfigMenuController kc, int side, String sideText) {
+			this.theme = theme;
+			this.kc = kc;
+			this.side = side;
+			this.sideText = sideText != null ? sideText : "1P";
+			setName("KC_TURNTABLE_" + side);
+			setTouchable(Touchable.disabled);
+		}
+
+		float getAngleDegForTest() {
+			return angleDeg;
+		}
+
+		void resetSpin() {
+			pulseRemainingDeg = 0f;
+			lastSpinDir = 0;
+		}
+
+		@Override
+		public void act(float delta) {
+			super.act(delta);
+			final float dt = Float.isFinite(delta) ? Math.min(Math.max(delta, 0f), 0.05f) : 0f;
+			if (kc == null || kc.isCapturingAny()) {
+				resetSpin();
+				return;
+			}
+			final int curSlot = kc.getActiveProfileSlot();
+			if (lastProfileSlot != -1 && lastProfileSlot != curSlot) {
+				resetSpin();
+			}
+			lastProfileSlot = curSlot;
+
+			final int dir = kc.getTurntableSpinDirection(side);
+			if (dir != 0) {
+				if (dir != lastSpinDir) {
+					// Immediate crisp angular kick so brief digital key taps visibly spin in direction.
+					angleDeg += (dir > 0 ? -14f : 14f);
+					pulseRemainingDeg = dir > 0 ? -24f : 24f;
+				}
+				// LibGDX rotation is CCW positive, so CW (F-SCR, dir=+1) subtracts angle.
+				angleDeg += (dir > 0 ? -270f : 270f) * dt;
+			} else if (Math.abs(pulseRemainingDeg) > 0.1f && dt > 0f) {
+				final float step = Math.signum(pulseRemainingDeg)
+						* Math.min(Math.abs(pulseRemainingDeg), 260f * dt);
+				angleDeg += step;
+				pulseRemainingDeg -= step;
+			} else {
+				pulseRemainingDeg = 0f;
+			}
+			lastSpinDir = dir;
+			angleDeg = ((angleDeg % 360f) + 360f) % 360f;
+		}
+
+		@Override
+		public void draw(Batch batch, float parentAlpha) {
+			final Color prev = batch.getColor();
+			final float prevR = prev.r, prevG = prev.g, prevB = prev.b, prevA = prev.a;
+			final float alpha = getColor().a * parentAlpha;
+			final float x = getX();
+			final float y = getY();
+			final float w = getWidth();
+			final float h = getHeight();
+			final float size = Math.min(w, h);
+			final float dx = x + (w - size) * 0.5f;
+			final float dy = y + (h - size) * 0.5f;
+
+			// 1. Static dark vinyl base + glowing accent outer rim
+			batch.setColor(1f, 1f, 1f, alpha);
+			theme.kcTurntableDisc.draw(batch, dx, dy, size, size);
+
+			// 2. Rotated asymmetric pattern overlay (dashed groove + 4 ticks + top arc + 12-o'clock pointer)
+			if (theme.turntablePattern != null && theme.turntablePattern.getRegion() != null) {
+				final Color c = theme.cAccentBright;
+				final float patAlpha = alpha * (lastSpinDir != 0 ? 1.0f : 0.84f);
+				batch.setColor(c.r, c.g, c.b, patAlpha);
+				batch.draw(theme.turntablePattern.getRegion(),
+						dx, dy, size * 0.5f, size * 0.5f, size, size, 1f, 1f, angleDeg);
+			}
+
+			// 3. Static center hub circle + non-rotating upright 1P / 2P badge
+			final float hubD = Math.max(18f, size * 0.36f);
+			final float hubX = dx + (size - hubD) * 0.5f;
+			final float hubY = dy + (size - hubD) * 0.5f;
+			final Color hubFill = theme.mode == MenuTheme.PaletteMode.LIGHT
+					? Color.WHITE : Color.valueOf("152030");
+			batch.setColor(hubFill.r, hubFill.g, hubFill.b, alpha);
+			theme.circle.draw(batch, hubX, hubY, hubD, hubD);
+
+			final BitmapFont font = theme.smallBold != null ? theme.smallBold : theme.small;
+			final Color ink = theme.mode == MenuTheme.PaletteMode.LIGHT ? theme.cKeyWhiteInk : Color.WHITE;
+			font.setColor(ink.r, ink.g, ink.b, alpha);
+			hubLayout.setText(font, sideText);
+			final float tx = dx + (size - hubLayout.width) * 0.5f;
+			final float ty = dy + (size + hubLayout.height) * 0.5f;
+			font.draw(batch, hubLayout, tx, ty);
+
+			batch.setColor(prevR, prevG, prevB, prevA);
+		}
 	}
 
 	private record ShortcutRowRef(
@@ -5891,6 +6094,20 @@ public final class InGameMenuOverlay implements Disposable {
 		return mask;
 	}
 
+	private static long computeKeyConfigLivePressMask(KeyConfigMenuController kc) {
+		if (kc == null || kc.isCapturingAny()) {
+			return 0L;
+		}
+		final int count = Math.min(62, kc.getKeyItems().size());
+		long mask = 0L;
+		for (int i = 0; i < count; i++) {
+			if (kc.isRowPhysicallyPressed(i)) {
+				mask |= (1L << i);
+			}
+		}
+		return mask;
+	}
+
 	private void buildKeyConfigBody(Table content, float contentW, boolean compact, boolean wideSplit) {
 		final KeyConfigMenuController kc = controller.getKeyConfigMenuController();
 		if (kc == null) {
@@ -5965,11 +6182,12 @@ public final class InGameMenuOverlay implements Disposable {
 			Table content, KeyConfigMenuController kc, float contentW, boolean compact, boolean wideSplit) {
 		final float btnH = compact ? 25f : 27f;
 		final int modeIdx = kc.getModeIndex();
-		final boolean singleDeckMirrorable = modeIdx == 0 || modeIdx == 1;
+		final boolean supportsSide = kc.supportsSideSwitch();
+		final boolean hasCtrl2Initial = kc.hasController2();
 		final List<KeyConfigMenuController.KeyItem> initialItems = kc.getKeyItems();
 		final List<KeyTileRef> tileRefs = new ArrayList<>(initialItems.size());
 
-		// 1. Top Control Bar: Mode Switcher + Orientation Pill | Mirror View (5K/7K) + Legacy Skin
+		// 1. Top Control Bar: Mode Switcher + Side Pill | Target-Side 2P/1P (5K/7K/24K) or Swap 1P/2P Ctrl (DP) + Restore Default + Legacy
 		final Table topBar = new Table();
 		topBar.setBackground(theme.cardBg);
 		topBar.pad(compact ? 6f : 8f, compact ? 8f : 12f, compact ? 6f : 8f, compact ? 8f : 12f);
@@ -5989,26 +6207,50 @@ public final class InGameMenuOverlay implements Disposable {
 			controller.markDirty();
 		}, true);
 		modeNext.setName("KC_MODE_NEXT");
-		final Table orientPill = theme.solidBadge(keyConfigOrientationLabel(kc), theme.kicker, theme.tagKicker);
+		final Label orientLbl = new Label(keyConfigOrientationLabel(kc), theme.kicker);
+		final Table orientPill = new Table();
+		orientPill.setBackground(theme.tagKicker);
+		orientPill.pad(2f, 7f, 2f, 7f);
+		orientPill.add(orientLbl);
+		orientPill.setTouchable(Touchable.disabled);
 
 		modeControls.add(modePrev).size(26f, btnH);
-		modeControls.add(modeLbl).width(compact ? 112f : 156f);
+		modeControls.add(modeLbl).width(compact ? 112f : 148f);
 		modeControls.add(modeNext).size(26f, btnH).spaceRight(6f);
 		modeControls.add(orientPill).left().spaceRight(0f);
 
 		final Table topActions = new Table();
-		final TextButton mirrorBtn;
-		if (singleDeckMirrorable) {
-			mirrorBtn = button(MenuI18n.t("kc.ui.mirrorView"),
-					kc.isMirrorView() ? theme.primarySmall : theme.quiet, () -> {
-						kc.toggleMirrorView();
-						controller.markDirty();
-					}, true);
-			mirrorBtn.setName("KC_MIRROR_VIEW");
-			topActions.add(mirrorBtn).height(btnH).spaceRight(6f);
+		final TextButton sideSwitchBtn;
+		if (supportsSide) {
+			// Shows TARGET side ("2P" while editing 1P; "1P" while editing 2P); hidden on 14K/10K/9K/48K (#1038-#1043)
+			final String targetSideText = kc.getActivePlaySide() == PlaySide.P2 ? "1P" : "2P";
+			sideSwitchBtn = button(targetSideText, theme.quiet, () -> {
+				kc.togglePlaySide();
+				controller.markDirty();
+			}, true);
+			sideSwitchBtn.setName("KC_SIDE_SWITCH");
+			topActions.add(sideSwitchBtn).minWidth(38f).height(btnH).spaceRight(6f);
 		} else {
-			mirrorBtn = null;
+			sideSwitchBtn = null;
 		}
+		final TextButton swapCtrlBtn;
+		if (hasCtrl2Initial) {
+			swapCtrlBtn = button(MenuI18n.t("kc.ui.swapControllers"), theme.quiet, () -> {
+				kc.swapControllerSides();
+				controller.markDirty();
+			}, true);
+			swapCtrlBtn.setName("KC_SWAP_CONTROLLERS");
+			topActions.add(swapCtrlBtn).height(btnH).spaceRight(6f);
+		} else {
+			swapCtrlBtn = null;
+		}
+		final TextButton restoreDefaultBtn = button(MenuI18n.t("kc.ui.restoreDefault"), theme.quiet, () -> {
+			kc.restoreActiveSlotDefault();
+			controller.markDirty();
+		}, true);
+		restoreDefaultBtn.setName("KC_RESTORE_DEFAULT");
+		topActions.add(restoreDefaultBtn).height(btnH).spaceRight(6f);
+
 		final TextButton legacyBtn = button(MenuI18n.t("kc.ui.legacySkin"), theme.quiet, () -> {
 			kc.openLegacyKeyConfigScreen();
 			controller.markDirty();
@@ -6017,10 +6259,12 @@ public final class InGameMenuOverlay implements Disposable {
 		legacyBtn.setDisabled(main.getCurrentState() instanceof BMSPlayer);
 		topActions.add(legacyBtn).height(btnH);
 
-		if (compact) {
+		if (compact || contentW < 640f) {
 			topBar.add(modeControls).growX().minWidth(0f).left().padBottom(5f).row();
-			topBar.add(topActions).right().padBottom(5f).row();
-			topBar.add(buildCompactKeyConfigTabBar(kc)).growX().height(30f);
+			topBar.add(topActions).right().padBottom(compact ? 5f : 0f).row();
+			if (compact) {
+				topBar.add(buildCompactKeyConfigTabBar(kc)).growX().height(30f);
+			}
 		} else {
 			topBar.add(modeControls).left();
 			topBar.add().growX().minWidth(6f);
@@ -6028,29 +6272,63 @@ public final class InGameMenuOverlay implements Disposable {
 		}
 		content.add(topBar).growX().minWidth(0f).padBottom(compact ? 7f : 8f).row();
 
-		// 2. Full-Width Visual Hardware Deck Card (Deck Header w/ Legend + ONE Shared System Group + Deck Body + Inline Conflict Bar)
+		// 2. Full-Width Visual Hardware Deck Card (Profile Slots 1..8 + Legend + Shared System Group + Deck + Prompts/Conflict)
 		final Table deckCard = new Table();
 		deckCard.setBackground(theme.cardBg);
 		deckCard.pad(compact ? 8f : 10f, compact ? 8f : 12f, compact ? 8f : 10f, compact ? 8f : 12f);
 
-		// Real Device Color Legend (ONLY supported slots — never fake Controller 2 on 5K/7K/9K/24K!)
+		// Profile Slots 1..8 Bar (#1021-#1030)
+		final Table profileBar = new Table();
+		profileBar.setBackground(theme.subCardBg);
+		profileBar.pad(2f, 6f, 2f, 4f);
+		profileBar.add(new Label(MenuI18n.t("kc.ui.profileLabel"), theme.faint)).spaceRight(6f);
+		final TextButton[] profileSlotBtns = new TextButton[PlayerConfig.MAX_KEY_BINDING_SLOTS];
+		for (int s = 0; s < PlayerConfig.MAX_KEY_BINDING_SLOTS; s++) {
+			final int slotIdx = s;
+			final TextButton sb = button(String.valueOf(s + 1), theme.quiet, () -> {
+				kc.selectProfileSlot(slotIdx);
+				controller.markDirty();
+			}, true);
+			sb.setName("KC_PROFILE_SLOT_" + s);
+			sb.pad(0f, 5f, 0f, 5f);
+			profileSlotBtns[s] = sb;
+			profileBar.add(sb).size(compact ? 22f : 24f, 22f).spaceRight(s + 1 < PlayerConfig.MAX_KEY_BINDING_SLOTS ? 2f : 4f);
+		}
+		final TextButton deleteSlotBtn = button("×", theme.miniIconBtn, () -> {
+			if (kc.getPopulatedProfileSlotCount() <= 1) {
+				return;
+			}
+			final PendingDeleteSlotContext curCtx = new PendingDeleteSlotContext(
+					controller.getActivePlayerId(),
+					kc.getActiveMode(),
+					kc.getActivePlaySide(),
+					kc.getActiveProfileSlot());
+			pendingDeleteProfileSlot = curCtx.equals(pendingDeleteProfileSlot) ? null : curCtx;
+			kc.clearPendingEmptyProfileSlot();
+			controller.markDirty();
+		}, true);
+		deleteSlotBtn.setName("KC_PROFILE_DELETE");
+		profileBar.add(deleteSlotBtn).size(22f, 22f);
+
+		// Real Device Color Legend (ONLY supported slots)
 		final Table legend = new Table();
 		legend.left();
 		addKeyConfigLegendItem(legend, KeyConfigMenuController.DeviceSlot.KEYBOARD, false);
 		addKeyConfigLegendItem(legend, KeyConfigMenuController.DeviceSlot.CONTROLLER_1, false);
-		if (kc.hasController2()) {
+		if (hasCtrl2Initial) {
 			addKeyConfigLegendItem(legend, KeyConfigMenuController.DeviceSlot.CONTROLLER_2, false);
 		}
 		addKeyConfigLegendItem(legend, KeyConfigMenuController.DeviceSlot.MIDI, true);
 
-		// ONE shared System Key Group (START / SELECT / FUNC; plus W-UP / W-DN on 24K) as single-line pills
+		// ONE shared System Key Group (START / SELECT / FUNC; plus W-UP / W-DN on 24K)
 		final Label.LabelStyle whiteSmallStyle = new Label.LabelStyle(theme.small, theme.cKeyWhiteInk);
 		final Label.LabelStyle blackSmallStyle = new Label.LabelStyle(theme.small, theme.cKeyBlackInk);
 		final Table sysStrip = new Table();
-		sysStrip.right();
 		final int sysStart = sharedSystemStartIndex(modeIdx);
-		final float sysPillH = 28f;
-		final boolean wrapDeckHeader = contentW < 860f || (modeIdx == 5 && contentW < 960f);
+		final float sysPillH = 26f;
+		final boolean stackDeckThreeRows = compact || contentW < 640f;
+		final boolean wrapDeckHeader = stackDeckThreeRows || contentW < 920f || (modeIdx == 5 && contentW < 1020f);
+		sysStrip.align(stackDeckThreeRows ? Align.left : Align.right);
 		if (modeIdx == 5 && 25 < initialItems.size()) {
 			final KeyTileRef wUp = createKeyCapTile(kc, 24, "W-UP", KeyTileKind.HEADER_PILL,
 					false, true, false, whiteSmallStyle, blackSmallStyle);
@@ -6058,12 +6336,14 @@ public final class InGameMenuOverlay implements Disposable {
 					false, true, false, whiteSmallStyle, blackSmallStyle);
 			tileRefs.add(wUp);
 			tileRefs.add(wDn);
-			if (wrapDeckHeader) {
-				sysStrip.add(wUp.root()).uniformX().growX().minWidth(0f).height(sysPillH).spaceRight(4f);
-				sysStrip.add(wDn.root()).uniformX().growX().minWidth(0f).height(sysPillH).spaceRight(8f);
+			if (stackDeckThreeRows) {
+				wUp.root().pad(2f, 4f, 2f, 4f);
+				wDn.root().pad(2f, 4f, 2f, 4f);
+				sysStrip.add(wUp.root()).uniformX().growX().minWidth(0f).height(sysPillH).spaceRight(3f);
+				sysStrip.add(wDn.root()).uniformX().growX().minWidth(0f).height(sysPillH).spaceRight(4f);
 			} else {
 				sysStrip.add(wUp.root()).height(sysPillH).spaceRight(4f);
-				sysStrip.add(wDn.root()).height(sysPillH).spaceRight(8f);
+				sysStrip.add(wDn.root()).height(sysPillH).spaceRight(6f);
 			}
 		}
 		if (sysStart >= 0) {
@@ -6074,37 +6354,134 @@ public final class InGameMenuOverlay implements Disposable {
 				final KeyTileRef ref = createKeyCapTile(kc, rowIdx, sysLabels[i], KeyTileKind.HEADER_PILL,
 						false, false, true, whiteSmallStyle, blackSmallStyle);
 				tileRefs.add(ref);
-				if (wrapDeckHeader) {
+				if (stackDeckThreeRows) {
+					ref.root().pad(2f, 4f, 2f, 4f);
 					sysStrip.add(ref.root()).uniformX().growX().minWidth(0f).height(sysPillH)
-							.spaceRight(i < 2 ? 4f : 0f);
+							.spaceRight(i < 2 ? 3f : 0f);
 				} else {
-					sysStrip.add(ref.root()).height(sysPillH)
-							.spaceRight(i < 2 ? 4f : 0f);
+					sysStrip.add(ref.root()).height(sysPillH).spaceRight(i < 2 ? 4f : 0f);
 				}
 			}
 		}
 
-		if (wrapDeckHeader) {
-			final Table headTop = new Table();
-			headTop.left();
-			headTop.add(truncate(MenuI18n.t("kc.ui.deckTitle"), theme.kicker)).left().spaceRight(8f);
-			headTop.add().growX().minWidth(4f);
-			headTop.add(legend).right();
-			deckCard.add(headTop).growX().minWidth(0f).padBottom(5f).row();
+		if (stackDeckThreeRows) {
+			// Strict 3-row narrow header: Slot 1..8 | Legend | full-width START/SELECT/FUNC (zero 640x480 clip!)
+			deckCard.add(profileBar).left().padBottom(4f).row();
+			deckCard.add(legend).growX().minWidth(0f).left().padBottom(4f).row();
 			if (sysStrip.hasChildren()) {
 				deckCard.add(sysStrip).growX().minWidth(0f).padBottom(5f).row();
 			}
+		} else if (wrapDeckHeader) {
+			final Table headTop = new Table();
+			headTop.left();
+			headTop.add(profileBar).left().spaceRight(8f);
+			headTop.add().growX().minWidth(4f);
+			if (sysStrip.hasChildren()) {
+				headTop.add(sysStrip).right();
+			}
+			deckCard.add(headTop).growX().minWidth(0f).padBottom(5f).row();
+			deckCard.add(legend).growX().minWidth(0f).left().padBottom(5f).row();
 		} else {
 			final Table head = new Table();
 			head.left();
-			head.add(truncate(MenuI18n.t("kc.ui.deckTitle"), theme.kicker)).left().spaceRight(10f);
-			head.add(legend).left();
-			head.add().growX().minWidth(8f);
+			head.add(profileBar).left().spaceRight(10f);
+			head.add().growX().minWidth(6f);
+			head.add(legend).right().spaceRight(8f);
 			if (sysStrip.hasChildren()) {
 				head.add(sysStrip).right();
 			}
 			deckCard.add(head).growX().minWidth(0f).padBottom(5f).row();
 		}
+
+		// Inline 2-step Profile Slot Delete Confirmation Bar (context-bound to player/mode/side/slot!)
+		if (pendingDeleteProfileSlot != null) {
+			final PendingDeleteSlotContext deleteCtx = pendingDeleteProfileSlot;
+			final Table deletePrompt = new Table();
+			deletePrompt.setName("KC_SLOT_DELETE_CONFIRM");
+			deletePrompt.setBackground(theme.alertError);
+			deletePrompt.pad(6f, 10f, 6f, 10f);
+			deletePrompt.left();
+
+			final Label delMsg = new Label(MenuI18n.tf("kc.ui.slotDeletePrompt", deleteCtx.slotIndex() + 1), theme.error);
+			delMsg.setWrap(true);
+			final TextButton delConfirmBtn = button(MenuI18n.t("kc.ui.slotDeleteConfirm"), theme.danger, () -> {
+				final PendingDeleteSlotContext armed = pendingDeleteProfileSlot;
+				pendingDeleteProfileSlot = null;
+				if (armed != null
+						&& controller.getCurrentView() == InGameMenuController.View.KEY_CONFIG
+						&& kc.getActiveTab() == KeyConfigMenuController.Tab.PLAY_KEYS
+						&& armed.matches(
+								controller.getActivePlayerId(),
+								kc.getActiveMode(),
+								kc.getActivePlaySide(),
+								kc.getActiveProfileSlot())) {
+					kc.deleteProfileSlot(armed.slotIndex());
+				}
+				controller.markDirty();
+			}, true);
+			delConfirmBtn.setName("KC_SLOT_DELETE_EXECUTE");
+			final TextButton delCancelBtn = button(MenuI18n.t("kc.ui.cancel"), theme.quiet, () -> {
+				pendingDeleteProfileSlot = null;
+				controller.markDirty();
+			}, true);
+			delCancelBtn.setName("KC_SLOT_DELETE_CANCEL");
+
+			final Table delBtns = new Table();
+			delBtns.add(delConfirmBtn).height(btnH - 2f).spaceRight(5f);
+			delBtns.add(delCancelBtn).height(btnH - 2f);
+
+			if (compact || contentW < 700f) {
+				deletePrompt.add(delMsg).growX().minWidth(0f).left().padBottom(4f).row();
+				deletePrompt.add(delBtns).right();
+			} else {
+				deletePrompt.add(delMsg).growX().minWidth(0f).left().padRight(8f);
+				deletePrompt.add(delBtns).right();
+			}
+			deckCard.add(deletePrompt).growX().minWidth(0f).padBottom(5f).row();
+		}
+
+		// Inline Empty Profile Slot Prompt Bar (clicking an unpopulated slot NEVER wipes/overwrites active bindings!)
+		final int pendingEmptySlot = kc.getPendingEmptyProfileSlot();
+		if (pendingEmptySlot >= 0) {
+			final Table emptyPrompt = new Table();
+			emptyPrompt.setName("KC_SLOT_EMPTY_PROMPT");
+			emptyPrompt.setBackground(theme.alertAccent);
+			emptyPrompt.pad(6f, 10f, 6f, 10f);
+			emptyPrompt.left();
+
+			final Label promptMsg = new Label(MenuI18n.tf("kc.status.slotEmptyPrompt", pendingEmptySlot + 1), theme.accent);
+			promptMsg.setWrap(true);
+			final TextButton copyBtn = button(MenuI18n.t("kc.ui.slotCopyCurrent"), theme.primarySmall, () -> {
+				kc.copyCurrentToProfileSlot(pendingEmptySlot);
+				controller.markDirty();
+			}, true);
+			copyBtn.setName("KC_SLOT_COPY_CURRENT");
+			final TextButton createBtn = button(MenuI18n.t("kc.ui.slotCreateEmpty"), theme.quiet, () -> {
+				kc.createEmptyProfileSlot(pendingEmptySlot);
+				controller.markDirty();
+			}, true);
+			createBtn.setName("KC_SLOT_CREATE_EMPTY");
+			final TextButton cancelEmptyBtn = button(MenuI18n.t("kc.ui.cancel"), theme.quiet, () -> {
+				kc.clearPendingEmptyProfileSlot();
+				controller.markDirty();
+			}, true);
+			cancelEmptyBtn.setName("KC_SLOT_CANCEL");
+
+			final Table promptBtns = new Table();
+			promptBtns.add(copyBtn).height(btnH - 2f).spaceRight(5f);
+			promptBtns.add(createBtn).height(btnH - 2f).spaceRight(5f);
+			promptBtns.add(cancelEmptyBtn).height(btnH - 2f);
+
+			if (compact || contentW < 720f) {
+				emptyPrompt.add(promptMsg).growX().minWidth(0f).left().padBottom(4f).row();
+				emptyPrompt.add(promptBtns).right();
+			} else {
+				emptyPrompt.add(promptMsg).growX().minWidth(0f).left().padRight(8f);
+				emptyPrompt.add(promptBtns).right();
+			}
+			deckCard.add(emptyPrompt).growX().minWidth(0f).padBottom(5f).row();
+		}
+
 		addHairline(deckCard);
 
 		final Table deckWell = new Table();
@@ -6160,13 +6537,7 @@ public final class InGameMenuOverlay implements Disposable {
 		}
 		content.add(deckCard).growX().minWidth(0f).padBottom(compact ? 7f : 9f).row();
 
-		// 3. Bottom 2-Column Workspace (!compact: 62% Selected Key Slots + 38% Compact Right Rail; compact: stacked)
-		final boolean splitBottom = !compact && contentW >= 660f;
-		final float splitGap = 10f;
-		final float leftW = splitBottom ? Math.round((contentW - splitGap) * 0.62f) : contentW;
-		final float rightW = splitBottom ? Math.max(210f, contentW - leftW - splitGap) : contentW;
-
-		// Left: Selected Key Multi-Device Binding Card
+		// 3. Bottom Selected Key Multi-Device Detail Card (D9 v8 full-width primary card + compact utility strip below)
 		final Table slotsCard = new Table();
 		slotsCard.setBackground(theme.cardBg);
 		slotsCard.pad(compact ? 8f : 10f, compact ? 8f : 12f, compact ? 8f : 10f, compact ? 8f : 12f);
@@ -6188,6 +6559,25 @@ public final class InGameMenuOverlay implements Disposable {
 		boundStatePill.add(boundStateLbl);
 		boundStatePill.setTouchable(Touchable.disabled);
 
+		// Dual Binding Column Switcher (Col 1 / Col 2) placed right of header, left of Online Devices (#1050/#1070)
+		final Table colToggleBar = new Table();
+		colToggleBar.setBackground(theme.subCardBg);
+		colToggleBar.pad(2f);
+		final TextButton col1Btn = button(MenuI18n.t("kc.ui.col1"),
+				kc.getActiveBindingColumn() == 0 ? theme.primarySmall : theme.segmentedItem, () -> {
+					kc.setActiveBindingColumn(0);
+					controller.markDirty();
+				}, true);
+		col1Btn.setName("KC_COL_1");
+		final TextButton col2Btn = button(MenuI18n.t("kc.ui.col2"),
+				kc.getActiveBindingColumn() == 1 ? theme.primarySmall : theme.segmentedItem, () -> {
+					kc.setActiveBindingColumn(1);
+					controller.markDirty();
+				}, true);
+		col2Btn.setName("KC_COL_2");
+		colToggleBar.add(col1Btn).height(22f).spaceRight(2f);
+		colToggleBar.add(col2Btn).height(22f);
+
 		final Label onlineCountLbl = new Label("", theme.secondary);
 		final Table onlineCountPill = new Table();
 		onlineCountPill.setBackground(theme.tagNeutral);
@@ -6195,26 +6585,37 @@ public final class InGameMenuOverlay implements Disposable {
 		onlineCountPill.add(onlineCountLbl);
 		onlineCountPill.setTouchable(Touchable.disabled);
 
+		final Table slotsHeadLeft = new Table();
+		slotsHeadLeft.left();
+		slotsHeadLeft.add(selKeyTitleLbl).left().spaceRight(6f);
+		slotsHeadLeft.add(selKeyPill).left().spaceRight(6f);
+		slotsHeadLeft.add(boundStatePill).left();
+
 		final Table slotsHeadRight = new Table();
-		slotsHeadRight.add(boundStatePill).spaceRight(5f);
+		slotsHeadRight.right();
+		slotsHeadRight.add(colToggleBar).spaceRight(8f);
 		slotsHeadRight.add(onlineCountPill);
 
-		slotsHead.add(selKeyTitleLbl).left().spaceRight(6f);
-		slotsHead.add(selKeyPill).left();
-		slotsHead.add().growX().minWidth(4f);
-		slotsHead.add(slotsHeadRight).right();
+		if (compact || contentW < 640f) {
+			slotsHead.add(slotsHeadLeft).growX().minWidth(0f).left().padBottom(5f).row();
+			slotsHead.add(slotsHeadRight).right();
+		} else {
+			slotsHead.add(slotsHeadLeft).left();
+			slotsHead.add().growX().minWidth(6f);
+			slotsHead.add(slotsHeadRight).right();
+		}
 		slotsCard.add(slotsHead).growX().minWidth(0f).padBottom(5f).row();
 		addHairline(slotsCard);
 
 		final List<KeyConfigMenuController.DeviceSlot> slots = new ArrayList<>(4);
 		slots.add(KeyConfigMenuController.DeviceSlot.KEYBOARD);
 		slots.add(KeyConfigMenuController.DeviceSlot.CONTROLLER_1);
-		if (kc.hasController2()) {
+		if (hasCtrl2Initial) {
 			slots.add(KeyConfigMenuController.DeviceSlot.CONTROLLER_2);
 		}
 		slots.add(KeyConfigMenuController.DeviceSlot.MIDI);
 
-		final boolean condInline = leftW >= 540f;
+		final boolean condInline = !compact && contentW >= 820f;
 		final List<SlotRowRef> slotRows = new ArrayList<>(slots.size());
 		for (int i = 0; i < slots.size(); i++) {
 			if (i > 0) addHairline(slotsCard);
@@ -6224,14 +6625,31 @@ public final class InGameMenuOverlay implements Disposable {
 			sRow.pad(compact ? 4f : 5f, 6f, compact ? 4f : 5f, 6f);
 
 			final Image slotDot = theme.dot(deviceSlotColor(slot));
-			final Label slotLbl = truncate(slot.label(), theme.secondary);
-			final Label valLbl = truncate("-", theme.normal);
-			valLbl.setAlignment(Align.center);
-			final Table valPill = new Table();
-			valPill.setBackground(theme.subCardBg);
-			valPill.pad(2f, 8f, 2f, 8f);
-			valPill.add(valLbl).growX().minWidth(0f);
-			valPill.setTouchable(Touchable.disabled);
+			final Label slotLbl = truncate(slot.label(), theme.normal);
+
+			final Label devNameLbl = truncate(kc.getDeviceDisplayName(slot), theme.secondary);
+			devNameLbl.setAlignment(Align.left);
+			final Table devNamePill = new Table();
+			devNamePill.setBackground(theme.subCardBg);
+			devNamePill.pad(2f, 7f, 2f, 7f);
+			devNamePill.add(devNameLbl).growX().minWidth(0f);
+			devNamePill.setTouchable(Touchable.disabled);
+
+			final TextButton c1Pill = button("1: -", theme.focusAction, () -> {
+				kc.setActiveBindingColumn(0);
+				controller.markDirty();
+			}, true);
+			c1Pill.setName("KC_COL_BADGE_" + slot.name() + "_0");
+			c1Pill.getLabel().setEllipsis(true);
+			c1Pill.getLabelCell().minWidth(0f);
+
+			final TextButton c2Pill = button("2: -", theme.quiet, () -> {
+				kc.setActiveBindingColumn(1);
+				controller.markDirty();
+			}, true);
+			c2Pill.setName("KC_COL_BADGE_" + slot.name() + "_1");
+			c2Pill.getLabel().setEllipsis(true);
+			c2Pill.getLabelCell().minWidth(0f);
 
 			final Label condLbl = truncate("", theme.hint);
 			final Table condPill = new Table();
@@ -6241,7 +6659,7 @@ public final class InGameMenuOverlay implements Disposable {
 			condPill.setTouchable(Touchable.disabled);
 			condPill.setVisible(false);
 
-			final TextButton bindBtn = button(MenuI18n.t("kc.ui.bind"), theme.focusAction, () -> {
+			final TextButton bindBtn = button(MenuI18n.t("kc.ui.rebind"), theme.focusAction, () -> {
 				final KeyConfigMenuController.CaptureConflict cf = kc.getActiveConflict();
 				if (cf != null && cf.targetRow() == kc.getSelectedRow() && cf.slot() == slot) {
 					kc.retryConflictCapture();
@@ -6261,50 +6679,80 @@ public final class InGameMenuOverlay implements Disposable {
 			clearBtn.setName("KC_CLEAR_" + slot.name());
 
 			final Cell<Table> condCell;
-			final Table mainLine = new Table();
-			mainLine.left();
-			mainLine.add(slotDot).size(8f).spaceRight(6f);
-			mainLine.add(slotLbl).width(compact ? 76f : 86f).left().padRight(6f);
-			mainLine.add(valPill).growX().minWidth(56f).height(btnH - 2f).padRight(6f);
-			if (condInline) {
-				condCell = mainLine.add(condPill).width(0f).padRight(0f);
-			} else {
-				condCell = null;
-			}
-			mainLine.add(bindBtn).height(btnH).padRight(4f);
-			mainLine.add(clearBtn).height(btnH).right();
-			sRow.add(mainLine).growX().minWidth(0f).row();
+			if (compact) {
+				final Table topLine = new Table();
+				topLine.left();
+				topLine.add(slotDot).size(8f).spaceRight(5f);
+				topLine.add(slotLbl).width(68f).left().spaceRight(5f);
+				topLine.add(devNamePill).growX().minWidth(0f).height(btnH - 3f);
+				sRow.add(topLine).growX().minWidth(0f).padBottom(4f).row();
 
-			final Cell<Table> subCondCell;
-			if (!condInline) {
-				subCondCell = sRow.add(condPill).left().height(0f).padTop(0f);
+				final Table botLine = new Table();
+				botLine.left();
+				botLine.add(c1Pill).uniformX().growX().minWidth(0f).height(btnH - 2f).spaceRight(4f);
+				botLine.add(c2Pill).uniformX().growX().minWidth(0f).height(btnH - 2f).spaceRight(5f);
+				botLine.add(bindBtn).height(btnH - 1f).spaceRight(4f);
+				botLine.add(clearBtn).height(btnH - 1f).right();
+				sRow.add(botLine).growX().minWidth(0f).row();
+				condCell = sRow.add(condPill).left().height(0f).padTop(0f);
 			} else {
-				subCondCell = condCell;
+				final Table mainLine = new Table();
+				mainLine.left();
+				mainLine.add(slotDot).size(8f).spaceRight(6f);
+				mainLine.add(slotLbl).width(78f).left().padRight(6f);
+				mainLine.add(devNamePill).width(contentW >= 920f ? 170f : 126f).height(btnH - 2f).padRight(8f);
+				mainLine.add(c1Pill).width(contentW >= 920f ? 124f : 96f).height(btnH - 2f).padRight(5f);
+				mainLine.add(c2Pill).width(contentW >= 920f ? 124f : 96f).height(btnH - 2f).padRight(6f);
+				mainLine.add().growX().minWidth(4f);
+				if (condInline) {
+					condCell = mainLine.add(condPill).width(0f).padRight(0f);
+				} else {
+					condCell = null;
+				}
+				mainLine.add(bindBtn).minWidth(54f).height(btnH).padRight(4f);
+				mainLine.add(clearBtn).minWidth(48f).height(btnH).right();
+				sRow.add(mainLine).growX().minWidth(0f).row();
+				if (!condInline) {
+					final Cell<Table> subCell = sRow.add(condPill).left().height(0f).padTop(0f);
+					slotRows.add(new SlotRowRef(slot, sRow, devNameLbl, devNamePill, c1Pill, c2Pill,
+							condPill, condLbl, subCell, false, bindBtn, clearBtn));
+					slotsCard.add(sRow).growX().minWidth(0f).row();
+					continue;
+				}
 			}
 			slotsCard.add(sRow).growX().minWidth(0f).row();
-			slotRows.add(new SlotRowRef(slot, sRow, valLbl, valPill, condPill, condLbl, subCondCell, condInline, bindBtn, clearBtn));
+			slotRows.add(new SlotRowRef(slot, sRow, devNameLbl, devNamePill, c1Pill, c2Pill,
+					condPill, condLbl, condCell, condInline, bindBtn, clearBtn));
 		}
 
-		// Multi-device OR-hold hint + live Last Captured Summary (hidden when blank, zero fake demo text!)
+		// Footer inside detail card: dual-column semantics left + explicit Reset Default slot target right
 		addHairline(slotsCard);
-		final Label orHoldLbl = new Label(MenuI18n.t("kc.ui.orHoldHint"), theme.faint);
-		orHoldLbl.setWrap(true);
-		slotsCard.add(orHoldLbl).growX().minWidth(0f).left().padTop(3f).row();
+		final Label dualHintLbl = new Label(MenuI18n.t("kc.ui.dualColHint"), theme.faint);
+		dualHintLbl.setWrap(true);
+		final Label resetTargetLbl = truncate("", theme.secondary);
+		resetTargetLbl.setName("KC_RESET_DEFAULT_HINT");
+		final Table detailFooter = new Table();
+		if (compact || contentW < 760f) {
+			detailFooter.add(dualHintLbl).growX().minWidth(0f).left().padBottom(3f).row();
+			detailFooter.add(resetTargetLbl).growX().minWidth(0f).left();
+		} else {
+			detailFooter.add(dualHintLbl).growX().minWidth(0f).left().padRight(10f);
+			detailFooter.add(resetTargetLbl).right();
+		}
+		slotsCard.add(detailFooter).growX().minWidth(0f).padTop(3f).row();
 
 		final Label lastCapLbl = truncate("", theme.secondary);
 		lastCapLbl.setVisible(false);
 		final Cell<Label> lastCapCell = slotsCard.add(lastCapLbl).growX().minWidth(0f).left().height(0f).padTop(0f);
+		content.add(slotsCard).growX().minWidth(0f).padBottom(compact ? 7f : 9f).row();
 
-		// Right Rail: Compact Controller Device Card + Combined Select Input & Defaults Card
-		final Table rightCol = new Table();
-		rightCol.top().left();
-
+		// 4. Compact Bottom Utilities Row: Controller Device Selector & Detect | Music Select Input & Per-Device Quick Reset
 		final Table ctrlCard = new Table();
 		ctrlCard.setBackground(theme.cardBg);
 		ctrlCard.pad(compact ? 8f : 10f, compact ? 8f : 12f, compact ? 8f : 10f, compact ? 8f : 12f);
 		addCardHeader(ctrlCard, KeyConfigMenuController.DeviceSlot.CONTROLLER_1.label(), null);
 
-		final int ctrlCount = kc.hasController2() ? 2 : 1;
+		final int ctrlCount = hasCtrl2Initial ? 2 : 1;
 		final Image[] ctrlDots = new Image[ctrlCount];
 		final Label[] ctrlNameLbls = new Label[ctrlCount];
 		final TextButton[] ctrlDetectBtns = new TextButton[ctrlCount];
@@ -6355,9 +6803,7 @@ public final class InGameMenuOverlay implements Disposable {
 			ctrlNameLbls[dev] = devLbl;
 			ctrlDetectBtns[dev] = detectBtn;
 		}
-		rightCol.add(ctrlCard).growX().minWidth(0f).padBottom(compact ? 7f : 8f).row();
 
-		// Combined Music Select Input & Restore Defaults Card
 		final Table selectDefaultsCard = new Table();
 		selectDefaultsCard.setBackground(theme.cardBg);
 		selectDefaultsCard.pad(compact ? 8f : 10f, compact ? 8f : 12f, compact ? 8f : 10f, compact ? 8f : 12f);
@@ -6407,29 +6853,52 @@ public final class InGameMenuOverlay implements Disposable {
 		resetMidiBtn.getLabel().setEllipsis(true);
 		resetMidiBtn.getLabelCell().minWidth(0f);
 
-		selectDefaultsCard.add(resetKbBtn).growX().minWidth(0f).height(btnH - 1f).padTop(4f).padBottom(4f).row();
-		selectDefaultsCard.add(resetCtrlBtn).growX().minWidth(0f).height(btnH - 1f).padBottom(4f).row();
-		selectDefaultsCard.add(resetMidiBtn).growX().minWidth(0f).height(btnH - 1f).row();
-		rightCol.add(selectDefaultsCard).growX().minWidth(0f).row();
+		final Table resetBtnsRow = new Table();
+		resetBtnsRow.add(resetKbBtn).uniformX().growX().minWidth(0f).height(btnH - 1f).spaceRight(5f);
+		resetBtnsRow.add(resetCtrlBtn).uniformX().growX().minWidth(0f).height(btnH - 1f).spaceRight(5f);
+		resetBtnsRow.add(resetMidiBtn).uniformX().growX().minWidth(0f).height(btnH - 1f);
+		selectDefaultsCard.add(resetBtnsRow).growX().minWidth(0f).padTop(4f).row();
 
-		if (splitBottom) {
-			final Table splitRow = new Table();
-			splitRow.top().left();
-			splitRow.add(slotsCard).width(leftW).top().spaceRight(splitGap);
-			splitRow.add(rightCol).width(rightW).top();
-			content.add(splitRow).growX().minWidth(0f).row();
+		if (!compact && contentW >= 660f) {
+			final Table utilRow = new Table();
+			utilRow.top().left();
+			utilRow.add(ctrlCard).uniformX().growX().minWidth(0f).top().spaceRight(10f);
+			utilRow.add(selectDefaultsCard).uniformX().growX().minWidth(0f).top();
+			content.add(utilRow).growX().minWidth(0f).row();
 		} else {
-			content.add(slotsCard).growX().minWidth(0f).padBottom(7f).row();
-			content.add(rightCol).growX().minWidth(0f).row();
+			content.add(ctrlCard).growX().minWidth(0f).padBottom(7f).row();
+			content.add(selectDefaultsCard).growX().minWidth(0f).row();
 		}
 
-		// Unified In-Place Updater (zero scroll jump on selection, capture, conflict, binding, or device change)
+		// Unified In-Place Updater (zero scroll jump on selection, column toggle, live press, capture, conflict, or device change)
 		inPlaceUpdaters.add(() -> {
 			modeLbl.setText(kc.getModeLabel());
-			if (mirrorBtn != null) {
-				mirrorBtn.setStyle(kc.isMirrorView() ? theme.primarySmall : theme.quiet);
+			orientLbl.setText(keyConfigOrientationLabel(kc));
+			if (sideSwitchBtn != null) {
+				sideSwitchBtn.setText(kc.getActivePlaySide() == PlaySide.P2 ? "1P" : "2P");
+				sideSwitchBtn.setStyle(kc.getActivePlaySide() == PlaySide.P2 ? theme.focusAction : theme.quiet);
 			}
 			legacyBtn.setDisabled(main.getCurrentState() instanceof BMSPlayer);
+
+			final int activeSlot = kc.getActiveProfileSlot();
+			final int pendingSlot = kc.getPendingEmptyProfileSlot();
+			for (int s = 0; s < profileSlotBtns.length; s++) {
+				final boolean populated = kc.isProfileSlotPopulated(s);
+				if (s == activeSlot) {
+					profileSlotBtns[s].setStyle(theme.primarySmall);
+				} else if (s == pendingSlot) {
+					profileSlotBtns[s].setStyle(theme.focusAction);
+				} else if (populated) {
+					profileSlotBtns[s].setStyle(theme.quiet);
+				} else {
+					profileSlotBtns[s].setStyle(theme.segmentedItem);
+				}
+			}
+			deleteSlotBtn.setDisabled(kc.getPopulatedProfileSlotCount() <= 1);
+
+			final int activeCol = kc.getActiveBindingColumn();
+			col1Btn.setStyle(activeCol == 0 ? theme.primarySmall : theme.segmentedItem);
+			col2Btn.setStyle(activeCol == 1 ? theme.primarySmall : theme.segmentedItem);
 
 			final KeyConfigMenuController.CaptureConflict conflict = kc.getActiveConflict();
 			if (conflictBarMsgLbl != null && conflict != null) {
@@ -6439,36 +6908,33 @@ public final class InGameMenuOverlay implements Disposable {
 
 			final List<KeyConfigMenuController.KeyItem> liveItems = kc.getKeyItems();
 			final boolean hasCtrl2 = kc.hasController2();
+			final boolean allowLiveHighlight = !kc.isCapturingAny();
 			for (int i = 0; i < tileRefs.size(); i++) {
 				final KeyTileRef ref = tileRefs.get(i);
 				if (ref.rowIndex() < 0 || ref.rowIndex() >= liveItems.size()) {
 					continue;
 				}
-				updateKeyTileVisual(ref, liveItems.get(ref.rowIndex()), conflict, hasCtrl2);
+				final boolean pressed = allowLiveHighlight && kc.isRowPhysicallyPressed(ref.rowIndex());
+				updateKeyTileVisual(kc, ref, liveItems.get(ref.rowIndex()), conflict, hasCtrl2, pressed);
 			}
 
 			final KeyConfigMenuController.KeyItem sel = kc.getSelectedKeyItem();
 			final int selRow = kc.getSelectedRow();
-			selKeyPillLbl.setText(sel != null ? sel.label() : "-");
+			final String slotSuffix = MenuI18n.tf("kc.ui.slotSuffix", activeSlot + 1);
+			selKeyPillLbl.setText((sel != null ? sel.label() : "-") + " \u00b7 " + slotSuffix);
 
-			int boundCount = 0;
-			if (sel != null) {
-				if (isBindingAssigned(sel.keyboardText())) boundCount++;
-				if (isBindingAssigned(sel.controller1Text())) boundCount++;
-				if (hasCtrl2 && isBindingAssigned(sel.controller2Text())) boundCount++;
-				if (isBindingAssigned(sel.midiText())) boundCount++;
-			}
+			final int boundDevices = sel != null ? kc.getBoundDeviceCount(selRow) : 0;
 			final boolean selHasConflict = conflict != null && conflict.targetRow() == selRow;
 			if (selHasConflict) {
 				boundStatePill.setBackground(theme.capsuleDanger);
 				boundStateLbl.setText(MenuI18n.t("kc.ui.tileConflict"));
 				boundStateLbl.setStyle(theme.error);
 			} else {
-				boundStatePill.setBackground(boundCount > 0 ? theme.tagKicker : theme.tagNeutral);
-				boundStateLbl.setText(MenuI18n.tf("kc.ui.boundCount", boundCount));
-				boundStateLbl.setStyle(boundCount > 0 ? theme.accent : theme.faint);
+				boundStatePill.setBackground(boundDevices > 0 ? theme.tagKicker : theme.tagNeutral);
+				boundStateLbl.setText(MenuI18n.tf("kc.ui.boundDevicesCount", boundDevices));
+				boundStateLbl.setStyle(boundDevices > 0 ? theme.accent : theme.faint);
 			}
-			onlineCountLbl.setText(MenuI18n.tf("kc.ui.onlineCount",
+			onlineCountLbl.setText(MenuI18n.tf("kc.ui.onlineDevicesCount",
 					kc.getOnlineDeviceCount(), kc.getTotalDeviceSlotCount()));
 
 			for (int i = 0; i < slotRows.size(); i++) {
@@ -6480,31 +6946,49 @@ public final class InGameMenuOverlay implements Disposable {
 						&& (sel.waitingSlot() == sr.slot()
 								|| (sr.slot() != null && sel.waitingSlot() == KeyConfigMenuController.DeviceSlot.ALL));
 				final boolean exactWaiting = !slotConflict && sel != null && sel.waiting() && sel.waitingSlot() == sr.slot();
-				final String binding = sel != null ? readSlotText(sel, sr.slot()) : "-";
-				final boolean assigned = isBindingAssigned(binding);
+
+				final String devDisplay = kc.getDeviceDisplayName(sr.slot());
+				sr.devNameLbl().setText(devDisplay.isBlank() ? MenuI18n.t("kc.device.unselected") : devDisplay);
+				sr.devNamePill().setBackground(slotConflict ? theme.capsuleDanger : theme.subCardBg);
+				sr.devNameLbl().setStyle(slotConflict ? theme.error : theme.secondary);
+
+				final String rawC1 = kc.getSlotBindingText(selRow, sr.slot(), 0);
+				final String rawC2 = kc.getSlotBindingText(selRow, sr.slot(), 1);
+				final boolean hasC1 = isBindingAssigned(rawC1);
+				final boolean hasC2 = isBindingAssigned(rawC2);
+				final boolean anyAssigned = hasC1 || hasC2;
 				final boolean online = kc.isDeviceSlotOnline(sr.slot());
-				final boolean offlineWithBinding = !slotConflict && !online && assigned;
-				final boolean offlineUnbound = !slotConflict && !online && !assigned;
+				final boolean offlineWithBinding = !slotConflict && !online && anyAssigned;
+				final boolean offlineUnbound = !slotConflict && !online && !anyAssigned;
+
+				final String unboundTxt = MenuI18n.t("kc.ui.unassigned");
+				String c1Label = "1: " + (hasC1 ? rawC1 : unboundTxt);
+				String c2Label = "2: " + (hasC2 ? rawC2 : unboundTxt);
+				if (slotConflict) {
+					if (activeCol == 0) c1Label = "1: " + MenuI18n.tf("kc.ui.slotConflictValue", conflict.inputName());
+					else c2Label = "2: " + MenuI18n.tf("kc.ui.slotConflictValue", conflict.inputName());
+				} else if (slotWaiting) {
+					if (activeCol == 0) c1Label = "1: ...";
+					else c2Label = "2: ...";
+				}
+				sr.col1Btn().setText(c1Label);
+				sr.col2Btn().setText(c2Label);
+				sr.col1Btn().setStyle(slotConflict && activeCol == 0 ? theme.danger
+						: (activeCol == 0 ? theme.focusAction : theme.quiet));
+				sr.col2Btn().setStyle(slotConflict && activeCol == 1 ? theme.danger
+						: (activeCol == 1 ? theme.focusAction : theme.quiet));
 
 				sr.row().setBackground(slotConflict ? theme.kcConflictBar : theme.row);
 				if (slotConflict) {
-					sr.valuePill().setBackground(theme.capsuleDanger);
-					sr.valueLbl().setText(MenuI18n.tf("kc.ui.slotConflictValue", conflict.inputName()));
-					sr.valueLbl().setStyle(theme.error);
 					sr.bindBtn().setText(MenuI18n.t("kc.ui.retryCapture"));
 					sr.bindBtn().setStyle(theme.primarySmall);
 				} else if (slotWaiting) {
-					sr.valuePill().setBackground(theme.capsuleWarn);
-					sr.valueLbl().setText("...");
-					sr.valueLbl().setStyle(theme.hint);
-					sr.bindBtn().setText(MenuI18n.t(exactWaiting ? "kc.ui.cancel" : "kc.ui.bind"));
+					sr.bindBtn().setText(MenuI18n.t(exactWaiting ? "kc.ui.cancel" : "kc.ui.rebind"));
 					sr.bindBtn().setStyle(exactWaiting ? theme.primarySmall : theme.focusAction);
 				} else {
-					sr.valuePill().setBackground(theme.subCardBg);
-					sr.valueLbl().setText(assigned ? binding : "-");
-					sr.valueLbl().setStyle(assigned ? theme.normal : theme.faint);
-					sr.bindBtn().setText(MenuI18n.t("kc.ui.bind"));
-					sr.bindBtn().setStyle(theme.focusAction);
+					sr.bindBtn().setText(MenuI18n.t("kc.ui.rebind"));
+					sr.bindBtn().setStyle(sr.slot() == KeyConfigMenuController.DeviceSlot.KEYBOARD
+							? theme.primarySmall : theme.quiet);
 				}
 				sr.clearBtn().setDisabled(kc.isClearDisabled(selRow, sr.slot()));
 
@@ -6563,6 +7047,9 @@ public final class InGameMenuOverlay implements Disposable {
 				}
 			}
 
+			resetTargetLbl.setText(MenuI18n.tf("kc.ui.resetDefaultFooter",
+					activeSlot + 1, MenuI18n.t(kc.getActiveSlotDefaultDescriptionKey())));
+
 			final String lastCap = kc.getLastCapturedSummary();
 			if (lastCap != null && !lastCap.isBlank()) {
 				lastCapLbl.setText(MenuI18n.tf("kc.ui.lastCaptured", lastCap));
@@ -6584,8 +7071,9 @@ public final class InGameMenuOverlay implements Disposable {
 						: KeyConfigMenuController.DeviceSlot.CONTROLLER_2;
 				final boolean online = kc.isDeviceSlotOnline(ctrlSlot);
 				ctrlDots[dev].setColor(online ? deviceSlotColor(ctrlSlot) : theme.cMuted);
-				final String name = kc.getControllerName(dev);
-				final boolean hasName = name != null && !name.isBlank();
+				final String name = kc.getDeviceDisplayName(ctrlSlot);
+				final boolean hasName = name != null && !name.isBlank()
+						&& !name.equals(MenuI18n.t("kc.device.unselected"));
 				ctrlNameLbls[dev].setText(hasName ? name : MenuI18n.t("kc.ui.unassigned"));
 				ctrlNameLbls[dev].setStyle(hasName ? theme.normal : theme.faint);
 				final boolean detecting = kc.getDeviceSelectionSlot() == dev;
@@ -6602,15 +7090,8 @@ public final class InGameMenuOverlay implements Disposable {
 		legend.add(new Label(slot.label(), theme.faint)).spaceRight(last ? 0f : 8f);
 	}
 
-	private Table createTurntableEmblem(String sideText, float diameter) {
-		final Table disc = new Table();
-		disc.setBackground(theme.kcTurntableDisc);
-		disc.setTouchable(Touchable.disabled);
-		final Label lbl = new Label(sideText, theme.kicker);
-		lbl.setAlignment(Align.center);
-		lbl.setTouchable(Touchable.disabled);
-		disc.add(lbl).center();
-		return disc;
+	private RotatingTurntableActor createTurntableEmblem(KeyConfigMenuController kc, int side, String sideText) {
+		return new RotatingTurntableActor(theme, kc, side, sideText);
 	}
 
 	private void populateKeyConfigDeck(
@@ -6623,58 +7104,61 @@ public final class InGameMenuOverlay implements Disposable {
 			Label.LabelStyle blackSmallStyle,
 			List<KeyTileRef> outRefs) {
 		final int modeIdx = kc.getModeIndex();
-		final boolean singleRight = kc.isMirrorView() || kc.isEditingRightSide();
+		final boolean singleRight = kc.isEditingRightSide();
+		final boolean dpWideRow = !compact && deckInnerW >= 780f;
 		switch (modeIdx) {
 			case 0 -> buildIidxSideDeck(deckWell, kc, items, 0, 5, 5, 6, singleRight,
-					singleRight ? "2P" : "1P", null, deckInnerW, false, compact,
+					0, singleRight ? "2P" : "1P", null, deckInnerW, false, compact,
 					whiteSmallStyle, blackSmallStyle, outRefs);
 			case 1 -> buildIidxSideDeck(deckWell, kc, items, 0, 7, 7, 8, singleRight,
-					singleRight ? "2P" : "1P", null, deckInnerW, false, compact,
+					0, singleRight ? "2P" : "1P", null, deckInnerW, false, compact,
 					whiteSmallStyle, blackSmallStyle, outRefs);
 			case 2 -> buildPopnDeck(deckWell, kc, items, compact, whiteSmallStyle, blackSmallStyle, outRefs);
-			case 3 -> { // 10K DP
-				if (!compact) {
-					final float sideW = Math.max(200f, (deckInnerW - 11f) * 0.5f);
+			case 3 -> { // 10K DP: full twin 5K decks (side-by-side on wide, stacked on narrow)
+				if (dpWideRow) {
+					final float sideW = Math.max(300f, (deckInnerW - 11f) * 0.5f);
 					final Table dpRow = new Table();
 					final Table p1 = new Table();
+					p1.setBackground(theme.subCardBg);
+					p1.pad(6f);
 					final Table p2 = new Table();
-					buildIidxSideDeck(p1, kc, items, 0, 5, 5, 6, false, "1P", "1P", sideW, true, false,
+					p2.setBackground(theme.subCardBg);
+					p2.pad(6f);
+					buildIidxSideDeck(p1, kc, items, 0, 5, 5, 6, false, 0, "1P", MenuI18n.t("kc.ui.side1pTag"), sideW, true, false,
 							whiteSmallStyle, blackSmallStyle, outRefs);
-					buildIidxSideDeck(p2, kc, items, 7, 5, 12, 13, true, "2P", "2P", sideW, true, false,
+					buildIidxSideDeck(p2, kc, items, 7, 5, 12, 13, true, 1, "2P", MenuI18n.t("kc.ui.side2pTag"), sideW, true, false,
 							whiteSmallStyle, blackSmallStyle, outRefs);
-					dpRow.add(p1).uniformX().growX().minWidth(0f).top().spaceRight(5f);
-					final Image vRule = new Image(divider);
-					vRule.setTouchable(Touchable.disabled);
-					dpRow.add(vRule).width(1f).growY().spaceRight(5f);
+					dpRow.add(p1).uniformX().growX().minWidth(0f).top().spaceRight(8f);
 					dpRow.add(p2).uniformX().growX().minWidth(0f).top();
 					deckWell.add(dpRow).growX().minWidth(0f).row();
 				} else {
-					buildIidxSideDeck(deckWell, kc, items, 0, 5, 5, 6, false, "1P", "1P", deckInnerW, true, true,
+					buildIidxSideDeck(deckWell, kc, items, 0, 5, 5, 6, false, 0, "1P", MenuI18n.t("kc.ui.side1pTag"), deckInnerW, true, compact,
 							whiteSmallStyle, blackSmallStyle, outRefs);
-					buildIidxSideDeck(deckWell, kc, items, 7, 5, 12, 13, true, "2P", "2P", deckInnerW, true, true,
+					buildIidxSideDeck(deckWell, kc, items, 7, 5, 12, 13, true, 1, "2P", MenuI18n.t("kc.ui.side2pTag"), deckInnerW, true, compact,
 							whiteSmallStyle, blackSmallStyle, outRefs);
 				}
 			}
-			case 4 -> { // 14K DP
-				if (!compact) {
-					final float sideW = Math.max(200f, (deckInnerW - 11f) * 0.5f);
+			case 4 -> { // 14K DP: full symmetric twin 7K decks matching 7K fidelity (side-by-side on wide, stacked on narrow)
+				if (dpWideRow) {
+					final float sideW = Math.max(360f, (deckInnerW - 11f) * 0.5f);
 					final Table dpRow = new Table();
 					final Table p1 = new Table();
+					p1.setBackground(theme.subCardBg);
+					p1.pad(6f);
 					final Table p2 = new Table();
-					buildIidxSideDeck(p1, kc, items, 0, 7, 7, 8, false, "1P", "1P", sideW, true, false,
+					p2.setBackground(theme.subCardBg);
+					p2.pad(6f);
+					buildIidxSideDeck(p1, kc, items, 0, 7, 7, 8, false, 0, "1P", MenuI18n.t("kc.ui.side1pTag"), sideW, true, false,
 							whiteSmallStyle, blackSmallStyle, outRefs);
-					buildIidxSideDeck(p2, kc, items, 9, 7, 16, 17, true, "2P", "2P", sideW, true, false,
+					buildIidxSideDeck(p2, kc, items, 9, 7, 16, 17, true, 1, "2P", MenuI18n.t("kc.ui.side2pTag"), sideW, true, false,
 							whiteSmallStyle, blackSmallStyle, outRefs);
-					dpRow.add(p1).uniformX().growX().minWidth(0f).top().spaceRight(5f);
-					final Image vRule = new Image(divider);
-					vRule.setTouchable(Touchable.disabled);
-					dpRow.add(vRule).width(1f).growY().spaceRight(5f);
+					dpRow.add(p1).uniformX().growX().minWidth(0f).top().spaceRight(8f);
 					dpRow.add(p2).uniformX().growX().minWidth(0f).top();
 					deckWell.add(dpRow).growX().minWidth(0f).row();
 				} else {
-					buildIidxSideDeck(deckWell, kc, items, 0, 7, 7, 8, false, "1P", "1P", deckInnerW, true, true,
+					buildIidxSideDeck(deckWell, kc, items, 0, 7, 7, 8, false, 0, "1P", MenuI18n.t("kc.ui.side1pTag"), deckInnerW, true, compact,
 							whiteSmallStyle, blackSmallStyle, outRefs);
-					buildIidxSideDeck(deckWell, kc, items, 9, 7, 16, 17, true, "2P", "2P", deckInnerW, true, true,
+					buildIidxSideDeck(deckWell, kc, items, 9, 7, 16, 17, true, 1, "2P", MenuI18n.t("kc.ui.side2pTag"), deckInnerW, true, compact,
 							whiteSmallStyle, blackSmallStyle, outRefs);
 				}
 			}
@@ -6704,16 +7188,18 @@ public final class InGameMenuOverlay implements Disposable {
 	private void buildIidxSideDeck(
 			Table parent, KeyConfigMenuController kc, List<KeyConfigMenuController.KeyItem> items,
 			int keyStart, int keyCount, int fScrIdx, int rScrIdx, boolean scratchOnRight,
-			String discLabel, String sideHeader, float availW, boolean dpMode, boolean compact,
+			int turntableSide, String discLabel, String sideHeader, float availW, boolean dpMode, boolean compact,
 			Label.LabelStyle whiteSmallStyle, Label.LabelStyle blackSmallStyle, List<KeyTileRef> outRefs) {
 		if (sideHeader != null) {
-			parent.add(truncate(sideHeader, theme.kicker)).growX().minWidth(0f).left().padBottom(3f).row();
+			final Label sh = truncate(sideHeader, theme.kicker);
+			sh.setAlignment(scratchOnRight ? Align.right : Align.left);
+			parent.add(sh).growX().minWidth(0f).padBottom(4f).row();
 		}
-		final boolean tightSide = compact || availW < 380f;
-		final float keyH = compact ? 44f : (dpMode ? 48f : 52f);
-		final float gap = tightSide ? 3f : 4f;
-		final float scrW = tightSide ? 54f : 68f;
-		final float discD = tightSide ? 36f : (availW >= 540f ? 64f : 48f);
+		final boolean tightSide = compact || availW < 410f;
+		final float keyH = compact ? 44f : (dpMode ? 50f : 56f);
+		final float gap = tightSide ? 3f : 5f;
+		final float scrW = tightSide ? 56f : (dpMode ? 64f : 78f);
+		final float discD = tightSide ? 56f : (availW >= 540f ? 76f : 64f);
 
 		final Table scrCol = new Table();
 		final KeyTileRef fScr = createKeyCapTile(kc, fScrIdx, "F-SCR", KeyTileKind.MAIN_KEY,
@@ -6725,13 +7211,13 @@ public final class InGameMenuOverlay implements Disposable {
 		scrCol.add(fScr.root()).width(scrW).height(keyH).padBottom(gap).row();
 		scrCol.add(rScr.root()).width(scrW).height(keyH);
 
-		final Table discEmblem = createTurntableEmblem(discLabel != null ? discLabel : "1P", discD);
+		final RotatingTurntableActor discEmblem = createTurntableEmblem(kc, turntableSide, discLabel != null ? discLabel : "1P");
 		final Table turntableCluster = new Table();
 		if (scratchOnRight) {
-			turntableCluster.add(scrCol).top().spaceRight(tightSide ? 3f : 6f);
+			turntableCluster.add(scrCol).top().spaceRight(tightSide ? 4f : 7f);
 			turntableCluster.add(discEmblem).size(discD).center();
 		} else {
-			turntableCluster.add(discEmblem).size(discD).center().spaceRight(tightSide ? 3f : 6f);
+			turntableCluster.add(discEmblem).size(discD).center().spaceRight(tightSide ? 4f : 7f);
 			turntableCluster.add(scrCol).top();
 		}
 
@@ -6753,19 +7239,19 @@ public final class InGameMenuOverlay implements Disposable {
 						.spaceRight(k + 2 < keyCount ? gap : 0f);
 			}
 		}
-		final float staggerPad = tightSide ? 10f : 24f;
+		final float staggerPad = tightSide ? 10f : (dpMode ? 16f : 28f);
 		keysPanel.add(upperRow).growX().minWidth(0f).padLeft(staggerPad).padRight(staggerPad).padBottom(gap).row();
 		keysPanel.add(lowerRow).growX().minWidth(0f);
 
 		final Table sideRow = new Table();
 		if (scratchOnRight) {
-			sideRow.add(keysPanel).growX().minWidth(0f).spaceRight(tightSide ? 5f : 8f);
+			sideRow.add(keysPanel).growX().minWidth(0f).spaceRight(tightSide ? 5f : 10f);
 			sideRow.add(turntableCluster).center();
 		} else {
-			sideRow.add(turntableCluster).center().spaceRight(tightSide ? 5f : 8f);
+			sideRow.add(turntableCluster).center().spaceRight(tightSide ? 5f : 10f);
 			sideRow.add(keysPanel).growX().minWidth(0f);
 		}
-		parent.add(sideRow).growX().minWidth(0f).padBottom(sideHeader != null && compact ? 6f : 0f).row();
+		parent.add(sideRow).growX().minWidth(0f).padBottom(sideHeader != null && (compact || availW < 780f) ? 6f : 0f).row();
 	}
 
 	private void buildPopnDeck(
@@ -6950,14 +7436,17 @@ public final class InGameMenuOverlay implements Disposable {
 	}
 
 	private void updateKeyTileVisual(
+			KeyConfigMenuController kc,
 			KeyTileRef ref,
 			KeyConfigMenuController.KeyItem item,
 			KeyConfigMenuController.CaptureConflict conflict,
-			boolean hasCtrl2) {
-		final boolean hasKb = isBindingAssigned(item.keyboardText());
-		final boolean hasC1 = isBindingAssigned(item.controller1Text());
-		final boolean hasC2 = hasCtrl2 && isBindingAssigned(item.controller2Text());
-		final boolean hasMidi = isBindingAssigned(item.midiText());
+			boolean hasCtrl2,
+			boolean livePressed) {
+		final int rowIdx = ref.rowIndex();
+		final boolean hasKb = kc.isDeviceBoundOnRow(rowIdx, KeyConfigMenuController.DeviceSlot.KEYBOARD);
+		final boolean hasC1 = kc.isDeviceBoundOnRow(rowIdx, KeyConfigMenuController.DeviceSlot.CONTROLLER_1);
+		final boolean hasC2 = hasCtrl2 && kc.isDeviceBoundOnRow(rowIdx, KeyConfigMenuController.DeviceSlot.CONTROLLER_2);
+		final boolean hasMidi = kc.isDeviceBoundOnRow(rowIdx, KeyConfigMenuController.DeviceSlot.MIDI);
 		final boolean anyDot = hasKb || hasC1 || hasC2 || hasMidi;
 		boolean dotsChanged = false;
 		dotsChanged |= updateDeviceDotCell(ref.dotKb(), ref.dotKbCell(), hasKb, hasC1 || hasC2 || hasMidi);
@@ -6971,8 +7460,8 @@ public final class InGameMenuOverlay implements Disposable {
 			ref.dotRow().invalidateHierarchy();
 		}
 
-		final boolean isConflictTarget = conflict != null && conflict.targetRow() == ref.rowIndex();
-		final boolean isConflictOwner = conflict != null && conflict.conflictingRow() == ref.rowIndex();
+		final boolean isConflictTarget = conflict != null && conflict.targetRow() == rowIdx;
+		final boolean isConflictOwner = conflict != null && conflict.conflictingRow() == rowIdx;
 		final boolean waiting = item.waiting();
 		final boolean selected = item.selected();
 		final Label bindLbl = ref.bindLbl();
@@ -7012,28 +7501,31 @@ public final class InGameMenuOverlay implements Disposable {
 		ref.titleLbl().setText(ref.shortTitle());
 		final String summary = compactKeyBindingSummary(item);
 		if (ref.isUtility()) {
-			ref.root().setBackground(selected ? theme.selected : theme.subCardBg);
-			ref.titleLbl().setStyle(selected ? theme.accent : theme.secondary);
+			ref.root().setBackground(livePressed ? theme.kcPressedUtilityPad : (selected ? theme.selected : theme.subCardBg));
+			ref.titleLbl().setStyle((livePressed || selected) ? theme.accent : theme.secondary);
 			if (bindLbl != null) {
 				bindLbl.setText(summary);
-				bindLbl.setStyle(selected ? theme.accent : (isBindingAssigned(summary) ? theme.secondary : theme.faint));
+				bindLbl.setStyle((livePressed || selected) ? theme.accent : (isBindingAssigned(summary) ? theme.secondary : theme.faint));
 			}
 		} else if (ref.isScratch()) {
-			ref.root().setBackground(selected ? theme.numInputFocused : theme.keyCodeBoxInvalid);
-			ref.titleLbl().setStyle(theme.error);
+			ref.root().setBackground(livePressed ? theme.kcPressedScratchPad
+					: (selected ? theme.numInputFocused : theme.keyCodeBoxInvalid));
+			ref.titleLbl().setStyle(livePressed ? theme.accent : theme.error);
 			if (bindLbl != null) {
 				bindLbl.setText(summary);
-				bindLbl.setStyle(selected ? theme.accent : (isBindingAssigned(summary) ? theme.secondary : theme.faint));
+				bindLbl.setStyle((livePressed || selected) ? theme.accent : (isBindingAssigned(summary) ? theme.secondary : theme.faint));
 			}
 		} else if (ref.isBlack()) {
-			ref.root().setBackground(selected ? theme.keyBlackLockedPad : theme.keyBlackPad);
+			ref.root().setBackground(livePressed ? theme.kcPressedBlackPad
+					: (selected ? theme.keyBlackLockedPad : theme.keyBlackPad));
 			ref.titleLbl().setStyle(ref.blackSmallStyle());
 			if (bindLbl != null) {
 				bindLbl.setText(summary);
 				bindLbl.setStyle(ref.blackSmallStyle());
 			}
 		} else {
-			ref.root().setBackground(selected ? theme.keyWhiteLockedPad : theme.keyWhitePad);
+			ref.root().setBackground(livePressed ? theme.kcPressedWhitePad
+					: (selected ? theme.keyWhiteLockedPad : theme.keyWhitePad));
 			ref.titleLbl().setStyle(ref.whiteSmallStyle());
 			if (bindLbl != null) {
 				bindLbl.setText(summary);

@@ -40,6 +40,9 @@ public final class MidiInputProcessor extends BMSPlayerInputDevice implements Au
 	// MIDI note number -> game key number
 	// NOTE: この方法だと1つのMIDIキーに複数キー割り当てが不可能
 	KeyHandler[] keyMap = new KeyHandler[MaxKeys];
+	private final boolean[] noteHeld = new boolean[MaxKeys];
+	private volatile boolean pitchBendUpHeld;
+	private volatile boolean pitchBendDownHeld;
 
 	KeyHandler pitchBendUp, pitchBendDown;
 
@@ -114,6 +117,17 @@ public final class MidiInputProcessor extends BMSPlayerInputDevice implements Au
 		return !openedDevices.isEmpty();
 	}
 
+	public synchronized String getOpenedDeviceSummary() {
+		if (openedDevices.isEmpty()) {
+			return "";
+		}
+		final String first = openedDevices.get(0).getDeviceInfo().getName();
+		if (openedDevices.size() == 1) {
+			return first != null ? first : "";
+		}
+		return (first != null ? first : "MIDI") + " (+" + (openedDevices.size() - 1) + ")";
+	}
+
 	private static void closeResource(Runnable close) {
 		try { close.run(); }
 		catch (Throwable e) { Logger.getGlobal().log(Level.WARNING, "MIDI input cleanup failed", e); }
@@ -122,24 +136,46 @@ public final class MidiInputProcessor extends BMSPlayerInputDevice implements Au
 	public void setConfig(MidiConfig config) {
 		clear();
 		clearHandlers();
+		if (bmsPlayerInputProcessor != null) {
+			bmsPlayerInputProcessor.clearMidiControls();
+		}
 
 		MidiConfig.Input[] keys = config.getKeys();
 		for (int i=0; i<keys.length; i++) {
 			final int key = i;
 			setHandler(keys[i], pressed -> {
-				keyChanged(currentTime(), key, pressed);
+				bmsPlayerInputProcessor.midiKeyChanged(currentTime(), key, pressed, 0);
 				bmsPlayerInputProcessor.setAnalogState(key, false, 0);
 			});
 		}
+		MidiConfig.Input[] secondaryKeys = config.getSecondaryKeys();
+		if (secondaryKeys != null) {
+			for (int i = 0; i < Math.min(secondaryKeys.length, keys.length); i++) {
+				final int key = i;
+				setHandler(secondaryKeys[i], pressed -> {
+					bmsPlayerInputProcessor.midiKeyChanged(currentTime(), key, pressed, 1);
+					bmsPlayerInputProcessor.setAnalogState(key, false, 0);
+				});
+			}
+		}
 
 		setHandler(config.getStart(), pressed -> {
-			bmsPlayerInputProcessor.startChanged(pressed);
+			bmsPlayerInputProcessor.midiStartChanged(pressed, 0);
+		});
+		setHandler(config.getSecondaryStart(), pressed -> {
+			bmsPlayerInputProcessor.midiStartChanged(pressed, 1);
 		});
 		setHandler(config.getSelect(), pressed -> {
-			bmsPlayerInputProcessor.setSelectPressed(pressed);
+			bmsPlayerInputProcessor.midiSelectChanged(pressed, 0);
+		});
+		setHandler(config.getSecondarySelect(), pressed -> {
+			bmsPlayerInputProcessor.midiSelectChanged(pressed, 1);
 		});
 		setHandler(config.getFunction(), pressed -> {
-			bmsPlayerInputProcessor.functionChanged(pressed);
+			bmsPlayerInputProcessor.midiFunctionChanged(pressed, 0);
+		});
+		setHandler(config.getSecondaryFunction(), pressed -> {
+			bmsPlayerInputProcessor.midiFunctionChanged(pressed, 1);
 		});
 	}
 
@@ -149,6 +185,21 @@ public final class MidiInputProcessor extends BMSPlayerInputDevice implements Au
 
 	public void clear() {
 		lastPressedKeyAvailable = false;
+		Arrays.fill(noteHeld, false);
+		pitchBendUpHeld = false;
+		pitchBendDownHeld = false;
+	}
+
+	/** Read-only live physical MIDI state for KeyConfig non-capturing test feedback. */
+	public boolean isInputPhysicallyPressed(MidiConfig.Input input) {
+		if (input == null || closed || !hasOpenedDevices()) {
+			return false;
+		}
+		return switch (input.type) {
+			case NOTE -> input.value >= 0 && input.value < MaxKeys && noteHeld[input.value];
+			case PITCH_BEND -> input.value > 0 ? pitchBendUpHeld : (input.value < 0 && pitchBendDownHeld);
+			case CONTROL_CHANGE -> false;
+		};
 	}
 
 	public void clearHandlers() {
@@ -179,12 +230,18 @@ public final class MidiInputProcessor extends BMSPlayerInputDevice implements Au
 	}
 
 	void noteOff(int num) {
+		if (num >= 0 && num < MaxKeys) {
+			noteHeld[num] = false;
+		}
 		if (keyMap[num] != null) {
 			keyMap[num].accept(false);
 		}
 	}
 
 	void noteOn(int num) {
+		if (num >= 0 && num < MaxKeys) {
+			noteHeld[num] = true;
+		}
 		lastPressedKeyAvailable = true;
 		lastPressedKey.type = MidiConfig.Input.Type.NOTE;
 		lastPressedKey.value = num;
@@ -194,6 +251,7 @@ public final class MidiInputProcessor extends BMSPlayerInputDevice implements Au
 	}
 
 	void onPitchBendUp(boolean pressed) {
+		pitchBendUpHeld = pressed;
 		if (pressed) {
 			lastPressedKeyAvailable = true;
 			lastPressedKey.type = MidiConfig.Input.Type.PITCH_BEND;
@@ -205,6 +263,7 @@ public final class MidiInputProcessor extends BMSPlayerInputDevice implements Au
 	}
 
 	void onPitchBendDown(boolean pressed) {
+		pitchBendDownHeld = pressed;
 		if (pressed) {
 			lastPressedKeyAvailable = true;
 			lastPressedKey.type = MidiConfig.Input.Type.PITCH_BEND;

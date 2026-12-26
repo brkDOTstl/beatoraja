@@ -1156,7 +1156,7 @@ public class KeyConfiguration extends MainState {
 				|| action.activeIn(MainStateType.COURSERESULT)) {
 			for (Mode mode : MODE_HINT) {
 				if (usesKeyboardKey(config.getPlayInputConfig(mode, PlaySide.P1).getKeyboardConfig(), key)
-						|| (config.isIndependentPlaySides()
+						|| (PlaySide.supports(mode)
 								&& usesKeyboardKey(config.getPlayInputConfig(mode, PlaySide.P2).getKeyboardConfig(), key))) return true;
 			}
 		}
@@ -1166,8 +1166,7 @@ public class KeyConfiguration extends MainState {
 	static boolean conflictsWithSelectLayout(PlayerConfig config, int key) {
 		if (key < 0 || KeyboardShortcut.isDigit(key)) return false;
 		return usesKeyboardKey(config.getMusicSelectInputConfig(PlaySide.P1).getKeyboardConfig(), key)
-				|| (config.isIndependentPlaySides() && usesKeyboardKey(
-						config.getMusicSelectInputConfig(PlaySide.P2).getKeyboardConfig(), key));
+				|| usesKeyboardKey(config.getMusicSelectInputConfig(PlaySide.P2).getKeyboardConfig(), key);
 	}
 
 	private static boolean usesKeyboardKey(KeyboardConfig config, int key) {

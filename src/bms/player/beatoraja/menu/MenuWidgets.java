@@ -1453,6 +1453,8 @@ final class MenuWidgets {
 		private final boolean includeScratch;
 		private final boolean legacyLockedMode;
 		private final boolean compact;
+		private final float preferredCanvasWidth;
+		private final boolean hasFlipButton;
 		private final int laneCount;
 		private final int[] colorGroups;
 		private final TextButton[] pads;
@@ -1472,7 +1474,13 @@ final class MenuWidgets {
 		private final float padNominalH;
 		private float pianoCanvasW;
 		private float pianoCanvasH;
+		private float pianoKeyAreaH;
+		private float pianoOctaveHeaderH;
+		private float pianoOriginX;
+		private float pianoOctaveW;
+		private float pianoWhiteGap;
 		private float pianoBlackH;
+		private final GlyphLayout octaveHeaderLayout = new GlyphLayout();
 		private boolean canvasLaidOut;
 
 		// Live state
@@ -1518,7 +1526,22 @@ final class MenuWidgets {
 				IntConsumer onPadClick,
 				IntBiConsumer onDragReorder,
 				Runnable onFlip) {
-			this(theme, mode, side, includeScratch, false, compact, onPadClick, onDragReorder, onFlip);
+			this(theme, mode, side, includeScratch, false, compact, 0f, onPadClick, onDragReorder, onFlip);
+		}
+
+		/** Responsive Phase 7I constructor allowing 24K/48K piano deck to scale to available width. */
+		KeyDeckWidget(
+				MenuTheme theme,
+				Mode mode,
+				int side,
+				boolean includeScratch,
+				boolean compact,
+				float preferredCanvasWidth,
+				IntConsumer onPadClick,
+				IntBiConsumer onDragReorder,
+				Runnable onFlip) {
+			this(theme, mode, side, includeScratch, false, compact, preferredCanvasWidth,
+					onPadClick, onDragReorder, onFlip);
 		}
 
 		/** Legacy 7-arg constructor kept compatible with Wave 1 callers until Wave 2 switches over. */
@@ -1530,7 +1553,7 @@ final class MenuWidgets {
 				boolean lockedMode,
 				boolean compact,
 				IntConsumer onPadClick) {
-			this(theme, mode, side, includeScratch, lockedMode, compact, onPadClick, null, null);
+			this(theme, mode, side, includeScratch, lockedMode, compact, 0f, onPadClick, null, null);
 		}
 
 		private KeyDeckWidget(
@@ -1540,6 +1563,7 @@ final class MenuWidgets {
 				boolean includeScratch,
 				boolean legacyLockedMode,
 				boolean compact,
+				float preferredCanvasWidth,
 				IntConsumer onPadClick,
 				IntBiConsumer onDragReorder,
 				Runnable onFlip) {
@@ -1552,6 +1576,9 @@ final class MenuWidgets {
 			this.includeScratch = includeScratch;
 			this.legacyLockedMode = legacyLockedMode;
 			this.compact = compact;
+			this.preferredCanvasWidth = Float.isFinite(preferredCanvasWidth) && preferredCanvasWidth > 0f
+					? preferredCanvasWidth : 0f;
+			this.hasFlipButton = onFlip != null;
 			this.onPadClick = onPadClick;
 			this.onDragReorder = onDragReorder;
 			this.lockIconRegion = theme.iconRegion(MenuTheme.Symbol.LOCK);
@@ -1625,8 +1652,8 @@ final class MenuWidgets {
 			if (is24kMode()) {
 				add(canvas).width(pianoCanvasW).height(pianoCanvasH);
 				if (flipButton != null) {
-					add(flipButton).width(compact ? 24f : 32f).height(pianoCanvasH)
-							.padLeft(compact ? 4f : 6f).center();
+					add(flipButton).width(compact ? 24f : 32f).height(pianoKeyAreaH)
+							.padLeft(compact ? 4f : 6f).bottom();
 				}
 			} else {
 				add(canvas);
@@ -1785,23 +1812,60 @@ final class MenuWidgets {
 				return;
 			}
 			if (is24kMode()) {
-				final float whiteW = compact ? 23f : 30f;
 				final float whiteGap = compact ? 1f : 2f;
-				final float whiteH = compact ? 72f : 92f;
-				final float blackW = compact ? 19f : 20f;
-				final float blackH = compact ? 42f : 54f;
-				final float wheelW = compact ? 26f : 34f;
-				final float wheelH = compact ? 34f : 44f;
 				final float wheelVGap = 4f;
 				final float wheelHGap = compact ? 4f : 8f;
-				this.pianoBlackH = blackH;
-
 				final boolean hasWheel = includeScratch && laneCount >= 26;
+				final float flipReserve = hasFlipButton
+						? ((compact ? 24f : 32f) + (compact ? 4f : 6f))
+						: 0f;
+				final float whiteW;
+				final float whiteH;
+				final float blackW;
+				final float blackH;
+				final float wheelW;
+				final float wheelH;
+				if (preferredCanvasWidth > 0f) {
+					final float availW = Math.max(compact ? 300f : 420f, preferredCanvasWidth - flipReserve);
+					final float rawWhiteW;
+					if (!hasWheel) {
+						rawWhiteW = (availW - 13f * whiteGap) / 14f;
+					} else if (compact) {
+						rawWhiteW = (availW - 13f * whiteGap - 28f - wheelHGap) / 14f;
+					} else {
+						final float estW = (availW - 13f * whiteGap - wheelHGap) / 14.9f;
+						final float estWheelW = Math.round(Math.min(54f, Math.max(36f, estW * 0.9f)));
+						rawWhiteW = (availW - 13f * whiteGap - estWheelW - wheelHGap) / 14f;
+					}
+					whiteW = compact
+							? Math.max(20f, Math.min(44f, (float) Math.floor(rawWhiteW)))
+							: Math.max(30f, Math.min(64f, (float) Math.floor(rawWhiteW)));
+					whiteH = compact ? 76f : 112f;
+					blackW = Math.max(16f, Math.min(38f, Math.round(whiteW * 0.64f)));
+					blackH = Math.round(whiteH * 0.58f);
+					wheelW = compact ? 28f : Math.round(Math.min(54f, Math.max(36f, whiteW * 0.9f)));
+					wheelH = (whiteH - wheelVGap) * 0.5f;
+				} else {
+					whiteW = compact ? 23f : 30f;
+					whiteH = compact ? 72f : 92f;
+					blackW = compact ? 19f : 20f;
+					blackH = compact ? 42f : 54f;
+					wheelW = compact ? 26f : 34f;
+					wheelH = compact ? 34f : 44f;
+				}
+				final float octaveHeaderH = compact ? 0f : 18f;
+				this.pianoBlackH = blackH;
+				this.pianoKeyAreaH = whiteH;
+				this.pianoOctaveHeaderH = octaveHeaderH;
+				this.pianoWhiteGap = whiteGap;
+
 				final float pianoKeysW = 14f * whiteW + 13f * whiteGap;
-				final float pianoOriginX = (hasWheel && side == 0) ? (wheelW + wheelHGap) : 0f;
+				final float originX = (hasWheel && side == 0) ? (wheelW + wheelHGap) : 0f;
 				final float wheelX = (side == 0) ? 0f : (pianoKeysW + wheelHGap);
+				this.pianoOriginX = originX;
+				this.pianoOctaveW = 7f * whiteW + 6f * whiteGap;
 				this.pianoCanvasW = hasWheel ? (pianoKeysW + wheelHGap + wheelW) : pianoKeysW;
-				this.pianoCanvasH = whiteH;
+				this.pianoCanvasH = whiteH + octaveHeaderH;
 
 				// 2 octaves: 14 white keys (C,D,E,F,G,A,B) + 10 black keys (C#,D#,F#,G#,A#) in 2+3 grouping
 				int whiteIdx = 0;
@@ -1809,7 +1873,7 @@ final class MenuWidgets {
 				for (int slot = 0; slot < pianoSlots; slot++) {
 					final int grp = slot < colorGroups.length ? colorGroups[slot] : 0;
 					if (grp == 0) {
-						nominalSlotX[slot] = pianoOriginX + whiteIdx * (whiteW + whiteGap);
+						nominalSlotX[slot] = originX + whiteIdx * (whiteW + whiteGap);
 						nominalSlotY[slot] = 0f;
 						nominalSlotW[slot] = whiteW;
 						nominalSlotH[slot] = whiteH;
@@ -1817,7 +1881,7 @@ final class MenuWidgets {
 					} else {
 						// Black key centered on seam between previous white key (whiteIdx - 1) and next white key
 						final int leftWhite = Math.max(0, whiteIdx - 1);
-						final float seamX = pianoOriginX + (leftWhite + 1) * whiteW + leftWhite * whiteGap + whiteGap * 0.5f;
+						final float seamX = originX + (leftWhite + 1) * whiteW + leftWhite * whiteGap + whiteGap * 0.5f;
 						nominalSlotX[slot] = Math.round(seamX - blackW * 0.5f);
 						nominalSlotY[slot] = whiteH - blackH;
 						nominalSlotW[slot] = blackW;
@@ -2587,6 +2651,28 @@ final class MenuWidgets {
 				final float effAlpha = parentAlpha;
 
 				if (is24kMode()) {
+					// 0. Subtle Octave 1 / Octave 2 section headers + B1/C2 divider hairline above the keys
+					if (pianoOctaveHeaderH > 0f && pianoOctaveW > 40f && theme.small != null) {
+						final float headerY = pianoKeyAreaH;
+						final float divX = Math.round(pianoOriginX + pianoOctaveW + pianoWhiteGap * 0.5f);
+						batch.setColor(theme.cBorderStrong.r, theme.cBorderStrong.g, theme.cBorderStrong.b,
+								theme.cBorderStrong.a * parentAlpha * 0.75f);
+						theme.solid.draw(batch, divX, headerY + 2f, 1f, pianoOctaveHeaderH - 4f);
+
+						final BitmapFont hdrFont = theme.small;
+						final Color prevFontColor = hdrFont.getColor().cpy();
+						hdrFont.setColor(theme.cMuted.r, theme.cMuted.g, theme.cMuted.b, theme.cMuted.a * parentAlpha);
+						octaveHeaderLayout.setText(hdrFont, "OCTAVE 1 (1-12)");
+						final float baselineY = Math.round(headerY + (pianoOctaveHeaderH + octaveHeaderLayout.height) * 0.5f);
+						final float oct1X = Math.round(pianoOriginX + (pianoOctaveW - octaveHeaderLayout.width) * 0.5f);
+						hdrFont.draw(batch, octaveHeaderLayout, oct1X, baselineY);
+						octaveHeaderLayout.setText(hdrFont, "OCTAVE 2 (13-24)");
+						final float oct2Origin = pianoOriginX + pianoOctaveW + pianoWhiteGap;
+						final float oct2X = Math.round(oct2Origin + (pianoOctaveW - octaveHeaderLayout.width) * 0.5f);
+						hdrFont.draw(batch, octaveHeaderLayout, oct2X, baselineY);
+						hdrFont.setColor(prevFontColor);
+						batch.setColor(1f, 1f, 1f, parentAlpha);
+					}
 					// Strict 24K/48K piano Z-order:
 					// 1. non-dragged white + WU/WD keys
 					for (int slot = 0; slot < laneCount; slot++) {

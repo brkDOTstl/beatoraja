@@ -219,20 +219,13 @@ public class BooleanPropertyFactory {
 				&& state.main.getIRStatus().length > 0;
 	}
 
-	private static boolean isSelectOnlineOrSyncScoring(MainState state) {
-		return isRealIrOnline(state)
-				|| (state instanceof MusicSelector
-						&& state.resource != null
-						&& state.resource.getPlayerConfig() != null
-						&& state.resource.getPlayerConfig().isSyncScoring());
-	}
-
 	private static boolean isCompareRivalVisible(MusicSelector selector) {
 		if (selector.hasDisplayableRivalScore()) {
 			return true;
 		}
+		final Bar selected = selector.getSelectedBar();
 		return selector.isVirtualOppositeRuleRivalActive()
-				&& selector.getSelectedBar() instanceof DirectoryBar
+				&& (selected instanceof DirectoryBar || selected instanceof SongBar)
 				&& !selector.getRivalDisplayName().isEmpty();
 	}
 
@@ -991,8 +984,8 @@ public class BooleanPropertyFactory {
 				(state) -> bms.player.beatoraja.play.TargetProperty.isTargetAvailable(state)
 						&& state.getScoreDataProperty().getNowEXScore() == state.getScoreDataProperty().getRivalScore()),
 
-		ir_offline(50, DrawProperty.TYPE_STATIC_WITHOUT_MUSICSELECT, (state) -> !isSelectOnlineOrSyncScoring(state)),
-		ir_online(51, DrawProperty.TYPE_STATIC_WITHOUT_MUSICSELECT, (state) -> isSelectOnlineOrSyncScoring(state)),
+		ir_offline(50, DrawProperty.TYPE_STATIC_ALL, (state) -> !isRealIrOnline(state)),
+		ir_online(51, DrawProperty.TYPE_STATIC_ALL, (state) -> isRealIrOnline(state)),
 		ir_no_player(OPTION_IR_NOPLAYER, new DrawProperty(DrawProperty.TYPE_NO_STATIC, (state) -> {
 			if(state instanceof MusicSelector) {
 				final RankingData irc = ((MusicSelector)state).getCurrentRankingData();

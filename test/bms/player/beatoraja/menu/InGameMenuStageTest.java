@@ -272,6 +272,13 @@ public final class InGameMenuStageTest extends ApplicationAdapter {
 			clickByName("SKIN_SETTINGS");
 			check(state.isDraggablePanelActive(), "missing floating skin panel");
 			captureScreenshot("en-dark-10-skin-settings-floating.png");
+			// Phase 7I: SkinSettings clickable scrollable dropdown popover + ESC closes dropdown FIRST
+			clickByName("SKIN_SELECT_DROPDOWN");
+			check(overlay.skinSettingsPanel().isDropdownOpen() && findVisibleByName("SKIN_DROPDOWN_POPOVER") != null,
+					"7I SKIN_SELECT_DROPDOWN opens SKIN_DROPDOWN_POPOVER");
+			check(overlay.consumeTransientEscape(), "7I ESC closes dropdown popover first");
+			check(!overlay.skinSettingsPanel().isDropdownOpen() && state.isDraggablePanelActive(),
+					"7I ESC closed only dropdown while keeping SkinSettingsPanel open");
 			float oldX = skins.getPanelX(), oldY = skins.getPanelY();
 			Vector2 from = stage.stageToScreenCoordinates(new Vector2(oldX + 72, oldY + skins.getPanelHeight() - 24));
 			check(stage.touchDown((int)from.x, (int)from.y, 0, 0), "title not draggable");
@@ -486,13 +493,30 @@ public final class InGameMenuStageTest extends ApplicationAdapter {
 		captureScreenshot("en-dark-11-key-config-play.png");
 		captureScreenshot("en-dark-09-key-config.png");
 
-		// Phase 7H: KC_MIRROR_VIEW visual flip on 7K (flips & restores cleanly with zero clipping)
-		check(!kc.isMirrorView(), "7H KC_MIRROR_VIEW starts false");
-		clickByNameScrolled("KC_MIRROR_VIEW");
-		check(kc.isMirrorView(), "7H clicking KC_MIRROR_VIEW toggles mirrorView=true");
-		checkNoClippedButtonsOrMissingGlyphs("KEY_CONFIG:7K_MIRROR");
-		clickByNameScrolled("KC_MIRROR_VIEW");
-		check(!kc.isMirrorView(), "7H second click restores mirrorView=false");
+		// Phase 7I: KC_SIDE_SWITCH real 1P/2P toggle on 7K (shows target side "2P"/"1P", restores cleanly)
+		check(kc.getActivePlaySide() == PlaySide.P1, "7I KC_SIDE_SWITCH starts on P1");
+		check(findVisibleByName("KC_TURNTABLE_0") != null, "7I 7K rotating turntable actor present");
+		check(findVisibleByName("KC_PROFILE_SLOT_0") != null && findVisibleByName("KC_PROFILE_SLOT_7") != null,
+				"7I profile slots 1..8 visible");
+		check(findVisibleByName("KC_COL_1") != null && findVisibleByName("KC_COL_2") != null,
+				"7I Col 1 / Col 2 toggles visible");
+		clickByNameScrolled("KC_SIDE_SWITCH");
+		check(kc.getActivePlaySide() == PlaySide.P2, "7I clicking KC_SIDE_SWITCH switches to P2");
+		checkNoClippedButtonsOrMissingGlyphs("KEY_CONFIG:7K_2P");
+		clickByNameScrolled("KC_SIDE_SWITCH");
+		check(kc.getActivePlaySide() == PlaySide.P1, "7I second click restores P1");
+		// Empty profile slot prompt without altering Slot 1
+		clickByNameScrolled("KC_PROFILE_SLOT_3");
+		check(kc.getPendingEmptyProfileSlot() == 3 && findVisibleByName("KC_SLOT_EMPTY_PROMPT") != null,
+				"7I clicking empty slot opens KC_SLOT_EMPTY_PROMPT");
+		clickByNameScrolled("KC_SLOT_CANCEL");
+		check(kc.getPendingEmptyProfileSlot() == -1 && findVisibleByName("KC_SLOT_EMPTY_PROMPT") == null,
+				"7I KC_SLOT_CANCEL dismisses empty-slot prompt");
+		// Dual-column switcher toggles cleanly in-place
+		clickByNameScrolled("KC_COL_2");
+		check(kc.getActiveBindingColumn() == 1, "7I KC_COL_2 selects Column 2");
+		clickByNameScrolled("KC_COL_1");
+		check(kc.getActiveBindingColumn() == 0, "7I KC_COL_1 selects Column 1");
 
 		// 1-click KC_KEY_0 arms capture & sets state.isTextInputActive() == true; second click cancels cleanly!
 		clickByNameScrolled("KC_KEY_0");
@@ -566,19 +590,22 @@ public final class InGameMenuStageTest extends ApplicationAdapter {
 			set(stageInput, BMSPlayerInputProcessor.class, "midiinput", new MidiInputProcessor(stageInput));
 			set(main, MainController.class, "input", stageInput);
 
-			// 14K DP Dual Deck: live hot-plug / disconnect bitmask refresh on draw() WITHOUT markDirty() (T855)
+			// 14K DP Dual Deck: KC_SIDE_SWITCH hidden on 14K + twin turntables + live hot-plug bitmask refresh on draw() WITHOUT markDirty()
 			kc.selectMode(Mode.BEAT_14K);
 			overlay.draw();
-			check(findVisibleLabelContaining("3/4") != null && findVisibleLabelContaining("2/4") == null,
-					"7H T855 initial 14K online badge must show 3/4");
+			check(findVisibleByName("KC_SIDE_SWITCH") == null, "7I KC_SIDE_SWITCH must be hidden on 14K DP");
+			check(findVisibleByName("KC_TURNTABLE_0") != null && findVisibleByName("KC_TURNTABLE_1") != null,
+					"7I 14K DP must render both 1P and 2P rotating turntables");
+			check(findVisibleLabelContaining("3 / 4") != null && findVisibleLabelContaining("2 / 4") == null,
+					"7I T855 initial 14K online badge must show 3 / 4");
 			c2Connected.set(false);
 			overlay.draw(); // NO controller.markDirty()!
-			check(findVisibleLabelContaining("2/4") != null && findVisibleLabelContaining("3/4") == null,
-					"7H T855 disconnect must update online badge 3/4 -> 2/4 automatically on next draw()");
+			check(findVisibleLabelContaining("2 / 4") != null && findVisibleLabelContaining("3 / 4") == null,
+					"7I T855 disconnect must update online badge 3 / 4 -> 2 / 4 automatically on next draw()");
 			c2Connected.set(true);
 			overlay.draw(); // NO controller.markDirty()!
-			check(findVisibleLabelContaining("3/4") != null && findVisibleLabelContaining("2/4") == null,
-					"7H T855 reconnect must update online badge 2/4 -> 3/4 automatically on next draw()");
+			check(findVisibleLabelContaining("3 / 4") != null && findVisibleLabelContaining("2 / 4") == null,
+					"7I T855 reconnect must update online badge 2 / 4 -> 3 / 4 automatically on next draw()");
 
 			// 14K DP Dual Deck + Live Conflict (trigger under each active locale so banner + status match!)
 			check(kc.startCapture(12, KeyConfigMenuController.DeviceSlot.CONTROLLER_2), "7H arm 14K row 12 CTRL2");
@@ -757,10 +784,10 @@ public final class InGameMenuStageTest extends ApplicationAdapter {
 		overlay.draw();
 		verifyToolboxModeButtons("ZH", new String[][] {
 				{ "RT_PRESET_IDENTITY", "正" },
-				{ "RT_PRESET_MIRROR", "鏡" },
+				{ "RT_PRESET_MIRROR", "镜" },
 				{ "RT_MODE_OFF", "乱" },
-				{ "RT_TB_GROUP", "組" },
-				{ "RT_TB_LOCK", "鎖" }
+				{ "RT_TB_GROUP", "组" },
+				{ "RT_TB_LOCK", "锁" }
 		});
 		controller.setMenuLanguage("JA");
 		overlay.draw();
@@ -1666,12 +1693,25 @@ public final class InGameMenuStageTest extends ApplicationAdapter {
 		checkNoClippedButtonsOrMissingGlyphs("ZH_LIGHT:MODS_DETAIL");
 		captureScreenshot("zh-light-17-mods-detail.png");
 
-		// 11 Skin Floating (ZH Light)
+		// 11 Skin Floating + Dropdown Popover (ZH Light)
 		clickByName("NAV_ROOT");
 		clickByName("SKIN_SETTINGS");
 		check(state.isDraggablePanelActive(), "zh-light floating skin panel active");
 		checkNoClippedButtonsOrMissingGlyphs("ZH_LIGHT:SKIN_FLOATING");
 		captureScreenshot("zh-light-11-skin-floating.png");
+		if (findVisibleByName("SKIN_OPT_DROPDOWN_0") != null) {
+			clickByName("SKIN_OPT_DROPDOWN_0");
+			overlay.draw();
+			check(overlay.skinSettingsPanel().isDropdownOpen() && findVisibleByName("SKIN_DROPDOWN_POPOVER") != null,
+					"7I ZH Light option dropdown opened");
+			captureScreenshot("zh-light-11b-skin-dropdown.png");
+			overlay.consumeTransientEscape();
+		} else if (findVisibleByName("SKIN_SELECT_DROPDOWN") != null) {
+			clickByName("SKIN_SELECT_DROPDOWN");
+			overlay.draw();
+			captureScreenshot("zh-light-11b-skin-dropdown.png");
+			overlay.consumeTransientEscape();
+		}
 		clickByName("SKIN_BACK");
 
 		// Switch to ZH Dark (Dusk F)

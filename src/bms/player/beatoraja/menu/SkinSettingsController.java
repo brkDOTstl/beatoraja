@@ -55,6 +55,9 @@ public final class SkinSettingsController {
 	public static final float DEFAULT_PANEL_WIDTH = 430f;
 	public static final float DEFAULT_PANEL_HEIGHT = 540f;
 
+	public record ApplyTimingReport(long loadMs, long replaceMs, long persistMs, long totalMs) {
+	}
+
 	public record OptionRow(String name, List<String> labels, int selectedIndex, String currentLabel) {
 	}
 
@@ -258,6 +261,7 @@ public final class SkinSettingsController {
 
 	private String statusMessage = "";
 	private boolean statusError;
+	private ApplyTimingReport lastApplyTiming;
 
 	private float panelX = 24f;
 	private float panelY = 60f;
@@ -379,7 +383,15 @@ public final class SkinSettingsController {
 		// Ensure tryReplaceSkin snapshots clean pre-edit offsets so any failure rolls back atomically.
 		revertLiveOffsetsOnly();
 
+		final long applyStartNs = System.nanoTime();
 		final boolean applied = boundState.applyInGameMenuSkinChange(target, draft);
+		final long loadMs = Math.max(0L, boundState.getLastMenuSkinLoadMs());
+		final long replaceMs = Math.max(0L, boundState.getLastMenuSkinReplaceMs());
+		final long persistMs = Math.max(0L, boundState.getLastMenuSkinPersistMs());
+		final long totalMs = Math.max(
+				Math.max(0L, (System.nanoTime() - applyStartNs) / 1_000_000L),
+				loadMs + replaceMs + persistMs);
+		lastApplyTiming = new ApplyTimingReport(loadMs, replaceMs, persistMs, totalMs);
 		if (applied) {
 			final boolean persistFailed = boundState.wasLastMenuSkinPersistFailed();
 			final String appliedName = target != null ? skinDisplayName(target) : getActiveSkinName();
@@ -442,6 +454,10 @@ public final class SkinSettingsController {
 		return statusError;
 	}
 
+	public ApplyTimingReport getLastApplyTiming() {
+		return lastApplyTiming;
+	}
+
 	public String getScreenLabel() {
 		if (boundState instanceof BMSPlayer) {
 			return activeSkinType != null
@@ -502,6 +518,17 @@ public final class SkinSettingsController {
 		return availableSkins;
 	}
 
+	public List<String> getAvailableSkinNames() {
+		if (availableSkins.isEmpty()) {
+			return List.of();
+		}
+		final List<String> names = new ArrayList<>(availableSkins.size());
+		for (SkinHeader header : availableSkins) {
+			names.add(skinDisplayName(header));
+		}
+		return List.copyOf(names);
+	}
+
 	public int getSelectedSkinIndex() {
 		return selectedSkinIndex;
 	}
@@ -515,7 +542,11 @@ public final class SkinSettingsController {
 		}
 		final int base = selectedSkinIndex < 0 ? 0 : selectedSkinIndex;
 		final int next = Math.floorMod(base + (direction > 0 ? 1 : -1), availableSkins.size());
-		return selectSkinIndex(next);
+		return selectSkin(next);
+	}
+
+	public boolean selectSkin(int index) {
+		return selectSkinIndex(index);
 	}
 
 	public boolean selectSkinIndex(int index) {
@@ -552,7 +583,18 @@ public final class SkinSettingsController {
 		final int next = opt.selectedIndex < 0
 				? (delta > 0 ? 0 : opt.labels.size() - 1)
 				: Math.floorMod(opt.selectedIndex + (delta > 0 ? 1 : -1), opt.labels.size());
-		opt.selectedIndex = next;
+		return selectOption(rowIndex, next);
+	}
+
+	public boolean selectOption(int rowIndex, int optionIndex) {
+		if (rowIndex < 0 || rowIndex >= options.size()) {
+			return false;
+		}
+		final MutableOption opt = options.get(rowIndex);
+		if (optionIndex < 0 || optionIndex >= opt.labels.size()) {
+			return false;
+		}
+		opt.selectedIndex = optionIndex;
 		setStatus(MenuI18n.tf("skin.status.optionChanged", opt.name, opt.currentLabel()), false);
 		return true;
 	}
@@ -576,7 +618,18 @@ public final class SkinSettingsController {
 		final int next = file.selectedIndex < 0
 				? (delta > 0 ? 0 : file.choices.size() - 1)
 				: Math.floorMod(file.selectedIndex + (delta > 0 ? 1 : -1), file.choices.size());
-		file.selectedIndex = next;
+		return selectFile(rowIndex, next);
+	}
+
+	public boolean selectFile(int rowIndex, int choiceIndex) {
+		if (rowIndex < 0 || rowIndex >= files.size()) {
+			return false;
+		}
+		final MutableFile file = files.get(rowIndex);
+		if (choiceIndex < 0 || choiceIndex >= file.choices.size()) {
+			return false;
+		}
+		file.selectedIndex = choiceIndex;
 		setStatus(MenuI18n.tf("skin.status.optionChanged", file.name, file.currentChoice()), false);
 		return true;
 	}

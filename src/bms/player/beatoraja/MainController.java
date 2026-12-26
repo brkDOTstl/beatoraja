@@ -700,6 +700,16 @@ public final class MainController {
 				&& !hasSelectClickPanel
 				&& inGameMenuState != null
 				&& inGameMenuState.isOpen()
+				&& inGameMenuOverlay != null
+				&& inGameMenuOverlay.consumeTransientEscape()) {
+			return InGameMenuState.EscLayerResult.NONE;
+		}
+		if (!isAnyTextInputActive()
+				&& favoriteOverlay == null
+				&& skinAdjustment == null
+				&& !hasSelectClickPanel
+				&& inGameMenuState != null
+				&& inGameMenuState.isOpen()
 				&& inGameMenuAdjustMode
 				&& inGameMenuNavListener != null) {
 			inGameMenuNavListener.accept(InGameMenuState.PrePlayNavAction.BACK);
@@ -1284,10 +1294,10 @@ public final class MainController {
 		// show message
 		sprite.begin();
 		messageRenderer.render(current, sprite, 100, config.getResolution().height - 2);
-		if (systemfont != null && player.isIndependentPlaySides()) {
+		if (systemfont != null) {
 			PlaySide side = current instanceof MusicSelector select ? select.getSelectedPlaySide()
 					: current instanceof SkinConfiguration skin && PlaySide.supports(skin.getSkinType()) ? skin.getPlaySide() : null;
-			if (side != null) {
+			if (side != null && (side == PlaySide.P2 || player.isIndependentPlaySides())) {
 				systemfont.setColor(Color.WHITE);
 				systemfont.draw(sprite, side == PlaySide.P2 ? "SP SIDE: 2P" : "SP SIDE: 1P",
 						Math.max(0, config.getResolution().width - 245), config.getResolution().height - 5);
@@ -1364,8 +1374,14 @@ public final class MainController {
 				}
 			}
 			if (inGameMenuState.isModalMenu()) {
-				final InGameMenuState.PrePlayNavAction nav = inGameMenuState.pollPrePlayNavigation(
-						input, activeInGameMenuMode(), inGameMenuAdjustMode, System.currentTimeMillis());
+				final boolean suppressPlayKeyNav = inGameMenuController != null
+						&& inGameMenuController.getCurrentView() == InGameMenuController.View.KEY_CONFIG
+						&& inGameMenuController.getKeyConfigMenuController() != null
+						&& inGameMenuController.getKeyConfigMenuController().getActiveTab() == bms.player.beatoraja.menu.KeyConfigMenuController.Tab.PLAY_KEYS;
+				final InGameMenuState.PrePlayNavAction nav = suppressPlayKeyNav
+						? InGameMenuState.PrePlayNavAction.NONE
+						: inGameMenuState.pollPrePlayNavigation(
+								input, activeInGameMenuMode(), inGameMenuAdjustMode, System.currentTimeMillis());
 				if (nav != InGameMenuState.PrePlayNavAction.NONE) {
 					if (inGameMenuNavListener != null) {
 						inGameMenuNavListener.accept(nav);

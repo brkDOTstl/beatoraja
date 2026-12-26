@@ -1,7 +1,5 @@
 package bms.player.beatoraja.menu;
 
-import java.nio.file.Files;
-import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -11,10 +9,8 @@ import java.util.function.Supplier;
 
 import com.badlogic.gdx.Gdx;
 import com.badlogic.gdx.graphics.Color;
-import com.badlogic.gdx.graphics.Texture;
 import com.badlogic.gdx.graphics.g2d.BitmapFont;
 import com.badlogic.gdx.graphics.g2d.GlyphLayout;
-import com.badlogic.gdx.graphics.g2d.freetype.FreeTypeFontGenerator;
 import com.badlogic.gdx.math.Matrix4;
 import com.badlogic.gdx.scenes.scene2d.Actor;
 import com.badlogic.gdx.scenes.scene2d.InputEvent;
@@ -36,7 +32,6 @@ import bms.player.beatoraja.Config;
 import bms.player.beatoraja.MainController;
 import bms.player.beatoraja.PlayerConfig;
 import bms.player.beatoraja.skin.CoreVisualSettings;
-import bms.player.beatoraja.skin.SystemFontFactory;
 
 /**
  * Compact, draggable, non-blocking LibGDX Scene2D floating overlay for the Hotkey Menu
@@ -117,10 +112,14 @@ public final class HotkeyMenuOverlay implements Disposable {
 	private void rebuildThemesForScale(float rasterScale) {
 		final Config config = main.getConfig();
 		final String fontPath = config != null ? config.getSystemfontpath() : null;
-		final BitmapFont body = createMenuFont(fontPath, 14, rasterScale);
-		final BitmapFont title = createMenuFont(fontPath, 16, rasterScale);
-		final BitmapFont small = createMenuFont(fontPath, 12, rasterScale);
-		final MenuTheme nextDark = new MenuTheme(body, title, small, MenuTheme.PaletteMode.DARK, rasterScale);
+		final String[] fallbacks = CrispMenuFont.discoverSystemCjkFallbackFonts();
+		final BitmapFont body = createMenuFont(fontPath, 14, fallbacks, rasterScale, false);
+		final BitmapFont title = createMenuFont(fontPath, 16, fallbacks, rasterScale, true);
+		final BitmapFont small = createMenuFont(fontPath, 12, fallbacks, rasterScale, false);
+		final BitmapFont bodyBold = createMenuFont(fontPath, 14, fallbacks, rasterScale, true);
+		final BitmapFont smallBold = createMenuFont(fontPath, 12, fallbacks, rasterScale, true);
+		final MenuTheme nextDark = new MenuTheme(body, title, small, bodyBold, smallBold,
+				MenuTheme.PaletteMode.DARK, rasterScale);
 		final MenuTheme nextLight = MenuTheme.withSharedAtlas(nextDark, MenuTheme.PaletteMode.LIGHT);
 		if (this.darkTheme != null) {
 			this.darkTheme.dispose();
@@ -794,91 +793,13 @@ public final class HotkeyMenuOverlay implements Disposable {
 		return btn;
 	}
 
-	private static String[] discoverSystemCjkFallbackFonts() {
-		final List<String> candidates = new ArrayList<>();
-		final String os = System.getProperty("os.name", "").toLowerCase(Locale.ROOT);
-		if (os.contains("win")) {
-			final String winDir = System.getenv("WINDIR");
-			final Path fontsDir = Path.of(winDir != null && !winDir.isBlank() ? winDir : "C:\\Windows", "Fonts");
-			for (String name : new String[] {
-					"msyh.ttc", "msyh.ttf", "Deng.ttf", "simhei.ttf", "simsun.ttc",
-					"YuGothM.ttc", "meiryo.ttc", "malgun.ttf", "NotoSansSC-VF.ttf" }) {
-				addReadableFont(candidates, fontsDir.resolve(name));
-			}
-		} else if (os.contains("mac")) {
-			for (String p : new String[] {
-					"/System/Library/Fonts/PingFang.ttc",
-					"/System/Library/Fonts/Hiragino Sans GB.ttc",
-					"/System/Library/Fonts/STHeiti Medium.ttc",
-					"/Library/Fonts/Arial Unicode.ttf" }) {
-				addReadableFont(candidates, Path.of(p));
-			}
-		} else {
-			for (String p : new String[] {
-					"/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
-					"/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
-					"/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",
-					"/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc" }) {
-				addReadableFont(candidates, Path.of(p));
-			}
-		}
-		return candidates.toArray(String[]::new);
-	}
-
-	private static void addReadableFont(List<String> out, Path path) {
-		try {
-			if (Files.isRegularFile(path) && Files.isReadable(path)) {
-				out.add(path.toAbsolutePath().toString());
-			}
-		} catch (SecurityException ignored) {
-		}
-	}
-
 	private static BitmapFont createMenuFont(String fontPath, int size) {
-		return createMenuFont(fontPath, size, 1f);
+		return createMenuFont(fontPath, size, CrispMenuFont.discoverSystemCjkFallbackFonts(), 1f, false);
 	}
 
-	private static BitmapFont createMenuFont(String fontPath, int logicalSize, float rasterScale) {
-		final float clampedScale = Float.isFinite(rasterScale) ? Math.max(1f, Math.min(3.5f, rasterScale)) : 1f;
-		final int rasterSize = Math.max(8, Math.round(logicalSize * clampedScale));
-		final String[] cjkFallbacks = discoverSystemCjkFallbackFonts();
-		BitmapFont generated = null;
-		if (fontPath != null && !fontPath.isBlank() && Gdx.files != null) {
-			try {
-				final FreeTypeFontGenerator.FreeTypeFontParameter param = new FreeTypeFontGenerator.FreeTypeFontParameter();
-				param.size = rasterSize;
-				param.hinting = FreeTypeFontGenerator.Hinting.Full;
-				param.minFilter = Texture.TextureFilter.Linear;
-				param.magFilter = Texture.TextureFilter.Linear;
-				param.incremental = true;
-				generated = SystemFontFactory.createFont(Gdx.files.internal(fontPath), param, cjkFallbacks);
-			} catch (RuntimeException e) {
-				java.util.logging.Logger.getGlobal().warning("Hotkey menu font unavailable: " + fontPath + " (" + e.getMessage() + ")");
-			}
-		}
-		if (generated == null && cjkFallbacks.length > 0 && Gdx.files != null) {
-			try {
-				final FreeTypeFontGenerator.FreeTypeFontParameter param = new FreeTypeFontGenerator.FreeTypeFontParameter();
-				param.size = rasterSize;
-				param.hinting = FreeTypeFontGenerator.Hinting.Full;
-				param.minFilter = Texture.TextureFilter.Linear;
-				param.magFilter = Texture.TextureFilter.Linear;
-				param.incremental = true;
-				generated = SystemFontFactory.createFont(Gdx.files.absolute(cjkFallbacks[0]), param, cjkFallbacks);
-			} catch (RuntimeException e) {
-				java.util.logging.Logger.getGlobal().warning("Fallback CJK hotkey menu font unavailable: " + e.getMessage());
-			}
-		}
-		if (generated == null) {
-			generated = new BitmapFont();
-		}
-		if (clampedScale > 1.01f) {
-			generated.getData().setScale(1f / clampedScale);
-			generated.setUseIntegerPositions(false);
-		} else {
-			generated.setUseIntegerPositions(true);
-		}
-		return generated;
+	private static BitmapFont createMenuFont(
+			String fontPath, int logicalSize, String[] fallbacks, float rasterScale, boolean bold) {
+		return CrispMenuFont.create(fontPath, logicalSize, fallbacks, rasterScale, bold);
 	}
 
 	@Override

@@ -12,12 +12,17 @@ public final class PlaySideConfigTest {
     public static void main(String[] args) throws Exception {
         var json = new Json();
         var profile = json.fromJson(PlayerConfig.class, "{}");
-        profile.validate();
         var modes = new Mode[]{Mode.BEAT_5K, Mode.BEAT_7K, Mode.KEYBOARD_24K};
         var skins = new SkinType[]{SkinType.PLAY_5KEYS, SkinType.PLAY_7KEYS, SkinType.PLAY_24KEYS};
-        check(!profile.isIndependentPlaySides()
-                && profile.getPlayInputConfig(Mode.BEAT_7K, PlaySide.P2) == profile.getMode7(), "Old config uses the existing input bank");
         for (var mode : modes) profile.getPlayConfig(mode).getKeyboardConfig().getKeyAssign()[0] = Keys.Q;
+        profile.validate();
+        check(!profile.isIndependentPlaySides()
+                && profile.getSkinConfig(SkinType.PLAY_7KEYS, PlaySide.P2) == profile.getSkinConfig(SkinType.PLAY_7KEYS, PlaySide.P1),
+                "Old config keeps shared skin slots until independentPlaySides is enabled");
+        // Phase 7I (#1017): 5K/7K/24K key bindings are permanently separated between 1P and 2P even when independentPlaySides is false.
+        check(profile.getPlayInputConfig(Mode.BEAT_7K, PlaySide.P2) != profile.getMode7()
+                && profile.getPlayInputConfig(Mode.BEAT_7K, PlaySide.P2).getKeyboardConfig().getKeyAssign()[0] == Keys.Q,
+                "Permanent 1P/2P input separation copies initial P1 binding on migration");
         profile.setIndependentPlaySides(true);
         for (int i = 0; i < modes.length; i++) {
             var left = profile.getPlayInputConfig(modes[i], PlaySide.P1);

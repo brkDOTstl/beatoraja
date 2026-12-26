@@ -283,9 +283,64 @@ public final class PlayerConfig {
 	private SkinConfig[] skin = new SkinConfig[SkinType.getMaxSkinTypeID() + 1];
 	private SkinConfig[] skinHistory;
 	private boolean independentPlaySides;
+	private PlaySide activePlaySide = PlaySide.P1;
 	private PlayModeConfig[] rightSideInput;
 	private SkinConfig[] rightSideSkin;
 	private SkinConfig[] rightSideSkinHistory;
+
+	public static final int MAX_KEY_BINDING_SLOTS = 8;
+
+	public static final class KeyBindingSlotBank {
+		private int activeSlot = 0;
+		private PlayModeConfig[] slots = new PlayModeConfig[MAX_KEY_BINDING_SLOTS];
+
+		public KeyBindingSlotBank() {
+		}
+
+		public int getActiveSlot() {
+			return activeSlot;
+		}
+
+		public void setActiveSlot(int activeSlot) {
+			this.activeSlot = MathUtils.clamp(activeSlot, 0, MAX_KEY_BINDING_SLOTS - 1);
+		}
+
+		public PlayModeConfig[] getSlots() {
+			return slots;
+		}
+
+		public void setSlots(PlayModeConfig[] slots) {
+			this.slots = slots;
+		}
+
+		void normalize(Mode mode) {
+			if (slots == null || slots.length != MAX_KEY_BINDING_SLOTS) {
+				slots = slots == null ? new PlayModeConfig[MAX_KEY_BINDING_SLOTS]
+						: Arrays.copyOf(slots, MAX_KEY_BINDING_SLOTS);
+			}
+			activeSlot = MathUtils.clamp(activeSlot, 0, MAX_KEY_BINDING_SLOTS - 1);
+			for (int i = 0; i < slots.length; i++) {
+				if (slots[i] != null) {
+					slots[i].setPlayconfig(null);
+					slots[i].validateInputs(mode);
+				}
+			}
+		}
+
+		KeyBindingSlotBank copyDeep() {
+			final KeyBindingSlotBank copy = new KeyBindingSlotBank();
+			copy.activeSlot = activeSlot;
+			copy.slots = new PlayModeConfig[MAX_KEY_BINDING_SLOTS];
+			if (slots != null) {
+				for (int i = 0; i < Math.min(slots.length, MAX_KEY_BINDING_SLOTS); i++) {
+					copy.slots[i] = slots[i] != null ? slots[i].copyInputs() : null;
+				}
+			}
+			return copy;
+		}
+	}
+
+	private HashMap<String, KeyBindingSlotBank> keyBindingBanks;
 
 	private static final Mode[] SIDE_MODES = {Mode.BEAT_5K, Mode.BEAT_7K, Mode.KEYBOARD_24K};
 	private static final SkinType[] SIDE_SKINS = {SkinType.PLAY_5KEYS, SkinType.PLAY_7KEYS, SkinType.PLAY_24KEYS};
@@ -297,16 +352,33 @@ public final class PlayerConfig {
 		if (enabled) ensureRightSideSettings();
 	}
 
-	private void ensureRightSideSettings() {
+	public PlaySide getActivePlaySide() {
+		return activePlaySide != null ? activePlaySide : PlaySide.P1;
+	}
+
+	public void setActivePlaySide(PlaySide side) {
+		activePlaySide = side != null ? side : PlaySide.P1;
+		if (activePlaySide == PlaySide.P2) {
+			ensureRightSideInputs();
+		}
+	}
+
+	private void ensureRightSideInputs() {
 		if (rightSideInput == null || rightSideInput.length != SIDE_MODES.length)
 			rightSideInput = rightSideInput == null ? new PlayModeConfig[SIDE_MODES.length] : Arrays.copyOf(rightSideInput, SIDE_MODES.length);
-		if (rightSideSkin == null || rightSideSkin.length != SIDE_SKINS.length)
-			rightSideSkin = rightSideSkin == null ? new SkinConfig[SIDE_SKINS.length] : Arrays.copyOf(rightSideSkin, SIDE_SKINS.length);
 		for (int i = 0; i < SIDE_MODES.length; i++) {
 			if (rightSideInput[i] == null) {
 				rightSideInput[i] = getPlayConfig(SIDE_MODES[i]).copyInputs();
 				rightSideInput[i].selectControllerBackend(controllerBackend, SIDE_MODES[i]);
 			}
+		}
+	}
+
+	private void ensureRightSideSettings() {
+		ensureRightSideInputs();
+		if (rightSideSkin == null || rightSideSkin.length != SIDE_SKINS.length)
+			rightSideSkin = rightSideSkin == null ? new SkinConfig[SIDE_SKINS.length] : Arrays.copyOf(rightSideSkin, SIDE_SKINS.length);
+		for (int i = 0; i < SIDE_SKINS.length; i++) {
 			if (rightSideSkin[i] == null || !rightSideSkin[i].validate()) {
 				SkinConfig left = getSkin()[SIDE_SKINS[i].getId()];
 				var json = new Json();
@@ -318,9 +390,198 @@ public final class PlayerConfig {
 
 	public PlayModeConfig getPlayInputConfig(Mode mode, PlaySide side) {
 		int index = PlaySide.index(mode);
-		if (!independentPlaySides || side != PlaySide.P2 || index < 0) return getPlayConfig(mode);
-		ensureRightSideSettings();
+		if (side != PlaySide.P2 || index < 0) return getPlayConfig(mode);
+		ensureRightSideInputs();
 		return rightSideInput[index];
+	}
+
+	public static String keyBindingBankKey(Mode mode, PlaySide side) {
+		final Mode m = mode == Mode.POPN_5K ? Mode.POPN_9K : (mode != null ? mode : Mode.BEAT_7K);
+		if (PlaySide.supports(m)) {
+			return m.name() + ":" + (side == PlaySide.P2 ? "P2" : "P1");
+		}
+		return m.name();
+	}
+
+	private static Mode parseModeFromBankKey(String key) {
+		if (key == null || key.isEmpty()) return Mode.BEAT_7K;
+		final int colon = key.indexOf(':');
+		final String modeName = colon > 0 ? key.substring(0, colon) : key;
+		try {
+			return Mode.valueOf(modeName);
+		} catch (IllegalArgumentException ignored) {
+			return Mode.BEAT_7K;
+		}
+	}
+
+	private KeyBindingSlotBank ensureKeyBindingBank(Mode mode, PlaySide side) {
+		final Mode m = mode == Mode.POPN_5K ? Mode.POPN_9K : (mode != null ? mode : Mode.BEAT_7K);
+		final PlaySide s = PlaySide.supports(m) && side == PlaySide.P2 ? PlaySide.P2 : PlaySide.P1;
+		if (keyBindingBanks == null) {
+			keyBindingBanks = new HashMap<>();
+		}
+		final String key = keyBindingBankKey(m, s);
+		KeyBindingSlotBank bank = keyBindingBanks.get(key);
+		if (bank == null) {
+			bank = new KeyBindingSlotBank();
+			final PlayModeConfig live = getPlayInputConfig(m, s);
+			bank.slots[0] = live.copyInputs();
+			bank.activeSlot = 0;
+			keyBindingBanks.put(key, bank);
+		} else {
+			bank.normalize(m);
+			if (bank.slots[bank.activeSlot] == null) {
+				final PlayModeConfig live = getPlayInputConfig(m, s);
+				bank.slots[bank.activeSlot] = live.copyInputs();
+			}
+		}
+		return bank;
+	}
+
+	public int getActiveKeyBindingSlot(Mode mode, PlaySide side) {
+		return ensureKeyBindingBank(mode, side).activeSlot;
+	}
+
+	public boolean isKeyBindingSlotPopulated(Mode mode, PlaySide side, int slotIndex) {
+		if (slotIndex < 0 || slotIndex >= MAX_KEY_BINDING_SLOTS) return false;
+		final KeyBindingSlotBank bank = ensureKeyBindingBank(mode, side);
+		return bank.slots[slotIndex] != null;
+	}
+
+	public int getPopulatedKeyBindingSlotCount(Mode mode, PlaySide side) {
+		final KeyBindingSlotBank bank = ensureKeyBindingBank(mode, side);
+		int count = 0;
+		for (PlayModeConfig cfg : bank.slots) {
+			if (cfg != null) count++;
+		}
+		return count;
+	}
+
+	public void syncActivePlayInputToSlotBank(Mode mode, PlaySide side) {
+		final Mode m = mode == Mode.POPN_5K ? Mode.POPN_9K : (mode != null ? mode : Mode.BEAT_7K);
+		final PlaySide s = PlaySide.supports(m) && side == PlaySide.P2 ? PlaySide.P2 : PlaySide.P1;
+		final KeyBindingSlotBank bank = ensureKeyBindingBank(m, s);
+		bank.slots[bank.activeSlot] = getPlayInputConfig(m, s).copyInputs();
+	}
+
+	/** Switches to an already populated slot without overwriting or clearing if the target slot is empty. */
+	public boolean switchKeyBindingSlot(Mode mode, PlaySide side, int slotIndex) {
+		if (slotIndex < 0 || slotIndex >= MAX_KEY_BINDING_SLOTS) return false;
+		final Mode m = mode == Mode.POPN_5K ? Mode.POPN_9K : (mode != null ? mode : Mode.BEAT_7K);
+		final PlaySide s = PlaySide.supports(m) && side == PlaySide.P2 ? PlaySide.P2 : PlaySide.P1;
+		final KeyBindingSlotBank bank = ensureKeyBindingBank(m, s);
+		if (bank.slots[slotIndex] == null) {
+			return false;
+		}
+		if (bank.activeSlot == slotIndex) {
+			return true;
+		}
+		final PlayModeConfig live = getPlayInputConfig(m, s);
+		bank.slots[bank.activeSlot] = live.copyInputs();
+		live.copyInputsFrom(bank.slots[slotIndex], m);
+		live.selectControllerBackend(controllerBackend, m);
+		bank.activeSlot = slotIndex;
+		return true;
+	}
+
+	/** Deep-copies current active bindings into {@code slotIndex} and switches active slot to it. */
+	public boolean copyCurrentToKeyBindingSlot(Mode mode, PlaySide side, int slotIndex) {
+		if (slotIndex < 0 || slotIndex >= MAX_KEY_BINDING_SLOTS) return false;
+		final Mode m = mode == Mode.POPN_5K ? Mode.POPN_9K : (mode != null ? mode : Mode.BEAT_7K);
+		final PlaySide s = PlaySide.supports(m) && side == PlaySide.P2 ? PlaySide.P2 : PlaySide.P1;
+		final KeyBindingSlotBank bank = ensureKeyBindingBank(m, s);
+		final PlayModeConfig live = getPlayInputConfig(m, s);
+		bank.slots[bank.activeSlot] = live.copyInputs();
+		bank.slots[slotIndex] = live.copyInputs();
+		bank.activeSlot = slotIndex;
+		return true;
+	}
+
+	/** Creates an empty unbound config in {@code slotIndex} and activates it (preserving previous slot). */
+	public boolean createEmptyKeyBindingSlot(Mode mode, PlaySide side, int slotIndex) {
+		if (slotIndex < 0 || slotIndex >= MAX_KEY_BINDING_SLOTS) return false;
+		final Mode m = mode == Mode.POPN_5K ? Mode.POPN_9K : (mode != null ? mode : Mode.BEAT_7K);
+		final PlaySide s = PlaySide.supports(m) && side == PlaySide.P2 ? PlaySide.P2 : PlaySide.P1;
+		final KeyBindingSlotBank bank = ensureKeyBindingBank(m, s);
+		final PlayModeConfig live = getPlayInputConfig(m, s);
+		bank.slots[bank.activeSlot] = live.copyInputs();
+		final PlayModeConfig blank = PlayModeConfig.createSlotDefault(m, 3, controllerBackend);
+		bank.slots[slotIndex] = blank.copyInputs();
+		live.copyInputsFrom(blank, m);
+		live.selectControllerBackend(controllerBackend, m);
+		bank.activeSlot = slotIndex;
+		return true;
+	}
+
+	/** Deletes a populated slot if at least one other slot remains populated. */
+	public boolean deleteKeyBindingSlot(Mode mode, PlaySide side, int slotIndex) {
+		if (slotIndex < 0 || slotIndex >= MAX_KEY_BINDING_SLOTS) return false;
+		final Mode m = mode == Mode.POPN_5K ? Mode.POPN_9K : (mode != null ? mode : Mode.BEAT_7K);
+		final PlaySide s = PlaySide.supports(m) && side == PlaySide.P2 ? PlaySide.P2 : PlaySide.P1;
+		final KeyBindingSlotBank bank = ensureKeyBindingBank(m, s);
+		if (bank.slots[slotIndex] == null) return false;
+		int fallbackSlot = -1;
+		for (int i = 0; i < MAX_KEY_BINDING_SLOTS; i++) {
+			if (i != slotIndex && bank.slots[i] != null) {
+				fallbackSlot = i;
+				break;
+			}
+		}
+		if (fallbackSlot < 0) return false;
+		bank.slots[slotIndex] = null;
+		if (bank.activeSlot == slotIndex) {
+			final PlayModeConfig live = getPlayInputConfig(m, s);
+			live.copyInputsFrom(bank.slots[fallbackSlot], m);
+			live.selectControllerBackend(controllerBackend, m);
+			bank.activeSlot = fallbackSlot;
+		}
+		return true;
+	}
+
+	/** Deep snapshot of the entire 8-slot bank for atomic save-failure rollback. */
+	public KeyBindingSlotBank copyKeyBindingSlotBank(Mode mode, PlaySide side) {
+		final Mode m = mode == Mode.POPN_5K ? Mode.POPN_9K : (mode != null ? mode : Mode.BEAT_7K);
+		final PlaySide s = PlaySide.supports(m) && side == PlaySide.P2 ? PlaySide.P2 : PlaySide.P1;
+		return ensureKeyBindingBank(m, s).copyDeep();
+	}
+
+	/** Restores the entire 8-slot bank (active index, all 8 slots, and live active inputs) atomically. */
+	public void restoreKeyBindingSlotBank(Mode mode, PlaySide side, KeyBindingSlotBank snapshot) {
+		if (snapshot == null) return;
+		final Mode m = mode == Mode.POPN_5K ? Mode.POPN_9K : (mode != null ? mode : Mode.BEAT_7K);
+		final PlaySide s = PlaySide.supports(m) && side == PlaySide.P2 ? PlaySide.P2 : PlaySide.P1;
+		if (keyBindingBanks == null) {
+			keyBindingBanks = new LinkedHashMap<>();
+		}
+		final KeyBindingSlotBank restored = snapshot.copyDeep();
+		restored.normalize(m);
+		keyBindingBanks.put(keyBindingBankKey(m, s), restored);
+		final PlayModeConfig activeCopy = restored.slots[restored.activeSlot];
+		if (activeCopy != null) {
+			final PlayModeConfig live = getPlayInputConfig(m, s);
+			live.copyInputsFrom(activeCopy, m);
+			live.selectControllerBackend(controllerBackend, m);
+		}
+	}
+
+	/**
+	 * Explicit user Reset Default for the active slot:
+	 * Slot 0 (1) = Keyboard default, Slot 1 (2) = Controller default, Slot 2 (3) = MIDI default,
+	 * Slots 3..7 (4-8) = Empty unbound.
+	 */
+	public boolean resetKeyBindingSlotToDefault(Mode mode, PlaySide side, int slotIndex) {
+		if (slotIndex < 0 || slotIndex >= MAX_KEY_BINDING_SLOTS) return false;
+		final Mode m = mode == Mode.POPN_5K ? Mode.POPN_9K : (mode != null ? mode : Mode.BEAT_7K);
+		final PlaySide s = PlaySide.supports(m) && side == PlaySide.P2 ? PlaySide.P2 : PlaySide.P1;
+		final KeyBindingSlotBank bank = ensureKeyBindingBank(m, s);
+		final PlayModeConfig resetCfg = PlayModeConfig.createSlotDefault(m, slotIndex, controllerBackend);
+		bank.slots[slotIndex] = resetCfg.copyInputs();
+		if (bank.activeSlot == slotIndex) {
+			final PlayModeConfig live = getPlayInputConfig(m, s);
+			live.copyInputsFrom(resetCfg, m);
+			live.selectControllerBackend(controllerBackend, m);
+		}
+		return true;
 	}
 
 	public PlayModeConfig getMusicSelectInputConfig(PlaySide side) {
@@ -1460,11 +1721,26 @@ public final class PlayerConfig {
 		mode9.validate(Mode.POPN_9K);
 		mode24.validate(Mode.KEYBOARD_24K);
 		mode24double.validate(Mode.KEYBOARD_24K_DOUBLE);
-		if (independentPlaySides || rightSideInput != null || rightSideSkin != null) {
+		if (rightSideInput != null) {
+			for (int i = 0; i < Math.min(SIDE_MODES.length, rightSideInput.length); i++) {
+				if (rightSideInput[i] != null) {
+					rightSideInput[i].setPlayconfig(null);
+					rightSideInput[i].validateInputs(SIDE_MODES[i]);
+				}
+			}
+		}
+		if (independentPlaySides || rightSideSkin != null) {
 			ensureRightSideSettings();
-			for (int i = 0; i < SIDE_MODES.length; i++) {
-				rightSideInput[i].setPlayconfig(null);
-				rightSideInput[i].validateInputs(SIDE_MODES[i]);
+		}
+		if (activePlaySide == null) {
+			activePlaySide = PlaySide.P1;
+		}
+		if (keyBindingBanks != null) {
+			for (var entry : keyBindingBanks.entrySet()) {
+				final KeyBindingSlotBank bank = entry.getValue();
+				if (bank == null) continue;
+				final Mode bankMode = parseModeFromBankKey(entry.getKey());
+				bank.normalize(bankMode);
 			}
 		}
 		if (rightSideSkinHistory != null) {

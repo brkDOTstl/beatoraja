@@ -76,6 +76,7 @@ final class MenuTheme implements Disposable {
 	private static final int DOT_GRID_X = 740, DOT_GRID_Y = 200, DOT_GRID_W = 220, DOT_GRID_H = 110;
 	private static final int CIRCLE_X = 4, CIRCLE_Y = 324, CIRCLE_SZ = 24;
 	private static final int TURNTABLE_X = 4, TURNTABLE_Y = 356, TURNTABLE_SZ = 68;
+	private static final int TURNTABLE_PAT_X = 132, TURNTABLE_PAT_Y = 356, TURNTABLE_PAT_SZ = 68;
 	private static final int SHARP_BORDER_X = 108, SHARP_BORDER_Y = 356, SHARP_BORDER_SZ = 16;
 
 	final PaletteMode mode;
@@ -93,6 +94,7 @@ final class MenuTheme implements Disposable {
 	final Color cKeyWhiteBorder, cKeyBlackBottomLip;
 
 	final BitmapFont body, headline, small;
+	final BitmapFont bodyBold, smallBold;
 	final Label.LabelStyle title, normal, emphasis, secondary, faint, accent, hint, error;
 	final Label.LabelStyle teal, kicker, onAccentSmall, whiteKey, blackKey;
 	final TextButton.TextButtonStyle action, primary, primarySmall, quiet, danger, link, focusAction;
@@ -109,7 +111,7 @@ final class MenuTheme implements Disposable {
 	final TextButton.TextButtonStyle keySelected, keyLocked;
 
 	final ScrollPane.ScrollPaneStyle scroll;
-	final TextureRegionDrawable solid, circle, turntable, dotGrid;
+	final TextureRegionDrawable solid, circle, turntable, turntablePattern, dotGrid;
 	final Drawable panel, rim, shadow, section, row, selected, banner, keycap;
 	final Drawable sidebarBg, cardBg, cardBorder, accentStripV, topAccent;
 	final Drawable dividerDrawable, dimDrawable, transparentDrawable;
@@ -125,32 +127,45 @@ final class MenuTheme implements Disposable {
 	final Drawable keyScratchPad, keyScratchLockedPad, keyScratchSwapPad;
 	final Drawable keyBlankWhite, keyBlankBlack, keyDropSlot;
 	final Drawable kcConflictBar, kcConflictTile, kcOccupiedTile, kcTurntableDisc;
+	final Drawable kcPressedWhitePad, kcPressedBlackPad, kcPressedScratchPad, kcPressedUtilityPad;
 
 	private final Texture uiAtlas;
 	private final Texture iconAtlas;
 	private final boolean ownsResources;
 
 	MenuTheme(BitmapFont body, BitmapFont headline, BitmapFont small) {
-		this(body, headline, small, PaletteMode.DARK, 1f, null, null, null, true);
+		this(body, headline, small, null, null, PaletteMode.DARK, 1f, null, null, null, true);
 	}
 
 	MenuTheme(BitmapFont body, BitmapFont headline, BitmapFont small, PaletteMode mode) {
-		this(body, headline, small, mode, 1f, null, null, null, true);
+		this(body, headline, small, null, null, mode, 1f, null, null, null, true);
 	}
 
 	MenuTheme(BitmapFont body, BitmapFont headline, BitmapFont small, PaletteMode mode, float rasterScale) {
-		this(body, headline, small, mode, rasterScale, null, null, null, true);
+		this(body, headline, small, null, null, mode, rasterScale, null, null, null, true);
+	}
+
+	MenuTheme(
+			BitmapFont body,
+			BitmapFont headline,
+			BitmapFont small,
+			BitmapFont bodyBold,
+			BitmapFont smallBold,
+			PaletteMode mode,
+			float rasterScale) {
+		this(body, headline, small, bodyBold, smallBold, mode, rasterScale, null, null, null, true);
 	}
 
 	/** The public SkinSettingsPanel constructor can still borrow its original one-pixel drawable. */
 	MenuTheme(BitmapFont body, BitmapFont headline, BitmapFont small, TextureRegionDrawable borrowed) {
-		this(body, headline, small, PaletteMode.DARK, 1f, borrowed, null, null, false);
+		this(body, headline, small, null, null, PaletteMode.DARK, 1f, borrowed, null, null, false);
 	}
 
 	/** Creates a secondary theme sharing the primary theme's GPU atlases, scale, and fonts (never double-disposes). */
 	static MenuTheme withSharedAtlas(MenuTheme primary, PaletteMode mode) {
 		return new MenuTheme(
 				primary.body, primary.headline, primary.small,
+				primary.bodyBold, primary.smallBold,
 				mode != null ? mode : PaletteMode.DARK,
 				primary.atlasScale,
 				primary.uiAtlas == null ? primary.solid : null,
@@ -170,6 +185,8 @@ final class MenuTheme implements Disposable {
 			BitmapFont body,
 			BitmapFont headline,
 			BitmapFont small,
+			BitmapFont bodyBold,
+			BitmapFont smallBold,
 			PaletteMode mode,
 			float rasterScale,
 			TextureRegionDrawable borrowed,
@@ -181,6 +198,8 @@ final class MenuTheme implements Disposable {
 		this.body = body;
 		this.headline = headline;
 		this.small = small;
+		this.bodyBold = bodyBold != null ? bodyBold : body;
+		this.smallBold = smallBold != null ? smallBold : small;
 		this.ownsResources = ownsResources;
 
 		final boolean light = this.mode == PaletteMode.LIGHT;
@@ -190,10 +209,10 @@ final class MenuTheme implements Disposable {
 		cCard = Color.valueOf(light ? "FFFFFF" : "1B2534");
 		cPanelSoft = Color.valueOf(light ? "F7FAFE" : "151E2B");
 		cKeyWell = Color.valueOf(light ? "DCE6F2" : "101720");
-		cKeyWellBorder = light ? Color.valueOf("C3D3E6") : rgba(186, 214, 247, 0.16f);
-		cRule = light ? Color.valueOf("D6E2F0") : rgba(186, 214, 247, 0.16f);
-		cBorderStrong = light ? Color.valueOf("B8C7DA") : rgba(186, 214, 247, 0.24f);
-		cBtnBorder = light ? Color.valueOf("C8D7E8") : rgba(186, 214, 247, 0.20f);
+		cKeyWellBorder = light ? Color.valueOf("BDCEE3") : rgba(186, 214, 247, 0.16f);
+		cRule = light ? Color.valueOf("CBD5E1") : rgba(186, 214, 247, 0.16f);
+		cBorderStrong = light ? Color.valueOf("AEBFD4") : rgba(186, 214, 247, 0.24f);
+		cBtnBorder = light ? Color.valueOf("C0CFE2") : rgba(186, 214, 247, 0.20f);
 		cRow = Color.valueOf(light ? "FFFFFF" : "1B2534");
 		cControl = Color.valueOf(light ? "EEF3F9" : "243246");
 		cHover = Color.valueOf(light ? "E2ECF7" : "2D3E57");
@@ -202,8 +221,8 @@ final class MenuTheme implements Disposable {
 		cAccentSoft = light ? Color.valueOf("E6F2FE") : rgba(56, 189, 248, 0.14f);
 		cOnAccent = Color.valueOf(light ? "FFFFFF" : "0B1522");
 		cText = Color.valueOf(light ? "1E2B3D" : "F1F5F9");
-		cSoft = Color.valueOf(light ? "52657D" : "94A3B8");
-		cMuted = Color.valueOf(light ? "7A8DA6" : "64748B");
+		cSoft = Color.valueOf(light ? "334155" : "94A3B8");
+		cMuted = Color.valueOf(light ? "64748B" : "64748B");
 		cGold = Color.valueOf(light ? "B45309" : "FBBF24");
 		cYellowDot = Color.valueOf("FACC15");
 		cTeal = Color.valueOf(light ? "0D9488" : "2DD4BF");
@@ -243,6 +262,7 @@ final class MenuTheme implements Disposable {
 		if (uiAtlas == null) {
 			circle = solid;
 			turntable = circle;
+			turntablePattern = circle;
 			dotGrid = solid;
 		} else {
 			circle = new TextureRegionDrawable(new TextureRegion(
@@ -253,6 +273,10 @@ final class MenuTheme implements Disposable {
 					uiAtlas, TURNTABLE_X * s, TURNTABLE_Y * s, TURNTABLE_SZ * s, TURNTABLE_SZ * s));
 			turntable.setMinWidth(TURNTABLE_SZ);
 			turntable.setMinHeight(TURNTABLE_SZ);
+			turntablePattern = new TextureRegionDrawable(new TextureRegion(
+					uiAtlas, TURNTABLE_PAT_X * s, TURNTABLE_PAT_Y * s, TURNTABLE_PAT_SZ * s, TURNTABLE_PAT_SZ * s));
+			turntablePattern.setMinWidth(TURNTABLE_PAT_SZ);
+			turntablePattern.setMinHeight(TURNTABLE_PAT_SZ);
 			dotGrid = new TextureRegionDrawable(new TextureRegion(
 					uiAtlas, DOT_GRID_X * s, DOT_GRID_Y * s, DOT_GRID_W * s, DOT_GRID_H * s));
 			dotGrid.setMinWidth(DOT_GRID_W);
@@ -263,7 +287,7 @@ final class MenuTheme implements Disposable {
 
 		title = new Label.LabelStyle(headline, cText);
 		normal = new Label.LabelStyle(body, cText);
-		emphasis = new Label.LabelStyle(body, cAccent);
+		emphasis = new Label.LabelStyle(this.bodyBold, cAccent);
 		secondary = new Label.LabelStyle(small, cSoft);
 		faint = new Label.LabelStyle(small, cMuted);
 		accent = new Label.LabelStyle(small, cAccent);
@@ -272,8 +296,8 @@ final class MenuTheme implements Disposable {
 		teal = new Label.LabelStyle(small, cTeal);
 		kicker = new Label.LabelStyle(small, cAccent);
 		onAccentSmall = new Label.LabelStyle(small, cOnAccent);
-		whiteKey = new Label.LabelStyle(body, cKeyWhiteInk);
-		blackKey = new Label.LabelStyle(body, cKeyBlackInk);
+		whiteKey = new Label.LabelStyle(this.bodyBold, cKeyWhiteInk);
+		blackKey = new Label.LabelStyle(this.bodyBold, cKeyBlackInk);
 
 		final Color disabledFill = Color.valueOf(light ? "E2E9F2" : "172130");
 		final Color disabledInk = Color.valueOf(light ? "94A3B8" : "586A84");
@@ -342,8 +366,8 @@ final class MenuTheme implements Disposable {
 		keyCodeBoxInvalid = roundedBordered(6, cDangerSoft, cDanger);
 
 		// Primary buttons: clean r=6 rounded cobalt/sky fill (NOT slanted!)
-		primary = solidRoundedButton(body, 6, cAccent, accentHover, accentDown, disabledFill, cOnAccent, disabledInk);
-		primarySmall = solidRoundedButton(small, 5, cAccent, accentHover, accentDown, disabledFill, cOnAccent, disabledInk);
+		primary = solidRoundedButton(this.bodyBold, 6, cAccent, accentHover, accentDown, disabledFill, cOnAccent, disabledInk);
+		primarySmall = solidRoundedButton(this.smallBold, 5, cAccent, accentHover, accentDown, disabledFill, cOnAccent, disabledInk);
 
 		// Ordinary controls: crisp r=6 rounded buttons with delicate 1px border (ZERO 0px wireframes)
 		action = roundedButton(body, 6, cControl, cHover, downFill, cBtnBorder, disabledFill, cText, cText, disabledInk);
@@ -353,9 +377,10 @@ final class MenuTheme implements Disposable {
 		focusAction = roundedButton(small, 6, cAccentSoft, cHover, downFill, cAccentBright, disabledFill, cAccent, cAccent, disabledInk);
 		link = roundedButton(small, 6, clear, cHover, downFill, clear, clear, cSoft, cText, disabledInk);
 
-		navIdle = roundedButton(body, 6, clear, cAccentSoft, downFill, clear, clear, cSoft, cText, disabledInk);
+		final Color navIdleInk = light ? Color.valueOf("263449") : cSoft;
+		navIdle = roundedButton(body, 6, clear, cAccentSoft, downFill, clear, clear, navIdleInk, cText, disabledInk);
 		navDanger = roundedButton(body, 6, clear, dangerHover, dangerDown, clear, clear, cDanger, cDanger, disabledInk);
-		navIdleCompact = roundedButton(small, 6, clear, cAccentSoft, downFill, clear, clear, cSoft, cText, disabledInk);
+		navIdleCompact = roundedButton(small, 6, clear, cAccentSoft, downFill, clear, clear, navIdleInk, cText, disabledInk);
 		navDangerCompact = roundedButton(small, 6, clear, dangerHover, dangerDown, clear, clear, cDanger, cDanger, disabledInk);
 
 		segmentedItem = roundedButton(small, 5, clear, cPanelSoft, downFill, clear, clear, cSoft, cText, disabledInk);
@@ -368,10 +393,10 @@ final class MenuTheme implements Disposable {
 		focusedLeave = roundedButton(body, 6, dangerHover, dangerHover, dangerDown, cDanger, disabledFill, cDanger, cDanger, disabledInk);
 
 		// Selective 10-degree slanted parallelogram pills with safe 10px horizontal padding
-		navActive = slantedButton(body, cAccent, accentHover, accentDown, disabledFill, cOnAccent, disabledInk);
-		navActiveCompact = slantedButton(small, cAccent, accentHover, accentDown, disabledFill, cOnAccent, disabledInk);
-		tbModeActive = slantedButton(small, cAccent, accentHover, accentDown, disabledFill, cOnAccent, disabledInk);
-		segmentedItemActive = slantedButton(small, cAccent, accentHover, accentDown, disabledFill, cOnAccent, disabledInk);
+		navActive = slantedButton(this.bodyBold, cAccent, accentHover, accentDown, disabledFill, cOnAccent, disabledInk);
+		navActiveCompact = slantedButton(this.smallBold, cAccent, accentHover, accentDown, disabledFill, cOnAccent, disabledInk);
+		tbModeActive = slantedButton(this.smallBold, cAccent, accentHover, accentDown, disabledFill, cOnAccent, disabledInk);
+		segmentedItemActive = slantedButton(this.smallBold, cAccent, accentHover, accentDown, disabledFill, cOnAccent, disabledInk);
 
 		// Piano keycaps: r=6 rounded with 1px rim + 3px darker bottom lip + 2px lock ring when locked
 		keyWhitePad = keycapDrawable(cKeyWhiteFill, cKeyWhiteBorder, cKeyWhiteBorder, false);
@@ -392,8 +417,20 @@ final class MenuTheme implements Disposable {
 		kcOccupiedTile = keycapDrawable(cAmberSoft, Color.valueOf("F59E0B"),
 				Color.valueOf(light ? "D97706" : "B45309"), true);
 		kcTurntableDisc = scratchKeycapDrawable(
-				Color.valueOf(light ? "E6EEF8" : "182334"),
-				Color.valueOf(light ? "94A8C4" : "3A506E"), false);
+				Color.valueOf(light ? "162234" : "0E1622"),
+				cAccentBright, true);
+		kcPressedWhitePad = keycapDrawable(
+				Color.valueOf(light ? "BAE6FD" : "38BDF8"),
+				cAccentBright,
+				cAccent, true);
+		kcPressedBlackPad = keycapDrawable(
+				Color.valueOf(light ? "0284C7" : "0EA5E9"),
+				cAccentBright,
+				Color.valueOf("0369A1"), true);
+		kcPressedScratchPad = roundedThickBordered(
+				Color.valueOf(light ? "DBEAFE" : "0C4A6E"),
+				cAccentBright);
+		kcPressedUtilityPad = roundedThickBordered(cAccentSoft, cAccentBright);
 
 		// Legacy key styles preserved for compatibility
 		keyWhite = keycapButton(small, cKeyWhiteFill, Color.WHITE, Color.valueOf("D8E2EE"), cKeyWhiteBorder, cKeyWhiteInk);
@@ -906,6 +943,8 @@ final class MenuTheme implements Disposable {
 
 			// Logical y = 356..423, x = 4..71: anti-aliased vinyl turntable disc (68*s x 68*s)
 			drawTurntableDisc(pix, TURNTABLE_X * s, TURNTABLE_Y * s, TURNTABLE_SZ * s, s);
+			// Logical y = 356..423, x = 132..199: asymmetric rotating turntable pattern overlay (68*s x 68*s)
+			drawTurntablePatternOverlay(pix, TURNTABLE_PAT_X * s, TURNTABLE_PAT_Y * s, TURNTABLE_PAT_SZ * s, s);
 
 			// Logical y = 356..371, x = 108..123: legacy 1px sharp rect border frame (16*s x 16*s)
 			final int sharpPhys = SHARP_BORDER_SZ * s;
@@ -1176,6 +1215,80 @@ final class MenuTheme implements Disposable {
 		}
 	}
 
+	/**
+	 * Draws a pure-white alpha mask of an asymmetric turntable pattern (dashed vinyl groove ring,
+	 * 4 cardinal radial ticks, a 90-degree asymmetric top arc, and a single crisp triangular
+	 * 12-o'clock index marker) so rotation direction (CW vs CCW) is unmistakable when tinted & rotated.
+	 */
+	private static void drawTurntablePatternOverlay(Pixmap pix, int ox, int oy, int size, int scale) {
+		final double s = scale;
+		final double c = (size - 1) * 0.5;
+		final double outerLimit = c - 1.5 * s;
+		final double hubR = 12.2 * s;
+		for (int dy = 0; dy < size; dy++) {
+			for (int dx = 0; dx < size; dx++) {
+				final double rx = dx - c;
+				// Pixmap y increases downward, so top (12 o'clock) is ry < 0.
+				final double ry = dy - c;
+				final double dist = Math.hypot(rx, ry);
+				if (dist > outerLimit || dist < hubR) {
+					continue;
+				}
+				// Angle where 0 = 12 o'clock (top), positive = clockwise, in [-PI, PI]
+				final double angleTop = Math.atan2(rx, -ry);
+				double alpha = 0.0;
+
+				// 1. Subtle dashed vinyl groove ring (r = 22.5*s, 12 dashes)
+				final double dashBand = Math.abs(dist - 22.5 * s);
+				if (dashBand < 1.1 * s) {
+					final double dashWave = Math.sin(angleTop * 12.0);
+					if (dashWave > 0.15) {
+						final double edgeA = Math.min(1.0, (1.1 * s - dashBand) / (0.8 * s));
+						alpha = Math.max(alpha, 0.34 * edgeA);
+					}
+				}
+
+				// 2. Four cardinal radial ticks (0/90/180/270 deg) between hub and outer groove
+				final double tickHalf = 0.85 * s;
+				final boolean onVertTick = Math.abs(rx) <= tickHalf && dist >= 16.0 * s && dist <= 25.5 * s;
+				final boolean onHorizTick = Math.abs(ry) <= tickHalf && dist >= 16.0 * s && dist <= 25.5 * s;
+				if (onVertTick || onHorizTick) {
+					final double dLine = onVertTick ? Math.abs(rx) : Math.abs(ry);
+					final double edgeA = Math.min(1.0, Math.max(0.0, (tickHalf + 0.5 - dLine) / (0.85 * s)));
+					alpha = Math.max(alpha, (ry < 0 ? 0.82 : 0.45) * edgeA);
+				}
+
+				// 3. Asymmetric 100-degree glowing arc near outer rim centered on 12 o'clock ([-50 deg, +50 deg])
+				final double arcSpan = Math.toRadians(50.0);
+				final double arcBand = Math.abs(dist - 28.0 * s);
+				if (arcBand < 1.65 * s && Math.abs(angleTop) <= arcSpan) {
+					final double radialA = Math.min(1.0, (1.65 * s - arcBand) / (0.85 * s));
+					final double endFade = Math.min(1.0, (arcSpan - Math.abs(angleTop)) / Math.toRadians(8.0));
+					alpha = Math.max(alpha, 0.88 * radialA * endFade);
+				}
+
+				// 4. Single crisp outward triangular pointer / index marker at 12 o'clock (r = 21.5*s..31.0*s)
+				if (ry < 0 && dist >= 21.0 * s && dist <= 31.2 * s) {
+					final double up = -ry;
+					if (up >= 21.0 * s && up <= 31.2 * s) {
+						final double frac = (up - 21.0 * s) / (10.2 * s); // 0 at base, 1 at tip
+						final double halfW = (1.0 - frac) * 4.4 * s;
+						final double edgeD = halfW - Math.abs(rx);
+						if (edgeD > -0.6) {
+							final double triA = Math.min(1.0, Math.max(0.0, (edgeD + 0.6) / (1.0 * s)));
+							alpha = Math.max(alpha, triA);
+						}
+					}
+				}
+
+				if (alpha > 0.005) {
+					final int a = Math.max(0, Math.min(255, (int) Math.round(alpha * 255.0)));
+					pix.drawPixel(ox + dx, oy + dy, 0xffffff00 | a);
+				}
+			}
+		}
+	}
+
 	/** Icons are drawn once at 3x. Mipmaps keep thin strokes legible on small surfaces. */
 	private record Pen(Pixmap pix, int x, int y) {
 		Pen(Pixmap p, int i) {
@@ -1360,6 +1473,13 @@ final class MenuTheme implements Disposable {
 				body.dispose();
 				headline.dispose();
 				small.dispose();
+				if (bodyBold != null && bodyBold != body && bodyBold != headline && bodyBold != small) {
+					bodyBold.dispose();
+				}
+				if (smallBold != null && smallBold != small && smallBold != body
+						&& smallBold != headline && smallBold != bodyBold) {
+					smallBold.dispose();
+				}
 			}
 		}
 	}

@@ -33,6 +33,7 @@ public class BMControllerInputProcessor extends BMSPlayerInputDevice {
 	 */
 	private int[] buttons = new int[] { BMKeys.BUTTON_4, BMKeys.BUTTON_7, BMKeys.BUTTON_3, BMKeys.BUTTON_8,
 			BMKeys.BUTTON_2, BMKeys.BUTTON_5, BMKeys.AXIS2_PLUS, BMKeys.AXIS1_PLUS, BMKeys.AXIS2_MINUS };
+	private int[] secondaryButtons = new int[0];
 	/**
 	 * スタートキーアサイン
 	 */
@@ -45,6 +46,9 @@ public class BMControllerInputProcessor extends BMSPlayerInputDevice {
 	 * ファンクションキーアサイン
 	 */
 	private int function = -1;
+	private int secondaryStart = -1;
+	private int secondarySelect = -1;
+	private int secondaryFunction = -1;
 	/**
 	 * 各AXIS値(-1.0 - 1.0)
 	 */
@@ -119,15 +123,31 @@ public class BMControllerInputProcessor extends BMSPlayerInputDevice {
 	public synchronized void setConfig(ControllerConfig controllerConfig) {
         if (controller instanceof QueuedController queued) queued.configure(controllerConfig);
 		this.buttons = controllerConfig.getKeyAssign().clone();
+		final int[] secRaw = controllerConfig.getSecondaryKeyAssign();
+		this.secondaryButtons = new int[this.buttons.length];
+		Arrays.fill(this.secondaryButtons, -1);
+		if (secRaw != null) {
+			for (int i = 0; i < Math.min(secRaw.length, this.secondaryButtons.length); i++) {
+				this.secondaryButtons[i] = (secRaw[i] >= 0 && secRaw[i] != this.buttons[i]) ? secRaw[i] : -1;
+			}
+		}
 		this.start = controllerConfig.getStart();
 		this.select = controllerConfig.getSelect();
+		this.secondaryStart = controllerConfig.getSecondaryStart();
+		this.secondarySelect = controllerConfig.getSecondarySelect();
 		int nextFunction = controllerConfig.getFunction();
+		int nextSecondaryFunction = controllerConfig.getSecondaryFunction();
 		// A device may be probed without a receiver. Only release a binding we held.
 		if (function != nextFunction && function >= 0 && function < buttonstate.length
 				&& buttonstate[function] && bmsPlayerInputProcessor != null) {
 			bmsPlayerInputProcessor.functionChanged(controlSide, false);
 		}
+		if (secondaryFunction != nextSecondaryFunction && secondaryFunction >= 0 && secondaryFunction < buttonstate.length
+				&& buttonstate[secondaryFunction] && bmsPlayerInputProcessor != null) {
+			bmsPlayerInputProcessor.functionChanged(controlSide, false);
+		}
 		this.function = nextFunction;
+		this.secondaryFunction = nextSecondaryFunction;
 		this.duration = controllerConfig.getDuration();
 		this.jkoc = controllerConfig.getJKOC();
 
@@ -159,6 +179,17 @@ public class BMControllerInputProcessor extends BMSPlayerInputDevice {
 
     public boolean isConnected() {
         return controller == null || controller.isConnected();
+    }
+
+    /**
+     * Read-only live physical button state for KeyConfig live test feedback (never triggers capture
+     * or gameplay edges; returns {@code false} when disconnected or window inactive).
+     */
+    public synchronized boolean isButtonPhysicallyPressed(int button) {
+        if (!windowActive || !isConnected() || button < 0 || button >= buttonstate.length) {
+            return false;
+        }
+        return buttonstate[button];
     }
 
 	public synchronized void clear() {
@@ -286,20 +317,17 @@ public class BMControllerInputProcessor extends BMSPlayerInputDevice {
 				forwardedEdges++;
 				buttonchanged[button] = false;
 			}
+			final int sec = i < secondaryButtons.length ? secondaryButtons[i] : -1;
+			if (sec >= 0 && sec < BMKeys.MAXID && sec != button && buttonchanged[sec]) {
+				this.bmsPlayerInputProcessor.controllerKeyChanged(this, microtime, i, buttonstate[sec], 1);
+				forwardedEdges++;
+				buttonchanged[sec] = false;
+			}
 		}
 
-		if (start >= 0 && start < BMKeys.MAXID && buttonchanged[start]) {
-			this.bmsPlayerInputProcessor.startChanged(controlSide, buttonstate[start]);
-			buttonchanged[start] = false;
-		}
-        if (select >= 0 && select < BMKeys.MAXID && buttonchanged[select]) {
-            this.bmsPlayerInputProcessor.setSelectPressed(controlSide, buttonstate[select]);
-            buttonchanged[select] = false;
-        }
-        if (function >= 0 && function < BMKeys.MAXID && buttonchanged[function]) {
-            this.bmsPlayerInputProcessor.functionChanged(controlSide, buttonstate[function]);
-            buttonchanged[function] = false;
-        }
+		pollControllerControl(start, secondaryStart, v -> this.bmsPlayerInputProcessor.startChanged(controlSide, v));
+		pollControllerControl(select, secondarySelect, v -> this.bmsPlayerInputProcessor.setSelectPressed(controlSide, v));
+		pollControllerControl(function, secondaryFunction, v -> this.bmsPlayerInputProcessor.functionChanged(controlSide, v));
 
         boolean isAnalog = !jkoc && analogScratchAlgorithm != null;
         for (int i = 0; i < buttons.length; i++) {
@@ -315,19 +343,47 @@ public class BMControllerInputProcessor extends BMSPlayerInputDevice {
 		if (diagnostics != null) diagnostics.endBm(System.nanoTime(), gatedSamples, acceptedEdges, forwardedEdges);
 	}
 
+    private void pollControllerControl(int primary, int secondary, java.util.function.Consumer<Boolean> sink) {
+        final boolean pChg = primary >= 0 && primary < BMKeys.MAXID && buttonchanged[primary];
+        final boolean sChg = secondary >= 0 && secondary < BMKeys.MAXID && secondary != primary && buttonchanged[secondary];
+        if (!pChg && !sChg) return;
+        if (pChg) buttonchanged[primary] = false;
+        if (sChg) buttonchanged[secondary] = false;
+        final boolean anyDown = (primary >= 0 && primary < BMKeys.MAXID && buttonstate[primary])
+                || (secondary >= 0 && secondary < BMKeys.MAXID && buttonstate[secondary]);
+        sink.accept(anyDown);
+    }
+
     private void forwardButtonEvent(int button, boolean down, long time) {
         buttonstate[button] = down;
         buttontime[button] = time;
         acceptedEdges++;
         if (down) setLastPressedButton(button);
-        for (int i = 0; i < buttons.length; i++) if (buttons[i] == button) {
-            bmsPlayerInputProcessor.controllerKeyChanged(this, time, i, down);
-            forwardedEdges++;
-            return;
+        for (int i = 0; i < buttons.length; i++) {
+            if (buttons[i] == button) {
+                bmsPlayerInputProcessor.controllerKeyChanged(this, time, i, down);
+                forwardedEdges++;
+                return;
+            }
+            if (i < secondaryButtons.length && secondaryButtons[i] == button && secondaryButtons[i] != buttons[i]) {
+                bmsPlayerInputProcessor.controllerKeyChanged(this, time, i, down, 1);
+                forwardedEdges++;
+                return;
+            }
         }
-        if (start == button) bmsPlayerInputProcessor.startChanged(controlSide, down);
-        else if (select == button) bmsPlayerInputProcessor.setSelectPressed(controlSide, down);
-        else if (function >= 0 && function == button) bmsPlayerInputProcessor.functionChanged(controlSide, down);
+        if (start == button || (secondaryStart >= 0 && secondaryStart == button)) {
+            final boolean anyDown = (start >= 0 && start < buttonstate.length && buttonstate[start])
+                    || (secondaryStart >= 0 && secondaryStart < buttonstate.length && buttonstate[secondaryStart]);
+            bmsPlayerInputProcessor.startChanged(controlSide, anyDown);
+        } else if (select == button || (secondarySelect >= 0 && secondarySelect == button)) {
+            final boolean anyDown = (select >= 0 && select < buttonstate.length && buttonstate[select])
+                    || (secondarySelect >= 0 && secondarySelect < buttonstate.length && buttonstate[secondarySelect]);
+            bmsPlayerInputProcessor.setSelectPressed(controlSide, anyDown);
+        } else if ((function >= 0 && function == button) || (secondaryFunction >= 0 && secondaryFunction == button)) {
+            final boolean anyDown = (function >= 0 && function < buttonstate.length && buttonstate[function])
+                    || (secondaryFunction >= 0 && secondaryFunction < buttonstate.length && buttonstate[secondaryFunction]);
+            bmsPlayerInputProcessor.functionChanged(controlSide, anyDown);
+        }
     }
 
     private QueuedController rawController() {
@@ -344,10 +400,21 @@ public class BMControllerInputProcessor extends BMSPlayerInputDevice {
                 bmsPlayerInputProcessor.controllerKeyChanged(this, time, i, false);
                 bmsPlayerInputProcessor.setAnalogState(i, false, 0);
             }
+            int sec = i < secondaryButtons.length ? secondaryButtons[i] : -1;
+            if (sec >= 0 && sec < buttonstate.length && sec != button && buttonstate[sec]) {
+                bmsPlayerInputProcessor.controllerKeyChanged(this, time, i, false, 1);
+                bmsPlayerInputProcessor.setAnalogState(i, false, 0);
+            }
         }
-        if (start >= 0 && start < buttonstate.length && buttonstate[start]) bmsPlayerInputProcessor.startChanged(controlSide, false);
-        if (select >= 0 && select < buttonstate.length && buttonstate[select]) bmsPlayerInputProcessor.setSelectPressed(controlSide, false);
-        if (function >= 0 && function < buttonstate.length && buttonstate[function]) bmsPlayerInputProcessor.functionChanged(controlSide, false);
+        if ((start >= 0 && start < buttonstate.length && buttonstate[start])
+                || (secondaryStart >= 0 && secondaryStart < buttonstate.length && buttonstate[secondaryStart]))
+            bmsPlayerInputProcessor.startChanged(controlSide, false);
+        if ((select >= 0 && select < buttonstate.length && buttonstate[select])
+                || (secondarySelect >= 0 && secondarySelect < buttonstate.length && buttonstate[secondarySelect]))
+            bmsPlayerInputProcessor.setSelectPressed(controlSide, false);
+        if ((function >= 0 && function < buttonstate.length && buttonstate[function])
+                || (secondaryFunction >= 0 && secondaryFunction < buttonstate.length && buttonstate[secondaryFunction]))
+            bmsPlayerInputProcessor.functionChanged(controlSide, false);
         Arrays.fill(buttonstate, false);
         Arrays.fill(buttonchanged, false);
         Arrays.fill(buttontime, Long.MIN_VALUE);
@@ -372,7 +439,9 @@ public class BMControllerInputProcessor extends BMSPlayerInputDevice {
     public synchronized int[] getQueuedGameKeys() {
         if (!enabled || rawController() == null) return new int[0];
         return java.util.stream.IntStream.range(0, buttons.length)
-                .filter(i -> buttons[i] >= 0 && buttons[i] < BMKeys.MAXID).toArray();
+                .filter(i -> (buttons[i] >= 0 && buttons[i] < BMKeys.MAXID)
+                        || (i < secondaryButtons.length && secondaryButtons[i] >= 0 && secondaryButtons[i] < BMKeys.MAXID))
+                .toArray();
     }
 
     private float getAnalogValue(int button) {

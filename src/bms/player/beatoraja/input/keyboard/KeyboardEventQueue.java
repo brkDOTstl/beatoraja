@@ -8,6 +8,7 @@ public final class KeyboardEventQueue {
     private static final int KEYS = 256;
     private final int capacity;
     private final boolean[] events;
+    private final long[] offerSeq;
     private final long[] callbackTimes;
     private final long[] publicationTimes;
     private final KeyboardTimingTrace.Edge[] traces, lastTraces;
@@ -18,6 +19,7 @@ public final class KeyboardEventQueue {
     private final int[] committed = new int[KEYS];
     private final boolean[] enabled = new boolean[KEYS];
     private final boolean[] enqueuedState = new boolean[KEYS];
+    private long nextOfferSeq = 1L;
     private boolean focused, overflow;
 
     public KeyboardEventQueue() { this(128); }
@@ -33,6 +35,7 @@ public final class KeyboardEventQueue {
         if (capacity < 1) throw new IllegalArgumentException("capacity");
         this.capacity = capacity;
         events = new boolean[KEYS * capacity];
+        offerSeq = new long[KEYS * capacity];
         callbackTimes = timings ? new long[events.length] : null;
         publicationTimes = timings ? new long[events.length] : null;
         traces = trace ? new KeyboardTimingTrace.Edge[events.length] : null;
@@ -61,6 +64,7 @@ public final class KeyboardEventQueue {
         }
         int slot = key * capacity + (head[key] + size[key]) % capacity;
         events[slot] = pressed;
+        offerSeq[slot] = nextOfferSeq++;
         enqueuedState[key] = pressed;
         if (callbackTimes != null) callbackTimes[slot] = callbackTime;
         if (traces != null) traces[slot] = trace;
@@ -95,6 +99,27 @@ public final class KeyboardEventQueue {
         head[key] = (head[key] + 1) % capacity;
         committed[key]--;
         size[key]--;
+    }
+
+    /**
+     * Drops leading no-op edges matching {@code current}, collapses deferred edges inside the
+     * duration window, and returns the monotonic {@code offerSeq} of the next ready edge
+     * ({@code >= 0} = ready, {@code -1} = empty, {@code -2} = duration-deferred).
+     */
+    public synchronized long peekReadySeq(int key, boolean current, long now, long lastTime, int duration) {
+        int value;
+        while ((value = peek(key)) != -1) {
+            if ((value != 0) == current) {
+                remove(key);
+                continue;
+            }
+            if (now < lastTime + duration * 1000L) {
+                collapse(key, current);
+                return peek(key) == -1 ? -1L : -2L;
+            }
+            return offerSeq[key * capacity + head[key]];
+        }
+        return -1L;
     }
 
     /**
@@ -137,6 +162,7 @@ public final class KeyboardEventQueue {
         Arrays.fill(committed, 0);
         for (int key = 0; key < KEYS; key++) if (enabled[key]) {
             events[key * capacity] = snapshot.get(key) != 0;
+            offerSeq[key * capacity] = nextOfferSeq++;
             enqueuedState[key] = snapshot.get(key) != 0;
             if (callbackTimes != null) callbackTimes[key * capacity] = publicationTimes[key * capacity] = 0;
             size[key] = committed[key] = 1;

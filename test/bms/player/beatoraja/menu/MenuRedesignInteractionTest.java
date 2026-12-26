@@ -977,17 +977,17 @@ public final class MenuRedesignInteractionTest {
 			checkEq(enKeys, jaKeys, "EN and JA resource bundles must have 100% key parity");
 			checkEq(enKeys, zhKeys, "EN and ZH resource bundles must have 100% key parity");
 			checkEq(enKeys, MenuI18n.keys(MenuI18n.UiLanguage.ZH), "MenuI18n.keys(ZH) matches ZH bundle");
-			check(enKeys.size() == 946, "expected 946 i18n keys in all 3 bundles, got " + enKeys.size());
+			check(enKeys.size() == 983, "expected 983 i18n keys in all 3 bundles, got " + enKeys.size());
 
 			// Key Stitch E/F Chinese spot checks
 			checkEq("中文", MenuI18n.t(MenuI18n.UiLanguage.EN, "menu.lang.pref.zh"), "EN menu.lang.pref.zh == 中文");
 			checkEq("中文", MenuI18n.t(MenuI18n.UiLanguage.JA, "menu.lang.pref.zh"), "JA menu.lang.pref.zh == 中文");
 			checkEq("中文", MenuI18n.t(MenuI18n.UiLanguage.ZH, "menu.lang.pref.zh"), "ZH menu.lang.pref.zh == 中文");
 			checkEq("正", MenuI18n.t(MenuI18n.UiLanguage.ZH, "rt.ui.tb.normal"), "ZH toolbox normal == 正");
-			checkEq("鏡", MenuI18n.t(MenuI18n.UiLanguage.ZH, "rt.ui.tb.mirror"), "ZH toolbox mirror == 鏡");
+			checkEq("镜", MenuI18n.t(MenuI18n.UiLanguage.ZH, "rt.ui.tb.mirror"), "ZH toolbox mirror == 镜");
 			checkEq("乱", MenuI18n.t(MenuI18n.UiLanguage.ZH, "rt.ui.tb.random"), "ZH toolbox random == 乱");
-			checkEq("組", MenuI18n.t(MenuI18n.UiLanguage.ZH, "rt.ui.tb.group"), "ZH toolbox group == 組");
-			checkEq("鎖", MenuI18n.t(MenuI18n.UiLanguage.ZH, "rt.ui.tb.lock"), "ZH toolbox lock == 鎖");
+			checkEq("组", MenuI18n.t(MenuI18n.UiLanguage.ZH, "rt.ui.tb.group"), "ZH toolbox group == 组");
+			checkEq("锁", MenuI18n.t(MenuI18n.UiLanguage.ZH, "rt.ui.tb.lock"), "ZH toolbox lock == 锁");
 
 			Path vlGothicPath = Path.of("font", "VL-Gothic-Regular.ttf");
 			check(Files.isRegularFile(vlGothicPath), "font/VL-Gothic-Regular.ttf must exist in repo");

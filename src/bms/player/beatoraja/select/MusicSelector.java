@@ -39,7 +39,18 @@ public class MusicSelector extends MainState {
 	private PlaySide selectedPlaySide = PlaySide.P1;
 
 	public PlaySide getSelectedPlaySide() {
-		return config.isIndependentPlaySides() ? selectedPlaySide : PlaySide.P1;
+		if (selectedPlaySide != null) {
+			return selectedPlaySide;
+		}
+		return config != null ? config.getActivePlaySide() : PlaySide.P1;
+	}
+
+	public void setSelectedPlaySide(PlaySide side) {
+		final PlaySide next = side != null ? side : PlaySide.P1;
+		selectedPlaySide = next;
+		if (config != null) {
+			config.setActivePlaySide(next);
+		}
 	}
 
 	@Override
@@ -529,6 +540,9 @@ public class MusicSelector extends MainState {
 	}
 
 	public void create() {
+		if (config != null) {
+			selectedPlaySide = config.getActivePlaySide();
+		}
 		manager.resumeLoading();
 		images = new SelectionImages(banners, stagefiles);
 		images.start();
@@ -768,11 +782,11 @@ public class MusicSelector extends MainState {
 
 	public void input() {
 		final BMSPlayerInputProcessor input = main.getInputProcessor();
-		if (config.isIndependentPlaySides() && !getSkin().isTextInputActive()
+		if (!getSkin().isTextInputActive()
 				&& input.isActivated(KeyboardShortcut.SWITCH_PLAY_SIDE)) {
-			selectedPlaySide = getSelectedPlaySide().other();
+			setSelectedPlaySide(getSelectedPlaySide().other());
 			if (usesSideSelectionInput()) {
-				input.rebindMusicSelectInputs(config.getMusicSelectInputConfig(selectedPlaySide));
+				input.rebindMusicSelectInputs(config.getMusicSelectInputConfig(getSelectedPlaySide()));
 				bar.resetSideInput();
 				return;
 			}
@@ -791,7 +805,7 @@ public class MusicSelector extends MainState {
 	}
 
 	private boolean usesSideSelectionInput() {
-		return config.isIndependentPlaySides() && config.getMusicselectinput() == 0;
+		return config != null && config.getMusicselectinput() == 0;
 	}
 
 	public void shutdown() {

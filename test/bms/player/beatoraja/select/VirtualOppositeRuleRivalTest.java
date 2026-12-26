@@ -798,10 +798,13 @@ public final class VirtualOppositeRuleRivalTest {
 				checkEq(Integer.MIN_VALUE,
 						IntegerPropertyFactory.getIntegerProperty(SkinProperty.NUMBER_RIVAL_SCORE).get(fx.selector),
 						"Part B.1: #271 NUMBER_RIVAL_SCORE == Integer.MIN_VALUE");
-				check(!BooleanPropertyFactory.getBooleanProperty(SkinProperty.OPTION_COMPARE_RIVAL).get(fx.selector),
-						"Part B.1: #625 OPTION_COMPARE_RIVAL == false");
-				check(BooleanPropertyFactory.getBooleanProperty(SkinProperty.OPTION_NOT_COMPARE_RIVAL).get(fx.selector),
-						"Part B.1: #624 OPTION_NOT_COMPARE_RIVAL == true");
+				check(BooleanPropertyFactory.getBooleanProperty(SkinProperty.OPTION_COMPARE_RIVAL).get(fx.selector),
+						"Part B.1: #625 OPTION_COMPARE_RIVAL == true when virtual rival is locked on SongBar");
+				check(!BooleanPropertyFactory.getBooleanProperty(SkinProperty.OPTION_NOT_COMPARE_RIVAL).get(fx.selector),
+						"Part B.1: #624 OPTION_NOT_COMPARE_RIVAL == false when virtual rival is locked on SongBar");
+				checkEq(Integer.MIN_VALUE,
+						IntegerPropertyFactory.getIntegerProperty(371).get(fx.selector),
+						"Part B.1: #371 cleartype_target == Integer.MIN_VALUE when unplayed");
 				checkEq(VirtualOppositeRuleScoreCache.LABEL_LR2,
 						StringPropertyFactory.getStringProperty(SkinProperty.STRING_RIVAL).get(fx.selector),
 						"Part B.1: STRING_RIVAL still shows LOCAL (LR2)");
@@ -1145,22 +1148,25 @@ public final class VirtualOppositeRuleRivalTest {
 								&& compareRivalProp != null && notCompareRivalProp != null && stringRivalProp != null,
 						"all Phase 7F.5 skin properties resolved");
 
-				// 8A. op=51 (OPTION_ONLINE) & op=50 (OPTION_OFFLINE) with 0 real IRs
+				// 8A. op=51 (OPTION_ONLINE) & op=50 (OPTION_OFFLINE) strictly reflect real IR (Phase 7I, #1008)
 				fx.player.setSyncScoring(false);
 				check(!onlineProp.get(fx.selector) && offlineProp.get(fx.selector),
 						"0 IR + syncScoring=false on MusicSelector: op=51 false, op=50 true");
-				check(!onlineProp.isStatic(fx.selector) && !offlineProp.isStatic(fx.selector),
-						"op=50/51 must be non-static on MusicSelector for live syncScoring toggle");
+				check(onlineProp.isStatic(fx.selector) && offlineProp.isStatic(fx.selector),
+						"op=50/51 remain static real-IR flags on MusicSelector");
 
 				fx.player.setSyncScoring(true);
-				check(onlineProp.get(fx.selector) && !offlineProp.get(fx.selector),
-						"0 IR + syncScoring=true on MusicSelector: op=51 true, op=50 false");
-				check(!onlineProp.isStatic(fx.selector) && !offlineProp.isStatic(fx.selector),
-						"op=50/51 remain non-static on MusicSelector when syncScoring=true");
-
-				fx.player.setSyncScoring(false);
 				check(!onlineProp.get(fx.selector) && offlineProp.get(fx.selector),
-						"0 IR + syncScoring flipped back to false: op=51 false, op=50 true");
+						"0 IR + syncScoring=true on MusicSelector: op=51 stays false, op=50 stays true (no fake NETWORK ON)");
+
+				// Real IR online -> op=51 true, op=50 false
+				MainController.IRStatus dummyIr = allocate(MainController.IRStatus.class);
+				set(fx.main, MainController.class, "ir", new MainController.IRStatus[] { dummyIr });
+				check(onlineProp.get(fx.selector) && !offlineProp.get(fx.selector),
+						"Real IR online: op=51 true, op=50 false");
+				check(irWaitingProp.get(fx.selector),
+						"Real IR online + null rankingData: OPTION_IR_WAITING(606) true");
+				set(fx.main, MainController.class, "ir", new MainController.IRStatus[0]);
 
 				// Non-MusicSelector MainState with 0 IRs and syncScoring=true stays offline & static
 				fx.player.setSyncScoring(true);
@@ -1178,23 +1184,38 @@ public final class VirtualOppositeRuleRivalTest {
 				check(!irWaitingProp.get(fx.selector),
 						"0 IR + syncScoring=true + null rankingData: OPTION_IR_WAITING(606) must be false");
 
-				// 8C. op=625 (OPTION_COMPARE_RIVAL) & op=624 (OPTION_NOT_COMPARE_RIVAL) on DirectoryBar vs GradeBar vs NONE vs unplayed SongBar
+				// 8C. op=625 (OPTION_COMPARE_RIVAL) & op=624 (OPTION_NOT_COMPARE_RIVAL) matrix:
+				//     DirectoryBar, played SongBar -> unplayed SongBar -> played SongBar, non-comparable 24K SongBar,
+				//     GradeBar, rival cleared (null), syncScoring=false, and real rival
 				BMSModel model7k = writeAndDecodeChart(tempDir, "s8_7k.bme",
 						"#PLAYER 1\n#BPM 120\n#RANK 2\n#TOTAL 400\n#WAV01 tap.wav\n#00111:01\n#00219:01\n");
+				BMSModel model7kPlayed = writeAndDecodeChart(tempDir, "s8_7k_played.bme",
+						"#PLAYER 1\n#BPM 128\n#RANK 2\n#TOTAL 400\n#WAV01 tap.wav\n#00111:01\n#00212:01\n");
+				BMSModel model24k = writeAndDecodeChart(tempDir, "s8_24k.bmson",
+						"{\"version\":\"1.0.0\",\"info\":{\"title\":\"S8-24K\",\"mode_hint\":\"keyboard-24k\",\"init_bpm\":120,\"resolution\":240},\"sound_channels\":[{\"name\":\"a.wav\",\"notes\":[{\"x\":1,\"y\":240,\"l\":0,\"c\":false}]}]}");
 				SongData song7k = new SongData(model7k, false);
+				SongData song7kPlayed = new SongData(model7kPlayed, false);
+				SongData song24k = new SongData(model24k, false);
+				writeBeatorajaScore(fx.data, model7kPlayed, 0, 1, 0, ClearType.Easy);
+				writeLr2Attempt(fx.data, model7kPlayed.getSHA256(), 0, 2, 0, ClearType.Hard);
+
 				SongBar unplayedSongBar = new SongBar(song7k);
+				SongBar playedSongBar = new SongBar(song7kPlayed);
+				SongBar nonCompSongBar = new SongBar(song24k);
 				CourseData course = new CourseData();
 				course.setName("S8Course");
 				course.setSong(new SongData[] { song7k });
 				GradeBar gradeBar = new GradeBar(course);
-				ContainerBar dirBar = new ContainerBar(fx.selector, "S8Folder", new Bar[] { unplayedSongBar });
+				ContainerBar dirBar = new ContainerBar(fx.selector, "S8Folder", new Bar[] { playedSongBar, unplayedSongBar, nonCompSongBar });
 
 				fx.player.setSyncScoring(true);
 				fx.player.setLr2Mode(false);
 				set(fx.selector, MusicSelector.class, "manager", null);
 				fx.selector.setRival(fx.rivals.getLocalOppositeRuleRivalInformation());
 				fx.attachBarManager();
-				set(fx.barManager, BarManager.class, "currentsongs", new Bar[] { dirBar, unplayedSongBar, gradeBar });
+				updateAndDrainContainer(fx, dirBar);
+				set(fx.barManager, BarManager.class, "currentsongs",
+						new Bar[] { dirBar, playedSongBar, unplayedSongBar, nonCompSongBar, gradeBar });
 
 				// DirectoryBar with virtual rival active (BEATORAJA -> LOCAL (LR2) & LR2 -> LOCAL (beatoraja))
 				set(fx.barManager, BarManager.class, "selectedindex", 0);
@@ -1212,14 +1233,46 @@ public final class VirtualOppositeRuleRivalTest {
 						"DirectoryBar STRING_RIVAL == LOCAL (beatoraja)");
 				fx.player.setLr2Mode(false);
 
-				// Unplayed SongBar MUST keep op=625 false (no fake 0 BREAK!)
-				set(fx.barManager, BarManager.class, "selectedindex", 1);
-				check(!compareRivalProp.get(fx.selector) && notCompareRivalProp.get(fx.selector)
-								&& !fx.selector.hasDisplayableRivalScore(),
-						"Unplayed SongBar + virtual rival keeps op=625 false, op=624 true");
+				// Played -> Unplayed -> Played transition: locked rival stays displayed (op=625 true),
+				// unplayed scores/diff/clear stay blank (Integer.MIN_VALUE, never stale from previous song!)
+				var rivalScoreProp = IntegerPropertyFactory.getIntegerProperty(SkinProperty.NUMBER_RIVAL_SCORE);
+				var diffScoreProp = IntegerPropertyFactory.getIntegerProperty(SkinProperty.NUMBER_DIFF_EXSCORE);
+				var targetClearProp = IntegerPropertyFactory.getIntegerProperty(371);
+				set(fx.barManager, BarManager.class, "selectedindex", 1); // playedSongBar
+				fx.selector.getScoreDataProperty().update(playedSongBar.getScore(), playedSongBar.getRivalScore());
+				check(compareRivalProp.get(fx.selector) && fx.selector.hasDisplayableRivalScore(),
+						"Played SongBar: op=625 true, hasDisplayableRivalScore true");
+				checkEq(4, rivalScoreProp.get(fx.selector), "Played SongBar: rival EX == 4");
+
+				set(fx.barManager, BarManager.class, "selectedindex", 2); // unplayedSongBar
+				fx.selector.getScoreDataProperty().update(unplayedSongBar.getScore(), unplayedSongBar.getRivalScore());
+				check(compareRivalProp.get(fx.selector) && !notCompareRivalProp.get(fx.selector),
+						"Unplayed SongBar + locked virtual rival keeps op=625 true, op=624 false (no fallback to Rival Select)");
+				checkEq(VirtualOppositeRuleScoreCache.LABEL_LR2, stringRivalProp.get(fx.selector),
+						"Unplayed SongBar keeps locked STRING_RIVAL == LOCAL (LR2)");
+				check(!fx.selector.hasDisplayableRivalScore() && !TargetProperty.isTargetAvailable(fx.selector),
+						"Unplayed SongBar keeps hasDisplayableRivalScore==false and isTargetAvailable==false");
+				checkEq(Integer.MIN_VALUE, rivalScoreProp.get(fx.selector),
+						"Unplayed SongBar: #271 rival EX == Integer.MIN_VALUE (no fake 0 / no stale score)");
+				checkEq(Integer.MIN_VALUE, diffScoreProp.get(fx.selector),
+						"Unplayed SongBar: #108 diff == Integer.MIN_VALUE");
+				checkEq(Integer.MIN_VALUE, targetClearProp.get(fx.selector),
+						"Unplayed SongBar: #371 rival clear == Integer.MIN_VALUE");
+
+				set(fx.barManager, BarManager.class, "selectedindex", 1); // back to playedSongBar
+				fx.selector.getScoreDataProperty().update(playedSongBar.getScore(), playedSongBar.getRivalScore());
+				check(compareRivalProp.get(fx.selector) && fx.selector.hasDisplayableRivalScore(),
+						"Played SongBar again: op=625 true, hasDisplayableRivalScore true");
+				checkEq(4, rivalScoreProp.get(fx.selector), "Played SongBar again: rival EX == 4");
+
+				// Non-comparable 24K SongBar with virtual rival -> op=625 false, STRING_RIVAL ""
+				set(fx.barManager, BarManager.class, "selectedindex", 3);
+				check(!compareRivalProp.get(fx.selector) && notCompareRivalProp.get(fx.selector),
+						"Non-comparable 24K SongBar + virtual rival: op=625 false, op=624 true");
+				checkEq("", stringRivalProp.get(fx.selector), "Non-comparable 24K SongBar: STRING_RIVAL == \"\"");
 
 				// GradeBar with syncScoring=true and virtual rival active -> op=625 false, op=624 true
-				set(fx.barManager, BarManager.class, "selectedindex", 2);
+				set(fx.barManager, BarManager.class, "selectedindex", 4);
 				check(!compareRivalProp.get(fx.selector) && notCompareRivalProp.get(fx.selector),
 						"GradeBar + syncScoring=true + virtual rival: op=625 false, op=624 true");
 

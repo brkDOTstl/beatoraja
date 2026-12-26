@@ -5,6 +5,7 @@ import static bms.player.beatoraja.input.KeyboardQueueTestSupport.set;
 
 import java.io.IOException;
 import java.lang.reflect.Method;
+import java.lang.reflect.Proxy;
 import java.nio.ByteBuffer;
 import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
@@ -12,13 +13,16 @@ import java.nio.file.Path;
 import java.nio.file.SimpleFileVisitor;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import com.badlogic.gdx.ApplicationAdapter;
 import com.badlogic.gdx.Gdx;
+import com.badlogic.gdx.Input.Keys;
 import com.badlogic.gdx.backends.lwjgl3.Lwjgl3Application;
 import com.badlogic.gdx.backends.lwjgl3.Lwjgl3ApplicationConfiguration;
 import com.badlogic.gdx.files.FileHandle;
@@ -44,6 +48,7 @@ import bms.player.beatoraja.skin.SkinProperty;
 import com.badlogic.gdx.scenes.scene2d.Actor;
 import com.badlogic.gdx.scenes.scene2d.Group;
 import com.badlogic.gdx.scenes.scene2d.Stage;
+import com.badlogic.gdx.scenes.scene2d.ui.Button;
 import com.badlogic.gdx.scenes.scene2d.ui.Label;
 import com.badlogic.gdx.scenes.scene2d.ui.ScrollPane;
 import com.badlogic.gdx.scenes.scene2d.ui.TextButton;
@@ -51,11 +56,16 @@ import com.badlogic.gdx.scenes.scene2d.ui.TextButton;
 import bms.player.beatoraja.Config;
 import bms.player.beatoraja.MainController;
 import bms.player.beatoraja.MainState;
+import bms.player.beatoraja.PlayModeConfig;
 import bms.player.beatoraja.PlaySide;
 import bms.player.beatoraja.PlayerConfig;
 import bms.player.beatoraja.PlayerResource;
 import bms.player.beatoraja.Resolution;
 import bms.player.beatoraja.RivalDataAccessor;
+import bms.player.beatoraja.input.BMSPlayerInputProcessor;
+import bms.player.beatoraja.input.KeyboardQueueTestSupport;
+import bms.player.beatoraja.input.controller.BMControllerInputProcessor;
+import bms.player.beatoraja.input.midi.MidiInputProcessor;
 import bms.model.BMSModel;
 import bms.model.Mode;
 import bms.player.beatoraja.pattern.RandomTrainerConfig;
@@ -451,7 +461,7 @@ public final class InGameMenuStageTest extends ApplicationAdapter {
 				"header back button returns from PLAYER_PROFILE to ROOT");
 	}
 
-	private void checkKeyConfigStage(MainController main, InGameMenuState state) {
+	private void checkKeyConfigStage(MainController main, InGameMenuState state) throws Exception {
 		// Open View.KEY_CONFIG via SYSTEM_SETTINGS -> INPUT -> SYS_OPEN_KEY_CONFIG
 		clickByName("SYSTEM_SETTINGS");
 		clickByNameScrolled("SYSTEM_TAB_INPUT");
@@ -474,6 +484,15 @@ public final class InGameMenuStageTest extends ApplicationAdapter {
 				"7F.6 KEY_CONFIG Play Keys core actors must be visible");
 		checkNoClippedButtonsOrMissingGlyphs("KEY_CONFIG:DARK_PLAY_KEYS");
 		captureScreenshot("en-dark-11-key-config-play.png");
+		captureScreenshot("en-dark-09-key-config.png");
+
+		// Phase 7H: KC_MIRROR_VIEW visual flip on 7K (flips & restores cleanly with zero clipping)
+		check(!kc.isMirrorView(), "7H KC_MIRROR_VIEW starts false");
+		clickByNameScrolled("KC_MIRROR_VIEW");
+		check(kc.isMirrorView(), "7H clicking KC_MIRROR_VIEW toggles mirrorView=true");
+		checkNoClippedButtonsOrMissingGlyphs("KEY_CONFIG:7K_MIRROR");
+		clickByNameScrolled("KC_MIRROR_VIEW");
+		check(!kc.isMirrorView(), "7H second click restores mirrorView=false");
 
 		// 1-click KC_KEY_0 arms capture & sets state.isTextInputActive() == true; second click cancels cleanly!
 		clickByNameScrolled("KC_KEY_0");
@@ -493,7 +512,7 @@ public final class InGameMenuStageTest extends ApplicationAdapter {
 		checkNoClippedButtonsOrMissingGlyphs("KEY_CONFIG:DARK_SHORTCUTS");
 		captureScreenshot("en-dark-12-key-config-shortcuts.png");
 
-		// Switch back to Play Keys + Light theme screenshot, then restore Dark
+		// Switch back to Play Keys + Light theme screenshot (EN & ZH 7K)
 		clickByNameScrolled("KC_TAB_PLAY_KEYS");
 		check(kc.getActiveTab() == KeyConfigMenuController.Tab.PLAY_KEYS, "switched back to PLAY_KEYS tab");
 		clickByName("MENU_THEME_TOGGLE");
@@ -501,8 +520,188 @@ public final class InGameMenuStageTest extends ApplicationAdapter {
 		scrollToTop();
 		checkNoClippedButtonsOrMissingGlyphs("KEY_CONFIG:LIGHT_PLAY_KEYS");
 		captureScreenshot("en-light-11-key-config-play.png");
+		captureScreenshot("en-light-09-key-config.png");
+
+		controller.setMenuLanguage("ZH");
+		overlay.draw();
+		scrollToTop();
+		checkNoClippedButtonsOrMissingGlyphs("KEY_CONFIG:ZH_LIGHT_7K");
+		captureScreenshot("zh-light-09-key-config.png");
 		clickByName("MENU_THEME_TOGGLE");
-		check(!controller.isLightMenuTheme(), "restored Dark theme after KEY_CONFIG check");
+		check(!controller.isLightMenuTheme(), "switched to ZH Dark for 7K KeyConfig");
+		scrollToTop();
+		checkNoClippedButtonsOrMissingGlyphs("KEY_CONFIG:ZH_DARK_7K");
+		captureScreenshot("zh-dark-09-key-config.png");
+		controller.setMenuLanguage("EN");
+		overlay.draw();
+
+		// Phase 7H: 14K DP Dual Deck + Live Conflict + 24K Dual-Octave Piano hit-testing
+		BMSPlayerInputProcessor origInput = main.getInputProcessor();
+		PlayModeConfig mode14 = main.getPlayerConfig().getMode14();
+		String origC1Name = mode14.getController()[0].getName();
+		String origC2Name = mode14.getController()[1].getName();
+		int[] origC1Keys = mode14.getController()[0].getKeyAssign().clone();
+		int[] origC2Keys = mode14.getController()[1].getKeyAssign().clone();
+		int[] origKb14Keys = mode14.getKeyboardConfig().getKeyAssign().clone();
+		try {
+			mode14.getController()[0].setName("StageCtrl1");
+			mode14.getController()[1].setName("StageCtrl2");
+			Arrays.fill(mode14.getController()[0].getKeyAssign(), -1);
+			Arrays.fill(mode14.getController()[1].getKeyAssign(), -1);
+			mode14.getController()[0].getKeyAssign()[6] = 5;
+			mode14.getController()[1].getKeyAssign()[6] = 5;  // Owner: 1P-7 KEY (row 6) BTN 5
+			mode14.getController()[1].getKeyAssign()[12] = 9; // Target: 2P-4 KEY (row 12) BTN 9
+			mode14.getKeyboardConfig().getKeyAssign()[12] = Keys.Z;
+
+			AtomicBoolean c1Connected = new AtomicBoolean(true);
+			AtomicBoolean c2Connected = new AtomicBoolean(true);
+			com.badlogic.gdx.controllers.Controller gdxC1 = createStageMockController("StageCtrl1", c1Connected);
+			com.badlogic.gdx.controllers.Controller gdxC2 = createStageMockController("StageCtrl2", c2Connected);
+			BMSPlayerInputProcessor stageInput = KeyboardQueueTestSupport.input(mode14.getKeyboardConfig());
+			BMControllerInputProcessor ctrl1 = new BMControllerInputProcessor(stageInput, "StageCtrl1", gdxC1, mode14.getController()[0]);
+			BMControllerInputProcessor ctrl2 = new BMControllerInputProcessor(stageInput, "StageCtrl2", gdxC2, mode14.getController()[1]);
+			set(ctrl1, BMControllerInputProcessor.class, "enabled", true);
+			set(ctrl2, BMControllerInputProcessor.class, "enabled", true);
+			set(stageInput, BMSPlayerInputProcessor.class, "bminput", new BMControllerInputProcessor[] { ctrl1, ctrl2 });
+			set(stageInput, BMSPlayerInputProcessor.class, "midiinput", new MidiInputProcessor(stageInput));
+			set(main, MainController.class, "input", stageInput);
+
+			// 14K DP Dual Deck: live hot-plug / disconnect bitmask refresh on draw() WITHOUT markDirty() (T855)
+			kc.selectMode(Mode.BEAT_14K);
+			overlay.draw();
+			check(findVisibleLabelContaining("3/4") != null && findVisibleLabelContaining("2/4") == null,
+					"7H T855 initial 14K online badge must show 3/4");
+			c2Connected.set(false);
+			overlay.draw(); // NO controller.markDirty()!
+			check(findVisibleLabelContaining("2/4") != null && findVisibleLabelContaining("3/4") == null,
+					"7H T855 disconnect must update online badge 3/4 -> 2/4 automatically on next draw()");
+			c2Connected.set(true);
+			overlay.draw(); // NO controller.markDirty()!
+			check(findVisibleLabelContaining("3/4") != null && findVisibleLabelContaining("2/4") == null,
+					"7H T855 reconnect must update online badge 2/4 -> 3/4 automatically on next draw()");
+
+			// 14K DP Dual Deck + Live Conflict (trigger under each active locale so banner + status match!)
+			check(kc.startCapture(12, KeyConfigMenuController.DeviceSlot.CONTROLLER_2), "7H arm 14K row 12 CTRL2");
+			ctrl2.setLastPressedButton(5);
+			overlay.draw(); // invokes kc.pollCapture() & rebuilds conflict UI!
+			check(kc.hasActiveConflict()
+							&& findVisibleByName("KC_CONFLICT_BAR") != null
+							&& findVisibleByName("KC_CONFLICT_RETRY") != null
+							&& findVisibleByName("KC_CONFLICT_CANCEL") != null,
+					"7H 14K conflict displays KC_CONFLICT_BAR / RETRY / CANCEL");
+			Actor clearC2 = findVisibleByName("KC_CLEAR_CONTROLLER_2");
+			check(clearC2 instanceof Button && ((Button) clearC2).isDisabled(),
+					"7H KC_CLEAR_CONTROLLER_2 MUST be disabled during active conflict on row 12");
+			scrollToTop();
+			checkNoClippedButtonsOrMissingGlyphs("KEY_CONFIG:14K_CONFLICT_EN_DARK");
+			captureScreenshot("en-dark-09b-key-config-14k-conflict.png");
+
+			clickByName("MENU_THEME_TOGGLE");
+			scrollToTop();
+			checkNoClippedButtonsOrMissingGlyphs("KEY_CONFIG:14K_CONFLICT_EN_LIGHT");
+			captureScreenshot("en-light-09b-key-config-14k-conflict.png");
+
+			controller.setMenuLanguage("ZH");
+			kc.cancelCapture();
+			check(kc.startCapture(12, KeyConfigMenuController.DeviceSlot.CONTROLLER_2), "7H re-arm 14K conflict in ZH");
+			ctrl2.setLastPressedButton(5);
+			overlay.draw();
+			check(kc.hasActiveConflict(), "7H ZH conflict active");
+			scrollToTop();
+			checkNoClippedButtonsOrMissingGlyphs("KEY_CONFIG:14K_CONFLICT_ZH_LIGHT");
+			captureScreenshot("zh-light-09b-key-config-14k-conflict.png");
+
+			clickByName("MENU_THEME_TOGGLE");
+			scrollToTop();
+			checkNoClippedButtonsOrMissingGlyphs("KEY_CONFIG:14K_CONFLICT_ZH_DARK");
+			captureScreenshot("zh-dark-09b-key-config-14k-conflict.png");
+
+			controller.setMenuLanguage("JA");
+			kc.cancelCapture();
+			check(kc.startCapture(12, KeyConfigMenuController.DeviceSlot.CONTROLLER_2), "7H re-arm 14K conflict in JA");
+			ctrl2.setLastPressedButton(5);
+			overlay.draw();
+			check(kc.hasActiveConflict(), "7H JA conflict active");
+			scrollToTop();
+			checkNoClippedButtonsOrMissingGlyphs("KEY_CONFIG:14K_CONFLICT_JA_DARK");
+			captureScreenshot("ja-dark-09b-key-config-14k-conflict.png");
+
+			clickByName("MENU_THEME_TOGGLE");
+			scrollToTop();
+			checkNoClippedButtonsOrMissingGlyphs("KEY_CONFIG:14K_CONFLICT_JA_LIGHT");
+			captureScreenshot("ja-light-09b-key-config-14k-conflict.png");
+
+			// Restore EN Dark and cancel conflict cleanly via KC_CONFLICT_CANCEL
+			clickByName("MENU_THEME_TOGGLE");
+			controller.setMenuLanguage("EN");
+			overlay.draw();
+			clickByNameScrolled("KC_CONFLICT_CANCEL");
+			check(!kc.hasActiveConflict() && findVisibleByName("KC_CONFLICT_BAR") == null,
+					"7H KC_CONFLICT_CANCEL clears conflict and removes KC_CONFLICT_BAR");
+
+			// 24K Dual-Octave Piano + Real Stage.hit(...) white/black key occlusion verification (T847)
+			kc.selectMode(Mode.KEYBOARD_24K);
+			overlay.draw();
+			List<KeyConfigMenuController.KeyItem> items24 = kc.getKeyItems();
+			check(items24.size() == 29, "7H 24K must expose exactly 29 logical items, got " + items24.size());
+			int sCount = 0, selCount = 0, fnCount = 0;
+			for (int i = 0; i < items24.size(); i++) {
+				int code = items24.get(i).keyCodeIndex();
+				if (code == -1) sCount++;
+				if (code == -2) selCount++;
+				if (code == -3) fnCount++;
+				check(findVisibleByName("KC_KEY_" + i) != null, "7H 24K missing visible actor KC_KEY_" + i);
+			}
+			check(sCount == 1 && selCount == 1 && fnCount == 1, "7H 24K single shared START/SELECT/FUNC");
+
+			Actor whiteC2 = scrollIntoView("KC_KEY_12"); // C2 white key
+			Actor blackCs2 = findVisibleByName("KC_KEY_13"); // C#2 black key
+			check(whiteC2 != null && blackCs2 != null, "7H 24K C2 (KC_KEY_12) & C#2 (KC_KEY_13) present");
+			Vector2 whiteLowerStage = whiteC2.localToStageCoordinates(
+					new Vector2(whiteC2.getWidth() * 0.5f, whiteC2.getHeight() * 0.25f));
+			Actor hitWhite = stage.hit(whiteLowerStage.x, whiteLowerStage.y, true);
+			check(isSelfOrDescendantOf(hitWhite, whiteC2) && !isSelfOrDescendantOf(hitWhite, blackCs2),
+					"7H T847 stage.hit on C2 lower half must hit KC_KEY_12 without black-key occlusion (hit=" + hitWhite + ")");
+
+			Vector2 blackCenterStage = blackCs2.localToStageCoordinates(
+					new Vector2(blackCs2.getWidth() * 0.5f, blackCs2.getHeight() * 0.5f));
+			Actor hitBlack = stage.hit(blackCenterStage.x, blackCenterStage.y, true);
+			check(isSelfOrDescendantOf(hitBlack, blackCs2) && !isSelfOrDescendantOf(hitBlack, whiteC2),
+					"7H T847 stage.hit on C#2 center must hit KC_KEY_13 without white-key occlusion (hit=" + hitBlack + ")");
+
+			scrollToTop();
+			checkNoClippedButtonsOrMissingGlyphs("KEY_CONFIG:24K_PIANO_EN_DARK");
+			captureScreenshot("en-dark-09c-key-config-24k-piano.png");
+
+			clickByName("MENU_THEME_TOGGLE");
+			scrollToTop();
+			checkNoClippedButtonsOrMissingGlyphs("KEY_CONFIG:24K_PIANO_EN_LIGHT");
+			captureScreenshot("en-light-09c-key-config-24k-piano.png");
+
+			controller.setMenuLanguage("ZH");
+			overlay.draw();
+			scrollToTop();
+			checkNoClippedButtonsOrMissingGlyphs("KEY_CONFIG:24K_PIANO_ZH_LIGHT");
+			captureScreenshot("zh-light-09c-key-config-24k-piano.png");
+
+			clickByName("MENU_THEME_TOGGLE");
+			scrollToTop();
+			checkNoClippedButtonsOrMissingGlyphs("KEY_CONFIG:24K_PIANO_ZH_DARK");
+			captureScreenshot("zh-dark-09c-key-config-24k-piano.png");
+		} finally {
+			controller.setMenuLanguage("EN");
+			if (controller.isLightMenuTheme()) {
+				controller.setLightMenuTheme(false);
+			}
+			kc.selectMode(Mode.BEAT_7K);
+			mode14.getController()[0].setName(origC1Name);
+			mode14.getController()[1].setName(origC2Name);
+			System.arraycopy(origC1Keys, 0, mode14.getController()[0].getKeyAssign(), 0, origC1Keys.length);
+			System.arraycopy(origC2Keys, 0, mode14.getController()[1].getKeyAssign(), 0, origC2Keys.length);
+			System.arraycopy(origKb14Keys, 0, mode14.getKeyboardConfig().getKeyAssign(), 0, origKb14Keys.length);
+			set(main, MainController.class, "input", origInput);
+			overlay.draw();
+		}
 
 		// Back returns cleanly from View.KEY_CONFIG -> SYSTEM_SETTINGS -> ROOT
 		clickByName("MENU_BACK");
@@ -511,6 +710,33 @@ public final class InGameMenuStageTest extends ApplicationAdapter {
 		clickByName("MENU_BACK");
 		check(controller.getCurrentView() == InGameMenuController.View.ROOT && state.isOpen(),
 				"header back returns from SYSTEM_SETTINGS to ROOT");
+	}
+
+	private static boolean isSelfOrDescendantOf(Actor candidate, Actor ancestor) {
+		for (Actor a = candidate; a != null; a = a.getParent()) {
+			if (a == ancestor) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	private static com.badlogic.gdx.controllers.Controller createStageMockController(String name, AtomicBoolean connected) {
+		return (com.badlogic.gdx.controllers.Controller) Proxy.newProxyInstance(
+				com.badlogic.gdx.controllers.Controller.class.getClassLoader(),
+				new Class<?>[] { com.badlogic.gdx.controllers.Controller.class },
+				(proxy, method, args) -> switch (method.getName()) {
+					case "getName" -> name;
+					case "isConnected" -> connected.get();
+					case "getMinButtonIndex" -> 0;
+					case "getMaxButtonIndex" -> 31;
+					case "getAxisCount" -> 2;
+					case "getButton" -> false;
+					case "getAxis" -> 0f;
+					default -> method.getReturnType() == boolean.class ? false
+							: method.getReturnType() == int.class ? 0
+							: method.getReturnType() == float.class ? 0f : null;
+				});
 	}
 
 	private void checkRandomTrainerStage(MainController main, InGameMenuState state, BMSModel stageModel, MusicSelector select) throws Exception {

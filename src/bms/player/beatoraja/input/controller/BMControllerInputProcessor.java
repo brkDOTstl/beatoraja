@@ -157,6 +157,10 @@ public class BMControllerInputProcessor extends BMSPlayerInputDevice {
 
     public Controller getController() { return controller; }
 
+    public boolean isConnected() {
+        return controller == null || controller.isConnected();
+    }
+
 	public synchronized void clear() {
 		Arrays.fill(buttonchanged, false);
 		Arrays.fill(buttontime, Long.MIN_VALUE);

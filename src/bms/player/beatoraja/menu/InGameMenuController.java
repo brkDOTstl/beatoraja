@@ -494,7 +494,8 @@ public final class InGameMenuController {
 			if (skinSettingsController.hasUnsavedOffsetEdits()) {
 				skinSettingsController.cancel();
 			}
-			if (currentView == View.KEY_CONFIG || keyConfigMenuController.isCapturingAny()) {
+			if (currentView == View.KEY_CONFIG || keyConfigMenuController.isCapturingAny()
+					|| keyConfigMenuController.hasActiveConflict()) {
 				keyConfigMenuController.onClose();
 			}
 			currentView = View.ROOT;
@@ -760,7 +761,8 @@ public final class InGameMenuController {
 		if (skinSettingsController.hasUnsavedOffsetEdits()) {
 			skinSettingsController.cancel();
 		}
-		if (currentView == View.KEY_CONFIG || keyConfigMenuController.isCapturingAny()) {
+		if (currentView == View.KEY_CONFIG || keyConfigMenuController.isCapturingAny()
+				|| keyConfigMenuController.hasActiveConflict()) {
 			keyConfigMenuController.onClose();
 		}
 		randomTrainerMenuController.cancelSwapSelection();
@@ -2026,6 +2028,10 @@ public final class InGameMenuController {
 
 	private void handleKeyConfigNav(InGameMenuState.PrePlayNavAction action) {
 		if (keyConfigMenuController.isCapturingAny()) {
+			return;
+		}
+		if (keyConfigMenuController.hasActiveConflict() && action == InGameMenuState.PrePlayNavAction.CONFIRM) {
+			keyConfigMenuController.retryConflictCapture();
 			return;
 		}
 		if (keyConfigMenuController.getActiveTab() == KeyConfigMenuController.Tab.SHORTCUTS) {

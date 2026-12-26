@@ -89,6 +89,7 @@ final class MenuTheme implements Disposable {
 	final Color cPanelSoft, cKeyWellBorder, cBorderStrong, cBtnBorder;
 	final Color cAccentBright, cAccentSoft, cYellowDot;
 	final Color cTeal, cTealSoft, cAmberSoft, cDangerSoft;
+	final Color cDevKeyboard, cDevCtrl1, cDevCtrl2, cDevMidi;
 	final Color cKeyWhiteBorder, cKeyBlackBottomLip;
 
 	final BitmapFont body, headline, small;
@@ -123,6 +124,7 @@ final class MenuTheme implements Disposable {
 	final Drawable keyWhitePad, keyBlackPad, keyWhiteLockedPad, keyBlackLockedPad;
 	final Drawable keyScratchPad, keyScratchLockedPad, keyScratchSwapPad;
 	final Drawable keyBlankWhite, keyBlankBlack, keyDropSlot;
+	final Drawable kcConflictBar, kcConflictTile, kcOccupiedTile, kcTurntableDisc;
 
 	private final Texture uiAtlas;
 	private final Texture iconAtlas;
@@ -209,6 +211,10 @@ final class MenuTheme implements Disposable {
 		cAmberSoft = light ? Color.valueOf("FEF3C7") : rgba(251, 191, 36, 0.15f);
 		cDanger = Color.valueOf(light ? "B91C1C" : "F87171");
 		cDangerSoft = light ? Color.valueOf("FEE2E2") : rgba(248, 113, 113, 0.16f);
+		cDevKeyboard = Color.valueOf(light ? "0862C2" : "38BDF8");
+		cDevCtrl1 = Color.valueOf(light ? "10B981" : "34D399");
+		cDevCtrl2 = Color.valueOf(light ? "F59E0B" : "FBBF24");
+		cDevMidi = Color.valueOf(light ? "8B5CF6" : "A78BFA");
 		cInvalidBg = cDangerSoft.cpy();
 		cKeyWhiteFill = Color.valueOf(light ? "FFFFFF" : "F1F5F9");
 		cKeyWhiteInk = Color.valueOf(light ? "1E2B3D" : "0F172A");
@@ -380,6 +386,14 @@ final class MenuTheme implements Disposable {
 		keyBlankWhite = keycapDrawable(cKeyWhiteFill, cKeyWhiteBorder, cKeyWhiteBorder, false);
 		keyBlankBlack = keycapDrawable(cKeyBlackFill, cKeyBlackRim, cKeyBlackBottomLip, false);
 		keyDropSlot = roundedBordered(6, cAccentSoft, cAccentBright);
+		kcConflictBar = roundedBordered(8, cDangerSoft, Color.valueOf("F87171"));
+		kcConflictTile = keycapDrawable(cDangerSoft, Color.valueOf("F87171"),
+				Color.valueOf(light ? "DC2626" : "B91C1C"), true);
+		kcOccupiedTile = keycapDrawable(cAmberSoft, Color.valueOf("F59E0B"),
+				Color.valueOf(light ? "D97706" : "B45309"), true);
+		kcTurntableDisc = scratchKeycapDrawable(
+				Color.valueOf(light ? "E6EEF8" : "182334"),
+				Color.valueOf(light ? "94A8C4" : "3A506E"), false);
 
 		// Legacy key styles preserved for compatibility
 		keyWhite = keycapButton(small, cKeyWhiteFill, Color.WHITE, Color.valueOf("D8E2EE"), cKeyWhiteBorder, cKeyWhiteInk);
@@ -675,6 +689,15 @@ final class MenuTheme implements Disposable {
 		icon.setColor(tint);
 		icon.setTouchable(Touchable.disabled);
 		return icon;
+	}
+
+	Image dot(Color tint) {
+		Image img = new Image(circle);
+		if (tint != null) {
+			img.setColor(tint);
+		}
+		img.setTouchable(Touchable.disabled);
+		return img;
 	}
 
 	TextureRegion iconRegion(Symbol symbol) {

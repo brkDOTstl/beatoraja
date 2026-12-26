@@ -110,6 +110,10 @@ public final class MidiInputProcessor extends BMSPlayerInputDevice implements Au
 		clearHandlers();
 	}
 
+	public synchronized boolean hasOpenedDevices() {
+		return !openedDevices.isEmpty();
+	}
+
 	private static void closeResource(Runnable close) {
 		try { close.run(); }
 		catch (Throwable e) { Logger.getGlobal().log(Level.WARNING, "MIDI input cleanup failed", e); }

@@ -139,8 +139,9 @@ public final class MenuRedesignInteractionTest {
 		testSection11Phase7F4ScoringRulesSelectRivalAndTargetController();
 		testSection12Phase7F6GreenNumberAndKeyConfigMenuController();
 		testSection13Phase7GPlaySettingsPagesRootQuickSpeedAndIcons();
+		testSection14Phase7HKeyConfigConflictAndDeviceStatus();
 		System.out.println("MenuRedesignInteractionTest PASSED (" + passedSections
-				+ "/13 sections: setSettingValue 4-tier/clamp/no-op/PreviewGuard/disk-error/live-sync, "
+				+ "/14 sections: setSettingValue 4-tier/clamp/no-op/PreviewGuard/disk-error/live-sync, "
 				+ "dual-column 1-click direct switch & single-layer ESC, "
 				+ "LIVE_PLAY_MENU 0-LN-drop & swap-cancel ESC priority, "
 				+ "D2 #693 POPN_9K/POPN_5K mode resolution matrix, "
@@ -152,7 +153,8 @@ public final class MenuRedesignInteractionTest {
 				+ "7F.3 HiDPI rasterScale/textInputActive nav guard/NumericInput headless contract, "
 				+ "7F.4 ESC scoring rules/select rival/target controller, "
 				+ "7F.6 lossless 5:3 Green Number & native KeyConfigMenuController + dual-device persistence, "
-				+ "7G PlaySettingsPage/QuickSpeed/hasAnySessionOverrides/MenuTheme.Symbol 24..29 + T835 #997/#998/#999)");
+				+ "7G PlaySettingsPage/QuickSpeed/hasAnySessionOverrides/MenuTheme.Symbol 24..29 + T835 #997/#998/#999, "
+				+ "7H T847/T851 KeyConfig conflict protection/real disconnect status/mirrorView/7-mode counts)");
 	}
 
 	// ============================================================================================
@@ -975,7 +977,7 @@ public final class MenuRedesignInteractionTest {
 			checkEq(enKeys, jaKeys, "EN and JA resource bundles must have 100% key parity");
 			checkEq(enKeys, zhKeys, "EN and ZH resource bundles must have 100% key parity");
 			checkEq(enKeys, MenuI18n.keys(MenuI18n.UiLanguage.ZH), "MenuI18n.keys(ZH) matches ZH bundle");
-			check(enKeys.size() == 924, "expected 924 i18n keys in all 3 bundles, got " + enKeys.size());
+			check(enKeys.size() == 946, "expected 946 i18n keys in all 3 bundles, got " + enKeys.size());
 
 			// Key Stitch E/F Chinese spot checks
 			checkEq("中文", MenuI18n.t(MenuI18n.UiLanguage.EN, "menu.lang.pref.zh"), "EN menu.lang.pref.zh == 中文");
@@ -1698,6 +1700,265 @@ public final class MenuRedesignInteractionTest {
 		} finally {
 			TestFiles.deleteTree(tempDir);
 		}
+	}
+
+	// ============================================================================================
+	// Section 14: Phase 7H (T847 / T851) KeyConfig Conflict Protection, Real Disconnect & MirrorView
+	// ============================================================================================
+
+	private static void testSection14Phase7HKeyConfigConflictAndDeviceStatus() throws Exception {
+		Path tempDir = Files.createTempDirectory("phase7h-sec14-");
+		MenuI18n.UiLanguage savedLang = MenuI18n.getActive();
+		try {
+			MenuI18n.syncActive(MenuI18n.UiLanguage.EN);
+			try (Fixture fx = new Fixture(tempDir, "Phase7HUser")) {
+				InGameMenuController menu = fx.menuController;
+				InGameMenuState state = fx.menuState;
+				set(fx.main, MainController.class, "current", fx.selector);
+
+				// Wire real BMSPlayerInputProcessor with 2 proxy-backed controllers (ctrl2 supports live isConnected toggle)
+				// and an empty MidiInputProcessor (hasOpenedDevices() == false).
+				AtomicBoolean ctrl1Connected = new AtomicBoolean(true);
+				AtomicBoolean ctrl2Connected = new AtomicBoolean(true);
+				com.badlogic.gdx.controllers.Controller ctrl1Gdx = createMockGdxController("CtrlOne", ctrl1Connected);
+				com.badlogic.gdx.controllers.Controller ctrl2Gdx = createMockGdxController("CtrlTwo", ctrl2Connected);
+
+				PlayModeConfig mode14 = fx.playerConfig.getMode14();
+				mode14.getController()[0].setName("CtrlOne");
+				mode14.getController()[1].setName("CtrlTwo");
+				PlayModeConfig mode48 = fx.playerConfig.getPlayConfig(Mode.KEYBOARD_24K_DOUBLE);
+				mode48.getController()[0].setName("CtrlOne");
+				mode48.getController()[1].setName("CtrlTwo");
+				PlayerConfig.write(fx.playersDir.toString(), fx.playerConfig);
+
+				BMSPlayerInputProcessor input = KeyboardQueueTestSupport.input(mode14.getKeyboardConfig());
+				BMControllerInputProcessor ctrl1 = new BMControllerInputProcessor(input, "CtrlOne", ctrl1Gdx, mode14.getController()[0]);
+				BMControllerInputProcessor ctrl2 = new BMControllerInputProcessor(input, "CtrlTwo", ctrl2Gdx, mode14.getController()[1]);
+				set(ctrl1, BMControllerInputProcessor.class, "enabled", true);
+				set(ctrl2, BMControllerInputProcessor.class, "enabled", true);
+				set(input, BMSPlayerInputProcessor.class, "bminput", new BMControllerInputProcessor[] { ctrl1, ctrl2 });
+				MidiInputProcessor emptyMidi = new MidiInputProcessor(input);
+				set(input, BMSPlayerInputProcessor.class, "midiinput", emptyMidi);
+				set(fx.main, MainController.class, "input", input);
+
+				state.openModal(false);
+				menu.openView(View.KEY_CONFIG);
+				KeyConfigMenuController kc = menu.getKeyConfigMenuController();
+
+				// 14A. All 7 mode target counts, single shared START/SELECT/FUNC (-1/-2/-3), & real controller slot counts
+				Mode[] allModes = {
+						Mode.BEAT_5K, Mode.BEAT_7K, Mode.POPN_9K, Mode.BEAT_10K,
+						Mode.BEAT_14K, Mode.KEYBOARD_24K, Mode.KEYBOARD_24K_DOUBLE
+				};
+				int[] expectedCounts = { 10, 12, 12, 17, 21, 29, 55 };
+				boolean[] expectedCtrl2 = { false, false, false, true, true, false, true };
+				for (int m = 0; m < allModes.length; m++) {
+					kc.selectMode(allModes[m]);
+					List<KeyConfigMenuController.KeyItem> items = kc.getKeyItems();
+					checkEq(expectedCounts[m], items.size(), "7H target count for " + allModes[m]);
+					int startCount = 0, selectCount = 0, funcCount = 0;
+					for (KeyConfigMenuController.KeyItem it : items) {
+						if (it.keyCodeIndex() == -1) startCount++;
+						if (it.keyCodeIndex() == -2) selectCount++;
+						if (it.keyCodeIndex() == -3) funcCount++;
+					}
+					check(startCount == 1 && selectCount == 1 && funcCount == 1,
+							"7H single shared START/SELECT/FUNC in " + allModes[m]);
+					checkEq(expectedCtrl2[m], kc.hasController2(), "7H hasController2 for " + allModes[m]);
+					checkEq(expectedCtrl2[m] ? 4 : 3, kc.getTotalDeviceSlotCount(),
+							"7H totalDeviceSlotCount for " + allModes[m]);
+				}
+
+				// 14B. 14K same-controller-slot conflict protection + zero disk write + clearSlot guard
+				kc.selectMode(Mode.BEAT_14K);
+				int[] c1Keys14 = mode14.getController()[0].getKeyAssign();
+				int[] c2Keys14 = mode14.getController()[1].getKeyAssign();
+				int[] kbKeys14 = mode14.getKeyboardConfig().getKeyAssign();
+				Arrays.fill(c1Keys14, -1);
+				Arrays.fill(c2Keys14, -1);
+				mode14.getController()[1].setStart(-1);
+				mode14.getController()[1].setSelect(-1);
+				mode14.getController()[1].setFunction(-1);
+				c1Keys14[6] = 5;   // Controller 1 BTN 5 on 1P-7 KEY (row 6) — different controller slot!
+				c2Keys14[6] = 5;   // Controller 2 BTN 5 on 1P-7 KEY (row 6) — conflict owner!
+				c2Keys14[12] = 9;  // Controller 2 BTN 9 on 2P-4 KEY (row 12) — target original binding!
+				c2Keys14[0] = 2;   // Non-conflicting row 0 binding to verify clearSlot still works on other rows
+				kbKeys14[12] = Keys.Z; // Keyboard Z on row 12 — must stay preserved!
+				PlayerConfig.write(fx.playersDir.toString(), fx.playerConfig);
+				byte[] bytesBeforeConflict = Files.readAllBytes(fx.playerConfigPath);
+
+				check(kc.startCapture(12, KeyConfigMenuController.DeviceSlot.CONTROLLER_2), "arm 14K row 12 CTRL2");
+				ctrl2.setLastPressedButton(5);
+				check(kc.pollCapture(), "pollCapture detects same-controller-slot conflict on BTN 5");
+				check(kc.hasActiveConflict() && kc.isStatusError() && !kc.isCapturingAny(),
+						"7H conflict sets hasActiveConflict & statusError and stops capture");
+				KeyConfigMenuController.CaptureConflict conf = kc.getActiveConflict();
+				check(conf != null && conf.targetRow() == 12 && conf.conflictingRow() == 6
+								&& conf.slot() == KeyConfigMenuController.DeviceSlot.CONTROLLER_2
+								&& conf.inputCode() == 5,
+						"7H CaptureConflict metadata exact (targetRow=12, conflictingRow=6, CTRL2, code=5)");
+				checkEq(5, c2Keys14[6], "7H conflict preserves owner BTN 5");
+				checkEq(9, c2Keys14[12], "7H conflict preserves target original BTN 9");
+				checkEq(Keys.Z, kbKeys14[12], "7H conflict preserves target Keyboard Z");
+				checkEq(5, c1Keys14[6], "7H conflict preserves Controller 1 BTN 5");
+				check(Arrays.equals(bytesBeforeConflict, Files.readAllBytes(fx.playerConfigPath)),
+						"7H conflict performs ZERO disk write");
+
+				// isClearDisabled & clearSlot refusal for CONTROLLER_2, ALL, and null on conflicting row 12
+				check(kc.isClearDisabled(12, KeyConfigMenuController.DeviceSlot.CONTROLLER_2),
+						"isClearDisabled(12, CONTROLLER_2) == true");
+				check(kc.isClearDisabled(12, KeyConfigMenuController.DeviceSlot.ALL),
+						"isClearDisabled(12, ALL) == true");
+				check(kc.isClearDisabled(12, null), "isClearDisabled(12, null) == true");
+				check(!kc.isClearDisabled(0, KeyConfigMenuController.DeviceSlot.CONTROLLER_2),
+						"isClearDisabled(0, CONTROLLER_2) == false on non-conflicting row");
+				check(!kc.clearSlot(12, KeyConfigMenuController.DeviceSlot.CONTROLLER_2),
+						"clearSlot(12, CONTROLLER_2) refused during conflict");
+				check(!kc.clearSlot(12, KeyConfigMenuController.DeviceSlot.ALL),
+						"clearSlot(12, ALL) refused during conflict");
+				check(!kc.clearSlot(12, null), "clearSlot(12, null) refused during conflict");
+				checkEq(9, c2Keys14[12], "target BTN 9 intact after refused clearSlot");
+				checkEq(Keys.Z, kbKeys14[12], "target KB Z intact after refused clearSlot");
+				check(Arrays.equals(bytesBeforeConflict, Files.readAllBytes(fx.playerConfigPath)),
+						"refused clearSlot performs ZERO disk write");
+
+				// CONFIRM nav while hasActiveConflict() calls retryConflictCapture(); free BTN 8 succeeds!
+				menu.handleNavAction(InGameMenuState.PrePlayNavAction.CONFIRM);
+				check(!kc.hasActiveConflict() && kc.isCapturingKey()
+								&& kc.getCaptureSlot() == KeyConfigMenuController.DeviceSlot.CONTROLLER_2,
+						"7H CONFIRM during conflict calls retryConflictCapture()");
+				ctrl2.setLastPressedButton(8);
+				check(kc.pollCapture(), "pollCapture assigns free BTN 8");
+				check(!kc.hasActiveConflict() && !kc.isStatusError() && c2Keys14[12] == 8
+								&& c2Keys14[6] == 5 && kbKeys14[12] == Keys.Z,
+						"7H free BTN 8 assigned cleanly while preserving owner BTN 5 and KB Z");
+				check(!kc.getLastCapturedSummary().isBlank(), "lastCapturedSummary populated on capture");
+
+				// Non-conflicting row 0 still allows clear cleanly
+				check(kc.clearSlot(0, KeyConfigMenuController.DeviceSlot.CONTROLLER_2) && c2Keys14[0] == -1,
+						"7H non-conflicting row 0 clears cleanly");
+
+				// ESC (handleBackAction) while hasActiveConflict() clears conflict ONLY keeping View.KEY_CONFIG open
+				check(kc.startCapture(12, KeyConfigMenuController.DeviceSlot.CONTROLLER_2), "re-arm row 12 for ESC test");
+				ctrl2.setLastPressedButton(5);
+				check(kc.pollCapture() && kc.hasActiveConflict(), "trigger conflict for ESC test");
+				checkEq(EscLayerResult.NONE, menu.handleBackAction(),
+						"7H ESC during conflict clears conflict ONLY (NONE)");
+				check(!kc.hasActiveConflict() && state.isOpen() && menu.getCurrentView() == View.KEY_CONFIG,
+						"7H ESC leaves View.KEY_CONFIG open after clearing conflict");
+
+				// Switching key / mode / tab each clear activeConflict
+				check(kc.startCapture(12, KeyConfigMenuController.DeviceSlot.CONTROLLER_2), "arm for selectKey clear");
+				ctrl2.setLastPressedButton(5);
+				check(kc.pollCapture() && kc.hasActiveConflict(), "conflict active before selectKey");
+				kc.selectKey(0);
+				check(!kc.hasActiveConflict(), "selectKey clears activeConflict");
+
+				check(kc.startCapture(12, KeyConfigMenuController.DeviceSlot.CONTROLLER_2), "arm for tab clear");
+				ctrl2.setLastPressedButton(5);
+				check(kc.pollCapture() && kc.hasActiveConflict(), "conflict active before setActiveTab");
+				kc.setActiveTab(KeyConfigMenuController.Tab.SHORTCUTS);
+				check(!kc.hasActiveConflict(), "setActiveTab clears activeConflict");
+				kc.setActiveTab(KeyConfigMenuController.Tab.PLAY_KEYS);
+
+				check(kc.startCapture(12, KeyConfigMenuController.DeviceSlot.CONTROLLER_2), "arm for stepMode clear");
+				ctrl2.setLastPressedButton(5);
+				check(kc.pollCapture() && kc.hasActiveConflict(), "conflict active before stepMode");
+				kc.stepMode(1);
+				check(!kc.hasActiveConflict(), "stepMode clears activeConflict");
+
+				// 14C. 48K wheel (rows 24/25, 50/51) and START/SELECT/FUNC (rows 52/53/54) conflict rejection
+				kc.selectMode(Mode.KEYBOARD_24K_DOUBLE);
+				PlayModeConfig.ControllerConfig c2Cfg48 = mode48.getController()[1];
+				Arrays.fill(c2Cfg48.getKeyAssign(), -1);
+				c2Cfg48.getKeyAssign()[24] = 11; // 1P-WHEEL-UP (row 24)
+				c2Cfg48.getKeyAssign()[50] = 12; // 2P-WHEEL-UP (row 50)
+				c2Cfg48.setStart(13);            // START (row 52)
+				c2Cfg48.setSelect(14);           // SELECT (row 53)
+				c2Cfg48.setFunction(15);         // FUNCTION (row 54)
+				// Wheel conflict: 2P-WHEEL-UP (row 50) trying to take 1P-WHEEL-UP's BTN 11
+				check(kc.startCapture(50, KeyConfigMenuController.DeviceSlot.CONTROLLER_2), "arm 48K 2P-WHEEL-UP");
+				ctrl2.setLastPressedButton(11);
+				check(kc.pollCapture() && kc.hasActiveConflict()
+								&& kc.getActiveConflict().conflictingRow() == 24
+								&& c2Cfg48.getKeyAssign()[50] == 12,
+						"7H 48K wheel conflict rejects duplicate BTN 11 and preserves row 50 = 12");
+				kc.cancelCapture();
+				// System key conflict: SELECT (row 53) trying to take START's BTN 13
+				check(kc.startCapture(53, KeyConfigMenuController.DeviceSlot.CONTROLLER_2), "arm 48K SELECT");
+				ctrl2.setLastPressedButton(13);
+				check(kc.pollCapture() && kc.hasActiveConflict()
+								&& kc.getActiveConflict().conflictingRow() == 52
+								&& c2Cfg48.getSelect() == 14,
+						"7H 48K START/SELECT conflict rejects duplicate BTN 13 and preserves SELECT = 14");
+				kc.cancelCapture();
+				// FUNCTION conflict: FUNCTION (row 54) trying to take SELECT's BTN 14
+				check(kc.startCapture(54, KeyConfigMenuController.DeviceSlot.CONTROLLER_2), "arm 48K FUNCTION");
+				ctrl2.setLastPressedButton(14);
+				check(kc.pollCapture() && kc.hasActiveConflict()
+								&& kc.getActiveConflict().conflictingRow() == 53
+								&& c2Cfg48.getFunction() == 15,
+						"7H 48K SELECT/FUNCTION conflict rejects duplicate BTN 14 and preserves FUNCTION = 15");
+				kc.cancelCapture();
+
+				// 14D. Real disconnect status (T851): mock Controller.isConnected() true -> false & empty MIDI
+				kc.selectMode(Mode.BEAT_14K);
+				check(!emptyMidi.hasOpenedDevices(), "empty MidiInputProcessor reports hasOpenedDevices() == false");
+				check(!kc.isDeviceSlotOnline(KeyConfigMenuController.DeviceSlot.MIDI),
+						"empty MIDI reports isDeviceSlotOnline(MIDI) == false");
+				check(kc.isDeviceSlotOnline(KeyConfigMenuController.DeviceSlot.KEYBOARD), "KB online");
+				check(kc.isDeviceSlotOnline(KeyConfigMenuController.DeviceSlot.CONTROLLER_1), "CTRL1 online");
+				check(kc.isDeviceSlotOnline(KeyConfigMenuController.DeviceSlot.CONTROLLER_2), "CTRL2 online");
+				checkEq(3, kc.getOnlineDeviceCount(), "online count == 3 (KB + CTRL1 + CTRL2, MIDI offline)");
+
+				ctrl2Connected.set(false);
+				check(!kc.isDeviceSlotOnline(KeyConfigMenuController.DeviceSlot.CONTROLLER_2),
+						"T851 disconnected CTRL2 reports isDeviceSlotOnline == false");
+				checkEq(2, kc.getOnlineDeviceCount(), "T851 online count decrements 3 -> 2 on CTRL2 disconnect");
+				check(kc.hasSavedConfigForSlot(KeyConfigMenuController.DeviceSlot.CONTROLLER_2),
+						"T851 disconnected CTRL2 keeps hasSavedConfigForSlot == true");
+				checkEq(8, c2Keys14[12], "T851 disconnected CTRL2 preserves saved bindings untouched");
+				ctrl2Connected.set(true);
+
+				// 14E. toggleMirrorView() flips visual flag ONLY without mutating PlayModeConfig or logical targets
+				kc.selectMode(Mode.BEAT_7K);
+				int[] kbBeforeMirror = fx.playerConfig.getMode7().getKeyboardConfig().getKeyAssign().clone();
+				List<String> labelsBefore = kc.getKeyItems().stream().map(KeyConfigMenuController.KeyItem::label).toList();
+				check(!kc.isMirrorView(), "mirrorView starts false");
+				kc.toggleMirrorView();
+				check(kc.isMirrorView(), "toggleMirrorView() -> true");
+				check(Arrays.equals(kbBeforeMirror, fx.playerConfig.getMode7().getKeyboardConfig().getKeyAssign()),
+						"toggleMirrorView never mutates PlayModeConfig keyAssign");
+				checkEq(labelsBefore, kc.getKeyItems().stream().map(KeyConfigMenuController.KeyItem::label).toList(),
+						"toggleMirrorView never swaps logical target list");
+				kc.toggleMirrorView();
+				check(!kc.isMirrorView(), "toggleMirrorView() -> false");
+
+				menu.closeMenu();
+				passedSections++;
+			}
+		} finally {
+			MenuI18n.syncActive(savedLang);
+			TestFiles.deleteTree(tempDir);
+		}
+	}
+
+	private static com.badlogic.gdx.controllers.Controller createMockGdxController(String name, AtomicBoolean connected) {
+		return (com.badlogic.gdx.controllers.Controller) Proxy.newProxyInstance(
+				com.badlogic.gdx.controllers.Controller.class.getClassLoader(),
+				new Class<?>[] { com.badlogic.gdx.controllers.Controller.class },
+				(proxy, method, args) -> switch (method.getName()) {
+					case "getName" -> name;
+					case "isConnected" -> connected.get();
+					case "getMinButtonIndex" -> 0;
+					case "getMaxButtonIndex" -> 31;
+					case "getAxisCount" -> 2;
+					case "getButton" -> false;
+					case "getAxis" -> 0f;
+					default -> method.getReturnType() == boolean.class ? false
+							: method.getReturnType() == int.class ? 0
+							: method.getReturnType() == float.class ? 0f : null;
+				});
 	}
 
 	private static void fireNumericKeys(MenuWidgets.NumericInput input, String chars, int endKeycode) {

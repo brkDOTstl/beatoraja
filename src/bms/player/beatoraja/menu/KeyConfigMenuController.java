@@ -102,6 +102,15 @@ public final class KeyConfigMenuController {
 			boolean capturing) {
 	}
 
+	public record CaptureConflict(
+			int targetRow,
+			DeviceSlot slot,
+			int inputCode,
+			String inputName,
+			int conflictingRow,
+			String conflictingLabel) {
+	}
+
 	private static final String[] MODE_NAMES = {
 			"5 KEYS", "7 KEYS", "9 KEYS", "10 KEYS", "14 KEYS", "24 KEYS", "24 KEYS DOUBLE"
 	};
@@ -164,6 +173,9 @@ public final class KeyConfigMenuController {
 	private DeviceSlot captureSlot = DeviceSlot.ALL;
 	private boolean capturingShortcut;
 	private int deviceSelectionSlot = -1;
+	private CaptureConflict activeConflict;
+	private String lastCapturedSummary = "";
+	private boolean mirrorView;
 
 	private PlayModeConfig activePlayModeConfig;
 	private KeyboardConfig keyboardConfig;
@@ -182,6 +194,8 @@ public final class KeyConfigMenuController {
 	// ---- Lifecycle -----------------------------------------------------------------------------
 
 	public void onOpen(Mode preferredMode) {
+		activeConflict = null;
+		lastCapturedSummary = "";
 		stopAllCapturesQuietly();
 		selectModeInternal(preferredMode != null ? preferredMode : Mode.BEAT_7K);
 
@@ -218,6 +232,7 @@ public final class KeyConfigMenuController {
 	}
 
 	public void onClose() {
+		activeConflict = null;
 		stopAllCapturesQuietly();
 		final BMSPlayerInputProcessor input = main.getInputProcessor();
 		if (input != null) {
@@ -241,6 +256,7 @@ public final class KeyConfigMenuController {
 			return;
 		}
 		if (tab != activeTab) {
+			activeConflict = null;
 			stopAllCapturesQuietly();
 			activeTab = tab;
 			clearStatus();
@@ -276,6 +292,7 @@ public final class KeyConfigMenuController {
 		if (delta == 0) {
 			return;
 		}
+		activeConflict = null;
 		stopAllCapturesQuietly();
 		final int count = modeCount();
 		modeSlot = Math.floorMod(modeSlot + (delta > 0 ? 1 : -1), count);
@@ -285,6 +302,7 @@ public final class KeyConfigMenuController {
 	}
 
 	public void selectMode(Mode preferredMode) {
+		activeConflict = null;
 		stopAllCapturesQuietly();
 		selectModeInternal(preferredMode != null ? preferredMode : Mode.BEAT_7K);
 		clearStatus();
@@ -331,6 +349,10 @@ public final class KeyConfigMenuController {
 		if (rowIndex < 0 || rowIndex >= KEYS[mode].length) {
 			return;
 		}
+		if (activeConflict != null) {
+			activeConflict = null;
+			dirty = true;
+		}
 		if (capturingKey && rowIndex != selectedRow) {
 			stopAllCapturesQuietly();
 		}
@@ -338,6 +360,140 @@ public final class KeyConfigMenuController {
 			selectedRow = rowIndex;
 			dirty = true;
 		}
+	}
+
+	public CaptureConflict getActiveConflict() {
+		return activeConflict;
+	}
+
+	public boolean hasActiveConflict() {
+		return activeConflict != null;
+	}
+
+	public boolean isClearDisabled(int rowIndex, DeviceSlot slot) {
+		final DeviceSlot resolved = slot != null ? slot : DeviceSlot.ALL;
+		return activeConflict != null
+				&& activeConflict.targetRow() == rowIndex
+				&& (resolved == DeviceSlot.ALL || activeConflict.slot() == resolved);
+	}
+
+	public boolean retryConflictCapture() {
+		if (activeConflict == null) {
+			return false;
+		}
+		final int targetRow = activeConflict.targetRow();
+		final DeviceSlot slot = activeConflict.slot();
+		activeConflict = null;
+		return startCapture(targetRow, slot);
+	}
+
+	public boolean isMirrorView() {
+		return mirrorView;
+	}
+
+	public void toggleMirrorView() {
+		mirrorView = !mirrorView;
+		dirty = true;
+	}
+
+	public String getLastCapturedSummary() {
+		return lastCapturedSummary;
+	}
+
+	public int getTotalDeviceSlotCount() {
+		return hasController2() ? 4 : 3;
+	}
+
+	public boolean isDeviceSlotOnline(DeviceSlot slot) {
+		if (slot == null || slot == DeviceSlot.ALL) {
+			return false;
+		}
+		final BMSPlayerInputProcessor input = main.getInputProcessor();
+		return switch (slot) {
+			case KEYBOARD -> input != null && input.getKeyBoardInputProcesseor() != null;
+			case CONTROLLER_1, CONTROLLER_2 -> {
+				final int devIdx = slot == DeviceSlot.CONTROLLER_1 ? 0 : 1;
+				syncActiveMode();
+				if (controllerConfigs == null || devIdx >= controllerConfigs.length || controllerConfigs[devIdx] == null) {
+					yield false;
+				}
+				final String name = getControllerName(devIdx);
+				if (name.isBlank() || input == null) {
+					yield false;
+				}
+				final BMControllerInputProcessor[] detected = input.getBMInputProcessor();
+				if (detected == null) {
+					yield false;
+				}
+				for (BMControllerInputProcessor c : detected) {
+					if (c != null && matchesControllerName(name, c.getName()) && c.isConnected()) {
+						yield true;
+					}
+				}
+				yield false;
+			}
+			case MIDI -> input != null
+					&& input.getMidiInputProcessor() != null
+					&& input.getMidiInputProcessor().hasOpenedDevices();
+			case ALL -> false;
+		};
+	}
+
+	public int getOnlineDeviceCount() {
+		int count = 0;
+		if (isDeviceSlotOnline(DeviceSlot.KEYBOARD)) {
+			count++;
+		}
+		if (isDeviceSlotOnline(DeviceSlot.CONTROLLER_1)) {
+			count++;
+		}
+		if (hasController2() && isDeviceSlotOnline(DeviceSlot.CONTROLLER_2)) {
+			count++;
+		}
+		if (isDeviceSlotOnline(DeviceSlot.MIDI)) {
+			count++;
+		}
+		return count;
+	}
+
+	public boolean hasSavedConfigForSlot(DeviceSlot slot) {
+		if (slot == null || slot == DeviceSlot.ALL || !syncActiveMode()) {
+			return false;
+		}
+		return switch (slot) {
+			case KEYBOARD -> {
+				for (int codeIdx : KEYSA[mode]) {
+					if (!formatKeyboardSlotText(codeIdx).isEmpty()) {
+						yield true;
+					}
+				}
+				yield false;
+			}
+			case CONTROLLER_1, CONTROLLER_2 -> {
+				final int devIdx = slot == DeviceSlot.CONTROLLER_1 ? 0 : 1;
+				if (controllerConfigs == null || devIdx >= controllerConfigs.length || controllerConfigs[devIdx] == null) {
+					yield false;
+				}
+				if (!getControllerName(devIdx).isBlank()) {
+					yield true;
+				}
+				for (int codeIdx : KEYSA[mode]) {
+					if (getControllerKeyAssign(devIdx, codeIdx) != -1) {
+						yield true;
+					}
+				}
+				yield false;
+			}
+			case MIDI -> {
+				for (int codeIdx : KEYSA[mode]) {
+					if (getMidiKeyAssign(codeIdx) != null) {
+						yield true;
+					}
+				}
+				yield false;
+			}
+			case ALL -> false;
+		};
 	}
 
 	public boolean isCapturingAny() {
@@ -447,6 +603,7 @@ public final class KeyConfigMenuController {
 			dirty = true;
 			return false;
 		}
+		activeConflict = null;
 		stopAllCapturesQuietly();
 		clearHardwareLatches(true);
 		selectedRow = rowIndex;
@@ -462,10 +619,11 @@ public final class KeyConfigMenuController {
 	}
 
 	public boolean cancelCapture() {
-		if (!isCapturingAny()) {
+		if (!isCapturingAny() && activeConflict == null) {
 			return false;
 		}
 		final boolean wasDeviceSelection = deviceSelectionSlot >= 0;
+		activeConflict = null;
 		stopAllCapturesQuietly();
 		suppressHeldControlKeysSafe();
 		final BMSPlayerInputProcessor input = main.getInputProcessor();
@@ -495,6 +653,12 @@ public final class KeyConfigMenuController {
 			dirty = true;
 			return false;
 		}
+		if (isClearDisabled(rowIndex, targetSlot)) {
+			setStatus(MenuI18n.t("kc.status.clearDisabledConflict"), true);
+			dirty = true;
+			return false;
+		}
+		activeConflict = null;
 		stopAllCapturesQuietly();
 		selectedRow = rowIndex;
 		final PlayModeSnapshot snapshot = PlayModeSnapshot.capture(activePlayModeConfig);
@@ -534,6 +698,7 @@ public final class KeyConfigMenuController {
 			dirty = true;
 			return false;
 		}
+		activeConflict = null;
 		stopAllCapturesQuietly();
 		final PlayModeSnapshot snapshot = PlayModeSnapshot.capture(activePlayModeConfig);
 		final Mode activeMode = MODE_HINT[mode];
@@ -593,6 +758,7 @@ public final class KeyConfigMenuController {
 			dirty = true;
 			return false;
 		}
+		activeConflict = null;
 		stopAllCapturesQuietly();
 		final String currentName = controllerConfigs[device].getName();
 		int idx = 0;
@@ -624,6 +790,7 @@ public final class KeyConfigMenuController {
 			dirty = true;
 			return false;
 		}
+		activeConflict = null;
 		stopAllCapturesQuietly();
 		final KeyBoardInputProcesseor kb = getKeyboardProcessor();
 		if (kb != null) {
@@ -872,10 +1039,12 @@ public final class KeyConfigMenuController {
 					setKeyboardOnly(keyCodeIndex, pressedKey);
 					stopAllCapturesQuietly();
 					suppressHeldControlKeysSafe();
-					persistWithRollback(
+					final String keyName = KeyConfiguration.formatKeyboardKeyName(pressedKey);
+					if (persistWithRollback(
 							() -> snapshot.restore(activePlayModeConfig),
-							MenuI18n.tf("kc.status.assigned", keyLabel, DeviceSlot.KEYBOARD.label(),
-									KeyConfiguration.formatKeyboardKeyName(pressedKey)));
+							MenuI18n.tf("kc.status.assigned", keyLabel, DeviceSlot.KEYBOARD.label(), keyName))) {
+						lastCapturedSummary = keyName + " \u00b7 " + DeviceSlot.KEYBOARD.label() + " \u00b7 " + keyLabel;
+					}
 					return true;
 				}
 			}
@@ -890,10 +1059,12 @@ public final class KeyConfigMenuController {
 					clearKeyboardOnly(keyCodeIndex);
 					setMouseScratchOnly(keyCodeIndex, scratchCode);
 					stopAllCapturesQuietly();
-					persistWithRollback(
+					final String msName = formatKeyboardSlotText(keyCodeIndex);
+					if (persistWithRollback(
 							() -> snapshot.restore(activePlayModeConfig),
-							MenuI18n.tf("kc.status.assigned", keyLabel, DeviceSlot.KEYBOARD.label(),
-									formatKeyboardSlotText(keyCodeIndex)));
+							MenuI18n.tf("kc.status.assigned", keyLabel, DeviceSlot.KEYBOARD.label(), msName))) {
+						lastCapturedSummary = msName + " \u00b7 " + DeviceSlot.KEYBOARD.label() + " \u00b7 " + keyLabel;
+					}
 					return true;
 				}
 			}
@@ -915,14 +1086,28 @@ public final class KeyConfigMenuController {
 							: captureSlot == DeviceSlot.CONTROLLER_2 ? 1 : -1;
 					final int matchedSlot = findMatchingControllerSlot(bmc.getName(), onlySlot);
 					if (matchedSlot >= 0) {
+						final int conflictRow = findControllerSlotConflictRow(matchedSlot, selectedRow, button);
+						if (conflictRow >= 0) {
+							stopAllCapturesQuietly();
+							final DeviceSlot assignedSlot = matchedSlot == 0 ? DeviceSlot.CONTROLLER_1 : DeviceSlot.CONTROLLER_2;
+							final String btnName = BMControllerInputProcessor.BMKeys.toString(button);
+							activeConflict = new CaptureConflict(
+									selectedRow, assignedSlot, button, btnName, conflictRow, KEYS[mode][conflictRow]);
+							setStatus(MenuI18n.tf("kc.status.captureConflict",
+									assignedSlot.label(), btnName, KEYS[mode][conflictRow]), true);
+							dirty = true;
+							return true;
+						}
 						final PlayModeSnapshot snapshot = PlayModeSnapshot.capture(activePlayModeConfig);
 						setControllerSlotOnly(matchedSlot, keyCodeIndex, button);
 						stopAllCapturesQuietly();
 						final DeviceSlot assignedSlot = matchedSlot == 0 ? DeviceSlot.CONTROLLER_1 : DeviceSlot.CONTROLLER_2;
-						persistWithRollback(
+						final String btnName = BMControllerInputProcessor.BMKeys.toString(button);
+						if (persistWithRollback(
 								() -> snapshot.restore(activePlayModeConfig),
-								MenuI18n.tf("kc.status.assigned", keyLabel, assignedSlot.label(),
-										BMControllerInputProcessor.BMKeys.toString(button)));
+								MenuI18n.tf("kc.status.assigned", keyLabel, assignedSlot.label(), btnName))) {
+							lastCapturedSummary = btnName + " \u00b7 " + assignedSlot.label() + " \u00b7 " + keyLabel;
+						}
 						return true;
 					}
 					if (onlySlot >= 0) {
@@ -943,9 +1128,12 @@ public final class KeyConfigMenuController {
 					final PlayModeSnapshot snapshot = PlayModeSnapshot.capture(activePlayModeConfig);
 					setMidiOnly(keyCodeIndex, midiKey);
 					stopAllCapturesQuietly();
-					persistWithRollback(
+					final String midiName = midiKey.toString();
+					if (persistWithRollback(
 							() -> snapshot.restore(activePlayModeConfig),
-							MenuI18n.tf("kc.status.assigned", keyLabel, DeviceSlot.MIDI.label(), midiKey.toString()));
+							MenuI18n.tf("kc.status.assigned", keyLabel, DeviceSlot.MIDI.label(), midiName))) {
+						lastCapturedSummary = midiName + " \u00b7 " + DeviceSlot.MIDI.label() + " \u00b7 " + keyLabel;
+					}
 					return true;
 				}
 			}
@@ -1218,6 +1406,20 @@ public final class KeyConfigMenuController {
 			}
 			if (controllerConfigs[slot] != null && deviceName.equals(controllerConfigs[slot].getName())) {
 				return slot;
+			}
+		}
+		return -1;
+	}
+
+	private int findControllerSlotConflictRow(int matchedSlot, int targetRow, int button) {
+		final int[] assigns = KEYSA[mode];
+		for (int r = 0; r < assigns.length; r++) {
+			if (r == targetRow) {
+				continue;
+			}
+			final int existing = getControllerKeyAssign(matchedSlot, assigns[r]);
+			if (existing >= 0 && existing == button) {
+				return r;
 			}
 		}
 		return -1;
@@ -1528,6 +1730,18 @@ public final class KeyConfigMenuController {
 
 	private static String displayDeviceName(String name) {
 		return name == null ? "" : name.replace('\r', ' ').replace('\n', ' ');
+	}
+
+	private static boolean matchesControllerName(String configured, String detected) {
+		if (configured == null || detected == null) {
+			return false;
+		}
+		if (configured.equals(detected)) {
+			return true;
+		}
+		return configured.equals(new String(
+				detected.getBytes(java.nio.charset.Charset.forName("EUC_JP")),
+				java.nio.charset.StandardCharsets.UTF_8));
 	}
 
 	private void setStatus(String message, boolean error) {

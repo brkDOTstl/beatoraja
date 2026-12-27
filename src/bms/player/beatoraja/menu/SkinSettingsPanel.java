@@ -9,6 +9,7 @@ import com.badlogic.gdx.Gdx;
 import static bms.player.beatoraja.menu.MenuTheme.*;
 import bms.player.beatoraja.menu.MenuTheme.Symbol;
 import com.badlogic.gdx.graphics.Color;
+import com.badlogic.gdx.graphics.g2d.Batch;
 import com.badlogic.gdx.graphics.g2d.BitmapFont;
 import com.badlogic.gdx.math.Vector2;
 import com.badlogic.gdx.scenes.scene2d.Actor;
@@ -60,6 +61,11 @@ public final class SkinSettingsPanel {
 	private final SkinSettingsController controller;
 	private final Runnable onBack, onClose;
 	private Consumer<Boolean> numericEditStateListener;
+	private Consumer<Float> liveScaleListener;
+	private Runnable scaleCommittedListener;
+	private boolean cornerScalingActive;
+	private TextButton activeCloseButton;
+	private TextButton activeResetLayoutButton;
 	private final Table root = new Table() {
 		@Override
 		public void act(float delta) {
@@ -73,9 +79,21 @@ public final class SkinSettingsPanel {
 		}
 
 		@Override
+		public void draw(Batch batch, float parentAlpha) {
+			super.draw(batch, parentAlpha);
+			if (theme != null && theme.resizeCornerGrip != null) {
+				final float alpha = 0.72f * parentAlpha * getColor().a;
+				batch.setColor(theme.cMuted.r, theme.cMuted.g, theme.cMuted.b, alpha);
+				theme.resizeCornerGrip.draw(batch, getX() + getWidth() - 14f, getY() + 4f, 10f, 10f);
+				batch.setColor(Color.WHITE);
+			}
+		}
+
+		@Override
 		public void setVisible(boolean visible) {
 			super.setVisible(visible);
 			if (!visible) {
+				cornerScalingActive = false;
 				closeDropdown();
 				cancelTransition();
 			}
@@ -84,6 +102,7 @@ public final class SkinSettingsPanel {
 		@Override
 		protected void setStage(Stage stage) {
 			if (stage == null) {
+				cornerScalingActive = false;
 				closeDropdown();
 				cancelTransition();
 			}
@@ -123,11 +142,124 @@ public final class SkinSettingsPanel {
 		this.smallTextStyle = new Label.LabelStyle(theme.small, theme.cText);
 		this.onBack = onBack != null ? onBack : () -> {};
 		this.onClose = onClose != null ? onClose : () -> {};
+		root.setTouchable(Touchable.enabled);
 		root.setBackground(theme.cardBg);
 		contentFrame.top().left().pad(12f, 14f, 12f, 14f);
 		root.add(contentFrame).grow();
 		root.setSize(controller.getPanelWidth(), controller.getPanelHeight());
 		root.setPosition(controller.getPanelX(), controller.getPanelY());
+		attachResizeAndScaleGestures();
+	}
+
+	private void attachResizeAndScaleGestures() {
+		FloatingPanelLayout.attachResizeAndScaleListener(root, new FloatingPanelLayout.GestureHost() {
+			@Override
+			public float getPanelX() {
+				return controller.getPanelX();
+			}
+
+			@Override
+			public float getPanelY() {
+				return controller.getPanelY();
+			}
+
+			@Override
+			public float getPanelWidth() {
+				return controller.getPanelWidth();
+			}
+
+			@Override
+			public float getPanelHeight() {
+				return controller.getPanelHeight();
+			}
+
+			@Override
+			public float getUserScale() {
+				return controller.getPanelScale();
+			}
+
+			@Override
+			public int getLogicalViewportWidth() {
+				if (Gdx.graphics != null && Gdx.graphics.getWidth() > 0) {
+					return Gdx.graphics.getWidth();
+				}
+				return Math.max(1, Math.round(resolveViewportWidth()));
+			}
+
+			@Override
+			public int getLogicalViewportHeight() {
+				if (Gdx.graphics != null && Gdx.graphics.getHeight() > 0) {
+					return Gdx.graphics.getHeight();
+				}
+				return Math.max(1, Math.round(resolveViewportHeight()));
+			}
+
+			@Override
+			public boolean isProtectedTarget(Actor target) {
+				return isDescendant(target, activeCloseButton) || isDescendant(target, activeResetLayoutButton);
+			}
+
+			@Override
+			public void onGestureStart(FloatingPanelLayout.Handle handle) {
+				closeDropdown();
+				MenuWidgets.cancelAllNumericEdits();
+				if (handle.isCorner()) {
+					cornerScalingActive = true;
+				}
+				root.toFront();
+			}
+
+			@Override
+			public void onEdgeResized(float newX, float newY, float newW, float newH, float worldW, float worldH) {
+				controller.setUserPanelBounds(newX, newY, newW, newH, worldW, worldH);
+				root.setBounds(controller.getPanelX(), controller.getPanelY(),
+						controller.getPanelWidth(), controller.getPanelHeight());
+				root.invalidateHierarchy();
+				root.validate();
+			}
+
+			@Override
+			public void onLiveScaled(float newUserScale, float newEffScale,
+					float newX, float newY, float newWorldW, float newWorldH) {
+				controller.setPanelScale(newUserScale);
+				controller.setPanelPosition(newX, newY, newWorldW, newWorldH);
+				lastViewportWidth = newWorldW;
+				lastViewportHeight = newWorldH;
+				if (liveScaleListener != null) {
+					liveScaleListener.accept(newEffScale);
+				}
+				if (transitionCurtain != null) {
+					transitionCurtain.setBounds(0f, 0f, newWorldW, newWorldH);
+				}
+				root.setPosition(controller.getPanelX(), controller.getPanelY());
+			}
+
+			@Override
+			public void onGestureEnd(FloatingPanelLayout.Handle handle, boolean scaleChanged) {
+				cornerScalingActive = false;
+				controller.commitPanelLayout();
+				if (handle.isCorner() && scaleChanged) {
+					if (scaleCommittedListener != null) {
+						scaleCommittedListener.run();
+					}
+				} else if (handle.isEdge()) {
+					rebuild();
+				}
+			}
+		});
+	}
+
+	private static boolean isDescendant(Actor target, Actor ancestor) {
+		return target != null && ancestor != null && (target == ancestor || target.isDescendantOf(ancestor));
+	}
+
+	void setScaleCallbacks(Consumer<Float> onLiveScaleChanged, Runnable onScaleCommitted) {
+		this.liveScaleListener = onLiveScaleChanged;
+		this.scaleCommittedListener = onScaleCommitted;
+	}
+
+	boolean isCornerScaling() {
+		return cornerScalingActive;
 	}
 
 	public Actor getRootActor() {
@@ -236,6 +368,7 @@ public final class SkinSettingsPanel {
 		this.theme = nextTheme;
 		this.smallTextStyle = new Label.LabelStyle(theme.small, theme.cText);
 		closeDropdown();
+		root.setTouchable(Touchable.enabled);
 		root.setBackground(theme.cardBg);
 		if (transitionCurtain != null) {
 			refreshTransitionCurtainVisual();
@@ -262,26 +395,35 @@ public final class SkinSettingsPanel {
 		if (transitionCurtain != null) {
 			transitionCurtain.setBounds(0f, 0f, lastViewportWidth, lastViewportHeight);
 		}
-		final float targetW = Math.min(SkinSettingsController.DEFAULT_PANEL_WIDTH, Math.max(300f, lastViewportWidth - 20f));
-		final float targetH = Math.min(preferredHeight, Math.max(260f, lastViewportHeight - 20f));
-		controller.setPanelSize(targetW, targetH);
-		controller.clampToViewport(lastViewportWidth, lastViewportHeight);
+		controller.applyViewportLayout(
+				lastViewportWidth,
+				lastViewportHeight,
+				SkinSettingsController.DEFAULT_PANEL_WIDTH,
+				preferredHeight);
 		root.setSize(controller.getPanelWidth(), controller.getPanelHeight());
 		root.setPosition(controller.getPanelX(), controller.getPanelY());
 	}
 
 	public void rebuild() {
+		rebuild(true);
+	}
+
+	private void rebuild(boolean preserveTop) {
 		closeDropdown();
 		MenuWidgets.cancelAllNumericEdits();
 		this.smallTextStyle = new Label.LabelStyle(theme.small, theme.cText);
 		final float savedScrollY = activeScrollPane != null ? activeScrollPane.getScrollY() : 0f;
+		final boolean narrow = controller.getPanelWidth() < 340f;
+		final boolean shortPanel = controller.getPanelHeight() < 260f;
+		root.setTouchable(Touchable.enabled);
 		root.setBackground(theme.cardBg);
 		contentFrame.clearChildren();
-		contentFrame.defaults().growX().spaceBottom(8f);
+		contentFrame.pad(shortPanel ? 8f : 12f, narrow ? 10f : 14f, shortPanel ? 8f : 12f, narrow ? 10f : 14f);
+		contentFrame.defaults().growX().spaceBottom(shortPanel ? 4f : 8f);
 
 		// 1. Draggable Stitch E/F header (eyebrow pills + title + rounded close)
 		final Table titleBar = new Table();
-		titleBar.pad(0f, 0f, 8f, 0f);
+		titleBar.pad(0f, 0f, shortPanel ? 4f : 8f, 0f);
 		titleBar.setTouchable(Touchable.enabled);
 
 		final Table headerLeft = new Table();
@@ -290,7 +432,9 @@ public final class SkinSettingsPanel {
 
 		final Table eyebrow = new Table();
 		eyebrow.left();
-		eyebrow.add(tagPill("FLOATING", theme.tagKicker, theme.kicker)).spaceRight(6f);
+		if (!narrow) {
+			eyebrow.add(tagPill("FLOATING", theme.tagKicker, theme.kicker)).spaceRight(6f);
+		}
 		if (controller.isSwitchingToDifferentSkin()) {
 			eyebrow.add(statusCapsule(theme.capsuleWarn, theme.cGold,
 					MenuI18n.t("skin.ui.pendingSkin"), theme.hint)).spaceRight(6f);
@@ -300,7 +444,7 @@ public final class SkinSettingsPanel {
 		}
 		final Label screenInfo = truncate(controller.getScreenLabel() + " · " + controller.getSideLabel(), theme.faint);
 		eyebrow.add(screenInfo).minWidth(0f).growX().left();
-		headerLeft.add(eyebrow).left().growX().spaceBottom(4f).row();
+		headerLeft.add(eyebrow).left().growX().spaceBottom(shortPanel ? 2f : 4f).row();
 
 		final Table titleRow = new Table();
 		titleRow.left();
@@ -308,13 +452,40 @@ public final class SkinSettingsPanel {
 		titleRow.add(truncate(MenuI18n.t("skin.ui.title"), theme.title)).minWidth(0f).growX().left();
 		headerLeft.add(titleRow).left().growX();
 
+		final TextButton resetLayoutBtn = button(MenuI18n.t("floating.ui.resetLayout"), theme.quiet, () -> {
+			closeDropdown();
+			final int logicalW = Gdx.graphics != null && Gdx.graphics.getWidth() > 0
+					? Gdx.graphics.getWidth()
+					: Math.max(1, Math.round(resolveViewportWidth()));
+			final int logicalH = Gdx.graphics != null && Gdx.graphics.getHeight() > 0
+					? Gdx.graphics.getHeight()
+					: Math.max(1, Math.round(resolveViewportHeight()));
+			final float baseScale = FloatingPanelLayout.baseFloatingScale(logicalW, logicalH);
+			final float resetWorldW = logicalW / baseScale;
+			final float resetWorldH = logicalH / baseScale;
+			controller.resetPanelLayout(resetWorldW, resetWorldH);
+			lastViewportWidth = resetWorldW;
+			lastViewportHeight = resetWorldH;
+			if (liveScaleListener != null) {
+				liveScaleListener.accept(baseScale);
+			}
+			if (scaleCommittedListener != null) {
+				scaleCommittedListener.run();
+			}
+			rebuild(false);
+		});
+		resetLayoutBtn.setName("SKIN_RESET_LAYOUT");
+		resetLayoutBtn.pad(2f, narrow ? 6f : 8f, 2f, narrow ? 6f : 8f);
 		final TextButton closeButton = button("×", theme.miniIconBtn, () -> {
 			closeDropdown();
 			cancelTransition();
 			onClose.run();
 		});
-		titleBar.add(headerLeft).growX().minWidth(0f).left().spaceRight(8f);
-		titleBar.add(closeButton).size(28f, 28f).top().right();
+		activeResetLayoutButton = resetLayoutBtn;
+		activeCloseButton = closeButton;
+		titleBar.add(headerLeft).growX().minWidth(0f).left().spaceRight(6f);
+		titleBar.add(resetLayoutBtn).height(26f).top().right().spaceRight(4f);
+		titleBar.add(closeButton).size(26f, 26f).top().right();
 
 		titleBar.addListener(new InputListener() {
 			private float lastStageX;
@@ -324,7 +495,7 @@ public final class SkinSettingsPanel {
 			@Override
 			public boolean touchDown(InputEvent event, float x, float y, int pointer, int button) {
 				final Actor target = event.getTarget();
-				if (target != null && (target == closeButton || target.isDescendantOf(closeButton))) {
+				if (isDescendant(target, closeButton) || isDescendant(target, resetLayoutBtn)) {
 					dragging = false;
 					return false;
 				}
@@ -333,6 +504,7 @@ public final class SkinSettingsPanel {
 				lastStageY = event.getStageY();
 				dragging = true;
 				root.toFront();
+				event.stop();
 				return true;
 			}
 
@@ -351,11 +523,16 @@ public final class SkinSettingsPanel {
 				final float vpH = resolveViewportHeight();
 				controller.dragBy(dx, dy, vpW, vpH);
 				root.setPosition(controller.getPanelX(), controller.getPanelY());
+				event.stop();
 			}
 
 			@Override
 			public void touchUp(InputEvent event, float x, float y, int pointer, int button) {
-				dragging = false;
+				if (dragging) {
+					dragging = false;
+					controller.commitPanelLayout();
+					event.stop();
+				}
 			}
 		});
 		contentFrame.add(titleBar).growX().spaceBottom(0f).row();
@@ -401,13 +578,13 @@ public final class SkinSettingsPanel {
 		scroll.setScrollingDisabled(true, false);
 		scroll.setFadeScrollBars(false);
 		scroll.setOverscroll(false, false);
-		contentFrame.add(scroll).grow().minHeight(120f).spaceBottom(0f).row();
+		contentFrame.add(scroll).grow().minHeight(0f).spaceBottom(0f).row();
 		activeScrollPane = scroll;
 
 		// 3. Footer (hairline divider + optional status + Revert / Menu / primary Apply)
-		addHairline(contentFrame, 8f, 8f);
+		addHairline(contentFrame, shortPanel ? 4f : 8f, shortPanel ? 4f : 8f);
 		final Table footer = new Table();
-		footer.defaults().growX().spaceBottom(6f);
+		footer.defaults().growX().spaceBottom(shortPanel ? 4f : 6f);
 
 		final String status = controller.getStatusMessage();
 		if (status != null && !status.isEmpty()) {
@@ -434,16 +611,29 @@ public final class SkinSettingsPanel {
 				theme.primarySmall, this::requestAnimatedApply);
 		applyBtn.setName("SKIN_APPLY");
 
-		actions.add(revertBtn).height(30f).minWidth(74f).left();
-		actions.add().growX();
-		actions.add(backBtn).height(30f).minWidth(70f).spaceRight(8f);
-		actions.add(applyBtn).height(30f).minWidth(92f).right();
+		for (TextButton actionBtn : new TextButton[] { revertBtn, backBtn, applyBtn }) {
+			actionBtn.pad(2f, narrow ? 6f : 10f, 2f, narrow ? 6f : 10f);
+			actionBtn.getLabel().setEllipsis(true);
+			actionBtn.getLabelCell().minWidth(0f);
+		}
+		final float btnH = shortPanel ? 26f : 30f;
+		if (narrow) {
+			actions.add(revertBtn).height(btnH).minWidth(54f).maxWidth(80f).left();
+			actions.add().growX().minWidth(4f);
+			actions.add(backBtn).height(btnH).minWidth(50f).maxWidth(76f).spaceRight(4f);
+			actions.add(applyBtn).height(btnH).minWidth(68f).maxWidth(104f).right();
+		} else {
+			actions.add(revertBtn).height(btnH).minWidth(74f).left();
+			actions.add().growX();
+			actions.add(backBtn).height(btnH).minWidth(70f).spaceRight(8f);
+			actions.add(applyBtn).height(btnH).minWidth(92f).right();
+		}
 		footer.add(actions).growX().spaceBottom(0f);
 
 		contentFrame.add(footer).growX().spaceBottom(0f);
 
-		// Short skins and the switch preview do not need a full-height empty panel.
-		final float availableWidth = Math.max(260f, controller.getPanelWidth() - 36f);
+		// Short skins and the switch preview do not need a full-height empty panel unless user resized explicitly.
+		final float availableWidth = Math.max(220f, controller.getPanelWidth() - 36f);
 		body.setWidth(availableWidth);
 		body.validate();
 		footer.setWidth(availableWidth);
@@ -451,9 +641,13 @@ public final class SkinSettingsPanel {
 		preferredHeight = Math.min(SkinSettingsController.DEFAULT_PANEL_HEIGHT,
 				Math.max(268f, 64f + titleBar.getPrefHeight() + footer.getPrefHeight() + body.getPrefHeight()));
 		final float oldTop = controller.getPanelY() + controller.getPanelHeight();
-		clampToViewport(resolveViewportWidth(), resolveViewportHeight());
-		controller.dragBy(0f, oldTop - controller.getPanelY() - controller.getPanelHeight(),
-				resolveViewportWidth(), resolveViewportHeight());
+		final float vpW = resolveViewportWidth();
+		final float vpH = resolveViewportHeight();
+		clampToViewport(vpW, vpH);
+		if (preserveTop && !controller.hasUserSize()) {
+			controller.adjustPositionWithoutUserPin(0f, oldTop - controller.getPanelY() - controller.getPanelHeight(), vpW, vpH);
+		}
+		root.setSize(controller.getPanelWidth(), controller.getPanelHeight());
 		root.setPosition(controller.getPanelX(), controller.getPanelY());
 		root.validate();
 		if (savedScrollY > 0f) {
@@ -622,7 +816,8 @@ public final class SkinSettingsPanel {
 					row.selectedIndex(),
 					optIdx -> controller.selectOption(rowIndex, optIdx));
 
-			line.add(nameLabel).width(132f).left().minWidth(0f).spaceRight(4f);
+			final float nameW = Math.max(76f, Math.min(132f, (controller.getPanelWidth() - 36f) * 0.34f));
+			line.add(nameLabel).width(nameW).left().minWidth(0f).spaceRight(4f);
 			line.add(button("<", theme.miniIconBtn, () -> {
 				controller.stepOption(rowIndex, -1);
 				rebuild();
@@ -662,7 +857,8 @@ public final class SkinSettingsPanel {
 					row.selectedIndex(),
 					choiceIdx -> controller.selectFile(rowIndex, choiceIdx));
 
-			line.add(nameLabel).width(132f).left().minWidth(0f).spaceRight(4f);
+			final float nameW = Math.max(76f, Math.min(132f, (controller.getPanelWidth() - 36f) * 0.34f));
+			line.add(nameLabel).width(nameW).left().minWidth(0f).spaceRight(4f);
 			line.add(button("<", theme.miniIconBtn, () -> {
 				controller.stepFile(rowIndex, -1);
 				rebuild();

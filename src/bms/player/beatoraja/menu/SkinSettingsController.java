@@ -12,12 +12,14 @@ import java.util.Objects;
 import java.util.function.IntFunction;
 import java.util.function.Supplier;
 
+import bms.player.beatoraja.Config;
 import bms.player.beatoraja.MainController;
 import bms.player.beatoraja.MainState;
 import bms.player.beatoraja.PlaySide;
 import bms.player.beatoraja.PlayerConfig;
 import bms.player.beatoraja.SkinConfig;
 import bms.player.beatoraja.play.BMSPlayer;
+import bms.player.beatoraja.preview.PreviewGuard;
 import bms.player.beatoraja.result.CourseResult;
 import bms.player.beatoraja.result.MusicResult;
 import bms.player.beatoraja.select.MusicSelector;
@@ -240,6 +242,7 @@ public final class SkinSettingsController {
 
 	private final Supplier<MainState> stateSupplier;
 	private final Supplier<PlayerConfig> playerSupplier;
+	private final Supplier<Config> configSupplier;
 	private final Supplier<List<SkinHeader>> skinChoicesSupplier;
 	private final IntFunction<SkinOffset> liveOffsetLookup;
 
@@ -263,15 +266,27 @@ public final class SkinSettingsController {
 	private boolean statusError;
 	private ApplyTimingReport lastApplyTiming;
 
-	private float panelX = 24f;
-	private float panelY = 60f;
+	private static final float DEFAULT_PANEL_X = 24f;
+	private static final float DEFAULT_PANEL_Y = 60f;
+
+	private float panelX = DEFAULT_PANEL_X;
+	private float panelY = DEFAULT_PANEL_Y;
 	private float panelWidth = DEFAULT_PANEL_WIDTH;
 	private float panelHeight = DEFAULT_PANEL_HEIGHT;
+	private float panelScale = FloatingPanelLayout.DEFAULT_USER_SCALE;
+	private float preferredPanelX = DEFAULT_PANEL_X;
+	private float preferredPanelY = DEFAULT_PANEL_Y;
+	private float preferredPanelWidth = DEFAULT_PANEL_WIDTH;
+	private float preferredPanelHeight = DEFAULT_PANEL_HEIGHT;
+	private boolean hasUserPosition;
+	private boolean hasUserSize;
+	private PlayerConfig loadedLayoutProfile;
 
 	public SkinSettingsController(MainController main) {
 		this(
 				Objects.requireNonNull(main, "main")::getCurrentState,
 				main::getPlayerConfig,
+				main::getConfig,
 				() -> {
 					final MainState current = main.getCurrentState();
 					return current != null ? current.menuSkinChoices() : List.of();
@@ -286,6 +301,7 @@ public final class SkinSettingsController {
 		this(
 				Objects.requireNonNull(main, "main")::getCurrentState,
 				main::getPlayerConfig,
+				main::getConfig,
 				skinChoicesSupplier,
 				liveOffsetLookup);
 	}
@@ -295,10 +311,21 @@ public final class SkinSettingsController {
 			Supplier<PlayerConfig> playerSupplier,
 			Supplier<List<SkinHeader>> skinChoicesSupplier,
 			IntFunction<SkinOffset> liveOffsetLookup) {
+		this(stateSupplier, playerSupplier, null, skinChoicesSupplier, liveOffsetLookup);
+	}
+
+	private SkinSettingsController(
+			Supplier<MainState> stateSupplier,
+			Supplier<PlayerConfig> playerSupplier,
+			Supplier<Config> configSupplier,
+			Supplier<List<SkinHeader>> skinChoicesSupplier,
+			IntFunction<SkinOffset> liveOffsetLookup) {
 		this.stateSupplier = Objects.requireNonNull(stateSupplier, "stateSupplier");
 		this.playerSupplier = Objects.requireNonNull(playerSupplier, "playerSupplier");
+		this.configSupplier = configSupplier;
 		this.skinChoicesSupplier = skinChoicesSupplier != null ? skinChoicesSupplier : List::of;
 		this.liveOffsetLookup = liveOffsetLookup != null ? liveOffsetLookup : id -> null;
+		loadLayoutFromProfileIfNeeded();
 	}
 
 	/**
@@ -333,6 +360,7 @@ public final class SkinSettingsController {
 		activeSkinPath = resolveActiveSkinPath();
 		baseProperty = resolveBaseProperty();
 		clearStatus();
+		loadLayoutFromProfileIfNeeded();
 
 		if (boundState == null || !boundState.canSwitchSkinFromMenu() || boundSkin == null) {
 			setStatus(MenuI18n.t("skin.status.unsupported"), true);
@@ -677,6 +705,26 @@ public final class SkinSettingsController {
 		return panelHeight;
 	}
 
+	public float getPanelScale() {
+		loadLayoutFromProfileIfNeeded();
+		return panelScale;
+	}
+
+	public boolean hasUserPosition() {
+		loadLayoutFromProfileIfNeeded();
+		return hasUserPosition;
+	}
+
+	public boolean hasUserSize() {
+		loadLayoutFromProfileIfNeeded();
+		return hasUserSize;
+	}
+
+	public void setPanelScale(float scale) {
+		loadLayoutFromProfileIfNeeded();
+		panelScale = FloatingPanelLayout.clampUserScale(scale);
+	}
+
 	public void setPanelSize(float width, float height) {
 		if (Float.isFinite(width) && width > 0f) {
 			panelWidth = width;
@@ -684,6 +732,91 @@ public final class SkinSettingsController {
 		if (Float.isFinite(height) && height > 0f) {
 			panelHeight = height;
 		}
+	}
+
+	public void setPanelPosition(float x, float y, float viewportWidth, float viewportHeight) {
+		loadLayoutFromProfileIfNeeded();
+		if (Float.isFinite(x)) {
+			panelX = x;
+		}
+		if (Float.isFinite(y)) {
+			panelY = y;
+		}
+		clampToViewport(viewportWidth, viewportHeight);
+		preferredPanelX = panelX;
+		preferredPanelY = panelY;
+		hasUserPosition = true;
+	}
+
+	public void setUserPanelBounds(float x, float y, float width, float height,
+			float viewportWidth, float viewportHeight) {
+		loadLayoutFromProfileIfNeeded();
+		panelWidth = FloatingPanelLayout.clampWidth(width, viewportWidth);
+		panelHeight = FloatingPanelLayout.clampHeight(height, viewportHeight);
+		panelX = FloatingPanelLayout.clampX(x, panelWidth, viewportWidth);
+		panelY = FloatingPanelLayout.clampY(y, panelHeight, viewportHeight);
+		preferredPanelX = panelX;
+		preferredPanelY = panelY;
+		preferredPanelWidth = panelWidth;
+		preferredPanelHeight = panelHeight;
+		hasUserPosition = true;
+		hasUserSize = true;
+	}
+
+	/**
+	 * Applies persisted or default geometry clamped to the current viewport WITHOUT overwriting
+	 * stored preferred coordinates across temporary window shrinks ({@code 3840 -> 640 -> 3840}).
+	 */
+	public void applyViewportLayout(float viewportWidth, float viewportHeight,
+			float defaultWidth, float defaultHeight) {
+		loadLayoutFromProfileIfNeeded();
+		final float targetW = hasUserSize ? preferredPanelWidth : defaultWidth;
+		final float targetH = hasUserSize ? preferredPanelHeight : defaultHeight;
+		panelWidth = FloatingPanelLayout.clampWidth(targetW, viewportWidth);
+		panelHeight = FloatingPanelLayout.clampHeight(targetH, viewportHeight);
+		panelX = hasUserPosition ? preferredPanelX : DEFAULT_PANEL_X;
+		panelY = hasUserPosition ? preferredPanelY : DEFAULT_PANEL_Y;
+		clampToViewport(viewportWidth, viewportHeight);
+	}
+
+	public void commitPanelLayout() {
+		loadLayoutFromProfileIfNeeded();
+		final PlayerConfig profile = playerSupplier.get();
+		if (profile == null) {
+			return;
+		}
+		final FloatingPanelLayout.FloatingPanelPrefs prefs = profile.getSkinPanelLayout();
+		prefs.setX(preferredPanelX);
+		prefs.setY(preferredPanelY);
+		prefs.setWidth(preferredPanelWidth);
+		prefs.setHeight(preferredPanelHeight);
+		prefs.setScale(panelScale);
+		prefs.setHasPosition(hasUserPosition);
+		prefs.setHasSize(hasUserSize);
+		prefs.validate();
+		persistProfileLayout(profile);
+	}
+
+	public void resetPanelLayout(float viewportWidth, float viewportHeight) {
+		panelX = DEFAULT_PANEL_X;
+		panelY = DEFAULT_PANEL_Y;
+		panelWidth = DEFAULT_PANEL_WIDTH;
+		panelHeight = DEFAULT_PANEL_HEIGHT;
+		panelScale = FloatingPanelLayout.DEFAULT_USER_SCALE;
+		preferredPanelX = DEFAULT_PANEL_X;
+		preferredPanelY = DEFAULT_PANEL_Y;
+		preferredPanelWidth = DEFAULT_PANEL_WIDTH;
+		preferredPanelHeight = DEFAULT_PANEL_HEIGHT;
+		hasUserPosition = false;
+		hasUserSize = false;
+		applyViewportLayout(viewportWidth, viewportHeight, DEFAULT_PANEL_WIDTH, DEFAULT_PANEL_HEIGHT);
+		final PlayerConfig profile = playerSupplier.get();
+		if (profile != null) {
+			loadedLayoutProfile = profile;
+			profile.getSkinPanelLayout().reset();
+			persistProfileLayout(profile);
+		}
+		setStatus(MenuI18n.t("floating.status.layoutReset"), false);
 	}
 
 	public void clampToViewport(float viewportWidth, float viewportHeight) {
@@ -705,6 +838,57 @@ public final class SkinSettingsController {
 			panelY += dy;
 		}
 		clampToViewport(viewportWidth, viewportHeight);
+		preferredPanelX = panelX;
+		preferredPanelY = panelY;
+		hasUserPosition = true;
+	}
+
+	void adjustPositionWithoutUserPin(float dx, float dy, float viewportWidth, float viewportHeight) {
+		if (Float.isFinite(dx)) {
+			panelX += dx;
+		}
+		if (Float.isFinite(dy)) {
+			panelY += dy;
+		}
+		clampToViewport(viewportWidth, viewportHeight);
+		if (hasUserPosition) {
+			preferredPanelX = panelX;
+			preferredPanelY = panelY;
+		}
+	}
+
+	private void loadLayoutFromProfileIfNeeded() {
+		final PlayerConfig profile = playerSupplier.get();
+		if (profile == null || profile == loadedLayoutProfile) {
+			return;
+		}
+		loadedLayoutProfile = profile;
+		final FloatingPanelLayout.FloatingPanelPrefs prefs = profile.getSkinPanelLayout();
+		prefs.validate();
+		panelScale = prefs.getScale();
+		hasUserPosition = prefs.isHasPosition();
+		hasUserSize = prefs.isHasSize();
+		preferredPanelX = hasUserPosition ? prefs.getX() : DEFAULT_PANEL_X;
+		preferredPanelY = hasUserPosition ? prefs.getY() : DEFAULT_PANEL_Y;
+		preferredPanelWidth = hasUserSize ? prefs.getWidth() : DEFAULT_PANEL_WIDTH;
+		preferredPanelHeight = hasUserSize ? prefs.getHeight() : DEFAULT_PANEL_HEIGHT;
+		panelX = preferredPanelX;
+		panelY = preferredPanelY;
+		panelWidth = preferredPanelWidth;
+		panelHeight = preferredPanelHeight;
+	}
+
+	private void persistProfileLayout(PlayerConfig profile) {
+		if (profile == null || PreviewGuard.blocks("player config write")) {
+			return;
+		}
+		Config cfg = configSupplier != null ? configSupplier.get() : null;
+		if (cfg == null && boundState != null && boundState.resource != null) {
+			cfg = boundState.resource.getConfig();
+		}
+		if (cfg != null && cfg.getPlayerpath() != null) {
+			PlayerConfig.writeWithResult(cfg.getPlayerpath(), profile);
+		}
 	}
 
 	// ---- Internal Helpers ----------------------------------------------------------------------

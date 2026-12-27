@@ -9,6 +9,7 @@ import java.util.function.Supplier;
 
 import com.badlogic.gdx.Gdx;
 import com.badlogic.gdx.graphics.Color;
+import com.badlogic.gdx.graphics.g2d.Batch;
 import com.badlogic.gdx.graphics.g2d.BitmapFont;
 import com.badlogic.gdx.graphics.g2d.GlyphLayout;
 import com.badlogic.gdx.math.Matrix4;
@@ -49,6 +50,10 @@ public final class HotkeyMenuOverlay implements Disposable {
 	private MenuTheme lightTheme;
 	private MenuTheme theme;
 	private float bakedRasterScale = 1f;
+	private float activeViewportScale = 1f;
+	private boolean cornerScalingActive;
+	private TextButton activeCloseButton;
+	private TextButton activeResetLayoutButton;
 
 	private final Table root;
 	private final Table contentFrame;
@@ -81,8 +86,20 @@ public final class HotkeyMenuOverlay implements Disposable {
 		this.lastBuiltLightTheme = isLightThemeActive();
 		this.theme = lastBuiltLightTheme ? lightTheme : darkTheme;
 
-		this.root = new Table();
+		this.root = new Table() {
+			@Override
+			public void draw(Batch batch, float parentAlpha) {
+				super.draw(batch, parentAlpha);
+				if (theme != null && theme.resizeCornerGrip != null) {
+					final float alpha = 0.72f * parentAlpha * getColor().a;
+					batch.setColor(theme.cMuted.r, theme.cMuted.g, theme.cMuted.b, alpha);
+					theme.resizeCornerGrip.draw(batch, getX() + getWidth() - 14f, getY() + 4f, 10f, 10f);
+					batch.setColor(Color.WHITE);
+				}
+			}
+		};
 		this.root.setFillParent(false);
+		this.root.setTouchable(Touchable.enabled);
 		this.root.setBackground(theme.cardBg);
 
 		this.contentFrame = new Table();
@@ -92,9 +109,114 @@ public final class HotkeyMenuOverlay implements Disposable {
 		this.root.setSize(controller.getPanelWidth(), controller.getPanelHeight());
 		this.root.setPosition(controller.getPanelX(), controller.getPanelY());
 		this.stage.addActor(root);
+		attachResizeAndScaleGestures();
 	}
 
-	private static float currentRasterScale() {
+	private void attachResizeAndScaleGestures() {
+		FloatingPanelLayout.attachResizeAndScaleListener(root, new FloatingPanelLayout.GestureHost() {
+			@Override
+			public float getPanelX() {
+				return controller.getPanelX();
+			}
+
+			@Override
+			public float getPanelY() {
+				return controller.getPanelY();
+			}
+
+			@Override
+			public float getPanelWidth() {
+				return controller.getPanelWidth();
+			}
+
+			@Override
+			public float getPanelHeight() {
+				return controller.getPanelHeight();
+			}
+
+			@Override
+			public float getUserScale() {
+				return controller.getPanelScale();
+			}
+
+			@Override
+			public int getLogicalViewportWidth() {
+				if (Gdx.graphics != null && Gdx.graphics.getWidth() > 0) {
+					return Gdx.graphics.getWidth();
+				}
+				return Math.max(1, lastViewportWidth > 0 ? lastViewportWidth : Math.round(stage.getWidth()));
+			}
+
+			@Override
+			public int getLogicalViewportHeight() {
+				if (Gdx.graphics != null && Gdx.graphics.getHeight() > 0) {
+					return Gdx.graphics.getHeight();
+				}
+				return Math.max(1, lastViewportHeight > 0 ? lastViewportHeight : Math.round(stage.getHeight()));
+			}
+
+			@Override
+			public boolean isProtectedTarget(Actor target) {
+				return isDescendant(target, activeCloseButton) || isDescendant(target, activeResetLayoutButton);
+			}
+
+			@Override
+			public void onGestureStart(FloatingPanelLayout.Handle handle) {
+				MenuWidgets.cancelAllNumericEdits();
+				onNumericEditStateChanged(false);
+				if (handle.isCorner()) {
+					cornerScalingActive = true;
+				}
+				root.toFront();
+			}
+
+			@Override
+			public void onEdgeResized(float newX, float newY, float newW, float newH, float worldW, float worldH) {
+				controller.setUserPanelBounds(newX, newY, newW, newH, worldW, worldH);
+				root.setBounds(controller.getPanelX(), controller.getPanelY(),
+						controller.getPanelWidth(), controller.getPanelHeight());
+				root.invalidateHierarchy();
+				root.validate();
+			}
+
+			@Override
+			public void onLiveScaled(float newUserScale, float newEffScale,
+					float newX, float newY, float newWorldW, float newWorldH) {
+				controller.setPanelScale(newUserScale);
+				controller.setPanelPosition(newX, newY, newWorldW, newWorldH);
+				final int w = getLogicalViewportWidth();
+				final int h = getLogicalViewportHeight();
+				final ScreenViewport vp = (ScreenViewport) stage.getViewport();
+				vp.setUnitsPerPixel(1f / newEffScale);
+				vp.update(w, h, true);
+				activeViewportScale = newEffScale;
+				root.setPosition(controller.getPanelX(), controller.getPanelY());
+			}
+
+			@Override
+			public void onGestureEnd(FloatingPanelLayout.Handle handle, boolean scaleChanged) {
+				cornerScalingActive = false;
+				controller.commitPanelLayout();
+				if (handle.isCorner() && scaleChanged) {
+					if (ensureThemeForCurrentDensity()) {
+						rebuild();
+					}
+				} else if (handle.isEdge()) {
+					rebuild();
+				}
+			}
+		});
+	}
+
+	private static boolean isDescendant(Actor target, Actor ancestor) {
+		return target != null && ancestor != null && (target == ancestor || target.isDescendantOf(ancestor));
+	}
+
+	private float currentEffectiveScale(int logicalW, int logicalH) {
+		return FloatingPanelLayout.effectiveScale(logicalW, logicalH, controller.getPanelScale());
+	}
+
+	private float currentRasterScale() {
 		if (Gdx.graphics == null || Gdx.graphics.getWidth() <= 0 || Gdx.graphics.getHeight() <= 0) {
 			return 1f;
 		}
@@ -102,11 +224,24 @@ public final class HotkeyMenuOverlay implements Disposable {
 		final int lh = Gdx.graphics.getHeight();
 		final int bw = Gdx.graphics.getBackBufferWidth();
 		final int bh = Gdx.graphics.getBackBufferHeight();
-		if (bw <= 0 || bh <= 0) {
-			return 1f;
+		return currentRasterScale(lw, lh, bw, bh);
+	}
+
+	private float currentRasterScale(int lw, int lh, int bw, int bh) {
+		final float eff = currentEffectiveScale(lw, lh);
+		final float density = InGameMenuOverlay.framebufferDensity(lw, lh, bw, bh);
+		return Math.max(1f, Math.min(3.5f, eff * density));
+	}
+
+	private void applyViewportScale(int logicalW, int logicalH) {
+		if (logicalW <= 0 || logicalH <= 0) {
+			return;
 		}
-		final float density = Math.max(1f, Math.min(4f, Math.max((float) bw / lw, (float) bh / lh)));
-		return Math.max(1f, Math.min(3.5f, density));
+		final float eff = currentEffectiveScale(logicalW, logicalH);
+		final ScreenViewport vp = (ScreenViewport) stage.getViewport();
+		vp.setUnitsPerPixel(1f / eff);
+		vp.update(logicalW, logicalH, true);
+		activeViewportScale = eff;
 	}
 
 	private void rebuildThemesForScale(float rasterScale) {
@@ -174,9 +309,11 @@ public final class HotkeyMenuOverlay implements Disposable {
 			lastBackBufferWidth = Gdx.graphics.getBackBufferWidth();
 			lastBackBufferHeight = Gdx.graphics.getBackBufferHeight();
 		}
-		ensureThemeForCurrentDensity();
-		stage.getViewport().update(width, height, true);
-		clampToViewport(width, height);
+		if (!cornerScalingActive) {
+			ensureThemeForCurrentDensity();
+		}
+		applyViewportScale(width, height);
+		clampToViewport(stage.getViewport().getWorldWidth(), stage.getViewport().getWorldHeight());
 		controller.markDirty();
 	}
 
@@ -224,14 +361,18 @@ public final class HotkeyMenuOverlay implements Disposable {
 		if (w <= 0 || h <= 0) {
 			return;
 		}
-		if (w != lastViewportWidth || h != lastViewportHeight || bw != lastBackBufferWidth || bh != lastBackBufferHeight) {
+		final float expectedScale = currentEffectiveScale(w, h);
+		if (w != lastViewportWidth || h != lastViewportHeight || bw != lastBackBufferWidth || bh != lastBackBufferHeight
+				|| (!cornerScalingActive && Math.abs(expectedScale - activeViewportScale) > 0.002f)) {
 			lastViewportWidth = w;
 			lastViewportHeight = h;
 			lastBackBufferWidth = bw;
 			lastBackBufferHeight = bh;
-			ensureThemeForCurrentDensity();
-			stage.getViewport().update(w, h, true);
-			clampToViewport(w, h);
+			if (!cornerScalingActive) {
+				ensureThemeForCurrentDensity();
+			}
+			applyViewportScale(w, h);
+			clampToViewport(stage.getViewport().getWorldWidth(), stage.getViewport().getWorldHeight());
 			controller.markDirty();
 		}
 		if (!MenuWidgets.isAnyNumericEditing()) {
@@ -248,11 +389,12 @@ public final class HotkeyMenuOverlay implements Disposable {
 	}
 
 	private void clampToViewport(float viewportWidth, float viewportHeight) {
-		final float targetW = Math.min(HotkeyMenuController.DEFAULT_PANEL_WIDTH, Math.max(300f, viewportWidth - 20f));
 		final float preferredPanelH = viewportHeight >= 600f ? 520f : HotkeyMenuController.DEFAULT_PANEL_HEIGHT;
-		final float targetH = Math.min(preferredPanelH, Math.max(260f, viewportHeight - 20f));
-		controller.setPanelSize(targetW, targetH);
-		controller.clampToViewport(viewportWidth, viewportHeight);
+		controller.applyViewportLayout(
+				viewportWidth,
+				viewportHeight,
+				HotkeyMenuController.DEFAULT_PANEL_WIDTH,
+				preferredPanelH);
 		root.setSize(controller.getPanelWidth(), controller.getPanelHeight());
 		root.setPosition(controller.getPanelX(), controller.getPanelY());
 	}
@@ -266,9 +408,12 @@ public final class HotkeyMenuOverlay implements Disposable {
 		lastBuiltLightTheme = isLightThemeActive();
 		theme = lastBuiltLightTheme ? lightTheme : darkTheme;
 
+		final boolean narrow = controller.getPanelWidth() < 340f;
+		final boolean shortPanel = controller.getPanelHeight() < 260f;
 		root.setBackground(theme.cardBg);
 		contentFrame.clearChildren();
-		contentFrame.defaults().growX().spaceBottom(8f);
+		contentFrame.pad(shortPanel ? 8f : 12f, narrow ? 10f : 14f, shortPanel ? 8f : 10f, narrow ? 10f : 14f);
+		contentFrame.defaults().growX().spaceBottom(shortPanel ? 4f : 8f);
 
 		// 1. Draggable Stitch E/F header (HOTKEY pill + title + mode badge + rounded close)
 		final Table titleBar = new Table();
@@ -285,10 +430,31 @@ public final class HotkeyMenuOverlay implements Disposable {
 
 		final Table modePill = tagPill(controller.getActiveMode().name(), theme.tagNeutral, theme.secondary);
 		modePill.setTouchable(Touchable.disabled);
+		final TextButton resetLayoutBtn = button(MenuI18n.t("floating.ui.resetLayout"), theme.quiet, () -> {
+			final int logicalW = Gdx.graphics != null && Gdx.graphics.getWidth() > 0
+					? Gdx.graphics.getWidth()
+					: Math.max(1, lastViewportWidth > 0 ? lastViewportWidth : Math.round(stage.getWidth()));
+			final int logicalH = Gdx.graphics != null && Gdx.graphics.getHeight() > 0
+					? Gdx.graphics.getHeight()
+					: Math.max(1, lastViewportHeight > 0 ? lastViewportHeight : Math.round(stage.getHeight()));
+			final float baseScale = FloatingPanelLayout.baseFloatingScale(logicalW, logicalH);
+			controller.resetPanelLayout(logicalW / baseScale, logicalH / baseScale);
+			applyViewportScale(logicalW, logicalH);
+			ensureThemeForCurrentDensity();
+			clampToViewport(stage.getViewport().getWorldWidth(), stage.getViewport().getWorldHeight());
+			rebuild();
+		});
+		resetLayoutBtn.setName("HOTKEY_RESET_LAYOUT");
+		resetLayoutBtn.pad(2f, 8f, 2f, 8f);
 		final TextButton closeButton = button("×", theme.miniIconBtn, controller::closeMenu);
+		activeResetLayoutButton = resetLayoutBtn;
+		activeCloseButton = closeButton;
 
 		titleBar.add(leftTitle).growX().left().minWidth(0f).spaceRight(6f);
-		titleBar.add(modePill).right().spaceRight(6f);
+		if (controller.getPanelWidth() >= 360f) {
+			titleBar.add(modePill).right().spaceRight(4f);
+		}
+		titleBar.add(resetLayoutBtn).height(26f).right().spaceRight(4f);
 		titleBar.add(closeButton).size(26f, 26f).right();
 
 		titleBar.addListener(new InputListener() {
@@ -299,7 +465,7 @@ public final class HotkeyMenuOverlay implements Disposable {
 			@Override
 			public boolean touchDown(InputEvent event, float x, float y, int pointer, int button) {
 				final Actor target = event.getTarget();
-				if (target != null && (target == closeButton || target.isDescendantOf(closeButton))) {
+				if (isDescendant(target, closeButton) || isDescendant(target, resetLayoutBtn)) {
 					dragging = false;
 					return false;
 				}
@@ -307,6 +473,7 @@ public final class HotkeyMenuOverlay implements Disposable {
 				lastStageY = event.getStageY();
 				dragging = true;
 				root.toFront();
+				event.stop();
 				return true;
 			}
 
@@ -325,11 +492,16 @@ public final class HotkeyMenuOverlay implements Disposable {
 				final float vpH = stage.getViewport().getWorldHeight() > 0f ? stage.getViewport().getWorldHeight() : lastViewportHeight;
 				controller.dragBy(dx, dy, vpW, vpH);
 				root.setPosition(controller.getPanelX(), controller.getPanelY());
+				event.stop();
 			}
 
 			@Override
 			public void touchUp(InputEvent event, float x, float y, int pointer, int button) {
-				dragging = false;
+				if (dragging) {
+					dragging = false;
+					controller.commitPanelLayout();
+					event.stop();
+				}
 			}
 		});
 		contentFrame.add(titleBar).growX().row();
@@ -364,11 +536,11 @@ public final class HotkeyMenuOverlay implements Disposable {
 		scroll.setScrollingDisabled(true, false);
 		scroll.setFadeScrollBars(false);
 		scroll.setOverscroll(false, false);
-		contentFrame.add(scroll).grow().minHeight(100f).spaceBottom(0f).row();
+		contentFrame.add(scroll).grow().minHeight(0f).spaceBottom(0f).row();
 		activeScrollPane = scroll;
 
 		// 4. Clean hairline-separated footer (no heavy dark slab)
-		addHairline(contentFrame, 8f, 6f);
+		addHairline(contentFrame, shortPanel ? 4f : 8f, shortPanel ? 4f : 6f);
 		final Table footer = new Table();
 		footer.defaults().growX();
 		final String status = controller.getStatusMessage();

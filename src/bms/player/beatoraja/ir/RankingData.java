@@ -1,5 +1,6 @@
 package bms.player.beatoraja.ir;
 
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Objects;
@@ -67,6 +68,27 @@ public class RankingData {
 	 * 最終更新時間
 	 */
 	private volatile long lastUpdateTime;
+	/**
+	 * Offline local ranking flag (true only when populated via {@link #updateLocalScores}).
+	 */
+	private volatile boolean localOnly;
+
+	public static final class LocalRankingEntry {
+		public final String id;
+		public final String displayName;
+		public final int playerType;
+		public final ScoreData score;
+
+		public LocalRankingEntry(String id, String displayName, int playerType, ScoreData score) {
+			this.id = id;
+			this.displayName = displayName;
+			this.playerType = playerType;
+			this.score = score;
+		}
+	}
+
+	private record LocalRankedRow(IRScoreData score, int playerType) {
+	}
 	
 	public void load(final MainState mainstate, Object song) {
 		load(mainstate, song, mainstate.getScoreDataProperty().getScoreData());
@@ -160,8 +182,134 @@ public class RankingData {
         	prevrank = Math.max(irrank, localrank);
         }
         
+        localOnly = false;
 		state = FINISH;
         lastUpdateTime = System.currentTimeMillis();
+	}
+
+	/**
+	 * Populates this ranking strictly from local player + local rival scores without any network IR call.
+	 * Never mutates the source {@link ScoreData} objects.
+	 */
+	public void updateLocalScores(List<LocalRankingEntry> entries, ScoreData previousBest) {
+		if (entries == null || entries.isEmpty()) {
+			return;
+		}
+		final List<LocalRankedRow> rows = new ArrayList<>(entries.size());
+		int rivalOrdinal = 0;
+		for (LocalRankingEntry entry : entries) {
+			if (entry == null || entry.score == null) {
+				continue;
+			}
+			final int playerType = entry.playerType == PLAYER_YOU ? PLAYER_YOU : PLAYER_RIVAL;
+			final String rowId;
+			final String rowName;
+			if (playerType == PLAYER_YOU) {
+				rowId = "__LOCAL_YOU__";
+				rowName = "YOU";
+			} else {
+				rivalOrdinal++;
+				rowId = entry.id != null && !entry.id.isBlank() ? entry.id : ("local-rival-" + rivalOrdinal);
+				String sanitized = entry.displayName != null ? entry.displayName.trim() : "";
+				if (sanitized.isEmpty()) {
+					sanitized = "Rival #" + rivalOrdinal;
+				} else if (sanitized.equalsIgnoreCase("YOU")) {
+					sanitized = sanitized + " (Rival)";
+				}
+				rowName = sanitized;
+			}
+			rows.add(new LocalRankedRow(toLocalIRScoreData(entry.score, rowId, rowName), playerType));
+		}
+		if (rows.isEmpty()) {
+			return;
+		}
+
+		// Stable descending EX score sort preserves input order on ties.
+		rows.sort((a, b) -> Integer.compare(b.score().getExscore(), a.score().getExscore()));
+
+		final int count = rows.size();
+		final IRScoreData[] sortedScores = new IRScoreData[count];
+		final int[] sortedRankings = new int[count];
+		final int[] sortedTypes = new int[count];
+		Arrays.fill(lamps, 0);
+		int resolvedYouRank = 0;
+		for (int i = 0; i < count; i++) {
+			final LocalRankedRow row = rows.get(i);
+			sortedScores[i] = row.score();
+			sortedTypes[i] = row.playerType();
+			sortedRankings[i] = (i > 0 && sortedScores[i].getExscore() == sortedScores[i - 1].getExscore())
+					? sortedRankings[i - 1] : i + 1;
+			if (resolvedYouRank == 0 && sortedTypes[i] == PLAYER_YOU) {
+				resolvedYouRank = sortedRankings[i];
+			}
+			final int clearId = sortedScores[i].clear != null ? sortedScores[i].clear.id : 0;
+			if (clearId >= 0 && clearId < lamps.length) {
+				lamps[clearId]++;
+			}
+		}
+
+		int resolvedPrevRank = 0;
+		if (previousBest != null) {
+			final int prevEx = previousBest.getExscore();
+			int strictlyAheadRivals = 0;
+			for (int i = 0; i < count; i++) {
+				if (sortedTypes[i] != PLAYER_YOU && sortedScores[i].getExscore() > prevEx) {
+					strictlyAheadRivals++;
+				}
+			}
+			resolvedPrevRank = Math.max(resolvedYouRank, strictlyAheadRivals + 1);
+		}
+
+		this.scores = sortedScores;
+		this.scorerankings = sortedRankings;
+		this.playertypes = sortedTypes;
+		this.irtotal = count;
+		this.irrank = resolvedYouRank;
+		this.localrank = resolvedYouRank;
+		this.prevrank = resolvedPrevRank;
+		this.localOnly = true;
+		this.state = FINISH;
+		this.lastUpdateTime = System.currentTimeMillis();
+	}
+
+	public boolean isLocalOnly() {
+		return localOnly;
+	}
+
+	private static IRScoreData toLocalIRScoreData(ScoreData score, String id, String player) {
+		return new IRScoreData(
+				score.getSha256(),
+				score.getMode(),
+				id,
+				player,
+				ClearType.getClearTypeByID(score.getClear()),
+				score.getDate(),
+				score.getEpg(),
+				score.getLpg(),
+				score.getEgr(),
+				score.getLgr(),
+				score.getEgd(),
+				score.getLgd(),
+				score.getEbd(),
+				score.getLbd(),
+				score.getEpr(),
+				score.getLpr(),
+				score.getEms(),
+				score.getLms(),
+				score.getAvgjudge(),
+				score.getCombo(),
+				score.getNotes(),
+				score.getPassnotes(),
+				score.getMinbp(),
+				score.getOption(),
+				score.getSeed(),
+				score.getAssist(),
+				score.getGauge(),
+				score.getDeviceType(),
+				score.getJudgeAlgorithm(),
+				score.getRule(),
+				score.getSkin(),
+				score.getPlaytime());
 	}
 	
 	/**

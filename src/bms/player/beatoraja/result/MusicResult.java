@@ -6,6 +6,7 @@ import static bms.player.beatoraja.SystemSoundManager.SoundType.*;
 
 import java.util.*;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.function.BiFunction;
 import java.util.logging.Logger;
 
 import bms.player.beatoraja.input.keyboard.KeyboardShortcut;
@@ -26,6 +27,7 @@ import bms.player.beatoraja.play.BMSPlayerRule;
 import bms.player.beatoraja.play.GrooveGauge;
 import bms.player.beatoraja.play.SecondaryScoringRule;
 import bms.player.beatoraja.skin.Skin;
+import bms.player.beatoraja.skin.SkinHeader;
 import bms.player.beatoraja.skin.SkinType;
 import bms.player.beatoraja.skin.property.EventFactory.EventType;
 import bms.player.beatoraja.song.SongData;
@@ -96,6 +98,8 @@ public class MusicResult extends AbstractResult {
 	
 	/** 前の結果の送信が終わる前に次の結果が加わることがある。 / The next result may be added while the previous one is still being sent. */
 	private final List<IRSendStatus> irSendStatus = new CopyOnWriteArrayList<>();
+	private RankingData localOfflineRanking;
+	private boolean localRankingLoadGate;
 
 	public MusicResult(MainController main) {
 		super(main, MainStateType.RESULT);
@@ -114,6 +118,32 @@ public class MusicResult extends AbstractResult {
 	@Override
 	protected boolean acceptsMenuSkin(Skin candidate) {
 		return candidate instanceof MusicResultSkin;
+	}
+
+	@Override
+	protected boolean applyInGameMenuSkinChange(SkinHeader target, SkinConfig.Property draft,
+			BiFunction<SkinType, SkinConfig, Skin> loader) {
+		if (loader == null || !hasLocalOfflineRanking()) {
+			return super.applyInGameMenuSkinChange(target, draft, loader);
+		}
+		return super.applyInGameMenuSkinChange(target, draft, (type, candidateConfig) -> {
+			localRankingLoadGate = true;
+			try {
+				return loader.apply(type, candidateConfig);
+			} finally {
+				localRankingLoadGate = false;
+			}
+		});
+	}
+
+	public boolean hasLocalOfflineRanking() {
+		return localOfflineRanking != null
+				&& localOfflineRanking.isLocalOnly()
+				&& localOfflineRanking.getTotalPlayer() > 1;
+	}
+
+	public boolean isLocalRankingLoadGateActive() {
+		return localRankingLoadGate && hasLocalOfflineRanking();
 	}
 
 	public void create() {
@@ -154,8 +184,164 @@ public class MusicResult extends AbstractResult {
 
 		resultChart = createResultChart(resource.getSongdata(), resource.getBMSModel());
 		prepareLevelReview();
-		loadSkin(SkinType.RESULT);
+		prepareLocalOfflineRanking();
+		localRankingLoadGate = hasLocalOfflineRanking();
+		try {
+			loadSkin(SkinType.RESULT);
+		} finally {
+			localRankingLoadGate = false;
+		}
 		updateScoreRuleNotice();
+	}
+
+	private void prepareLocalOfflineRanking() {
+		localOfflineRanking = null;
+		if (main == null || resource == null) {
+			return;
+		}
+		final IRStatus[] ir = main.getIRStatus();
+		if (ir != null && ir.length > 0) {
+			return;
+		}
+		if (resource.getCourseBMSModels() != null || isBattleResult()) {
+			return;
+		}
+		final SongData song = resource.getSongdata();
+		if (song == null || song.getSha256() == null || song.getSha256().isEmpty()) {
+			return;
+		}
+		final RivalDataAccessor rivals = main.getRivalDataAccessor();
+		if (rivals == null) {
+			return;
+		}
+		final PlayerConfig playerConfig = resource.getPlayerConfig();
+		final int lnmode = playerConfig != null ? playerConfig.getLnmode() : 0;
+		final BMSPlayerMode.Mode playMode = resource.getPlayMode() != null ? resource.getPlayMode().mode : null;
+
+		final var primarySelection = resource.getPrimaryScoringSelection();
+		final ScoreData currentScore = getNewScore();
+		final boolean currentRunOfficial = playMode == BMSPlayerMode.Mode.PLAY
+				&& resource.getPlayProvenance() != null
+				&& resource.getPlayProvenance().localScoreEligible()
+				&& resource.isUpdateScore()
+				&& (primarySelection == null
+						|| resource.getScoringEligibility(primarySelection.effective()).updateScore())
+				&& (primarySelection == null || !primarySelection.isStandard()
+						|| (currentScore != null && currentScore.getRule() != BMSPlayerRule.LunaticRave2));
+
+		final ScoreData playerScore;
+		final ScoreData previousBest;
+		if (currentRunOfficial) {
+			final ScoreData prior = previousBestKnown && hasRealScoreRecord(oldscore) ? oldscore : null;
+			if (currentScore == null && prior == null) {
+				return;
+			}
+			if (currentScore == null) {
+				playerScore = prior;
+			} else if (prior == null) {
+				playerScore = currentScore;
+			} else {
+				playerScore = currentScore.getExscore() >= prior.getExscore() ? currentScore : prior;
+			}
+			previousBest = prior;
+		} else {
+			playerScore = readLocalBestScore(song, lnmode);
+			if (playerScore == null) {
+				return;
+			}
+			previousBest = null;
+		}
+
+		final String playerName = playerConfig != null && playerConfig.getName() != null
+				? playerConfig.getName().trim() : "";
+		final List<RankingData.LocalRankingEntry> entries = new ArrayList<>();
+		entries.add(new RankingData.LocalRankingEntry("__LOCAL_YOU__", "YOU", RankingData.PLAYER_YOU, playerScore));
+
+		int rivalCount = 0;
+		final int registeredCount = rivals.getRivalCount();
+		for (int i = 0; i < registeredCount; i++) {
+			final ScoreData rivalScore = rivals.readRivalScoreData(i, song, lnmode);
+			if (rivalScore == null) {
+				continue;
+			}
+			final PlayerInformation info = rivals.getRivalInformation(i);
+			final String rivalId = info != null && info.getId() != null && !info.getId().isBlank()
+					? info.getId() : ("local-rival-" + (i + 1));
+			String displayName = info != null && info.getName() != null ? info.getName().trim() : "";
+			if (displayName.isEmpty()) {
+				displayName = "Rival #" + (i + 1);
+			} else if (displayName.equalsIgnoreCase("YOU")
+					|| (!playerName.isEmpty() && displayName.equalsIgnoreCase(playerName))) {
+				displayName = displayName + " (Rival)";
+			}
+			entries.add(new RankingData.LocalRankingEntry(rivalId, displayName, RankingData.PLAYER_RIVAL, rivalScore));
+			rivalCount++;
+		}
+
+		if (playerConfig != null && playerConfig.isSyncScoring()) {
+			final ScoreData oppositeScore = rivals.readLocalOppositeRuleRivalScore(song, lnmode);
+			if (oppositeScore != null) {
+				String label = rivals.getLocalOppositeRuleRivalLabel(song, lnmode);
+				if (label == null || label.isBlank()) {
+					label = "LOCAL";
+				}
+				entries.add(new RankingData.LocalRankingEntry(
+						RivalDataAccessor.LOCAL_OPPOSITE_RULE_RIVAL_ID,
+						label,
+						RankingData.PLAYER_RIVAL,
+						oppositeScore));
+				rivalCount++;
+			}
+		}
+
+		if (rivalCount < 1) {
+			return;
+		}
+
+		final RankingData local = new RankingData();
+		local.updateLocalScores(entries, previousBest);
+		if (local.getTotalPlayer() > 1) {
+			localOfflineRanking = local;
+			ranking = local;
+			rankingOffset = local.getRank() > 10 ? local.getRank() - 5 : 0;
+		}
+	}
+
+	private ScoreData readLocalBestScore(SongData song, int lnmode) {
+		if (previousBestKnown) {
+			if (hasRealScoreRecord(oldscore)) {
+				return oldscore;
+			}
+			if (resource.getScoreData() != null) {
+				return null;
+			}
+		}
+		final PlayDataAccessor data = main != null ? main.getPlayDataAccessor() : null;
+		if (data == null || song == null) {
+			return null;
+		}
+		try {
+			final ScoreData best;
+			if (!resource.getPrimaryScoringSelection().isStandard()) {
+				final int mode = song.hasUndefinedLongNote() ? lnmode : 0;
+				best = data.findRuleBestReadOnly(
+						resource.getPrimaryScoringSelection().effective(), song.getSha256(), mode);
+			} else if (resource.getBMSModel() != null) {
+				best = data.findScoreData(resource.getBMSModel(), lnmode);
+			} else {
+				best = null;
+			}
+			return hasRealScoreRecord(best) ? best : null;
+		} catch (java.sql.SQLException e) {
+			Logger.getGlobal().warning("Local best score read failed for offline ranking: " + e.getMessage());
+			return null;
+		}
+	}
+
+	private static boolean hasRealScoreRecord(ScoreData score) {
+		return score != null
+				&& (score.getClear() > NoPlay.id || score.getExscore() > 0
+						|| score.getPlaycount() > 0 || score.getDate() > 0);
 	}
 
 	void prepareScoreDisplay() {
@@ -385,13 +571,19 @@ public class MusicResult extends AbstractResult {
 		final ScoreData newscore = getNewScore();
 		final IRScoreSelection irScore = selectIRScore();
 
-		ranking = resource.getRankingData() != null
-				&& resource.getCourseBMSModels() == null ? resource.getRankingData() : new RankingData();
-		rankingOffset = 0;
-		// TODO スコアハッシュがあり、有効期限が切れていないものを送信する？
 		final IRStatus[] ir = main.getIRStatus();
+		if ((ir == null || ir.length == 0) && hasLocalOfflineRanking()) {
+			ranking = localOfflineRanking;
+			rankingOffset = ranking.getRank() > 10 ? ranking.getRank() - 5 : 0;
+			state = STATE_IR_FINISHED;
+		} else {
+			ranking = resource.getRankingData() != null
+					&& resource.getCourseBMSModels() == null ? resource.getRankingData() : new RankingData();
+			rankingOffset = 0;
+		}
+		// TODO スコアハッシュがあり、有効期限が切れていないものを送信する？
 		final boolean canEnqueueIr = resource.getPlayMode().mode == BMSPlayerMode.Mode.PLAY && irScore != null;
-		if (ir.length > 0 && (canEnqueueIr || !irSendStatus.isEmpty())) {
+		if (ir != null && ir.length > 0 && (canEnqueueIr || !irSendStatus.isEmpty())) {
 			state = STATE_IR_PROCESSING;
 			
 			if (canEnqueueIr) {
@@ -468,6 +660,8 @@ public class MusicResult extends AbstractResult {
 		scoreDisplayIndex = 0;
 		alternateScores = List.of();
 		resource.setAlternateResultScores(List.of());
+		localOfflineRanking = null;
+		localRankingLoadGate = false;
 		clearScoreRuleNotice();
 	}
 

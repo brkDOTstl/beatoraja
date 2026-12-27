@@ -69,6 +69,8 @@ public abstract class SkinObject extends DisposableObject {
 	 */
 	private int[] dstop = new int[0];
 	private BooleanProperty[] dstdraw = new BooleanProperty[0];
+	private int[] originalDrawOptionIds = new int[0];
+	private int[] dstdrawOptionIds = new int[0];
 
 	/**
 	 * An object whose timer is definitely off is hidden whatever its draw conditions return,
@@ -173,6 +175,8 @@ public abstract class SkinObject extends DisposableObject {
 		setDestination(time, x, y, w, h, acc, a, r, g, b, blend, filter, angle, center, loop,
 				timer > 0 ? TimerPropertyFactory.getTimerProperty(timer) : null);
 		dstdraw = new BooleanProperty[] {draw};
+		originalDrawOptionIds = new int[0];
+		dstdrawOptionIds = new int[] {0};
 	}
 
 	public void setDestination(long time, float x, float y, float w, float h, int acc, int a, int r, int g, int b,
@@ -209,6 +213,8 @@ public abstract class SkinObject extends DisposableObject {
 			int blend, int filter, int angle, int center, int loop, TimerProperty timer, BooleanProperty draw) {
 		setDestination(time, x, y, w, h, acc, a, r, g, b, blend, filter, angle, center, loop, timer);
 		dstdraw = new BooleanProperty[] {draw};
+		originalDrawOptionIds = new int[0];
+		dstdrawOptionIds = new int[] {0};
 	}
 	
 	private void setDestination(long time, float x, float y, float w, float h, int acc, int a, int r, int g, int b,
@@ -307,17 +313,21 @@ public abstract class SkinObject extends DisposableObject {
 	}
 
 	public void setDrawCondition(int[] dstop) {
-		// Preserve this semantic tag before static options are resolved and discarded.
+		// Preserve semantic tags and option IDs before static options are resolved and discarded.
 		gaugeCondition = false;
 		IntSet l = new IntSet(dstop.length);
 		IntArray op = new IntArray(dstop.length);
+		IntArray original = new IntArray(dstop.length);
+		IntArray drawIds = new IntArray(dstop.length);
 		Array<BooleanProperty> draw = new Array(dstop.length);
 		for(int i : dstop) {
 			if (PlaySkinDark.isGaugeOption(Math.abs(i))) gaugeCondition = true;
 			if(i != 0 && !l.contains(i)) {
+				original.add(i);
 				BooleanProperty dc = BooleanPropertyFactory.getBooleanProperty(i);
 				if(dc != null) {
 					draw.add(dc);
+					drawIds.add(i);
 				} else {
 					op.add(i);
 				}
@@ -326,10 +336,13 @@ public abstract class SkinObject extends DisposableObject {
 		}
 		this.dstop = op.toArray();
 		this.dstdraw = draw.toArray(BooleanProperty.class);
+		this.originalDrawOptionIds = original.toArray();
+		this.dstdrawOptionIds = drawIds.toArray();
 	}
 	
 	public void setDrawCondition(BooleanProperty[] dstdraw) {
 		this.dstdraw = dstdraw;
+		this.dstdrawOptionIds = new int[0];
 	}
 
 	private void addDrawCondition(BooleanProperty[] draw) {
@@ -337,12 +350,122 @@ public abstract class SkinObject extends DisposableObject {
 			return;
 		}
 		Array<BooleanProperty> conditions = new Array<>(dstdraw);
+		IntArray ids = new IntArray(dstdraw.length + draw.length);
+		for (int i = 0; i < dstdraw.length; i++) {
+			ids.add(i < dstdrawOptionIds.length ? dstdrawOptionIds[i] : 0);
+		}
 		for (BooleanProperty condition : draw) {
 			if (condition != null) {
 				conditions.add(condition);
+				ids.add(0);
 			}
 		}
 		dstdraw = conditions.toArray(BooleanProperty.class);
+		dstdrawOptionIds = ids.toArray();
+	}
+
+	boolean hasOriginalOption(int optionId) {
+		for (int id : originalDrawOptionIds) {
+			if (id == optionId) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	boolean hasAnyOriginalOptionAbs(int minInclusive, int maxInclusive) {
+		for (int id : originalDrawOptionIds) {
+			final int abs = Math.abs(id);
+			if (abs >= minInclusive && abs <= maxInclusive) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	boolean hasOption51() {
+		return hasOriginalOption(SkinProperty.OPTION_ONLINE);
+	}
+
+	boolean hasOption50() {
+		return hasOriginalOption(SkinProperty.OPTION_OFFLINE);
+	}
+
+	boolean hasOption625() {
+		return hasOriginalOption(SkinProperty.OPTION_COMPARE_RIVAL);
+	}
+
+	boolean hasOptionNeg625() {
+		return hasOriginalOption(-SkinProperty.OPTION_COMPARE_RIVAL);
+	}
+
+	boolean hasCustomDrawClosure() {
+		for (int i = 0; i < dstdraw.length; i++) {
+			if (dstdraw[i] != null && (i >= dstdrawOptionIds.length || dstdrawOptionIds[i] == 0)) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	boolean hasTimerId(int timerId) {
+		return dsttimer != null && dsttimer.getTimerId() == timerId;
+	}
+
+	boolean hasAnyTimerId(int minInclusive, int maxInclusive) {
+		if (dsttimer == null) {
+			return false;
+		}
+		final int id = dsttimer.getTimerId();
+		return id >= minInclusive && id <= maxInclusive;
+	}
+
+	int getClickEventIdSafe() {
+		return clickevent != null ? clickevent.getEventId() : Integer.MIN_VALUE;
+	}
+
+	boolean hasZeroPeakAlpha() {
+		return dst.length > 0 && peakDstAlpha <= 0f;
+	}
+
+	boolean getDestinationBounds(Rectangle out) {
+		if (out == null || dst == null || dst.length == 0) {
+			return false;
+		}
+		Rectangle fallback = null;
+		for (int i = dst.length - 1; i >= 0; i--) {
+			final SkinObjectDestination d = dst[i];
+			if (d == null || d.region == null || d.region.width <= 0f || d.region.height <= 0f) {
+				continue;
+			}
+			if (fallback == null) {
+				fallback = d.region;
+			}
+			if (d.color == null || d.color.a > 0f) {
+				out.set(d.region);
+				return true;
+			}
+		}
+		if (fallback != null) {
+			out.set(fallback);
+			return true;
+		}
+		return false;
+	}
+
+	boolean replaceDrawConditionOption(int targetOptionId, BooleanProperty replacement) {
+		if (replacement == null || dstdraw == null || dstdrawOptionIds == null) {
+			return false;
+		}
+		boolean replaced = false;
+		final int limit = Math.min(dstdraw.length, dstdrawOptionIds.length);
+		for (int i = 0; i < limit; i++) {
+			if (dstdrawOptionIds[i] == targetOptionId) {
+				dstdraw[i] = replacement;
+				replaced = true;
+			}
+		}
+		return replaced;
 	}
 
 	public final void setStretch(int stretch) {

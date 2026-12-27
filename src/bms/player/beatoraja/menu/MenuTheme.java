@@ -78,6 +78,9 @@ final class MenuTheme implements Disposable {
 	private static final int TURNTABLE_X = 4, TURNTABLE_Y = 356, TURNTABLE_SZ = 68;
 	private static final int TURNTABLE_PAT_X = 132, TURNTABLE_PAT_Y = 356, TURNTABLE_PAT_SZ = 68;
 	private static final int SHARP_BORDER_X = 108, SHARP_BORDER_Y = 356, SHARP_BORDER_SZ = 16;
+	private static final int ROUND_LEFT_R9_X = 4, ROUND_LEFT_R9_Y = 52, ROUND_SIDE_R9_SZ = 21;
+	private static final int ROUND_RIGHT_R9_X = 32, ROUND_RIGHT_R9_Y = 52;
+	private static final int CORNER_GRIP_X = 64, CORNER_GRIP_Y = 52, CORNER_GRIP_SZ = 14;
 
 	final PaletteMode mode;
 	final int atlasScale;
@@ -111,11 +114,11 @@ final class MenuTheme implements Disposable {
 	final TextButton.TextButtonStyle keySelected, keyLocked;
 
 	final ScrollPane.ScrollPaneStyle scroll;
-	final TextureRegionDrawable solid, circle, turntable, turntablePattern, dotGrid;
+	final TextureRegionDrawable solid, circle, turntable, turntablePattern, dotGrid, resizeCornerGrip;
 	final Drawable panel, rim, shadow, section, row, selected, banner, keycap;
 	final Drawable sidebarBg, cardBg, cardBorder, accentStripV, topAccent;
 	final Drawable dividerDrawable, dimDrawable, transparentDrawable;
-	final Drawable subCardBg, hairlineBg, pillBarBg, shellFrame;
+	final Drawable subCardBg, hairlineBg, pillBarBg, shellFrame, shellBorderOverlay;
 	final Drawable capsuleBg, capsuleOk, capsuleWarn, capsuleDanger;
 	final Drawable tagKicker, tagNeutral, tagLive, tagNext, tagRestart;
 	final Drawable alertIdle, alertWarn, alertError, alertAccent;
@@ -264,6 +267,7 @@ final class MenuTheme implements Disposable {
 			turntable = circle;
 			turntablePattern = circle;
 			dotGrid = solid;
+			resizeCornerGrip = solid;
 		} else {
 			circle = new TextureRegionDrawable(new TextureRegion(
 					uiAtlas, CIRCLE_X * s, CIRCLE_Y * s, CIRCLE_SZ * s, CIRCLE_SZ * s));
@@ -281,6 +285,10 @@ final class MenuTheme implements Disposable {
 					uiAtlas, DOT_GRID_X * s, DOT_GRID_Y * s, DOT_GRID_W * s, DOT_GRID_H * s));
 			dotGrid.setMinWidth(DOT_GRID_W);
 			dotGrid.setMinHeight(DOT_GRID_H);
+			resizeCornerGrip = new TextureRegionDrawable(new TextureRegion(
+					uiAtlas, CORNER_GRIP_X * s, CORNER_GRIP_Y * s, CORNER_GRIP_SZ * s, CORNER_GRIP_SZ * s));
+			resizeCornerGrip.setMinWidth(CORNER_GRIP_SZ);
+			resizeCornerGrip.setMinHeight(CORNER_GRIP_SZ);
 		}
 		topAccent = iconAtlas == null ? solid.tint(cAccent)
 				: new TextureRegionDrawable(new TextureRegion(iconAtlas, 4, 312, 460, 4));
@@ -312,8 +320,9 @@ final class MenuTheme implements Disposable {
 		panel = solid.tint(cSurface);
 		rim = solid.tint(cRule);
 		shadow = round(10, light ? rgba(30, 43, 61, 0.14f) : rgba(0, 0, 0, 0.36f));
-		sidebarBg = solid.tint(cSidebar);
+		sidebarBg = roundSide(9, cSidebar, true, false);
 		shellFrame = roundedBordered(10, cSurface, cRule);
+		shellBorderOverlay = roundedBordered(10, rgba(0, 0, 0, 0f), cRule);
 		cardBg = cardWithShadow(10, cCard, cRule);
 		cardBorder = solid.tint(cRule);
 		section = cardWithShadow(10, cCard, cRule);
@@ -599,7 +608,10 @@ final class MenuTheme implements Disposable {
 	 * Anti-aliased rounded fill + crisp 1px rounded border for radii 4, 5, 6, 8, 10, 12.
 	 */
 	Drawable roundedBordered(int radius, Color fill, Color border) {
-		final Drawable fillDraw = round(radius, fill);
+		final boolean transparentFill = fill == null || fill.a <= 0.005f;
+		final Drawable fillDraw = transparentFill
+				? (transparentDrawable != null ? transparentDrawable : solid.tint(Color.CLEAR))
+				: round(radius, fill);
 		if (uiAtlas == null || border == null || border.a <= 0.005f) {
 			return fillDraw;
 		}
@@ -618,7 +630,7 @@ final class MenuTheme implements Disposable {
 			rx = BORDER_R12_X; ry = BORDER_R12_Y; sz = BORDER_R12_SZ; split = 13;
 		}
 		final NinePatchDrawable borderDraw = scaledPatchDrawable(rx, ry, sz, sz, split, split, split, split, border);
-		return new LayeredDrawable(fillDraw, borderDraw);
+		return transparentFill ? borderDraw : new LayeredDrawable(fillDraw, borderDraw);
 	}
 
 	/**
@@ -715,6 +727,29 @@ final class MenuTheme implements Disposable {
 		final int size = clampedR * 2 + 3;
 		final int split = clampedR + 1;
 		return scaledPatchDrawable(clampedR * 42, 2, size, size, split, split, split, split, color);
+	}
+
+	/**
+	 * Rounded-fill NinePatch rounding ONLY the selected vertical side(s) while keeping the opposite
+	 * edge strictly 90-degree square (e.g. {@code sidebarBg} with {@code r=9} left corners inside
+	 * the {@code r=10} outer shell).
+	 */
+	Drawable roundSide(int radius, Color color, boolean roundLeft, boolean roundRight) {
+		if (roundLeft && roundRight) {
+			return round(radius, color);
+		}
+		if (!roundLeft && !roundRight) {
+			return solid.tint(color);
+		}
+		if (uiAtlas == null) {
+			return solid.tint(color);
+		}
+		if (roundLeft) {
+			return scaledPatchDrawable(ROUND_LEFT_R9_X, ROUND_LEFT_R9_Y, ROUND_SIDE_R9_SZ, ROUND_SIDE_R9_SZ,
+					10, 2, 10, 10, color);
+		}
+		return scaledPatchDrawable(ROUND_RIGHT_R9_X, ROUND_RIGHT_R9_Y, ROUND_SIDE_R9_SZ, ROUND_SIDE_R9_SZ,
+				2, 10, 10, 10, color);
 	}
 
 	Image icon(Symbol symbol, Color tint) {
@@ -918,6 +953,11 @@ final class MenuTheme implements Disposable {
 			drawRoundedBorderMask(pix, LOCK_RIM_R6_X * s, LOCK_RIM_R6_Y * s, LOCK_RIM_R6_SZ * s, 6.0 * s, stroke2);
 			drawKeycapBottomLipMask(pix, KEY_LIP_R6_X * s, KEY_LIP_R6_Y * s, KEY_LIP_R6_SZ * s, 6.0 * s, 3.0 * s);
 
+			// Logical y = 52..72, x = 4..77: left/right single-side rounded NinePatch masks (r = 9) + resize grip
+			drawRoundedSideMask(pix, ROUND_LEFT_R9_X * s, ROUND_LEFT_R9_Y * s, ROUND_SIDE_R9_SZ * s, 9.0 * s, true, false);
+			drawRoundedSideMask(pix, ROUND_RIGHT_R9_X * s, ROUND_RIGHT_R9_Y * s, ROUND_SIDE_R9_SZ * s, 9.0 * s, false, true);
+			drawCornerResizeGrip(pix, CORNER_GRIP_X * s, CORNER_GRIP_Y * s, CORNER_GRIP_SZ * s, s);
+
 			// Logical y = 48..83, x = 732..767: soft rounded-10px drop-shadow mask (36*s x 36*s)
 			drawSoftShadowMask(pix, CARD_SHADOW_X * s, CARD_SHADOW_Y * s, CARD_SHADOW_SZ * s, 10.0 * s, 4.5 * s);
 
@@ -1020,6 +1060,62 @@ final class MenuTheme implements Disposable {
 				final double qy = Math.abs(y - half) - by;
 				final double sd = Math.hypot(Math.max(qx, 0.0), Math.max(qy, 0.0)) + Math.min(Math.max(qx, qy), 0.0) - r;
 				final int a = (int) Math.round(255.0 * Math.min(1.0, Math.max(0.0, 0.5 - sd)));
+				if (a > 0) {
+					pix.drawPixel(ox + x, oy + y, 0xffffff00 | a);
+				}
+			}
+		}
+	}
+
+	private static void drawRoundedSideMask(
+			Pixmap pix, int ox, int oy, int size, double r, boolean roundLeft, boolean roundRight) {
+		final double cxLeft = r;
+		final double cxRight = (size - 1) - r;
+		final double cyTop = r;
+		final double cyBot = (size - 1) - r;
+		for (int y = 0; y < size; y++) {
+			for (int x = 0; x < size; x++) {
+				final double sd;
+				if (roundLeft && x < cxLeft && y < cyTop) {
+					sd = Math.hypot(cxLeft - x, cyTop - y) - r;
+				} else if (roundLeft && x < cxLeft && y > cyBot) {
+					sd = Math.hypot(cxLeft - x, y - cyBot) - r;
+				} else if (roundRight && x > cxRight && y < cyTop) {
+					sd = Math.hypot(x - cxRight, cyTop - y) - r;
+				} else if (roundRight && x > cxRight && y > cyBot) {
+					sd = Math.hypot(x - cxRight, y - cyBot) - r;
+				} else {
+					sd = -1.0;
+				}
+				final int a = (int) Math.round(255.0 * Math.min(1.0, Math.max(0.0, 0.5 - sd)));
+				if (a > 0) {
+					pix.drawPixel(ox + x, oy + y, 0xffffff00 | a);
+				}
+			}
+		}
+	}
+
+	/** Subtle 3-diagonal-line corner resize grip indicator (bottom-right). */
+	private static void drawCornerResizeGrip(Pixmap pix, int ox, int oy, int size, int scale) {
+		final double halfW = 0.65 * scale;
+		final double[] offsets = { 3.5 * scale, 7.0 * scale, 10.5 * scale };
+		final double maxCoord = size - 1.0 - 1.0 * scale;
+		for (int y = 0; y < size; y++) {
+			for (int x = 0; x < size; x++) {
+				if (x > maxCoord || y > maxCoord) {
+					continue;
+				}
+				// Diagonal lines parallel to (x + y = const) in bottom-right (Pixmap y-down -> bottom-right is large x & y)
+				final double sum = (maxCoord - x) + (maxCoord - y);
+				double cov = 0.0;
+				for (double off : offsets) {
+					final double dist = Math.abs(sum - off) / Math.sqrt(2.0);
+					final double endMargin = Math.min(maxCoord - x, maxCoord - y);
+					if (endMargin >= 0.0 && (maxCoord - x) <= off + scale * 0.5 && (maxCoord - y) <= off + scale * 0.5) {
+						cov = Math.max(cov, Math.min(1.0, Math.max(0.0, halfW + 0.5 - dist)));
+					}
+				}
+				final int a = (int) Math.round(255.0 * cov);
 				if (a > 0) {
 					pix.drawPixel(ox + x, oy + y, 0xffffff00 | a);
 				}

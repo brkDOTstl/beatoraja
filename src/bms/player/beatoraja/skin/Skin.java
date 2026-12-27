@@ -5,8 +5,16 @@ import bms.player.beatoraja.MainState;
 import bms.player.beatoraja.Resolution;
 import bms.player.beatoraja.ShaderManager;
 import bms.player.beatoraja.SkinConfig.Offset;
+import bms.player.beatoraja.result.MusicResult;
+import bms.player.beatoraja.select.MusicSelector;
 import bms.player.beatoraja.skin.SkinObject.SkinOffset;
 import bms.player.beatoraja.skin.property.BooleanProperty;
+import bms.player.beatoraja.skin.property.FloatProperty;
+import bms.player.beatoraja.skin.property.FloatPropertyFactory;
+import bms.player.beatoraja.skin.property.IntegerProperty;
+import bms.player.beatoraja.skin.property.IntegerPropertyFactory;
+import bms.player.beatoraja.skin.property.StringProperty;
+import bms.player.beatoraja.skin.property.StringPropertyFactory;
 import bms.player.beatoraja.play.BMSPlayer;
 
 import bms.player.beatoraja.skin.property.TimerProperty;
@@ -29,11 +37,14 @@ import com.badlogic.gdx.utils.IntIntMap;
 import com.badlogic.gdx.utils.IntMap;
 import com.badlogic.gdx.utils.Disposable;
 
+import java.lang.reflect.Field;
 import java.util.ArrayDeque;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.IdentityHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Queue;
 import java.util.Set;
@@ -204,6 +215,13 @@ public class Skin {
 	}
 	
 	public void prepare(MainState state) {
+		if (!isOnlineIrActive(state)) {
+			if (state instanceof MusicSelector selector) {
+				rewriteSelectOfflineRivalConditions(selector);
+			} else if (state instanceof MusicResult result && result.hasLocalOfflineRanking()) {
+				rewriteResultLocalRankingConditions(result);
+			}
+		}
 		for(SkinObject obj : objects) {
 			if(!obj.validate()) {
 				removes.add(obj);
@@ -1266,5 +1284,483 @@ public class Skin {
 			result[i] = map.get(ids[i]);
 		}
 		return result;
+	}
+
+	private static final int EVENT_OPEN_IR = 210;
+
+	private static final Field SKIN_TEXT_REF_FIELD = declaredFieldOrNull(SkinText.class, "ref");
+	private static final Field SKIN_IMAGE_REF_FIELD = declaredFieldOrNull(SkinImage.class, "ref");
+	private static final Field SKIN_SLIDER_REF_FIELD = declaredFieldOrNull(SkinSlider.class, "ref");
+	private static final Field SKIN_SLIDER_TYPE_FIELD = declaredFieldOrNull(SkinSlider.class, "sliderType");
+
+	private static final BooleanProperty SELECT_OFFLINE_RIVAL_PROPERTY = new BooleanProperty() {
+		@Override
+		public boolean isStatic(MainState state) {
+			return false;
+		}
+
+		@Override
+		public boolean get(MainState state) {
+			return isOnlineIrActive(state)
+					|| (state instanceof MusicSelector selector && selector.hasLocalRivalAvailable());
+		}
+	};
+
+	private static final BooleanProperty RESULT_LOCAL_RANKING_PROPERTY = new BooleanProperty() {
+		@Override
+		public boolean isStatic(MainState state) {
+			return false;
+		}
+
+		@Override
+		public boolean get(MainState state) {
+			return isOnlineIrActive(state)
+					|| (state instanceof MusicResult result && result.hasLocalOfflineRanking());
+		}
+	};
+
+	private static Field declaredFieldOrNull(Class<?> owner, String name) {
+		try {
+			final Field field = owner.getDeclaredField(name);
+			field.setAccessible(true);
+			return field;
+		} catch (ReflectiveOperationException | RuntimeException e) {
+			return null;
+		}
+	}
+
+	private static boolean isOnlineIrActive(MainState state) {
+		return state != null && state.main != null && state.main.getIRStatus() != null
+				&& state.main.getIRStatus().length > 0;
+	}
+
+	private static StringProperty getSkinTextRef(SkinText text) {
+		if (text == null || SKIN_TEXT_REF_FIELD == null) {
+			return null;
+		}
+		try {
+			return (StringProperty) SKIN_TEXT_REF_FIELD.get(text);
+		} catch (IllegalAccessException | RuntimeException e) {
+			return null;
+		}
+	}
+
+	private static IntegerProperty getSkinImageRef(SkinImage image) {
+		if (image == null || SKIN_IMAGE_REF_FIELD == null) {
+			return null;
+		}
+		try {
+			return (IntegerProperty) SKIN_IMAGE_REF_FIELD.get(image);
+		} catch (IllegalAccessException | RuntimeException e) {
+			return null;
+		}
+	}
+
+	private static FloatProperty getSkinSliderRef(SkinSlider slider) {
+		if (slider == null || SKIN_SLIDER_REF_FIELD == null) {
+			return null;
+		}
+		try {
+			return (FloatProperty) SKIN_SLIDER_REF_FIELD.get(slider);
+		} catch (IllegalAccessException | RuntimeException e) {
+			return null;
+		}
+	}
+
+	private static int getSkinSliderType(SkinSlider slider) {
+		if (slider == null || SKIN_SLIDER_TYPE_FIELD == null) {
+			return -1;
+		}
+		try {
+			return SKIN_SLIDER_TYPE_FIELD.getInt(slider);
+		} catch (IllegalAccessException | RuntimeException e) {
+			return -1;
+		}
+	}
+
+	private static boolean skinTextReads(SkinObject obj, int stringId) {
+		if (!(obj instanceof SkinText text)) {
+			return false;
+		}
+		final StringProperty ref = getSkinTextRef(text);
+		final StringProperty target = StringPropertyFactory.getStringProperty(stringId);
+		return ref != null && ref == target;
+	}
+
+	private static boolean skinTextReadsRange(SkinObject obj, int minId, int maxId) {
+		if (!(obj instanceof SkinText text)) {
+			return false;
+		}
+		final StringProperty ref = getSkinTextRef(text);
+		if (ref == null) {
+			return false;
+		}
+		for (int id = minId; id <= maxId; id++) {
+			if (ref == StringPropertyFactory.getStringProperty(id)) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	private static boolean skinNumberReads(SkinObject obj, int valueId) {
+		return obj instanceof SkinNumber number && number.reads(valueId);
+	}
+
+	private static boolean skinNumberReadsRange(SkinObject obj, int minId, int maxId) {
+		if (!(obj instanceof SkinNumber number)) {
+			return false;
+		}
+		for (int id = minId; id <= maxId; id++) {
+			if (number.reads(id)) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	private static boolean skinImageReadsRange(SkinObject obj, int minId, int maxId) {
+		if (!(obj instanceof SkinImage image)) {
+			return false;
+		}
+		final IntegerProperty ref = getSkinImageRef(image);
+		if (ref == null) {
+			return false;
+		}
+		for (int id = minId; id <= maxId; id++) {
+			if (ref == IntegerPropertyFactory.getImageIndexProperty(id)) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	private static boolean skinSliderIsType(SkinObject obj, int rateId) {
+		if (!(obj instanceof SkinSlider slider)) {
+			return false;
+		}
+		if (getSkinSliderType(slider) == rateId) {
+			return true;
+		}
+		final FloatProperty ref = getSkinSliderRef(slider);
+		final FloatProperty target = FloatPropertyFactory.getRateProperty(rateId);
+		return ref != null && ref == target;
+	}
+
+	private static boolean isIrRankingNumber(SkinObject obj, boolean includeWaitTime) {
+		if (!(obj instanceof SkinNumber number)) {
+			return false;
+		}
+		if (skinNumberReadsRange(number, SkinProperty.NUMBER_IR_RANK, SkinProperty.NUMBER_IR_PREVRANK)) {
+			return true;
+		}
+		if (skinNumberReadsRange(number, SkinProperty.NUMBER_IR_TOTALPLAYER2, SkinProperty.NUMBER_IR_PLAYER_FULLCOMBO_RATE)) {
+			return true;
+		}
+		if (includeWaitTime && number.reads(SkinProperty.NUMBER_IR_UPDATE_WAITING_TIME)) {
+			return true;
+		}
+		if (skinNumberReadsRange(number, SkinProperty.NUMBER_IR_PLAYER_PERFECT, SkinProperty.NUMBER_IR_PLAYER_TOTAL_FULLCOMBO_RATE_AFTERDOT)) {
+			return true;
+		}
+		return skinNumberReadsRange(number, SkinProperty.NUMBER_RANKING1_EXSCORE, SkinProperty.NUMBER_RANKING10_CLEAR);
+	}
+
+	private static boolean isSelectNetworkOnlyObject(SkinObject obj) {
+		if (obj.hasOption50()) {
+			return true;
+		}
+		if (obj.hasAnyOriginalOptionAbs(SkinProperty.OPTION_IR_LOADING, SkinProperty.OPTION_IR_BUSY)) {
+			return true;
+		}
+		if (obj.hasAnyTimerId(SkinProperty.TIMER_IR_CONNECT_BEGIN, SkinProperty.TIMER_IR_CONNECT_FAIL)) {
+			return true;
+		}
+		final int act = obj.getClickEventIdSafe();
+		if (act == SkinProperty.BUTTON_FAVORITTE_SONG
+				|| act == SkinProperty.BUTTON_FAVORITTE_CHART
+				|| act == EVENT_OPEN_IR) {
+			return true;
+		}
+		if (skinTextReads(obj, SkinProperty.STRING_IR_NAME)
+				|| skinTextReads(obj, SkinProperty.STRING_IR_USER_NAME)
+				|| skinTextReadsRange(obj, SkinProperty.STRING_RANKING1_NAME, SkinProperty.STRING_RANKING10_NAME)) {
+			return true;
+		}
+		if (isIrRankingNumber(obj, true)) {
+			return true;
+		}
+		if (skinImageReadsRange(obj, SkinProperty.NUMBER_RANKING1_EXSCORE, SkinProperty.NUMBER_RANKING10_CLEAR)) {
+			return true;
+		}
+		return skinSliderIsType(obj, SkinProperty.RATE_RANKING_POSITION);
+	}
+
+	private static boolean isSelectDirectRivalAnchor(SkinObject obj) {
+		if (isSelectNetworkOnlyObject(obj)) {
+			return false;
+		}
+		if (obj.getClickEventIdSafe() == SkinProperty.BUTTON_RIVAL) {
+			return true;
+		}
+		if (skinTextReads(obj, SkinProperty.STRING_RIVAL)) {
+			return true;
+		}
+		if (obj.hasOption625() || obj.hasOptionNeg625()
+				|| obj.hasOriginalOption(SkinProperty.OPTION_NOT_COMPARE_RIVAL)) {
+			return true;
+		}
+		return skinNumberReadsRange(obj, SkinProperty.NUMBER_RIVAL_SCORE, SkinProperty.NUMBER_RIVAL_MAXSCORE)
+				|| skinNumberReadsRange(obj, SkinProperty.NUMBER_RIVAL_TOTALNOTES, SkinProperty.NUMBER_RIVAL_POOR_RATE);
+	}
+
+	private static boolean isResultIrStatusOrNetworkOnly(SkinObject obj) {
+		if (obj.hasOption50()) {
+			return true;
+		}
+		if (obj.hasAnyTimerId(SkinProperty.TIMER_IR_CONNECT_BEGIN, SkinProperty.TIMER_IR_CONNECT_FAIL)) {
+			return true;
+		}
+		final int act = obj.getClickEventIdSafe();
+		if (act == SkinProperty.BUTTON_FAVORITTE_SONG
+				|| act == SkinProperty.BUTTON_FAVORITTE_CHART
+				|| act == EVENT_OPEN_IR) {
+			return true;
+		}
+		if (skinTextReads(obj, SkinProperty.STRING_IR_USER_NAME)) {
+			return true;
+		}
+		if (skinNumberReads(obj, SkinProperty.NUMBER_IR_UPDATE_WAITING_TIME)) {
+			return true;
+		}
+		return obj.hasAnyOriginalOptionAbs(SkinProperty.OPTION_IR_LOADING, SkinProperty.OPTION_IR_BANNED);
+	}
+
+	private static boolean isResultDirectRankingAnchor(SkinObject obj) {
+		if (isResultIrStatusOrNetworkOnly(obj)) {
+			return false;
+		}
+		if (skinTextReadsRange(obj, SkinProperty.STRING_RANKING1_NAME, SkinProperty.STRING_RANKING10_NAME)) {
+			return true;
+		}
+		if (skinTextReads(obj, SkinProperty.STRING_IR_NAME)) {
+			return true;
+		}
+		if (isIrRankingNumber(obj, false)) {
+			return true;
+		}
+		if (skinImageReadsRange(obj, SkinProperty.NUMBER_RANKING1_EXSCORE, SkinProperty.NUMBER_RANKING10_CLEAR)) {
+			return true;
+		}
+		if (skinSliderIsType(obj, SkinProperty.RATE_RANKING_POSITION)) {
+			return true;
+		}
+		return obj.hasOriginalOption(SkinProperty.OPTION_UPDATE_IRRANK);
+	}
+
+	private boolean isNonFullscreenPanel(Rectangle bounds) {
+		final float skinW = width > 0f ? width : 1920f;
+		final float skinH = height > 0f ? height : 1080f;
+		if (bounds.width <= 0f || bounds.height <= 0f) {
+			return false;
+		}
+		if (bounds.width >= skinW * 0.90f && bounds.height >= skinH * 0.90f) {
+			return false;
+		}
+		return bounds.width * bounds.height < skinW * skinH * 0.45f;
+	}
+
+	private static boolean rectContains(Rectangle outer, Rectangle inner, float tol) {
+		return inner.x >= outer.x - tol
+				&& inner.y >= outer.y - tol
+				&& inner.x + inner.width <= outer.x + outer.width + tol
+				&& inner.y + inner.height <= outer.y + outer.height + tol;
+	}
+
+	private static boolean rectOverlaps(Rectangle a, Rectangle b) {
+		return a.x < b.x + b.width && a.x + a.width > b.x
+				&& a.y < b.y + b.height && a.y + a.height > b.y;
+	}
+
+	private static boolean containsAnyRect(Rectangle outer, List<Rectangle> rects, float tol) {
+		for (Rectangle r : rects) {
+			if (rectContains(outer, r, tol)) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	private static int countContainedRects(Rectangle outer, List<Rectangle> rects, float tol) {
+		int count = 0;
+		for (Rectangle r : rects) {
+			if (rectContains(outer, r, tol)) {
+				count++;
+			}
+		}
+		return count;
+	}
+
+	private void rewriteSelectOfflineRivalConditions(MusicSelector selector) {
+		final List<Rectangle> rivalButtonRects = new ArrayList<>();
+		final List<Rectangle> rivalAnchorRects = new ArrayList<>();
+		final List<Rectangle> networkOnlyRects = new ArrayList<>();
+		final Rectangle tmp = new Rectangle();
+
+		for (SkinObject obj : objects) {
+			if (!obj.getDestinationBounds(tmp)) {
+				continue;
+			}
+			if (isSelectNetworkOnlyObject(obj)) {
+				networkOnlyRects.add(new Rectangle(tmp));
+				continue;
+			}
+			if (obj.getClickEventIdSafe() == SkinProperty.BUTTON_RIVAL) {
+				rivalButtonRects.add(new Rectangle(tmp));
+			}
+			if (isSelectDirectRivalAnchor(obj)) {
+				rivalAnchorRects.add(new Rectangle(tmp));
+			}
+		}
+
+		final float scale = Math.max(1f, Math.max(dw, dh));
+		final float tol = 4f * scale;
+		final Set<SkinObject> matched = Collections.newSetFromMap(new IdentityHashMap<>());
+		final List<Rectangle> matchedContainerRects = new ArrayList<>();
+
+		// Pass 1: direct Rival anchors, act=79 overlapping chrome, and containers enclosing Rival anchors.
+		for (SkinObject obj : objects) {
+			if (!obj.hasOption51() || isSelectNetworkOnlyObject(obj)) {
+				continue;
+			}
+			if (isSelectDirectRivalAnchor(obj)) {
+				matched.add(obj);
+				continue;
+			}
+			if (!obj.getDestinationBounds(tmp) || !isNonFullscreenPanel(tmp)) {
+				continue;
+			}
+			boolean overlapsButton = false;
+			for (Rectangle btn : rivalButtonRects) {
+				if (rectOverlaps(tmp, btn)
+						&& tmp.width <= Math.max(btn.width * 2.5f, 420f * scale)
+						&& tmp.height <= Math.max(btn.height * 2.5f, 120f * scale)) {
+					overlapsButton = true;
+					break;
+				}
+			}
+			if (overlapsButton) {
+				matched.add(obj);
+				continue;
+			}
+			if (containsAnyRect(tmp, rivalAnchorRects, tol)
+					&& !containsAnyRect(tmp, networkOnlyRects, tol)) {
+				matched.add(obj);
+				matchedContainerRects.add(new Rectangle(tmp));
+			}
+		}
+
+		// Pass 2: non-network op=51 titles/decorations strictly enclosed inside matched Rival containers.
+		if (!matchedContainerRects.isEmpty()) {
+			for (SkinObject obj : objects) {
+				if (matched.contains(obj) || !obj.hasOption51() || isSelectNetworkOnlyObject(obj)) {
+					continue;
+				}
+				if (obj.getDestinationBounds(tmp) && isNonFullscreenPanel(tmp)) {
+					for (Rectangle container : matchedContainerRects) {
+						if (rectContains(container, tmp, tol)) {
+							matched.add(obj);
+							break;
+						}
+					}
+				}
+			}
+		}
+
+		for (SkinObject obj : matched) {
+			obj.replaceDrawConditionOption(SkinProperty.OPTION_ONLINE, SELECT_OFFLINE_RIVAL_PROPERTY);
+		}
+	}
+
+	private void rewriteResultLocalRankingConditions(MusicResult result) {
+		final List<Rectangle> rankingAnchorRects = new ArrayList<>();
+		final List<Rectangle> irStatusRects = new ArrayList<>();
+		final Rectangle tmp = new Rectangle();
+
+		for (SkinObject obj : objects) {
+			if (!obj.getDestinationBounds(tmp)) {
+				continue;
+			}
+			if (isResultIrStatusOrNetworkOnly(obj)) {
+				if (obj.hasAnyTimerId(SkinProperty.TIMER_IR_CONNECT_BEGIN, SkinProperty.TIMER_IR_CONNECT_FAIL)
+						|| obj.getClickEventIdSafe() == EVENT_OPEN_IR) {
+					irStatusRects.add(new Rectangle(tmp));
+				}
+				continue;
+			}
+			if (isResultDirectRankingAnchor(obj)) {
+				rankingAnchorRects.add(new Rectangle(tmp));
+			}
+		}
+
+		final float scale = Math.max(1f, Math.max(dw, dh));
+		final float tol = 4f * scale;
+		final Set<SkinObject> matched = Collections.newSetFromMap(new IdentityHashMap<>());
+		final List<Rectangle> matchedContainerRects = new ArrayList<>();
+
+		// Pass 1: direct ranking display anchors, ranking containers, and invisible ranking panel pollers.
+		for (SkinObject obj : objects) {
+			if (!obj.hasOption51() || isResultIrStatusOrNetworkOnly(obj)) {
+				continue;
+			}
+			if (isResultDirectRankingAnchor(obj)) {
+				matched.add(obj);
+				continue;
+			}
+			if (!obj.getDestinationBounds(tmp)) {
+				continue;
+			}
+			// Preserve invisible 1x1 SkinNumber input pollers used by result skins (e.g. WMIIDX panel switch)
+			// when the skin actually carries ranking display anchors.
+			if (!rankingAnchorRects.isEmpty()
+					&& obj instanceof SkinNumber
+					&& !obj.hasCustomDrawClosure()
+					&& obj.hasZeroPeakAlpha()
+					&& tmp.width <= 2f * scale
+					&& tmp.height <= 2f * scale) {
+				matched.add(obj);
+				continue;
+			}
+			if (!obj.hasCustomDrawClosure() && isNonFullscreenPanel(tmp)) {
+				final int containedAnchors = countContainedRects(tmp, rankingAnchorRects, tol);
+				if (containedAnchors >= 2
+						|| (containedAnchors == 1 && !containsAnyRect(tmp, irStatusRects, tol))) {
+					matched.add(obj);
+					matchedContainerRects.add(new Rectangle(tmp));
+				}
+			}
+		}
+
+		// Pass 2: non-status op=51 labels/chrome enclosed inside matched ranking containers.
+		if (!matchedContainerRects.isEmpty()) {
+			for (SkinObject obj : objects) {
+				if (matched.contains(obj) || !obj.hasOption51()
+						|| isResultIrStatusOrNetworkOnly(obj) || obj.hasCustomDrawClosure()) {
+					continue;
+				}
+				if (obj.getDestinationBounds(tmp) && isNonFullscreenPanel(tmp)) {
+					for (Rectangle container : matchedContainerRects) {
+						if (rectContains(container, tmp, tol)) {
+							matched.add(obj);
+							break;
+						}
+					}
+				}
+			}
+		}
+
+		for (SkinObject obj : matched) {
+			obj.replaceDrawConditionOption(SkinProperty.OPTION_ONLINE, RESULT_LOCAL_RANKING_PROPERTY);
+		}
 	}
 }

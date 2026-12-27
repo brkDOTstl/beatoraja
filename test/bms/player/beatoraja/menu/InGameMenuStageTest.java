@@ -285,8 +285,12 @@ public final class InGameMenuStageTest extends ApplicationAdapter {
 			stage.touchDragged((int)from.x + 76, (int)from.y + 22, 0);
 			stage.touchUp((int)from.x + 76, (int)from.y + 22, 0, 0);
 			check(skins.getPanelX() > oldX && skins.getPanelY() < oldY, "panel did not move");
+			// Phase 7J: Compact 280x220 zero child overflow + SKIN_RESET_LAYOUT restoration
+			checkPhase7JFloatingCompactAndReset(skins);
 			clickByName("SKIN_BACK");
 			check(controller.getCurrentView() == InGameMenuController.View.ROOT && state.isOpen(), "bad return");
+			// Phase 7J: ESC shell 4-outer-corner zero bleed in Dark & Light themes
+			checkPhase7JEscOuterCornersZeroBleed();
 			state.close();
 
 			// LIVE_PLAY_MENU real-Stage check: open -> draw -> 0 clipped -> 1-layer ESC peel -> close
@@ -2661,6 +2665,121 @@ public final class InGameMenuStageTest extends ApplicationAdapter {
 			batch.dispose();
 			player.setSkin(null);
 			texture.dispose();
+		}
+	}
+
+	private void checkPhase7JFloatingCompactAndReset(SkinSettingsController skins) {
+		check(findVisibleByName("SKIN_RESET_LAYOUT") != null, "7J SKIN_RESET_LAYOUT button must be visible");
+		skins.setUserPanelBounds(24f, 60f, 280f, 220f, stage.getWidth(), stage.getHeight());
+		overlay.skinSettingsPanel().rebuild();
+		overlay.draw();
+		Actor panelRoot = overlay.skinSettingsPanel().getRootActor();
+		Vector2 rootBL = panelRoot.localToStageCoordinates(new Vector2(0f, 0f));
+		Vector2 rootTR = panelRoot.localToStageCoordinates(new Vector2(panelRoot.getWidth(), panelRoot.getHeight()));
+		List<Actor> children = new ArrayList<>();
+		if (panelRoot instanceof Group g) {
+			for (Actor c : g.getChildren()) {
+				addVisible(c, children);
+			}
+		}
+		for (Actor child : children) {
+			if (child instanceof ScrollPane) {
+				continue;
+			}
+			// Skip actors scrolled inside a ScrollPane (they are scissor-clipped by ScrollPane)
+			boolean insideScroll = false;
+			for (Actor p = child.getParent(); p != null && p != panelRoot; p = p.getParent()) {
+				if (p instanceof ScrollPane) {
+					insideScroll = true;
+					break;
+				}
+			}
+			if (insideScroll || child.getWidth() <= 0f || child.getHeight() <= 0f) {
+				continue;
+			}
+			Vector2 bl = child.localToStageCoordinates(new Vector2(0f, 0f));
+			Vector2 tr = child.localToStageCoordinates(new Vector2(child.getWidth(), child.getHeight()));
+			check(bl.x >= rootBL.x - 1.5f && tr.x <= rootTR.x + 1.5f
+							&& bl.y >= rootBL.y - 1.5f && tr.y <= rootTR.y + 1.5f,
+					"7J compact 280x220 SkinSettingsPanel child overflowed root bounds: " + child
+							+ " child=[" + bl.x + "," + bl.y + ".." + tr.x + "," + tr.y + "]"
+							+ " root=[" + rootBL.x + "," + rootBL.y + ".." + rootTR.x + "," + rootTR.y + "]");
+		}
+		clickByName("SKIN_RESET_LAYOUT");
+		check(Math.abs(skins.getPanelScale() - 1.0f) < 0.001f, "7J SKIN_RESET_LAYOUT restores scale=1.0");
+		check(!skins.hasUserPosition() && !skins.hasUserSize(), "7J SKIN_RESET_LAYOUT clears user pos/size");
+		check(Math.abs(skins.getPanelX() - 24f) < 0.5f, "7J SKIN_RESET_LAYOUT restores default X=24, got " + skins.getPanelX());
+		float expectedY = Math.min(60f, Math.max(0f, stage.getHeight() - skins.getPanelHeight()));
+		check(Math.abs(skins.getPanelY() - expectedY) < 0.5f,
+				"7J SKIN_RESET_LAYOUT restores default Y=" + expectedY + ", got " + skins.getPanelY());
+	}
+
+	private void checkPhase7JEscOuterCornersZeroBleed() {
+		boolean wasLight = controller.isLightMenuTheme();
+		try {
+			// Dark theme: clear to pure green (0,1,0); outer corner pixels outside r=10 must retain high green (no dark cSurface/cSidebar bleed)
+			controller.setLightMenuTheme(false);
+			overlay.draw();
+			verifyEscFrame4OuterCorners(false);
+
+			// Light theme: clear to pure black (0,0,0); outer corner pixels outside r=10 must stay dark (no white cSurface/cSidebar bleed)
+			controller.setLightMenuTheme(true);
+			overlay.draw();
+			verifyEscFrame4OuterCorners(true);
+		} finally {
+			controller.setLightMenuTheme(wasLight);
+			overlay.draw();
+		}
+	}
+
+	private void verifyEscFrame4OuterCorners(boolean lightTheme) {
+		com.badlogic.gdx.scenes.scene2d.ui.Table shellFrame = null;
+		for (Actor a : visible()) {
+			if (a instanceof com.badlogic.gdx.scenes.scene2d.ui.Table t && t.getBackground() == overlay.theme().shellFrame) {
+				shellFrame = t;
+				break;
+			}
+		}
+		check(shellFrame != null, "7J ESC shell frame table must be visible");
+		if (lightTheme) {
+			Gdx.gl.glClearColor(0f, 0f, 0f, 1f);
+		} else {
+			Gdx.gl.glClearColor(0f, 1f, 0f, 1f);
+		}
+		Gdx.gl.glClear(GL20.GL_COLOR_BUFFER_BIT);
+		overlay.draw();
+
+		int bbW = Gdx.graphics.getBackBufferWidth();
+		int bbH = Gdx.graphics.getBackBufferHeight();
+		float sx = bbW / (float) Math.max(1, Gdx.graphics.getWidth());
+		float sy = bbH / (float) Math.max(1, Gdx.graphics.getHeight());
+		Vector2 blScreen = shellFrame.localToScreenCoordinates(new Vector2(0f, 0f));
+		Vector2 trScreen = shellFrame.localToScreenCoordinates(new Vector2(shellFrame.getWidth(), shellFrame.getHeight()));
+		// Note: localToScreenCoordinates is Y-down; GL framebuffer createFromFrameBuffer is Y-up
+		int xL = Math.max(0, Math.min(bbW - 1, Math.round(blScreen.x * sx)));
+		int xR = Math.max(0, Math.min(bbW - 1, Math.round(trScreen.x * sx) - 1));
+		int yTopGl = Math.max(0, Math.min(bbH - 1, bbH - 1 - Math.round(trScreen.y * sy)));
+		int yBotGl = Math.max(0, Math.min(bbH - 1, bbH - 1 - Math.round(blScreen.y * sy) + 1));
+
+		int[][] corners = { { xL, yTopGl }, { xR, yTopGl }, { xL, yBotGl }, { xR, yBotGl } };
+		String[] names = { "TOP_LEFT", "TOP_RIGHT", "BOTTOM_LEFT", "BOTTOM_RIGHT" };
+		for (int i = 0; i < corners.length; i++) {
+			Pixmap p = Pixmap.createFromFrameBuffer(corners[i][0], corners[i][1], 1, 1);
+			try {
+				int rgba = p.getPixel(0, 0);
+				int r = (rgba >>> 24) & 0xFF;
+				int g = (rgba >>> 16) & 0xFF;
+				int b = (rgba >>> 8) & 0xFF;
+				if (lightTheme) {
+					check(r < 140 && g < 140 && b < 140,
+							"7J ESC Light corner " + names[i] + " bled bright fill: rgb=(" + r + "," + g + "," + b + ")");
+				} else {
+					check(g > 90 && g > r + 40 && g > b + 40,
+							"7J ESC Dark corner " + names[i] + " bled opaque fill over green sentinel: rgb=(" + r + "," + g + "," + b + ")");
+				}
+			} finally {
+				p.dispose();
+			}
 		}
 	}
 

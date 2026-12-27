@@ -419,8 +419,13 @@ public class StringPropertyFactory {
 		version(1010, (state) -> (state.main.getVersion())),
 		irname(1020, (state) -> {
 			final IRStatus primary = state.main != null ? state.main.getPrimaryIRStatus() : null;
-			return primary != null && primary.config != null && primary.config.getIrname() != null
-					? primary.config.getIrname() : "";
+			if (primary != null && primary.config != null && primary.config.getIrname() != null) {
+				return primary.config.getIrname();
+			}
+			if (state instanceof MusicResult result && result.hasLocalOfflineRanking()) {
+				return "LOCAL";
+			}
+			return "";
 		}),
 		irUserName(1021, (state) -> {
 			final IRStatus primary = state.main != null ? state.main.getPrimaryIRStatus() : null;

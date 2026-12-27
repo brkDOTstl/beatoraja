@@ -243,6 +243,8 @@ public final class InGameMenuOverlay implements Disposable {
 	private MainState lastBuiltScreen;
 	private int lastViewportWidth;
 	private int lastViewportHeight;
+	private float activeViewportScale = 1f;
+	private boolean lastDraggableViewportMode;
 	private boolean disposed;
 
 	public InGameMenuOverlay(MainController main, InGameMenuController controller) {
@@ -279,6 +281,7 @@ public final class InGameMenuOverlay implements Disposable {
 			rebuildIfNeeded(true);
 		}, controller::closeMenu);
 		skinSettingsPanel.setNumericEditStateListener(this::onNumericEditStateChanged);
+		skinSettingsPanel.setScaleCallbacks(this::onSkinPanelLiveScale, this::onSkinPanelScaleCommitted);
 		Actor panel = skinSettingsPanel.getRootActor();
 		panel.setVisible(false);
 		stage.addActor(panel);
@@ -511,6 +514,54 @@ public final class InGameMenuOverlay implements Disposable {
 		}
 	}
 
+	private float targetStageScale(int logicalW, int logicalH, boolean draggable) {
+		if (draggable) {
+			return FloatingPanelLayout.effectiveScale(
+					logicalW, logicalH, controller.getSkinSettingsController().getPanelScale());
+		}
+		return displayScale(logicalW, logicalH);
+	}
+
+	private float targetRasterScale(int logicalW, int logicalH, int backBufferW, int backBufferH, boolean draggable) {
+		return Math.max(1f, Math.min(3.5f,
+				targetStageScale(logicalW, logicalH, draggable)
+						* framebufferDensity(logicalW, logicalH, backBufferW, backBufferH)));
+	}
+
+	private void onSkinPanelLiveScale(float liveEffScale) {
+		if (disposed || Gdx.graphics == null) {
+			return;
+		}
+		final int w = Gdx.graphics.getWidth();
+		final int h = Gdx.graphics.getHeight();
+		if (w <= 0 || h <= 0) {
+			return;
+		}
+		final float clamped = Math.max(0.5f, Math.min(4f, liveEffScale));
+		final ScreenViewport viewport = (ScreenViewport) stage.getViewport();
+		viewport.setUnitsPerPixel(1f / clamped);
+		viewport.update(w, h, true);
+		activeViewportScale = clamped;
+	}
+
+	private void onSkinPanelScaleCommitted() {
+		if (disposed || Gdx.graphics == null) {
+			return;
+		}
+		final int w = Gdx.graphics.getWidth();
+		final int h = Gdx.graphics.getHeight();
+		final int bbW = Gdx.graphics.getBackBufferWidth();
+		final int bbH = Gdx.graphics.getBackBufferHeight();
+		if (w <= 0 || h <= 0) {
+			return;
+		}
+		final boolean draggable = main.getInGameMenuState() != null && main.getInGameMenuState().isDraggablePanelActive();
+		final boolean rebaked = syncViewportAndTheme(w, h, bbW, bbH, draggable, true);
+		if (rebaked && draggable) {
+			skinSettingsPanel.rebuild();
+		}
+	}
+
 	private boolean ensureThemeForCurrentDensity() {
 		if (disposed || Gdx.graphics == null) {
 			return false;
@@ -519,12 +570,16 @@ public final class InGameMenuOverlay implements Disposable {
 		final int h = Gdx.graphics.getHeight();
 		final int bbW = Gdx.graphics.getBackBufferWidth();
 		final int bbH = Gdx.graphics.getBackBufferHeight();
-		if (w <= 0 || h <= 0) {
+		final boolean draggable = main.getInGameMenuState() != null && main.getInGameMenuState().isDraggablePanelActive();
+		return ensureThemeForTargetScale(w, h, bbW, bbH, targetRasterScale(w, h, bbW, bbH, draggable));
+	}
+
+	private boolean ensureThemeForTargetScale(int w, int h, int bbW, int bbH, float nextScale) {
+		if (disposed || w <= 0 || h <= 0) {
 			return false;
 		}
 		lastBackBufferWidth = bbW;
 		lastBackBufferHeight = bbH;
-		final float nextScale = computeRasterScale(w, h, bbW, bbH);
 		if (Math.abs(nextScale - bakedRasterScale) <= 0.04f) {
 			return false;
 		}
@@ -560,6 +615,26 @@ public final class InGameMenuOverlay implements Disposable {
 		return true;
 	}
 
+	private boolean syncViewportAndTheme(int width, int height, int bbW, int bbH,
+			boolean draggable, boolean allowThemeRebake) {
+		if (disposed || width <= 0 || height <= 0) {
+			return false;
+		}
+		lastViewportWidth = width;
+		lastViewportHeight = height;
+		lastBackBufferWidth = bbW;
+		lastBackBufferHeight = bbH;
+		lastDraggableViewportMode = draggable;
+		final float stageScale = targetStageScale(width, height, draggable);
+		final float rasterScale = targetRasterScale(width, height, bbW, bbH, draggable);
+		final boolean rebaked = allowThemeRebake && ensureThemeForTargetScale(width, height, bbW, bbH, rasterScale);
+		final ScreenViewport viewport = (ScreenViewport) stage.getViewport();
+		viewport.setUnitsPerPixel(1f / stageScale);
+		viewport.update(width, height, true);
+		activeViewportScale = stageScale;
+		return rebaked;
+	}
+
 	public Stage stage() {
 		return stage;
 	}
@@ -568,12 +643,11 @@ public final class InGameMenuOverlay implements Disposable {
 		if (disposed || width <= 0 || height <= 0) {
 			return;
 		}
-		lastViewportWidth = width;
-		lastViewportHeight = height;
-		ensureThemeForCurrentDensity();
-		ScreenViewport viewport = (ScreenViewport) stage.getViewport();
-		viewport.setUnitsPerPixel(1f / displayScale(width, height));
-		viewport.update(width, height, true);
+		final int bbW = Gdx.graphics != null ? Gdx.graphics.getBackBufferWidth() : width;
+		final int bbH = Gdx.graphics != null ? Gdx.graphics.getBackBufferHeight() : height;
+		final boolean draggable = main.getInGameMenuState() != null && main.getInGameMenuState().isDraggablePanelActive();
+		syncViewportAndTheme(width, height, bbW, bbH, draggable, !skinSettingsPanel.isCornerScaling());
+		final ScreenViewport viewport = (ScreenViewport) stage.getViewport();
 		skinSettingsPanel.clampToViewport(viewport.getWorldWidth(), viewport.getWorldHeight());
 		controller.markDirty();
 	}
@@ -593,9 +667,18 @@ public final class InGameMenuOverlay implements Disposable {
 		if (w <= 0 || h <= 0) {
 			return;
 		}
+		final boolean draggableNow = menuState.isDraggablePanelActive();
+		final float expectedScale = targetStageScale(w, h, draggableNow);
 		if (w != lastViewportWidth || h != lastViewportHeight
-				|| bbW != lastBackBufferWidth || bbH != lastBackBufferHeight) {
-			resize(w, h);
+				|| bbW != lastBackBufferWidth || bbH != lastBackBufferHeight
+				|| draggableNow != lastDraggableViewportMode
+				|| (!skinSettingsPanel.isCornerScaling() && Math.abs(expectedScale - activeViewportScale) > 0.002f)) {
+			syncViewportAndTheme(w, h, bbW, bbH, draggableNow, !skinSettingsPanel.isCornerScaling());
+			final ScreenViewport viewport = (ScreenViewport) stage.getViewport();
+			if (draggableNow) {
+				skinSettingsPanel.clampToViewport(viewport.getWorldWidth(), viewport.getWorldHeight());
+			}
+			controller.markDirty();
 		}
 		if (controller.getCurrentView() == InGameMenuController.View.KEY_CONFIG) {
 			final KeyConfigMenuController kc = controller.getKeyConfigMenuController();
@@ -818,10 +901,21 @@ public final class InGameMenuOverlay implements Disposable {
 		final boolean rtGroup = isRt && rt.isToolboxGroupActive(rtSide);
 		final boolean rtLock = isRt && rt.isToolboxLockRandomActive(rtSide);
 		final Mode playMode = controller.getActiveMode();
-		final int stageW = Math.round(stage.getWidth());
-		final int stageH = Math.round(stage.getHeight());
 		final MenuInputMode inputMode = menuState.getInputMode();
 		final boolean draggable = menuState.isDraggablePanelActive();
+		if (Gdx.graphics != null && Gdx.graphics.getWidth() > 0 && Gdx.graphics.getHeight() > 0
+				&& !skinSettingsPanel.isCornerScaling()
+				&& draggable != lastDraggableViewportMode) {
+			syncViewportAndTheme(
+					Gdx.graphics.getWidth(),
+					Gdx.graphics.getHeight(),
+					Gdx.graphics.getBackBufferWidth(),
+					Gdx.graphics.getBackBufferHeight(),
+					draggable,
+					true);
+		}
+		final int stageW = Math.round(stage.getWidth());
+		final int stageH = Math.round(stage.getHeight());
 		final boolean lightTheme = controller.isLightMenuTheme();
 		final String selectedModId = view == InGameMenuController.View.MODS ? controller.getSelectedModId() : null;
 		final long modSessionEpoch = view == InGameMenuController.View.MODS ? controller.getModSessionEpoch() : 0L;
@@ -984,12 +1078,10 @@ public final class InGameMenuOverlay implements Disposable {
 		final Image vDivider = new Image(divider);
 		vDivider.setTouchable(Touchable.disabled);
 
-		// Right workspace layered behind subtle radial dot-grid accent in top-right corner
-		final Table rightBase = new Table();
-		rightBase.setBackground(theme.panel);
-
+		// Right workspace reuses frame's r=10 cSurface fill directly (zero square-corner bleed);
+		// subtle radial dot-grid accent is inset inside the top-right r=10 arc.
 		final Table dotLayer = new Table();
-		dotLayer.top().right();
+		dotLayer.top().right().padTop(6f).padRight(6f);
 		dotLayer.setTouchable(Touchable.disabled);
 		final Image dotGrid = theme.dotGridImage();
 		dotLayer.add(dotGrid).size(compact ? 220f : 440f, compact ? 90f : 170f);
@@ -1047,12 +1139,16 @@ public final class InGameMenuOverlay implements Disposable {
 
 		rightCol.add(buildFooter(key, rightInnerW, compact)).width(rightInnerW).height(footH).row();
 
-		final Stack rightStack = new Stack(rightBase, dotLayer, rightCol);
+		final Stack rightStack = new Stack(dotLayer, rightCol);
 
 		split.add(sidebar).width(sidebarW).height(innerShellH);
 		split.add(vDivider).width(1f).height(innerShellH);
 		split.add(rightStack).width(rightPanelW).height(innerShellH);
 		frame.add(split).width(innerShellW).height(innerShellH);
+
+		final Image shellBorder = new Image(theme.shellBorderOverlay);
+		shellBorder.setTouchable(Touchable.disabled);
+		final Stack framedShell = new Stack(frame, shellBorder);
 
 		final Table shade = new Table();
 		shade.pad(6f, 0f, 0f, 0f);
@@ -1061,7 +1157,7 @@ public final class InGameMenuOverlay implements Disposable {
 		shade.add(base).grow();
 		shade.setTouchable(Touchable.disabled);
 		final Table front = new Table();
-		front.add(frame).grow().padBottom(6f);
+		front.add(framedShell).grow().padBottom(6f);
 
 		centeredWrapper.center().add(new Stack(shade, front)).width(shellW).height(shellH + 6f);
 

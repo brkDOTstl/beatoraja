@@ -72,6 +72,45 @@ public final class RivalDataAccessor implements AutoCloseable {
 		return rivals.length;
 	}
 
+	public boolean hasAnyLocalRivalAvailable() {
+		return getRivalCount() > 0 || getLocalOppositeRuleRivalInformation() != null;
+	}
+
+	public ScoreData readRivalScoreData(int index, SongData song, int lnmode) {
+		if (song == null) {
+			return null;
+		}
+		final ScoreDataCache cache = getRivalScoreDataCache(index);
+		return cache != null ? cache.readScoreData(song, lnmode) : null;
+	}
+
+	public ScoreData readLocalOppositeRuleRivalScore(SongData song, int lnmode) {
+		if (song == null) {
+			return null;
+		}
+		final LocalOppositeRuleBinding binding = localOppositeRival;
+		if (binding == null || !binding.config().isSyncScoring()) {
+			return null;
+		}
+		final VirtualOppositeRuleScoreCache cache = binding.cache();
+		if (!cache.canCompare(song, lnmode)) {
+			return null;
+		}
+		cache.update(song, lnmode);
+		return cache.readScoreData(song, lnmode);
+	}
+
+	public String getLocalOppositeRuleRivalLabel(SongData song, int lnmode) {
+		if (song == null) {
+			return "";
+		}
+		final LocalOppositeRuleBinding binding = localOppositeRival;
+		if (binding == null || !binding.config().isSyncScoring()) {
+			return "";
+		}
+		return binding.cache().oppositeRuleLabel(song, lnmode);
+	}
+
 	public static boolean isLocalOppositeRuleRival(PlayerInformation info) {
 		return info != null && LOCAL_OPPOSITE_RULE_RIVAL_ID.equals(info.getId());
 	}

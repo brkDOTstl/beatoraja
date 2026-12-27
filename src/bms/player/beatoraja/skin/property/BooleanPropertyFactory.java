@@ -219,6 +219,16 @@ public class BooleanPropertyFactory {
 				&& state.main.getIRStatus().length > 0;
 	}
 
+	/**
+	 * True when online IR is active, or during the narrow {@link MusicResult} skin-load gate
+	 * so skins with load-time {@code option(51)} guards emit their ranking widgets for local ranking.
+	 * At runtime (prepare/draw), this returns the real online IR status only.
+	 */
+	private static boolean isIrOnlineOrResultLoadGate(MainState state) {
+		return isRealIrOnline(state)
+				|| (state instanceof MusicResult result && result.isLocalRankingLoadGateActive());
+	}
+
 	private static boolean isCompareRivalVisible(MusicSelector selector) {
 		if (selector.hasDisplayableRivalScore()) {
 			return true;
@@ -984,8 +994,8 @@ public class BooleanPropertyFactory {
 				(state) -> bms.player.beatoraja.play.TargetProperty.isTargetAvailable(state)
 						&& state.getScoreDataProperty().getNowEXScore() == state.getScoreDataProperty().getRivalScore()),
 
-		ir_offline(50, DrawProperty.TYPE_STATIC_ALL, (state) -> !isRealIrOnline(state)),
-		ir_online(51, DrawProperty.TYPE_STATIC_ALL, (state) -> isRealIrOnline(state)),
+		ir_offline(50, DrawProperty.TYPE_STATIC_ALL, (state) -> !isIrOnlineOrResultLoadGate(state)),
+		ir_online(51, DrawProperty.TYPE_STATIC_ALL, (state) -> isIrOnlineOrResultLoadGate(state)),
 		ir_no_player(OPTION_IR_NOPLAYER, new DrawProperty(DrawProperty.TYPE_NO_STATIC, (state) -> {
 			if(state instanceof MusicSelector) {
 				final RankingData irc = ((MusicSelector)state).getCurrentRankingData();

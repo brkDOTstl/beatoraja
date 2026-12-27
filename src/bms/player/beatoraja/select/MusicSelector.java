@@ -255,6 +255,14 @@ public class MusicSelector extends MainState {
 		return rival;
 	}
 
+	public boolean hasLocalRivalAvailable() {
+		if (this.rival != null) {
+			return true;
+		}
+		final RivalDataAccessor rivals = main != null ? main.getRivalDataAccessor() : null;
+		return rivals != null && rivals.hasAnyLocalRivalAvailable();
+	}
+
 	public boolean isVirtualOppositeRuleRivalActive() {
 		final RivalDataAccessor rivals = main != null ? main.getRivalDataAccessor() : null;
 		if (rivals != null) {

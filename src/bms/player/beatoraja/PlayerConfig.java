@@ -263,6 +263,10 @@ public final class PlayerConfig {
 			new bms.player.beatoraja.skin.CoreVisualSettings();
 	private bms.player.beatoraja.pattern.RandomTrainerConfig randomTrainer =
 			new bms.player.beatoraja.pattern.RandomTrainerConfig();
+	private bms.player.beatoraja.menu.FloatingPanelLayout.FloatingPanelPrefs skinPanelLayout =
+			new bms.player.beatoraja.menu.FloatingPanelLayout.FloatingPanelPrefs();
+	private bms.player.beatoraja.menu.FloatingPanelLayout.FloatingPanelPrefs hotkeyPanelLayout =
+			new bms.player.beatoraja.menu.FloatingPanelLayout.FloatingPanelPrefs();
 
 	/**
 	 * Guide SE
@@ -1362,6 +1366,32 @@ public final class PlayerConfig {
 		this.randomTrainer.validate();
 	}
 
+	public bms.player.beatoraja.menu.FloatingPanelLayout.FloatingPanelPrefs getSkinPanelLayout() {
+		if (skinPanelLayout == null) {
+			skinPanelLayout = new bms.player.beatoraja.menu.FloatingPanelLayout.FloatingPanelPrefs();
+		}
+		return skinPanelLayout;
+	}
+
+	public void setSkinPanelLayout(bms.player.beatoraja.menu.FloatingPanelLayout.FloatingPanelPrefs skinPanelLayout) {
+		this.skinPanelLayout = skinPanelLayout != null ? skinPanelLayout
+				: new bms.player.beatoraja.menu.FloatingPanelLayout.FloatingPanelPrefs();
+		this.skinPanelLayout.validate();
+	}
+
+	public bms.player.beatoraja.menu.FloatingPanelLayout.FloatingPanelPrefs getHotkeyPanelLayout() {
+		if (hotkeyPanelLayout == null) {
+			hotkeyPanelLayout = new bms.player.beatoraja.menu.FloatingPanelLayout.FloatingPanelPrefs();
+		}
+		return hotkeyPanelLayout;
+	}
+
+	public void setHotkeyPanelLayout(bms.player.beatoraja.menu.FloatingPanelLayout.FloatingPanelPrefs hotkeyPanelLayout) {
+		this.hotkeyPanelLayout = hotkeyPanelLayout != null ? hotkeyPanelLayout
+				: new bms.player.beatoraja.menu.FloatingPanelLayout.FloatingPanelPrefs();
+		this.hotkeyPanelLayout.validate();
+	}
+
 	public String getMenuTheme() {
 		return normalizeMenuTheme(menuTheme);
 	}
@@ -1850,6 +1880,8 @@ public final class PlayerConfig {
 		getPlayHotkeys().validate();
 		getCoreVisualSettings().validate();
 		getRandomTrainer().validate();
+		getSkinPanelLayout().validate();
+		getHotkeyPanelLayout().validate();
 		menuTheme = normalizeMenuTheme(menuTheme);
 		menuLanguage = normalizeMenuLanguage(menuLanguage);
 		final bms.player.beatoraja.menu.HierarchicalSettingsConfig hs = getHierarchicalSettings();

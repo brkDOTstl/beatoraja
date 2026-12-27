@@ -89,13 +89,25 @@ public final class HotkeyMenuController {
 	private boolean statusError;
 	private boolean dirty = true;
 
-	private float panelX = 20f;
-	private float panelY = 20f;
+	private static final float DEFAULT_PANEL_X = 20f;
+	private static final float DEFAULT_PANEL_Y = 20f;
+
+	private float panelX = DEFAULT_PANEL_X;
+	private float panelY = DEFAULT_PANEL_Y;
 	private float panelWidth = DEFAULT_PANEL_WIDTH;
 	private float panelHeight = DEFAULT_PANEL_HEIGHT;
+	private float panelScale = FloatingPanelLayout.DEFAULT_USER_SCALE;
+	private float preferredPanelX = DEFAULT_PANEL_X;
+	private float preferredPanelY = DEFAULT_PANEL_Y;
+	private float preferredPanelWidth = DEFAULT_PANEL_WIDTH;
+	private float preferredPanelHeight = DEFAULT_PANEL_HEIGHT;
+	private boolean hasUserPosition;
+	private boolean hasUserSize;
+	private PlayerConfig loadedLayoutProfile;
 
 	public HotkeyMenuController(MainController main) {
 		this.main = Objects.requireNonNull(main, "main");
+		loadLayoutFromProfileIfNeeded();
 	}
 
 	public Tab getActiveTab() {
@@ -132,6 +144,7 @@ public final class HotkeyMenuController {
 	public void onOpened() {
 		clearHint();
 		clearStatus();
+		loadLayoutFromProfileIfNeeded();
 		dirty = true;
 	}
 
@@ -762,6 +775,26 @@ public final class HotkeyMenuController {
 		return panelHeight;
 	}
 
+	public float getPanelScale() {
+		loadLayoutFromProfileIfNeeded();
+		return panelScale;
+	}
+
+	public boolean hasUserPosition() {
+		loadLayoutFromProfileIfNeeded();
+		return hasUserPosition;
+	}
+
+	public boolean hasUserSize() {
+		loadLayoutFromProfileIfNeeded();
+		return hasUserSize;
+	}
+
+	public void setPanelScale(float scale) {
+		loadLayoutFromProfileIfNeeded();
+		panelScale = FloatingPanelLayout.clampUserScale(scale);
+	}
+
 	public void setPanelSize(float width, float height) {
 		if (Float.isFinite(width) && width > 0f) {
 			panelWidth = width;
@@ -769,6 +802,93 @@ public final class HotkeyMenuController {
 		if (Float.isFinite(height) && height > 0f) {
 			panelHeight = height;
 		}
+	}
+
+	public void setPanelPosition(float x, float y, float viewportWidth, float viewportHeight) {
+		loadLayoutFromProfileIfNeeded();
+		if (Float.isFinite(x)) {
+			panelX = x;
+		}
+		if (Float.isFinite(y)) {
+			panelY = y;
+		}
+		clampToViewport(viewportWidth, viewportHeight);
+		preferredPanelX = panelX;
+		preferredPanelY = panelY;
+		hasUserPosition = true;
+	}
+
+	public void setUserPanelBounds(float x, float y, float width, float height,
+			float viewportWidth, float viewportHeight) {
+		loadLayoutFromProfileIfNeeded();
+		panelWidth = FloatingPanelLayout.clampWidth(width, viewportWidth);
+		panelHeight = FloatingPanelLayout.clampHeight(height, viewportHeight);
+		panelX = FloatingPanelLayout.clampX(x, panelWidth, viewportWidth);
+		panelY = FloatingPanelLayout.clampY(y, panelHeight, viewportHeight);
+		preferredPanelX = panelX;
+		preferredPanelY = panelY;
+		preferredPanelWidth = panelWidth;
+		preferredPanelHeight = panelHeight;
+		hasUserPosition = true;
+		hasUserSize = true;
+	}
+
+	/**
+	 * Applies persisted or default geometry clamped to the current viewport WITHOUT overwriting
+	 * stored preferred coordinates across temporary window shrinks ({@code 3840 -> 640 -> 3840}).
+	 */
+	public void applyViewportLayout(float viewportWidth, float viewportHeight,
+			float defaultWidth, float defaultHeight) {
+		loadLayoutFromProfileIfNeeded();
+		final float targetW = hasUserSize ? preferredPanelWidth : defaultWidth;
+		final float targetH = hasUserSize ? preferredPanelHeight : defaultHeight;
+		panelWidth = FloatingPanelLayout.clampWidth(targetW, viewportWidth);
+		panelHeight = FloatingPanelLayout.clampHeight(targetH, viewportHeight);
+		panelX = hasUserPosition ? preferredPanelX : DEFAULT_PANEL_X;
+		panelY = hasUserPosition ? preferredPanelY : DEFAULT_PANEL_Y;
+		clampToViewport(viewportWidth, viewportHeight);
+	}
+
+	public void commitPanelLayout() {
+		loadLayoutFromProfileIfNeeded();
+		final PlayerConfig profile = main.getPlayerConfig();
+		if (profile == null) {
+			return;
+		}
+		final FloatingPanelLayout.FloatingPanelPrefs prefs = profile.getHotkeyPanelLayout();
+		prefs.setX(preferredPanelX);
+		prefs.setY(preferredPanelY);
+		prefs.setWidth(preferredPanelWidth);
+		prefs.setHeight(preferredPanelHeight);
+		prefs.setScale(panelScale);
+		prefs.setHasPosition(hasUserPosition);
+		prefs.setHasSize(hasUserSize);
+		prefs.validate();
+		persistProfileLayoutSilently(profile);
+	}
+
+	public void resetPanelLayout(float viewportWidth, float viewportHeight) {
+		panelX = DEFAULT_PANEL_X;
+		panelY = DEFAULT_PANEL_Y;
+		panelWidth = DEFAULT_PANEL_WIDTH;
+		panelHeight = DEFAULT_PANEL_HEIGHT;
+		panelScale = FloatingPanelLayout.DEFAULT_USER_SCALE;
+		preferredPanelX = DEFAULT_PANEL_X;
+		preferredPanelY = DEFAULT_PANEL_Y;
+		preferredPanelWidth = DEFAULT_PANEL_WIDTH;
+		preferredPanelHeight = DEFAULT_PANEL_HEIGHT;
+		hasUserPosition = false;
+		hasUserSize = false;
+		final float defaultH = viewportHeight >= 600f ? 520f : DEFAULT_PANEL_HEIGHT;
+		applyViewportLayout(viewportWidth, viewportHeight, DEFAULT_PANEL_WIDTH, defaultH);
+		final PlayerConfig profile = main.getPlayerConfig();
+		if (profile != null) {
+			loadedLayoutProfile = profile;
+			profile.getHotkeyPanelLayout().reset();
+			persistProfileLayoutSilently(profile);
+		}
+		setStatus(MenuI18n.t("floating.status.layoutReset"), false);
+		dirty = true;
 	}
 
 	public void clampToViewport(float viewportWidth, float viewportHeight) {
@@ -790,6 +910,40 @@ public final class HotkeyMenuController {
 			panelY += dy;
 		}
 		clampToViewport(viewportWidth, viewportHeight);
+		preferredPanelX = panelX;
+		preferredPanelY = panelY;
+		hasUserPosition = true;
+	}
+
+	private void loadLayoutFromProfileIfNeeded() {
+		final PlayerConfig profile = main.getPlayerConfig();
+		if (profile == null || profile == loadedLayoutProfile) {
+			return;
+		}
+		loadedLayoutProfile = profile;
+		final FloatingPanelLayout.FloatingPanelPrefs prefs = profile.getHotkeyPanelLayout();
+		prefs.validate();
+		panelScale = prefs.getScale();
+		hasUserPosition = prefs.isHasPosition();
+		hasUserSize = prefs.isHasSize();
+		preferredPanelX = hasUserPosition ? prefs.getX() : DEFAULT_PANEL_X;
+		preferredPanelY = hasUserPosition ? prefs.getY() : DEFAULT_PANEL_Y;
+		preferredPanelWidth = hasUserSize ? prefs.getWidth() : DEFAULT_PANEL_WIDTH;
+		preferredPanelHeight = hasUserSize ? prefs.getHeight() : DEFAULT_PANEL_HEIGHT;
+		panelX = preferredPanelX;
+		panelY = preferredPanelY;
+		panelWidth = preferredPanelWidth;
+		panelHeight = preferredPanelHeight;
+	}
+
+	private void persistProfileLayoutSilently(PlayerConfig profile) {
+		if (profile == null || PreviewGuard.blocks("player config write")) {
+			return;
+		}
+		final Config config = main.getConfig();
+		if (config != null && config.getPlayerpath() != null) {
+			PlayerConfig.writeWithResult(config.getPlayerpath(), profile);
+		}
 	}
 
 	// ---- Internal Helpers ----------------------------------------------------------------------

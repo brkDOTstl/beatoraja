@@ -269,6 +269,9 @@ public final class InGameMenuStageTest extends ApplicationAdapter {
 			// Phase 7F v2 + 7F.1: View.MODS, EN/JA live switch scroll/state preservation, Light cGold #B45309, HotkeyMenuOverlay EN check, & EN/JA Dark+Light PNGs!
 			checkModsAndDualLocaleThemeStage(main, state, stageModel, skins);
 
+			// Phase 7J.1: Random Trainer locked-grey keycaps + RT_FLIP disabled tint + HotkeyMenu "Arcade" label
+			checkPhase7J1RandomLockedGreyAndArcadeLabel(main, state, stageModel);
+
 			clickByName("SKIN_SETTINGS");
 			check(state.isDraggablePanelActive(), "missing floating skin panel");
 			captureScreenshot("en-dark-10-skin-settings-floating.png");
@@ -2665,6 +2668,194 @@ public final class InGameMenuStageTest extends ApplicationAdapter {
 			batch.dispose();
 			player.setSkin(null);
 			texture.dispose();
+		}
+	}
+
+	private void checkPhase7J1RandomLockedGreyAndArcadeLabel(
+			MainController main, InGameMenuState state, BMSModel stageModel) throws Exception {
+		// 1) Direct KeyDeckWidget verification across Dark & Light themes and all keycap branches (5K/7K+SC/10K/14K+SC/24K/POPN_9K)
+		var padsField = MenuWidgets.KeyDeckWidget.class.getDeclaredField("pads");
+		padsField.setAccessible(true);
+		var flipBtnField = MenuWidgets.KeyDeckWidget.class.getDeclaredField("flipButton");
+		flipBtnField.setAccessible(true);
+		var flipIconField = MenuWidgets.KeyDeckWidget.class.getDeclaredField("flipIcon");
+		flipIconField.setAccessible(true);
+
+		boolean prevLight = controller.isLightMenuTheme();
+		String prevLang = main.getPlayerConfig().getMenuLanguage();
+		boolean prevAutoAdj = main.getPlayerConfig().isNotesDisplayTimingAutoAdjust();
+		int prevCalMode = main.getPlayerConfig().getAutoJudgeCalibrationMode();
+		Mode prevModelMode = stageModel.getMode();
+		try {
+			Mode[] modesToCheck = {
+					Mode.BEAT_5K, Mode.BEAT_7K, Mode.BEAT_10K, Mode.BEAT_14K, Mode.KEYBOARD_24K, Mode.POPN_9K
+			};
+			for (boolean light : new boolean[] { false, true }) {
+				controller.setLightMenuTheme(light);
+				overlay.draw();
+				MenuTheme activeTheme = overlay.theme();
+				for (Mode m : modesToCheck) {
+					boolean includeScratch = (m == Mode.BEAT_7K || m == Mode.BEAT_14K);
+					MenuWidgets.KeyDeckWidget deck = new MenuWidgets.KeyDeckWidget(
+							activeTheme, m, 0, includeScratch, false, i -> {}, (a, b) -> {}, () -> {});
+					TextButton[] pads = (TextButton[]) padsField.get(deck);
+					TextButton flipBtn = (TextButton) flipBtnField.get(deck);
+					com.badlogic.gdx.scenes.scene2d.ui.Image flipIcon =
+							(com.badlogic.gdx.scenes.scene2d.ui.Image) flipIconField.get(deck);
+
+					int laneCount = pads.length;
+					int[] lanes = new int[laneCount];
+					for (int i = 0; i < laneCount; i++) {
+						lanes[i] = i;
+					}
+					// Random-Off mode: every pad disabled with distinct disabled style/font, flip disabled + muted icon
+					deck.refreshToolbox(lanes, null, false, false, true, -1, i -> String.valueOf(i + 1));
+					for (int i = 0; i < laneCount; i++) {
+						TextButton pad = pads[i];
+						TextButton.TextButtonStyle st = pad.getStyle();
+						check(pad.isDisabled(), "7J.1 pad[" + i + "] must be disabled in randomOffMode (" + m + ", light=" + light + ")");
+						check(st.disabled != null && st.disabled != st.up,
+								"7J.1 pad[" + i + "] style.disabled must differ from style.up (" + m + ", light=" + light + ")");
+						check(st.disabledFontColor != null && !st.disabledFontColor.equals(st.fontColor),
+								"7J.1 pad[" + i + "] style.disabledFontColor must differ from style.fontColor (" + m + ", light=" + light + ")");
+					}
+					if (flipBtn != null) {
+						check(flipBtn.isDisabled(), "7J.1 RT_FLIP must be disabled in randomOffMode (" + m + ", light=" + light + ")");
+						check(flipIcon != null && flipIcon.getColor().equals(activeTheme.cKeyDisabledIcon)
+										&& !flipIcon.getColor().equals(activeTheme.cText),
+								"7J.1 RT_FLIP flipIcon must use cKeyDisabledIcon in randomOffMode (" + m + ", light=" + light + ")");
+					}
+
+					// Interactive Normal mode: every pad enabled, flip enabled + theme.cText
+					deck.refreshToolbox(lanes, null, false, false, false, -1, i -> String.valueOf(i + 1));
+					for (int i = 0; i < laneCount; i++) {
+						check(!pads[i].isDisabled(), "7J.1 pad[" + i + "] must be enabled in Normal mode (" + m + ", light=" + light + ")");
+					}
+					if (flipBtn != null) {
+						check(!flipBtn.isDisabled(), "7J.1 RT_FLIP must be enabled in Normal mode (" + m + ", light=" + light + ")");
+						check(flipIcon != null && flipIcon.getColor().equals(activeTheme.cText),
+								"7J.1 RT_FLIP flipIcon must restore cText in Normal mode (" + m + ", light=" + light + ")");
+					}
+				}
+			}
+
+			// 2) Real-GL Random Trainer framebuffer pixel readback in ZH Dark & ZH Light + captures
+			stageModel.setMode(Mode.BEAT_7K);
+			controller.setMenuLanguage("ZH");
+			clickByName("RANDOM_TRAINER");
+			for (boolean light : new boolean[] { false, true }) {
+				controller.setLightMenuTheme(light);
+				overlay.draw();
+				clickByNameScrolled("RT_PRESET_IDENTITY");
+				scrollToTop();
+				overlay.draw();
+				Actor normalWhitePad = findVisibleByName("RT_LANE_0");
+				Actor normalFlip = findVisibleByName("RT_FLIP");
+				check(normalWhitePad instanceof TextButton tb && !tb.isDisabled(),
+						"7J.1 RT_LANE_0 enabled in Normal (light=" + light + ")");
+				check(normalFlip instanceof TextButton fb && !fb.isDisabled(),
+						"7J.1 RT_FLIP enabled in Normal (light=" + light + ")");
+				int normalLuma = sampleActorLuma(normalWhitePad, 0.25f, 0.25f);
+				if (!light) {
+					captureScreenshot("zh-dark-rt-normal-active.png");
+				}
+
+				clickByNameScrolled("RT_MODE_OFF");
+				scrollToTop();
+				overlay.draw();
+				Actor randomWhitePad = findVisibleByName("RT_LANE_0");
+				Actor randomFlip = findVisibleByName("RT_FLIP");
+				check(randomWhitePad instanceof TextButton tb && tb.isDisabled(),
+						"7J.1 RT_LANE_0 disabled in Random (light=" + light + ")");
+				check(randomFlip instanceof TextButton fb && fb.isDisabled(),
+						"7J.1 RT_FLIP disabled in Random (light=" + light + ")");
+				int randomLuma = sampleActorLuma(randomWhitePad, 0.25f, 0.25f);
+				check(randomLuma < normalLuma - 15,
+						"7J.1 Random white keycap must render distinctly darker/greyer than Normal (light=" + light
+								+ ", normalLuma=" + normalLuma + ", randomLuma=" + randomLuma + ")");
+				captureScreenshot(light ? "zh-light-rt-random-locked-grey.png" : "zh-dark-rt-random-locked-grey.png");
+
+				// Switching back to Normal restores bright interactive keycaps & RT_FLIP
+				clickByNameScrolled("RT_PRESET_IDENTITY");
+				scrollToTop();
+				overlay.draw();
+				Actor restoredPad = findVisibleByName("RT_LANE_0");
+				int restoredLuma = sampleActorLuma(restoredPad, 0.25f, 0.25f);
+				check(restoredLuma > randomLuma + 15,
+						"7J.1 Restored Normal white keycap must return to bright interactive color (light=" + light
+								+ ", randomLuma=" + randomLuma + ", restoredLuma=" + restoredLuma + ")");
+			}
+
+			// 3) Real-GL HotkeyMenuOverlay PLAY_TUNING tab with AUTO_JUDGE_CALIBRATION_IIDX -> renders "Arcade" (never "IIDX")
+			main.getPlayerConfig().setNotesDisplayTimingAutoAdjust(true);
+			main.getPlayerConfig().setAutoJudgeCalibrationMode(PlayerConfig.AUTO_JUDGE_CALIBRATION_IIDX);
+			controller.setMenuLanguage("ZH");
+			controller.setLightMenuTheme(false);
+			overlay.draw();
+			HotkeyMenuController hkCtrl = new HotkeyMenuController(main);
+			HotkeyMenuOverlay hkOverlay = new HotkeyMenuOverlay(main, hkCtrl, overlay);
+			try {
+				hkOverlay.resize(targetWidth, targetHeight);
+				set(main, MainController.class, "hotkeyMenuOpen", true);
+				hkCtrl.setActiveTab(HotkeyMenuController.Tab.PLAY_TUNING);
+				hkOverlay.draw();
+				List<Actor> hkActors = new ArrayList<>();
+				addVisible(hkOverlay.stage().getRoot(), hkActors);
+				boolean foundArcade = false;
+				for (Actor a : hkActors) {
+					String txt = null;
+					if (a instanceof Label l && l.getText() != null) {
+						txt = l.getText().toString();
+					} else if (a instanceof TextButton b && b.getText() != null) {
+						txt = b.getText().toString();
+					}
+					if (txt != null) {
+						if (txt.contains("Arcade")) {
+							foundArcade = true;
+						}
+						check(!txt.contains("IIDX"),
+								"7J.1 HotkeyMenuOverlay PLAY_TUNING must never show 'IIDX', got: " + txt);
+					}
+				}
+				check(foundArcade, "7J.1 HotkeyMenuOverlay PLAY_TUNING must render 'Arcade' for AUTO_JUDGE_CALIBRATION_IIDX");
+				captureStageScreenshot(hkOverlay.stage(), () -> {
+					hkOverlay.resize(targetWidth, targetHeight);
+					hkOverlay.draw();
+				}, "zh-dark-hotkey-arcade.png");
+			} finally {
+				set(main, MainController.class, "hotkeyMenuOpen", false);
+				hkOverlay.dispose();
+			}
+		} finally {
+			stageModel.setMode(prevModelMode);
+			main.getPlayerConfig().setNotesDisplayTimingAutoAdjust(prevAutoAdj);
+			main.getPlayerConfig().setAutoJudgeCalibrationMode(prevCalMode);
+			controller.setMenuLanguage(prevLang != null ? prevLang : "EN");
+			controller.setLightMenuTheme(prevLight);
+			overlay.draw();
+		}
+	}
+
+	private int sampleActorLuma(Actor actor, float relX, float relY) {
+		Gdx.gl.glClearColor(0f, 0f, 0f, 1f);
+		Gdx.gl.glClear(GL20.GL_COLOR_BUFFER_BIT);
+		overlay.draw();
+		int bbW = Gdx.graphics.getBackBufferWidth();
+		int bbH = Gdx.graphics.getBackBufferHeight();
+		float sx = bbW / (float) Math.max(1, Gdx.graphics.getWidth());
+		float sy = bbH / (float) Math.max(1, Gdx.graphics.getHeight());
+		Vector2 scr = actor.localToScreenCoordinates(new Vector2(actor.getWidth() * relX, actor.getHeight() * relY));
+		int px = Math.max(0, Math.min(bbW - 1, Math.round(scr.x * sx)));
+		int py = Math.max(0, Math.min(bbH - 1, bbH - 1 - Math.round(scr.y * sy)));
+		Pixmap sample = Pixmap.createFromFrameBuffer(px, py, 1, 1);
+		try {
+			int rgba = sample.getPixel(0, 0);
+			int r = (rgba >>> 24) & 0xFF;
+			int g = (rgba >>> 16) & 0xFF;
+			int b = (rgba >>> 8) & 0xFF;
+			return (r * 299 + g * 587 + b * 114) / 1000;
+		} finally {
+			sample.dispose();
 		}
 	}
 

@@ -224,7 +224,7 @@ public final class HotkeyMenuController {
 					(!p.isNotesDisplayTimingAutoAdjust() ? "OFF" : switch (getAutoJudgeCalibrationMode()) {
 						case PlayerConfig.AUTO_JUDGE_CALIBRATION_BEATORAJA -> "beatoraja";
 						case PlayerConfig.AUTO_JUDGE_CALIBRATION_LR2 -> "LR2";
-						case PlayerConfig.AUTO_JUDGE_CALIBRATION_IIDX -> "IIDX";
+						case PlayerConfig.AUTO_JUDGE_CALIBRATION_IIDX -> "Arcade";
 						default -> "OFF";
 					});
 			case TOGGLE_LANECOVER, LANECOVER_DOWN, LANECOVER_UP -> "SUDDEN+    " + (lane != null

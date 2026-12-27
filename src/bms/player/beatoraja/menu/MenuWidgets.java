@@ -24,6 +24,7 @@ import com.badlogic.gdx.scenes.scene2d.InputEvent;
 import com.badlogic.gdx.scenes.scene2d.InputListener;
 import com.badlogic.gdx.scenes.scene2d.Stage;
 import com.badlogic.gdx.scenes.scene2d.Touchable;
+import com.badlogic.gdx.scenes.scene2d.ui.Image;
 import com.badlogic.gdx.scenes.scene2d.ui.Label;
 import com.badlogic.gdx.scenes.scene2d.ui.ScrollPane;
 import com.badlogic.gdx.scenes.scene2d.ui.Table;
@@ -1459,6 +1460,7 @@ final class MenuWidgets {
 		private final int[] colorGroups;
 		private final TextButton[] pads;
 		private final TextButton flipButton;
+		private final Image flipIcon;
 		private final KeyDeckCanvas canvas;
 		private final IntConsumer onPadClick;
 		private final IntBiConsumer onDragReorder;
@@ -1634,7 +1636,8 @@ final class MenuWidgets {
 				final TextButton flip = new TextButton("", theme.tbFlipBtn);
 				flip.setName("RT_FLIP");
 				flip.clearChildren();
-				flip.add(theme.icon(MenuTheme.Symbol.FLIP, theme.cText)).size(compact ? 15f : 18f);
+				final Image icon = theme.icon(MenuTheme.Symbol.FLIP, theme.cText);
+				flip.add(icon).size(compact ? 15f : 18f);
 				flip.addListener(new ClickListener() {
 					@Override
 					public void clicked(InputEvent event, float x, float y) {
@@ -1644,8 +1647,10 @@ final class MenuWidgets {
 					}
 				});
 				this.flipButton = flip;
+				this.flipIcon = icon;
 			} else {
 				this.flipButton = null;
+				this.flipIcon = null;
 			}
 
 			align(Align.left);
@@ -2309,6 +2314,9 @@ final class MenuWidgets {
 
 			if (flipButton != null) {
 				flipButton.setDisabled(randomOffMode);
+				if (flipIcon != null) {
+					flipIcon.setColor(randomOffMode ? theme.cKeyDisabledIcon : theme.cText);
+				}
 			}
 
 			final BitmapFont padFont = resolvePadFont();
@@ -2426,12 +2434,15 @@ final class MenuWidgets {
 				final Color ink = (clamped == 3 || clamped == 4) ? Color.WHITE : Color.valueOf("141C27");
 				final Color border = swapSelected ? theme.cGold : (locked ? theme.cKeyLockRim : popnRimColor(clamped));
 				final Drawable padDraw = theme.keycapDrawable(fill, border, locked || swapSelected);
+				final boolean light = theme.mode == MenuTheme.PaletteMode.LIGHT;
+				final Drawable disabledDraw = popnDisabledPadDrawable(clamped, light);
+				final Color disabledInk = popnDisabledInkColor(clamped);
 				s.up = padDraw;
 				s.over = padDraw;
 				s.down = padDraw;
-				s.disabled = padDraw;
+				s.disabled = disabledDraw;
 				s.fontColor = ink;
-				s.disabledFontColor = ink;
+				s.disabledFontColor = disabledInk;
 				return s;
 			}
 
@@ -2444,9 +2455,9 @@ final class MenuWidgets {
 				s.up = padDraw;
 				s.over = padDraw;
 				s.down = padDraw;
-				s.disabled = padDraw;
+				s.disabled = theme.keyScratchDisabledPad;
 				s.fontColor = Color.WHITE;
-				s.disabledFontColor = Color.WHITE;
+				s.disabledFontColor = theme.cKeyScratchDisabledInk;
 				return s;
 			}
 
@@ -2458,9 +2469,9 @@ final class MenuWidgets {
 				s.up = padDraw;
 				s.over = padDraw;
 				s.down = padDraw;
-				s.disabled = padDraw;
+				s.disabled = theme.keyBlackDisabledPad;
 				s.fontColor = theme.cKeyBlackInk;
-				s.disabledFontColor = theme.cKeyBlackInk;
+				s.disabledFontColor = theme.cKeyBlackDisabledInk;
 				return s;
 			}
 
@@ -2471,10 +2482,33 @@ final class MenuWidgets {
 			s.up = padDraw;
 			s.over = padDraw;
 			s.down = padDraw;
-			s.disabled = padDraw;
+			s.disabled = theme.keyWhiteDisabledPad;
 			s.fontColor = theme.cKeyWhiteInk;
-			s.disabledFontColor = theme.cKeyWhiteInk;
+			s.disabledFontColor = theme.cKeyWhiteDisabledInk;
 			return s;
+		}
+
+		private Drawable popnDisabledPadDrawable(int group, boolean light) {
+			if (light) {
+				return switch (group) {
+					case 0 -> theme.keycapDrawable(Color.valueOf("DCE3EC"), Color.valueOf("C1CCD9"), Color.valueOf("B2BFCF"), false);
+					case 1 -> theme.keycapDrawable(Color.valueOf("CFD7E2"), Color.valueOf("B5C0CE"), Color.valueOf("A4B1C2"), false);
+					case 2 -> theme.keycapDrawable(Color.valueOf("C1CBD8"), Color.valueOf("A6B3C4"), Color.valueOf("95A4B7"), false);
+					case 3 -> theme.keycapDrawable(Color.valueOf("AEB9C8"), Color.valueOf("94A2B5"), Color.valueOf("8393A7"), false);
+					default -> theme.keycapDrawable(Color.valueOf("9FAAB9"), Color.valueOf("8895A7"), Color.valueOf("7D8A9C"), false);
+				};
+			}
+			return switch (group) {
+				case 0 -> theme.keycapDrawable(Color.valueOf("3A4658"), Color.valueOf("4B586B"), Color.valueOf("2A3444"), false);
+				case 1 -> theme.keycapDrawable(Color.valueOf("333F50"), Color.valueOf("455264"), Color.valueOf("252F3E"), false);
+				case 2 -> theme.keycapDrawable(Color.valueOf("2C3747"), Color.valueOf("3E4B5D"), Color.valueOf("1F2836"), false);
+				case 3 -> theme.keycapDrawable(Color.valueOf("253040"), Color.valueOf("364356"), Color.valueOf("1A222E"), false);
+				default -> theme.keycapDrawable(Color.valueOf("212B39"), Color.valueOf("323F52"), Color.valueOf("161E29"), false);
+			};
+		}
+
+		private Color popnDisabledInkColor(int group) {
+			return (group == 3 || group == 4) ? theme.cKeyBlackDisabledInk : theme.cKeyWhiteDisabledInk;
 		}
 
 		private static Color popnFillColor(int group) {
@@ -2647,7 +2681,7 @@ final class MenuWidgets {
 				}
 				final Color prev = batch.getColor();
 				final float prevR = prev.r, prevG = prev.g, prevB = prev.b, prevA = prev.a;
-				// Stitch E/F: never dim keys into muddy grey in RAN mode; keep pure crisp white/dark keycaps
+				// Stitch E/F: keep full opacity; RAN (randomOffMode) uses dedicated crisp locked-grey disabled styles
 				final float effAlpha = parentAlpha;
 
 				if (is24kMode()) {

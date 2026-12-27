@@ -991,6 +991,38 @@ public final class MenuRedesignInteractionTest {
 			checkEq("组", MenuI18n.t(MenuI18n.UiLanguage.ZH, "rt.ui.tb.group"), "ZH toolbox group == 组");
 			checkEq("锁", MenuI18n.t(MenuI18n.UiLanguage.ZH, "rt.ui.tb.lock"), "ZH toolbox lock == 锁");
 
+			// Phase 7J.1 (#1109-#1112): Auto Judge Calibration "IIDX" UI label renamed to "Arcade" across EN/ZH/JA
+			checkEq("Arcade", MenuI18n.t(MenuI18n.UiLanguage.EN, "hotkey.cal.iidx"), "EN hotkey.cal.iidx == Arcade");
+			checkEq("Arcade", MenuI18n.t(MenuI18n.UiLanguage.ZH, "hotkey.cal.iidx"), "ZH hotkey.cal.iidx == Arcade");
+			checkEq("Arcade", MenuI18n.t(MenuI18n.UiLanguage.JA, "hotkey.cal.iidx"), "JA hotkey.cal.iidx == Arcade");
+			check(!"IIDX".equals(enProps.getProperty("hotkey.cal.iidx"))
+					&& !"IIDX".equals(zhProps.getProperty("hotkey.cal.iidx"))
+					&& !"IIDX".equals(jaProps.getProperty("hotkey.cal.iidx")),
+					"hotkey.cal.iidx must not be IIDX in any bundle");
+			{
+				MainController calMain = allocate(MainController.class);
+				PlayerConfig calPlayer = new PlayerConfig();
+				calPlayer.setNotesDisplayTimingAutoAdjust(true);
+				calPlayer.setAutoJudgeCalibrationMode(PlayerConfig.AUTO_JUDGE_CALIBRATION_IIDX);
+				set(calMain, MainController.class, "player", calPlayer);
+				MenuI18n.UiLanguage prevActiveLang = MenuI18n.getActive();
+				try {
+					HotkeyMenuController hkCal = new HotkeyMenuController(calMain);
+					checkEq(PlayerConfig.AUTO_JUDGE_CALIBRATION_IIDX, hkCal.getAutoJudgeCalibrationMode(),
+							"persisted int value AUTO_JUDGE_CALIBRATION_IIDX (2) preserved");
+					for (MenuI18n.UiLanguage lang : MenuI18n.UiLanguage.values()) {
+						MenuI18n.syncActive(lang);
+						checkEq("Arcade", hkCal.getAutoJudgeCalibrationModeLabel(),
+								"getAutoJudgeCalibrationModeLabel() == Arcade in " + lang);
+					}
+					hkCal.updateHint(PlayHotkeyAction.TOGGLE_AUTO_JUDGE_CALIBRATION, 1000L);
+					checkEq("AUTO ADJUST    Arcade", hkCal.hintAt(1000L),
+							"HotkeyMenuController HUD hint for AUTO_JUDGE_CALIBRATION_IIDX == 'AUTO ADJUST    Arcade'");
+				} finally {
+					MenuI18n.syncActive(prevActiveLang);
+				}
+			}
+
 			Path vlGothicPath = Path.of("font", "VL-Gothic-Regular.ttf");
 			check(Files.isRegularFile(vlGothicPath), "font/VL-Gothic-Regular.ttf must exist in repo");
 			Font vlGothic = Font.createFont(Font.TRUETYPE_FONT, vlGothicPath.toFile());

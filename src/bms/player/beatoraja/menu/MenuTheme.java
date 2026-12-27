@@ -95,6 +95,7 @@ final class MenuTheme implements Disposable {
 	final Color cTeal, cTealSoft, cAmberSoft, cDangerSoft;
 	final Color cDevKeyboard, cDevCtrl1, cDevCtrl2, cDevMidi;
 	final Color cKeyWhiteBorder, cKeyBlackBottomLip;
+	final Color cKeyWhiteDisabledInk, cKeyBlackDisabledInk, cKeyScratchDisabledInk, cKeyDisabledIcon;
 
 	final BitmapFont body, headline, small;
 	final BitmapFont bodyBold, smallBold;
@@ -127,7 +128,8 @@ final class MenuTheme implements Disposable {
 	final Drawable numInputIdle, numInputHover, numInputFocused;
 	final Drawable keyWellBg, keyCodeBox, keyCodeBoxInvalid;
 	final Drawable keyWhitePad, keyBlackPad, keyWhiteLockedPad, keyBlackLockedPad;
-	final Drawable keyScratchPad, keyScratchLockedPad, keyScratchSwapPad;
+	final Drawable keyWhiteDisabledPad, keyBlackDisabledPad;
+	final Drawable keyScratchPad, keyScratchLockedPad, keyScratchSwapPad, keyScratchDisabledPad;
 	final Drawable keyBlankWhite, keyBlankBlack, keyDropSlot;
 	final Drawable kcConflictBar, kcConflictTile, kcOccupiedTile, kcTurntableDisc;
 	final Drawable kcPressedWhitePad, kcPressedBlackPad, kcPressedScratchPad, kcPressedUtilityPad;
@@ -246,6 +248,10 @@ final class MenuTheme implements Disposable {
 		cKeyBlackRim = light ? Color.valueOf("16202F") : rgba(186, 214, 247, 0.22f);
 		cKeyBlackBottomLip = Color.valueOf(light ? "0F172A" : "0B1522");
 		cKeyLockRim = Color.valueOf(light ? "128AFA" : "38BDF8");
+		cKeyWhiteDisabledInk = Color.valueOf(light ? "7A8AA0" : "8E9CAF");
+		cKeyBlackDisabledInk = Color.valueOf(light ? "DDE4EE" : "5E6D82");
+		cKeyScratchDisabledInk = Color.valueOf(light ? "E2E8F0" : "8E9CAF");
+		cKeyDisabledIcon = Color.valueOf(light ? "8C9AB0" : "5E6D82");
 		cDim = Color.valueOf(light ? "0F172A4D" : "03071088");
 
 		if (sharedUiAtlas != null || sharedIconAtlas != null) {
@@ -395,6 +401,9 @@ final class MenuTheme implements Disposable {
 		segmentedItem = roundedButton(small, 5, clear, cPanelSoft, downFill, clear, clear, cSoft, cText, disabledInk);
 		tbModeIdle = roundedButton(small, 6, cControl, cHover, downFill, cBtnBorder, disabledFill, cText, cText, disabledInk);
 		tbFlipBtn = roundedButton(small, 6, cControl, cHover, downFill, cBtnBorder, disabledFill, cText, cText, disabledInk);
+		tbFlipBtn.disabled = roundedBordered(6,
+				Color.valueOf(light ? "DDE4EE" : "151E2C"),
+				light ? Color.valueOf("C4CFD9") : rgba(148, 163, 184, 0.14f));
 
 		focusRow = roundedButton(body, 6, cAccentSoft, cHover, downFill, clear, disabledFill, cAccent, cAccent, disabledInk);
 		focusRowCompact = roundedButton(small, 6, cAccentSoft, cHover, downFill, clear, disabledFill, cAccent, cAccent, disabledInk);
@@ -412,11 +421,25 @@ final class MenuTheme implements Disposable {
 		keyBlackPad = keycapDrawable(cKeyBlackFill, cKeyBlackRim, cKeyBlackBottomLip, false);
 		keyWhiteLockedPad = keycapDrawable(cKeyWhiteFill, cKeyLockRim, cKeyWhiteBorder, true);
 		keyBlackLockedPad = keycapDrawable(cKeyBlackFill, cKeyLockRim, cKeyBlackBottomLip, true);
+		keyWhiteDisabledPad = keycapDrawable(
+				Color.valueOf(light ? "DCE3EC" : "3A4658"),
+				Color.valueOf(light ? "C1CCD9" : "4B586B"),
+				Color.valueOf(light ? "B2BFCF" : "2A3444"),
+				false);
+		keyBlackDisabledPad = keycapDrawable(
+				Color.valueOf(light ? "9FAAB9" : "1A222E"),
+				Color.valueOf(light ? "8895A7" : "2C3647"),
+				Color.valueOf(light ? "7D8A9C" : "131A24"),
+				false);
 		final Color scDisc = Color.valueOf("BE123C");
 		final Color scRing = Color.valueOf(light ? "E11D48" : "F43F5E");
 		keyScratchPad = scratchKeycapDrawable(scDisc, scRing, false);
 		keyScratchLockedPad = scratchKeycapDrawable(scDisc, cKeyLockRim, true);
 		keyScratchSwapPad = scratchKeycapDrawable(scDisc, cGold, true);
+		keyScratchDisabledPad = scratchKeycapDrawable(
+				Color.valueOf(light ? "8D99AB" : "374151"),
+				Color.valueOf(light ? "728096" : "4B5563"),
+				false);
 		keyBlankWhite = keycapDrawable(cKeyWhiteFill, cKeyWhiteBorder, cKeyWhiteBorder, false);
 		keyBlankBlack = keycapDrawable(cKeyBlackFill, cKeyBlackRim, cKeyBlackBottomLip, false);
 		keyDropSlot = roundedBordered(6, cAccentSoft, cAccentBright);

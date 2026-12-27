@@ -66,6 +66,9 @@ public final class KeyConfigurationArenaOverlay implements Disposable {
 
 	private static final float WAITING_DIM_ALPHA_DARK = 0.42f;
 	private static final float WAITING_DIM_ALPHA_LIGHT = 0.56f;
+	private static final float INACTIVE_HALF_ALPHA_DARK = 0.36f;
+	private static final float INACTIVE_HALF_ALPHA_LIGHT = 0.40f;
+	private static final float INACTIVE_HALF_ALPHA_WAITING = 0.20f;
 	private static final float KEY_DEPRESS_PX = 2.0f;
 	private static final float CONFLICT_SHAKE_PX = 3.0f;
 	private static final float PAGE_ENTRY_SLIDE_PX = 6.0f;
@@ -117,6 +120,7 @@ public final class KeyConfigurationArenaOverlay implements Disposable {
 
 	private StructuralKey lastKey;
 	private int lastModeSlot = -1;
+	private int lastModeIdx = -1;
 	private boolean lastEditingRightSide;
 	private boolean lastListView;
 	private boolean lastEditingShortcuts;
@@ -147,6 +151,8 @@ public final class KeyConfigurationArenaOverlay implements Disposable {
 	private SlidingContentTable workspaceContentTable;
 	private float currentContentSlideX;
 	private final List<KeycapCell> keycapCells = new ArrayList<>(64);
+	private final List<KeycapCell> inactiveKeycapCells = new ArrayList<>(16);
+	private Table inactiveHalfWrapper;
 	private final List<TurntableWidget> turntables = new ArrayList<>(2);
 	private final List<ListRowWidgets> listRows = new ArrayList<>(64);
 	private final List<ShortcutRowWidgets> shortcutRows = new ArrayList<>(32);
@@ -368,6 +374,7 @@ public final class KeyConfigurationArenaOverlay implements Disposable {
 		final int worldH = Math.max(240, Math.round(vp.getWorldHeight()));
 
 		final int modeSlot = owner.getModeSlot();
+		final int modeIdx = owner.getModeIndex();
 		final boolean editingRight = owner.isEditingRightSide();
 		final boolean editingShortcuts = owner.isEditingShortcuts();
 		final boolean hasCtrl2 = owner.hasController2();
@@ -378,16 +385,30 @@ public final class KeyConfigurationArenaOverlay implements Disposable {
 				hasCtrl2, worldW, worldH, lang, shortcutCount);
 
 		if (!nextKey.equals(lastKey)) {
-			detectTransitionDirection(modeSlot, editingRight, editingShortcuts);
+			final boolean crossCabinetFlip = lastKey != null
+					&& !editingShortcuts && !lastEditingShortcuts
+					&& !listView && !lastListView
+					&& themeVariant == lastThemeVariant
+					&& modeIdx == lastModeIdx
+					&& (modeIdx == 0 || modeIdx == 1)
+					&& editingRight != lastEditingRightSide;
+			if (!crossCabinetFlip) {
+				detectTransitionDirection(modeSlot, editingRight, editingShortcuts);
+			}
 			lastKey = nextKey;
 			lastModeSlot = modeSlot;
+			lastModeIdx = modeIdx;
 			lastEditingRightSide = editingRight;
 			lastEditingShortcuts = editingShortcuts;
 			lastListView = listView;
 			lastThemeVariant = themeVariant;
 			rebuildLayout(worldW, worldH, editingShortcuts, hasCtrl2);
 			rootTable.validate();
-			focusRectInitialized = false;
+			// On 5K/7K cross-cabinet flip, preserve focusRectInitialized so the 90ms gliding focus
+			// frame smoothly glides across the cabinet from the old half to the newly active half!
+			if (!crossCabinetFlip) {
+				focusRectInitialized = false;
+			}
 			lastCursorRow = -1;
 		}
 
@@ -498,6 +519,8 @@ public final class KeyConfigurationArenaOverlay implements Disposable {
 	private void rebuildLayout(int worldW, int worldH, boolean editingShortcuts, boolean hasCtrl2) {
 		rootTable.clearChildren();
 		keycapCells.clear();
+		inactiveKeycapCells.clear();
+		inactiveHalfWrapper = null;
 		turntables.clear();
 		listRows.clear();
 		shortcutRows.clear();
@@ -547,8 +570,8 @@ public final class KeyConfigurationArenaOverlay implements Disposable {
 
 		// 3. Bottom Legend Footer
 		rootTable.add(hairline()).growX().height(1f).row();
-		final float footerH = tight ? 22f : 28f;
-		final Table footer = buildFooter(compact);
+		final float footerH = tight ? 24f : 32f;
+		final Table footer = buildFooter(compact, tight);
 		rootTable.add(footer).growX().height(footerH).row();
 	}
 
@@ -580,17 +603,19 @@ public final class KeyConfigurationArenaOverlay implements Disposable {
 
 		if (!editingShortcuts) {
 			// Mode switcher: < MODE >
-			btnModePrev = makeSmallButton("<", "KC6_MODE_PREV", theme.btnSmallSecondary, () -> {
+			btnModePrev = makeSmallButton("<", "KC6_MODE_PREV",
+					tight ? theme.btnTightSecondary : theme.btnSmallSecondary, () -> {
 				if (isBusy()) return;
 				owner.changeMode(-1);
 			});
 			disableOnWaitButtons.add(btnModePrev);
 
-			topModeLabel = new Label(formatTopModeName(tight), tight ? theme.microBoldLbl : theme.smallBoldLbl);
+			topModeLabel = new Label(formatTopModeName(tight), tight ? theme.tightMicroBoldLbl : theme.smallBoldLbl);
 			topModeLabel.setAlignment(Align.center);
 			topModeLabel.setEllipsis(true);
 
-			btnModeNext = makeSmallButton(">", "KC6_MODE_NEXT", theme.btnSmallSecondary, () -> {
+			btnModeNext = makeSmallButton(">", "KC6_MODE_NEXT",
+					tight ? theme.btnTightSecondary : theme.btnSmallSecondary, () -> {
 				if (isBusy()) return;
 				owner.changeMode(1);
 			});
@@ -605,12 +630,12 @@ public final class KeyConfigurationArenaOverlay implements Disposable {
 			modeBox.add(btnModeNext).size(btnW, btnH);
 			bar.add(modeBox).padRight(gap);
 
-			// Conditional 1P / 2P side toggle
+			// Conditional 1P / 2P side toggle (always visible on 5K, 7K, 24K)
 			if (owner.canTogglePlaySide()) {
 				btnSideToggle = makeSmallButton(
 						owner.isEditingRightSide() ? "2P" : "1P",
 						"KC6_SIDE_TOGGLE",
-						theme.btnSmallInverted,
+						tight ? theme.btnTightInverted : theme.btnSmallInverted,
 						() -> {
 							if (isBusy()) return;
 							owner.togglePlaySide();
@@ -635,7 +660,7 @@ public final class KeyConfigurationArenaOverlay implements Disposable {
 		statusDotImage.setColor(theme.cInk);
 		final float dotSz = tight ? 6f : 8f;
 		statusPillBox.add(statusDotImage).size(dotSz).padRight(tight ? 4f : 7f);
-		statusPillLabel = new Label("", tight ? theme.microLbl : theme.smallLbl);
+		statusPillLabel = new Label("", tight ? theme.tightMicroBoldLbl : theme.smallLbl);
 		statusPillLabel.setEllipsis(true);
 		statusPillBox.add(statusPillLabel).minWidth(0f).prefWidth(0f).growX();
 		bar.add(statusPillBox).minWidth(0f).prefWidth(0f).growX().maxWidth(compact ? 260f : 380f).padRight(gap);
@@ -653,7 +678,7 @@ public final class KeyConfigurationArenaOverlay implements Disposable {
 			btnViewToggle = makeToolButton(
 					MenuI18n.t(listView ? "kc6.viewDeck" : "kc6.viewList"),
 					"KC6_VIEW_TOGGLE",
-					tight ? theme.btnSmallSecondary : theme.btnSecondary,
+					tight ? theme.btnTightSecondary : theme.btnSecondary,
 					toolPadH,
 					() -> {
 						if (isBusy()) return;
@@ -672,7 +697,7 @@ public final class KeyConfigurationArenaOverlay implements Disposable {
 		btnThemeToggle = makeToolButton(
 				MenuI18n.t(themeVariant == Variant.DARK_MONOCHROME ? "kc6.themeLight" : "kc6.themeDark"),
 				"KC6_THEME_TOGGLE",
-				tight ? theme.btnSmallSecondary : theme.btnSecondary,
+				tight ? theme.btnTightSecondary : theme.btnSecondary,
 				toolPadH,
 				() -> {
 					if (isBusy()) return;
@@ -691,7 +716,7 @@ public final class KeyConfigurationArenaOverlay implements Disposable {
 			btnShortcuts = makeToolButton(
 					MenuI18n.t("kc6.shortcuts"),
 					"KC6_SHORTCUTS",
-					tight ? theme.btnSmallSecondary : theme.btnSecondary,
+					tight ? theme.btnTightSecondary : theme.btnSecondary,
 					toolPadH,
 					() -> {
 						if (isBusy()) return;
@@ -707,7 +732,7 @@ public final class KeyConfigurationArenaOverlay implements Disposable {
 			btnSaveBack = makeToolButton(
 					MenuI18n.t("kc6.saveBack"),
 					"KC6_SAVE_BACK",
-					tight ? theme.btnSmallInverted : theme.btnPrimary,
+					tight ? theme.btnTightInverted : theme.btnPrimary,
 					toolPadH,
 					() -> {
 						if (isBusy()) return;
@@ -724,7 +749,7 @@ public final class KeyConfigurationArenaOverlay implements Disposable {
 			btnSaveBack = makeToolButton(
 					MenuI18n.t("kc6.backToKeys"),
 					"KC6_SC_BACK",
-					tight ? theme.btnSmallInverted : theme.btnPrimary,
+					tight ? theme.btnTightInverted : theme.btnPrimary,
 					toolPadH,
 					() -> {
 						if (owner.isCapturingShortcut()) {
@@ -791,7 +816,8 @@ public final class KeyConfigurationArenaOverlay implements Disposable {
 		rail.add(buildHeroChannelCard(compact, tight, denseRail)).growX().minWidth(0f).prefWidth(0f).padBottom(gap).row();
 
 		// 2. Device Bindings Section
-		final Label devHeader = new Label(MenuI18n.t("kc6.deviceBindings"), theme.dynMicroBold);
+		final Label devHeader = new Label(MenuI18n.t("kc6.deviceBindings"),
+				tight ? theme.dynTightMicroBold : theme.dynMicroBold);
 		devHeader.setColor(theme.cSecondary);
 		devHeader.setEllipsis(true);
 		rail.add(devHeader).left().growX().minWidth(0f).prefWidth(0f).padBottom(tight ? 1f : (denseRail ? 3f : 6f)).row();
@@ -811,7 +837,8 @@ public final class KeyConfigurationArenaOverlay implements Disposable {
 
 		// 3. Key Actions
 		rail.add(hairline()).growX().minWidth(0f).prefWidth(0f).height(1f).padBottom(gap).row();
-		final Label actHeader = new Label(MenuI18n.t("kc6.keyActions"), theme.dynMicroBold);
+		final Label actHeader = new Label(MenuI18n.t("kc6.keyActions"),
+				tight ? theme.dynTightMicroBold : theme.dynMicroBold);
 		actHeader.setColor(theme.cSecondary);
 		actHeader.setEllipsis(true);
 		rail.add(actHeader).left().growX().minWidth(0f).prefWidth(0f).padBottom(tight ? 1f : (denseRail ? 3f : 6f)).row();
@@ -820,21 +847,21 @@ public final class KeyConfigurationArenaOverlay implements Disposable {
 		actionRow.defaults().minWidth(0f).prefWidth(0f);
 		final float actH = tight ? 19f : (denseRail ? 26f : 32f);
 		btnAssign = makeToolButton(MenuI18n.t("kc6.action.assign"), "KC6_ASSIGN",
-				tight ? theme.btnSmallInverted : theme.btnPrimary, tight ? 3f : 6f, () -> {
+				tight ? theme.btnTightInverted : theme.btnPrimary, tight ? 3f : 6f, () -> {
 			if (isBusy()) return;
 			owner.setKeyAssignMode(owner.getCursor());
 		});
 		disableOnWaitButtons.add(btnAssign);
 
 		btnDelete = makeToolButton(MenuI18n.t("kc6.action.delete"), "KC6_DELETE",
-				tight ? theme.btnSmallSecondary : theme.btnSecondary, tight ? 3f : 6f, () -> {
+				tight ? theme.btnTightSecondary : theme.btnSecondary, tight ? 3f : 6f, () -> {
 			if (isBusy()) return;
 			owner.deleteAssign();
 		});
 		disableOnWaitButtons.add(btnDelete);
 
 		btnCancel = makeToolButton(MenuI18n.t("kc6.action.cancel"), "KC6_CANCEL",
-				tight ? theme.btnSmallGhost : theme.btnGhost, tight ? 3f : 6f, () -> {
+				tight ? theme.btnTightGhost : theme.btnGhost, tight ? 3f : 6f, () -> {
 			owner.cancel();
 		});
 
@@ -939,14 +966,15 @@ public final class KeyConfigurationArenaOverlay implements Disposable {
 		rail.add(buildHeroChannelCard(compact, tight, denseRail)).growX().minWidth(0f).prefWidth(0f).padBottom(gap).row();
 
 		// 2. Key Actions
-		final Label actHeader = new Label(MenuI18n.t("kc6.keyActions"), theme.dynMicroBold);
+		final Label actHeader = new Label(MenuI18n.t("kc6.keyActions"),
+				tight ? theme.dynTightMicroBold : theme.dynMicroBold);
 		actHeader.setColor(theme.cSecondary);
 		actHeader.setEllipsis(true);
 		rail.add(actHeader).left().growX().minWidth(0f).prefWidth(0f).padBottom(tight ? 2f : 5f).row();
 
 		final float actH = tight ? 20f : 28f;
 		btnAssign = makeToolButton(MenuI18n.t("kc6.action.assign"), "KC6_ASSIGN",
-				tight ? theme.btnSmallInverted : theme.btnPrimary, tight ? 3f : 6f, () -> {
+				tight ? theme.btnTightInverted : theme.btnPrimary, tight ? 3f : 6f, () -> {
 			if (isBusy()) return;
 			owner.setKeyAssignMode(owner.getCursor());
 		});
@@ -956,14 +984,14 @@ public final class KeyConfigurationArenaOverlay implements Disposable {
 		final Table subActRow = new Table();
 		subActRow.defaults().minWidth(0f).prefWidth(0f);
 		btnDelete = makeToolButton(MenuI18n.t("kc6.action.delete"), "KC6_DELETE",
-				tight ? theme.btnSmallSecondary : theme.btnSecondary, tight ? 3f : 4f, () -> {
+				tight ? theme.btnTightSecondary : theme.btnSecondary, tight ? 3f : 4f, () -> {
 			if (isBusy()) return;
 			owner.deleteAssign();
 		});
 		disableOnWaitButtons.add(btnDelete);
 
 		btnCancel = makeToolButton(MenuI18n.t("kc6.action.cancel"), "KC6_CANCEL",
-				tight ? theme.btnSmallGhost : theme.btnGhost, tight ? 3f : 4f, () -> {
+				tight ? theme.btnTightGhost : theme.btnGhost, tight ? 3f : 4f, () -> {
 			owner.cancel();
 		});
 		subActRow.add(btnDelete).growX().uniformX().minWidth(0f).prefWidth(0f).height(actH).padRight(tight ? 3f : 4f);
@@ -1035,25 +1063,27 @@ public final class KeyConfigurationArenaOverlay implements Disposable {
 		final float btnH = tight ? 18f : (dense ? 22f : 26f);
 		final float rowGap = tight ? 2f : (dense ? 3f : 5f);
 
-		final Label header = new Label(MenuI18n.t("kc6.controllerTools"), theme.dynMicroBold);
+		final Label header = new Label(MenuI18n.t("kc6.controllerTools"),
+				tight ? theme.dynTightMicroBold : theme.dynMicroBold);
 		header.setColor(theme.cSecondary);
 		header.setEllipsis(true);
 		sec.add(header).left().growX().minWidth(0f).prefWidth(0f).padBottom(tight ? 1f : (dense ? 2f : 5f)).row();
 
 		// Controller 1
-		ctrl1NameLabel = new Label("", theme.dynMicro);
+		ctrl1NameLabel = new Label("", tight ? theme.dynTightMicroBold : theme.dynMicro);
 		ctrl1NameLabel.setColor(theme.cSecondary);
 		ctrl1NameLabel.setEllipsis(true);
 		sec.add(ctrl1NameLabel).left().growX().minWidth(0f).prefWidth(0f).padBottom(tight ? 1f : 2f).row();
 
 		final Table c1Row = new Table();
 		c1Row.defaults().minWidth(0f).prefWidth(0f);
-		btnNextDev1 = makeToolButton(MenuI18n.t("kc6.nextDevice"), "KC6_NEXT_DEV_1", theme.btnSmallSecondary, tight ? 2f : 4f, () -> {
+		final TextButton.TextButtonStyle ctrlBtnStyle = tight ? theme.btnTightSecondary : theme.btnSmallSecondary;
+		btnNextDev1 = makeToolButton(MenuI18n.t("kc6.nextDevice"), "KC6_NEXT_DEV_1", ctrlBtnStyle, tight ? 2f : 4f, () -> {
 			if (isBusy()) return;
 			owner.cycleController(0);
 		});
 		disableOnWaitButtons.add(btnNextDev1);
-		btnPressDev1 = makeToolButton(MenuI18n.t("kc6.pressSelect"), "KC6_PRESS_DEV_1", theme.btnSmallSecondary, tight ? 2f : 4f, () -> {
+		btnPressDev1 = makeToolButton(MenuI18n.t("kc6.pressSelect"), "KC6_PRESS_DEV_1", ctrlBtnStyle, tight ? 2f : 4f, () -> {
 			if (isBusy()) return;
 			owner.selectControllerByPress(0);
 		});
@@ -1064,19 +1094,19 @@ public final class KeyConfigurationArenaOverlay implements Disposable {
 
 		// Controller 2 (strictly conditional on owner.hasController2())
 		if (hasCtrl2) {
-			ctrl2NameLabel = new Label("", theme.dynMicro);
+			ctrl2NameLabel = new Label("", tight ? theme.dynTightMicroBold : theme.dynMicro);
 			ctrl2NameLabel.setColor(theme.cSecondary);
 			ctrl2NameLabel.setEllipsis(true);
 			sec.add(ctrl2NameLabel).left().growX().minWidth(0f).prefWidth(0f).padBottom(tight ? 1f : 2f).row();
 
 			final Table c2Row = new Table();
 			c2Row.defaults().minWidth(0f).prefWidth(0f);
-			btnNextDev2 = makeToolButton(MenuI18n.t("kc6.nextDevice"), "KC6_NEXT_DEV_2", theme.btnSmallSecondary, tight ? 2f : 4f, () -> {
+			btnNextDev2 = makeToolButton(MenuI18n.t("kc6.nextDevice"), "KC6_NEXT_DEV_2", ctrlBtnStyle, tight ? 2f : 4f, () -> {
 				if (isBusy()) return;
 				owner.cycleController(1);
 			});
 			disableOnWaitButtons.add(btnNextDev2);
-			btnPressDev2 = makeToolButton(MenuI18n.t("kc6.pressSelect"), "KC6_PRESS_DEV_2", theme.btnSmallSecondary, tight ? 2f : 4f, () -> {
+			btnPressDev2 = makeToolButton(MenuI18n.t("kc6.pressSelect"), "KC6_PRESS_DEV_2", ctrlBtnStyle, tight ? 2f : 4f, () -> {
 				if (isBusy()) return;
 				owner.selectControllerByPress(1);
 			});
@@ -1090,7 +1120,7 @@ public final class KeyConfigurationArenaOverlay implements Disposable {
 		btnSelectInput = makeToolButton(
 				MenuI18n.t("kc6.selectInput") + ": " + safe(owner.getMusicSelectInputName()),
 				"KC6_SELECT_INPUT",
-				theme.btnSmallSecondary,
+				ctrlBtnStyle,
 				tight ? 3f : 6f,
 				() -> {
 					if (isBusy()) return;
@@ -1108,26 +1138,28 @@ public final class KeyConfigurationArenaOverlay implements Disposable {
 		sec.defaults().minWidth(0f).prefWidth(0f);
 		final float btnH = tight ? 18f : (dense ? 22f : 26f);
 
-		final Label header = new Label(MenuI18n.t("kc6.restoreDefaults"), theme.dynMicroBold);
+		final Label header = new Label(MenuI18n.t("kc6.restoreDefaults"),
+				tight ? theme.dynTightMicroBold : theme.dynMicroBold);
 		header.setColor(theme.cSecondary);
 		header.setEllipsis(true);
 		sec.add(header).left().growX().minWidth(0f).prefWidth(0f).padBottom(tight ? 1f : (dense ? 2f : 5f)).row();
 
 		final Table grid = new Table();
 		grid.defaults().minWidth(0f).prefWidth(0f);
-		btnRestoreKb = makeToolButton(MenuI18n.t("kc6.restore.kb"), "KC6_RESTORE_KB", theme.btnSmallGhost, tight ? 2f : 4f, () -> {
+		final TextButton.TextButtonStyle restoreStyle = tight ? theme.btnTightGhost : theme.btnSmallGhost;
+		btnRestoreKb = makeToolButton(MenuI18n.t("kc6.restore.kb"), "KC6_RESTORE_KB", restoreStyle, tight ? 2f : 4f, () -> {
 			if (isBusy()) return;
 			owner.restoreDefault(KeyConfiguration.SLOT_KEYBOARD);
 		});
-		btnRestoreCtrl = makeToolButton(MenuI18n.t("kc6.restore.ctrl"), "KC6_RESTORE_CTRL", theme.btnSmallGhost, tight ? 2f : 4f, () -> {
+		btnRestoreCtrl = makeToolButton(MenuI18n.t("kc6.restore.ctrl"), "KC6_RESTORE_CTRL", restoreStyle, tight ? 2f : 4f, () -> {
 			if (isBusy()) return;
 			owner.restoreDefault(KeyConfiguration.SLOT_CONTROLLER1);
 		});
-		btnRestoreMidi = makeToolButton(MenuI18n.t("kc6.restore.midi"), "KC6_RESTORE_MIDI", theme.btnSmallGhost, tight ? 2f : 4f, () -> {
+		btnRestoreMidi = makeToolButton(MenuI18n.t("kc6.restore.midi"), "KC6_RESTORE_MIDI", restoreStyle, tight ? 2f : 4f, () -> {
 			if (isBusy()) return;
 			owner.restoreDefault(KeyConfiguration.SLOT_MIDI);
 		});
-		btnRestoreShortcuts = makeToolButton(MenuI18n.t("kc6.restore.shortcuts"), "KC6_RESTORE_SHORTCUTS", theme.btnSmallGhost, tight ? 2f : 4f, () -> {
+		btnRestoreShortcuts = makeToolButton(MenuI18n.t("kc6.restore.shortcuts"), "KC6_RESTORE_SHORTCUTS", restoreStyle, tight ? 2f : 4f, () -> {
 			if (isBusy()) return;
 			owner.openShortcuts();
 		});
@@ -1187,8 +1219,8 @@ public final class KeyConfigurationArenaOverlay implements Disposable {
 		}
 		workspace.add(workspaceContentTable).grow().minWidth(0f).minHeight(0f).row();
 
-		// Bottom profile metadata strip
-		deckMetaLabel = new Label("", theme.dynMicro);
+		// Bottom profile metadata strip (upgraded to crisp 12px square bold at >=760px, 10px square bold at 640x480)
+		deckMetaLabel = new Label("", tight ? theme.dynTightMicroBold : theme.dynSmallBold);
 		deckMetaLabel.setColor(theme.cMuted);
 		deckMetaLabel.setEllipsis(true);
 		workspace.add(deckMetaLabel).left().growX().minWidth(0f).padTop(tight ? 4f : 8f).row();
@@ -1227,15 +1259,11 @@ public final class KeyConfigurationArenaOverlay implements Disposable {
 		deckFrame.pad(framePad);
 
 		switch (modeIdx) {
-			case 0 -> { // 5K (0..4 keys, 5 F-SCR, 6 R-SCR)
-				final IidxSingleDeckGroup deck = new IidxSingleDeckGroup(5, 0, 5, 6, rightSide, rightSide ? 1 : 0, compact, tight);
-				deckFrame.add(deck).grow().minHeight(0f);
-				container.add(deckFrame).grow().minHeight(0f).row();
+			case 0 -> { // 5K Dual-Side Cabinet (1P left + 2P right; active half bright, inactive half dimmed)
+				buildDualCabinetSingleSide(deckFrame, container, 5, 5, 6, rightSide, tight);
 			}
-			case 1 -> { // 7K (0..6 keys, 7 F-SCR, 8 R-SCR)
-				final IidxSingleDeckGroup deck = new IidxSingleDeckGroup(7, 0, 7, 8, rightSide, rightSide ? 1 : 0, compact, tight);
-				deckFrame.add(deck).grow().minHeight(0f);
-				container.add(deckFrame).grow().minHeight(0f).row();
+			case 1 -> { // 7K Dual-Side Cabinet (1P left + 2P right; active half bright, inactive half dimmed)
+				buildDualCabinetSingleSide(deckFrame, container, 7, 7, 8, rightSide, tight);
 			}
 			case 2 -> { // 9K Pop'n (0..8 staggered 4-over-5)
 				final PopnDeckGroup deck = new PopnDeckGroup(compact, tight);
@@ -1244,17 +1272,21 @@ public final class KeyConfigurationArenaOverlay implements Disposable {
 			}
 			case 3 -> { // 10K DP (1P 0..4 + 5,6 SCR; 2P 7..11 + 12,13 SCR)
 				final Table dpRow = new Table();
-				dpRow.add(new IidxSingleDeckGroup(5, 0, 5, 6, false, 0, true, tight)).grow().minHeight(0f).padRight(tight ? 4f : 10f);
+				dpRow.add(new IidxSingleDeckGroup(5, 0, 5, 6, false, 0, true, tight, true, false, false))
+						.grow().minHeight(0f).padRight(tight ? 4f : 10f);
 				dpRow.add(hairline()).width(1f).growY().padRight(tight ? 4f : 10f);
-				dpRow.add(new IidxSingleDeckGroup(5, 7, 12, 13, true, 1, true, tight)).grow().minHeight(0f);
+				dpRow.add(new IidxSingleDeckGroup(5, 7, 12, 13, true, 1, true, tight, true, false, true))
+						.grow().minHeight(0f);
 				deckFrame.add(dpRow).grow().minHeight(0f);
 				container.add(deckFrame).grow().minHeight(0f).row();
 			}
 			case 4 -> { // 14K DP (1P 0..6 + 7,8 SCR; 2P 9..15 + 16,17 SCR)
 				final Table dpRow = new Table();
-				dpRow.add(new IidxSingleDeckGroup(7, 0, 7, 8, false, 0, true, tight)).grow().minHeight(0f).padRight(tight ? 4f : 10f);
+				dpRow.add(new IidxSingleDeckGroup(7, 0, 7, 8, false, 0, true, tight, true, false, false))
+						.grow().minHeight(0f).padRight(tight ? 4f : 10f);
 				dpRow.add(hairline()).width(1f).growY().padRight(tight ? 4f : 10f);
-				dpRow.add(new IidxSingleDeckGroup(7, 9, 16, 17, true, 1, true, tight)).grow().minHeight(0f);
+				dpRow.add(new IidxSingleDeckGroup(7, 9, 16, 17, true, 1, true, tight, true, false, true))
+						.grow().minHeight(0f);
 				deckFrame.add(dpRow).grow().minHeight(0f);
 				container.add(deckFrame).grow().minHeight(0f).row();
 			}
@@ -1293,6 +1325,52 @@ public final class KeyConfigurationArenaOverlay implements Disposable {
 				buildListViewContent(container, compact, tight);
 			}
 		}
+	}
+
+	private void buildDualCabinetSingleSide(
+			Table deckFrame, Table container, int keysPerSide, int fScrRow, int rScrRow,
+			boolean editingRight, boolean tight) {
+		final Table dpRow = new Table();
+
+		final Table half1p = new Table();
+		half1p.setName("KC6_HALF_1P");
+		half1p.setTouchable(Touchable.enabled);
+		final boolean active1p = !editingRight;
+		half1p.add(new IidxSingleDeckGroup(keysPerSide, 0, fScrRow, rScrRow, false, 0, true, tight,
+				active1p, true, false)).grow().minHeight(0f);
+		if (!active1p) {
+			inactiveHalfWrapper = half1p;
+			half1p.addListener(new ClickListener() {
+				@Override
+				public void clicked(InputEvent event, float x, float y) {
+					if (isBusy()) return;
+					owner.setEditingRightSide(false);
+				}
+			});
+		}
+
+		final Table half2p = new Table();
+		half2p.setName("KC6_HALF_2P");
+		half2p.setTouchable(Touchable.enabled);
+		final boolean active2p = editingRight;
+		half2p.add(new IidxSingleDeckGroup(keysPerSide, 0, fScrRow, rScrRow, true, 1, true, tight,
+				active2p, true, true)).grow().minHeight(0f);
+		if (!active2p) {
+			inactiveHalfWrapper = half2p;
+			half2p.addListener(new ClickListener() {
+				@Override
+				public void clicked(InputEvent event, float x, float y) {
+					if (isBusy()) return;
+					owner.setEditingRightSide(true);
+				}
+			});
+		}
+
+		dpRow.add(half1p).grow().minHeight(0f).padRight(tight ? 4f : 10f);
+		dpRow.add(hairline()).width(1f).growY().padRight(tight ? 4f : 10f);
+		dpRow.add(half2p).grow().minHeight(0f);
+		deckFrame.add(dpRow).grow().minHeight(0f);
+		container.add(deckFrame).grow().minHeight(0f).row();
 	}
 
 	private void buildListViewContent(Table container, boolean compact, boolean tight) {
@@ -1519,11 +1597,11 @@ public final class KeyConfigurationArenaOverlay implements Disposable {
 		return body;
 	}
 
-	private Table buildFooter(boolean compact) {
+	private Table buildFooter(boolean compact, boolean tight) {
 		final Table footer = new Table();
 		footer.setBackground(theme.bgPanel);
 		footer.pad(0f, compact ? 10f : 18f, 0f, compact ? 10f : 18f);
-		footerLegendLabel = new Label("", theme.dynMicro);
+		footerLegendLabel = new Label("", tight ? theme.dynTightMicroBold : theme.dynSmallBold);
 		footerLegendLabel.setColor(theme.cMuted);
 		footerLegendLabel.setEllipsis(true);
 		footer.add(footerLegendLabel).left().growX().minWidth(0f);
@@ -1622,12 +1700,19 @@ public final class KeyConfigurationArenaOverlay implements Disposable {
 			}
 		}
 
-		// Update Footer Legend
+		// Update Footer Legend (concise 4-action legend at 640x480 tight so bold square sans never ellipsizes)
 		if (footerLegendLabel != null) {
 			if (editingShortcuts) {
 				footerLegendLabel.setText(MenuI18n.t(capturingShortcut ? "kc6.footer.waiting" : "kc6.footer.shortcuts"));
+			} else if (busy) {
+				footerLegendLabel.setText(MenuI18n.t("kc6.footer.waiting"));
+			} else if (tightLayout) {
+				footerLegendLabel.setText("Enter " + MenuI18n.t("kc6.action.assign")
+						+ "  \u00B7  Del " + MenuI18n.t("kc6.action.delete")
+						+ "  \u00B7  Esc " + MenuI18n.t("kc6.saveBack")
+						+ "  \u00B7  0 " + MenuI18n.t("kc6.shortcuts"));
 			} else {
-				footerLegendLabel.setText(MenuI18n.t(busy ? "kc6.footer.waiting" : "kc6.footer.idle"));
+				footerLegendLabel.setText(MenuI18n.t("kc6.footer.idle"));
 			}
 		}
 
@@ -1759,7 +1844,7 @@ public final class KeyConfigurationArenaOverlay implements Disposable {
 		if (btnCancel != null) {
 			btnCancel.setDisabled(!busy);
 			if (tightLayout) {
-				btnCancel.setStyle(busy ? theme.btnSmallInverted : theme.btnSmallGhost);
+				btnCancel.setStyle(busy ? theme.btnTightInverted : theme.btnTightGhost);
 			} else {
 				btnCancel.setStyle(busy ? theme.btnPrimary : theme.btnGhost);
 			}
@@ -1804,6 +1889,13 @@ public final class KeyConfigurationArenaOverlay implements Disposable {
 			}
 			for (int i = 0; i < turntables.size(); i++) {
 				turntables.get(i).syncState(cursorRow, waitingKey || selectingDev, dt);
+			}
+			// Sync dimmed opposite half on 5K/7K dual-side cabinet
+			if (inactiveHalfWrapper != null) {
+				inactiveHalfWrapper.getColor().a = inactiveHalfAlpha(waitingKey || selectingDev);
+			}
+			for (int i = 0; i < inactiveKeycapCells.size(); i++) {
+				inactiveKeycapCells.get(i).syncInactiveState();
 			}
 			// 48K ScrollPane focus-follow BEFORE reading stage coordinates for FocusFrameOverlay
 			if (deck48ScrollPane != null && selectedCell != null && cursorRow != lastCursorRow
@@ -2043,6 +2135,13 @@ public final class KeyConfigurationArenaOverlay implements Disposable {
 		return themeVariant == Variant.LIGHT_PAPER_INK ? WAITING_DIM_ALPHA_LIGHT : WAITING_DIM_ALPHA_DARK;
 	}
 
+	private float inactiveHalfAlpha(boolean waiting) {
+		if (waiting) {
+			return INACTIVE_HALF_ALPHA_WAITING;
+		}
+		return themeVariant == Variant.LIGHT_PAPER_INK ? INACTIVE_HALF_ALPHA_LIGHT : INACTIVE_HALF_ALPHA_DARK;
+	}
+
 	private boolean isBusy() {
 		return owner.isWaitingInput() || owner.isSelectingDevice() || owner.isCapturingShortcut();
 	}
@@ -2081,56 +2180,84 @@ public final class KeyConfigurationArenaOverlay implements Disposable {
 	}
 
 	private KeycapCell createKeycapCell(int row, KeycapKind kind, boolean compact, boolean tight) {
-		final KeycapCell cell = new KeycapCell(row, kind, compact, tight);
+		final KeycapCell cell = new KeycapCell(row, kind, compact, tight, true, owner.isEditingRightSide());
 		keycapCells.add(cell);
 		return cell;
 	}
 
+	private KeycapCell createInactiveKeycapCell(int row, KeycapKind kind, boolean compact, boolean tight, boolean sideRight) {
+		final KeycapCell cell = new KeycapCell(row, kind, compact, tight, false, sideRight);
+		inactiveKeycapCells.add(cell);
+		return cell;
+	}
+
 	/**
-	 * Single-side IIDX deck (5K or 7K): asymmetric procedural Turntable + F-SCR/R-SCR paired with
-	 * staggered arcade black/white keycaps. Mirrors cleanly between 1P (TT left) and 2P (TT right).
+	 * Single-side IIDX deck (5K or 7K, or one half of 10K/14K DP or 5K/7K dual-side cabinet):
+	 * asymmetric procedural Turntable + F-SCR/R-SCR paired with staggered arcade black/white keycaps.
 	 */
 	private final class IidxSingleDeckGroup extends WidgetGroup {
 		private final int keyCount;
 		private final boolean rightSide;
 		private final boolean compact;
 		private final boolean tight;
-		private final Label ttCaption;
+		private final Actor ttCaptionActor;
 		private final TurntableWidget turntable;
 		private final KeycapCell fScrCell;
 		private final KeycapCell rScrCell;
 		private final KeycapCell[] keyCells;
 
 		IidxSingleDeckGroup(int keyCount, int keyStartRow, int fScrRow, int rScrRow,
-				boolean rightSide, int playerSide, boolean compact, boolean tight) {
+				boolean rightSide, int playerSide, boolean compact, boolean tight,
+				boolean activeHalf, boolean dualCabinetMode, boolean halfRightSide) {
 			this.keyCount = keyCount;
 			this.rightSide = rightSide;
 			this.compact = compact;
 			this.tight = tight;
 
-			this.ttCaption = new Label(
-					tight ? (rightSide ? "2P" : "1P") : MenuI18n.tf("kc6.turntable", rightSide ? "2P" : "1P"),
-					theme.dynMicroBold);
-			this.ttCaption.setColor(theme.cMuted);
-			this.ttCaption.setAlignment(Align.center);
-			this.ttCaption.setEllipsis(true);
-			addActor(this.ttCaption);
+			final String sideText = rightSide ? "2P" : "1P";
+			final String capText = tight ? sideText : MenuI18n.tf("kc6.turntable", sideText);
+			if (dualCabinetMode && activeHalf) {
+				final Table activeCapBox = new Table();
+				activeCapBox.setBackground(theme.tagInverted);
+				activeCapBox.pad(0f, tight ? 4f : 6f, 0f, tight ? 4f : 6f);
+				final Label activeCapLbl = new Label(capText, theme.invertedMicroBold);
+				activeCapLbl.setAlignment(Align.center);
+				activeCapLbl.setEllipsis(true);
+				activeCapBox.add(activeCapLbl).minWidth(0f).growX();
+				this.ttCaptionActor = activeCapBox;
+			} else {
+				final Label plainCap = new Label(capText, tight ? theme.dynTightMicroBold : theme.dynMicroBold);
+				plainCap.setColor(theme.cMuted);
+				plainCap.setAlignment(Align.center);
+				plainCap.setEllipsis(true);
+				this.ttCaptionActor = plainCap;
+			}
+			addActor(this.ttCaptionActor);
 
 			this.turntable = new TurntableWidget(fScrRow, rScrRow, playerSide,
-					rightSide ? "2P" : "1P", compact, tight);
-			turntables.add(this.turntable);
+					sideText, compact, tight, activeHalf, halfRightSide);
+			if (activeHalf) {
+				turntables.add(this.turntable);
+			}
 			addActor(this.turntable);
 
-			this.fScrCell = createKeycapCell(fScrRow, KeycapKind.SCRATCH, compact, tight);
-			this.rScrCell = createKeycapCell(rScrRow, KeycapKind.SCRATCH, compact, tight);
+			if (activeHalf) {
+				this.fScrCell = createKeycapCell(fScrRow, KeycapKind.SCRATCH, compact, tight);
+				this.rScrCell = createKeycapCell(rScrRow, KeycapKind.SCRATCH, compact, tight);
+			} else {
+				this.fScrCell = createInactiveKeycapCell(fScrRow, KeycapKind.SCRATCH, compact, tight, halfRightSide);
+				this.rScrCell = createInactiveKeycapCell(rScrRow, KeycapKind.SCRATCH, compact, tight, halfRightSide);
+			}
 			addActor(this.fScrCell);
 			addActor(this.rScrCell);
 
 			this.keyCells = new KeycapCell[keyCount];
 			for (int i = 0; i < keyCount; i++) {
 				final boolean isBlack = (i % 2) == 1;
-				this.keyCells[i] = createKeycapCell(keyStartRow + i,
-						isBlack ? KeycapKind.BLACK : KeycapKind.WHITE, compact, tight);
+				final KeycapKind k = isBlack ? KeycapKind.BLACK : KeycapKind.WHITE;
+				this.keyCells[i] = activeHalf
+						? createKeycapCell(keyStartRow + i, k, compact, tight)
+						: createInactiveKeycapCell(keyStartRow + i, k, compact, tight, halfRightSide);
 				addActor(this.keyCells[i]);
 			}
 		}
@@ -2153,7 +2280,7 @@ public final class KeyConfigurationArenaOverlay implements Disposable {
 			final float keysX = rightSide ? 0f : (ttZoneW + sectionGap);
 
 			// Turntable + caption + F-SCR / R-SCR caps underneath
-			final float capH = tight ? 12f : 15f;
+			final float capH = tight ? 15f : 18f;
 			final float scrCapH = Math.max(24f, Math.min(44f, h * 0.16f));
 			final float ttAvailH = Math.max(36f, h - scrCapH - capH - gap * 2f);
 			final float ttSize = Math.min(ttZoneW, ttAvailH);
@@ -2161,7 +2288,7 @@ public final class KeyConfigurationArenaOverlay implements Disposable {
 			final float scrY = Math.round((h - totalTtH) * 0.5f);
 			final float ttTopY = scrY + scrCapH + gap;
 
-			ttCaption.setBounds(Math.round(ttX), Math.round(ttTopY + ttSize + 2f),
+			ttCaptionActor.setBounds(Math.round(ttX), Math.round(ttTopY + ttSize + 2f),
 					Math.round(ttZoneW), Math.round(capH));
 			turntable.setBounds(
 					Math.round(ttX + (ttZoneW - ttSize) * 0.5f),
@@ -2349,6 +2476,8 @@ public final class KeyConfigurationArenaOverlay implements Disposable {
 	private final class KeycapCell extends Table {
 		final int row;
 		final KeycapKind kind;
+		final boolean activeHalf;
+		final boolean sideRight;
 		private final boolean compact;
 		private final boolean tight;
 		private final boolean compactCap;
@@ -2364,14 +2493,16 @@ public final class KeyConfigurationArenaOverlay implements Disposable {
 		private boolean physicallyPressed;
 		private float pressAnim;
 
-		KeycapCell(int row, KeycapKind kind, boolean compact, boolean tight) {
+		KeycapCell(int row, KeycapKind kind, boolean compact, boolean tight, boolean activeHalf, boolean sideRight) {
 			this.row = row;
 			this.kind = kind;
 			this.compact = compact;
 			this.tight = tight;
+			this.activeHalf = activeHalf;
+			this.sideRight = sideRight;
 			this.compactCap = compact || tight || kind == KeycapKind.SCRATCH;
 
-			setName("KC6_KEY_" + row);
+			setName((activeHalf ? "KC6_KEY_" : "KC6_INACTIVE_KEY_") + row);
 			setTouchable(Touchable.enabled);
 			final boolean tightPianoCap = tight && (owner.getModeIndex() == 5 || owner.getModeIndex() == 6)
 					&& (kind == KeycapKind.BLACK || kind == KeycapKind.WHITE);
@@ -2383,13 +2514,15 @@ public final class KeyConfigurationArenaOverlay implements Disposable {
 			align(Align.center);
 
 			nameLabel = new Label(abbreviateDeckKeyLabel(safe(owner.getKeyLabel(row)), compactCap, tight, owner.getModeIndex()),
-					(tight || kind == KeycapKind.SYSTEM || kind == KeycapKind.SCRATCH)
-							? theme.dynMicroBold : theme.dynSmallBold);
+					tight ? theme.dynTightMicroBold
+							: ((kind == KeycapKind.SYSTEM || kind == KeycapKind.SCRATCH)
+									? theme.dynMicroBold : theme.dynSmallBold));
 			nameLabel.setColor(theme.cInk);
 			nameLabel.setAlignment(Align.center);
 			nameLabel.setEllipsis(!tightPianoCap);
 
-			bindLabel = new Label("", tight || kind == KeycapKind.SCRATCH ? theme.dynMicro : theme.dynSmallBold);
+			bindLabel = new Label("", tight ? theme.dynTightMicroBold
+					: (kind == KeycapKind.SCRATCH ? theme.dynMicroBold : theme.dynSmallBold));
 			bindLabel.setColor(theme.cInk);
 			bindLabel.setAlignment(Align.center);
 			bindLabel.setEllipsis(true);
@@ -2404,6 +2537,12 @@ public final class KeyConfigurationArenaOverlay implements Disposable {
 				badgePill = null;
 				badgeLabel = null;
 				add(nameLabel).growX().minWidth(0f).padBottom(tight ? 0f : 2f).row();
+				add(bindLabel).growX().minWidth(0f);
+			} else if (!activeHalf) {
+				// Inactive half keycap NEVER renders SEL/WAIT badge
+				badgePill = null;
+				badgeLabel = null;
+				add(nameLabel).growX().minWidth(0f).padBottom(tight ? 1f : 2f).row();
 				add(bindLabel).growX().minWidth(0f);
 			} else {
 				// Dedicated centered non-overlapping top micro-pill row (collapses to 0px height when idle)
@@ -2426,12 +2565,46 @@ public final class KeyConfigurationArenaOverlay implements Disposable {
 				@Override
 				public void clicked(InputEvent event, float x, float y) {
 					if (isBusy()) return;
+					if (!activeHalf) {
+						// STRICT RULE: clicking inactive dimmed half switches side & selects that key ONLY
+						// (NEVER enters capture on a cross-side click, ignoring getTapCount() and avoiding
+						// selectKey(row) when setEditingRightSide already preserved cursorpos == row).
+						owner.setEditingRightSide(sideRight);
+						if (row != owner.getCursor()) {
+							owner.selectKey(row);
+						}
+						event.stop();
+						return;
+					}
 					owner.selectKey(row);
 					if (getTapCount() >= 2) {
 						owner.setKeyAssignMode(row);
 					}
 				}
 			});
+		}
+
+		void syncInactiveState() {
+			this.selected = false;
+			this.waitingGlobal = false;
+			this.physicallyPressed = false;
+			this.pressAnim = 0f;
+
+			nameLabel.setText(abbreviateDeckKeyLabel(safe(owner.getKeyLabel(row)), compactCap, tight, owner.getModeIndex()));
+			bindLabel.setVisible(true);
+			bindLabel.setText(compactBindingSummaryForSide(row, compactCap, tight, sideRight));
+
+			final boolean isBlackCap = (kind == KeycapKind.BLACK || kind == KeycapKind.POPN_TOP);
+			if (isBlackCap) {
+				setBackground(theme.keyBlackIdle);
+				nameLabel.setColor(theme.cKeyBlackInk);
+				bindLabel.setColor(theme.cKeyBlackInk);
+			} else {
+				setBackground(theme.keyWhiteIdle);
+				nameLabel.setColor(theme.cKeyWhiteInk);
+				bindLabel.setColor(theme.cKeyWhiteInk);
+			}
+			getColor().a = 1f;
 		}
 
 		void syncState(boolean selected, boolean waitingGlobal, boolean pressed, float dt) {
@@ -2547,24 +2720,34 @@ public final class KeyConfigurationArenaOverlay implements Disposable {
 		private final String sideTag;
 		private final boolean compact;
 		private final boolean tight;
+		private final boolean activeHalf;
+		private final boolean sideRight;
 
 		private float angleDeg;
 		private float angularVelocityDeg;
 		private boolean activeFocus;
 		private boolean waitingGlobal;
 
-		TurntableWidget(int fScrRow, int rScrRow, int playerSide, String sideTag, boolean compact, boolean tight) {
+		TurntableWidget(int fScrRow, int rScrRow, int playerSide, String sideTag,
+				boolean compact, boolean tight, boolean activeHalf, boolean sideRight) {
 			this.fScrRow = fScrRow;
 			this.rScrRow = rScrRow;
 			this.playerSide = playerSide;
 			this.sideTag = sideTag;
 			this.compact = compact;
 			this.tight = tight;
+			this.activeHalf = activeHalf;
+			this.sideRight = sideRight;
 			setTouchable(Touchable.enabled);
 			addListener(new ClickListener() {
 				@Override
 				public void clicked(InputEvent event, float x, float y) {
 					if (isBusy()) return;
+					if (!activeHalf) {
+						owner.setEditingRightSide(sideRight);
+						event.stop();
+						return;
+					}
 					final int nextRow = (owner.getCursor() == fScrRow) ? rScrRow : fScrRow;
 					owner.selectKey(nextRow);
 					if (getTapCount() >= 2) {
@@ -2993,13 +3176,17 @@ public final class KeyConfigurationArenaOverlay implements Disposable {
 	}
 
 	private String compactBindingSummary(int row, boolean compactCap, boolean tightCap) {
+		return compactBindingSummaryForSide(row, compactCap, tightCap, owner.isEditingRightSide());
+	}
+
+	private String compactBindingSummaryForSide(int row, boolean compactCap, boolean tightCap, boolean rightSide) {
 		// Prefer keyboard binding; fall back to Controller 1, Controller 2, MIDI
 		String chosen = "";
 		for (int slot : ALL_SLOTS) {
 			if (slot == KeyConfiguration.SLOT_CONTROLLER2 && !owner.hasController2()) {
 				continue;
 			}
-			final String val = safe(owner.getKeyText(row, slot)).trim();
+			final String val = safe(owner.getKeyTextForSide(row, slot, rightSide)).trim();
 			if (!isUnassignedText(val)) {
 				chosen = val;
 				break;

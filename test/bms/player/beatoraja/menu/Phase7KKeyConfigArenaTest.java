@@ -276,7 +276,8 @@ public final class Phase7KKeyConfigArenaTest extends ApplicationAdapter {
 					int keyCount = kc.getKeyCount();
 					checkEq(expectedCounts[slot], keyCount, "2A mode slot " + slot + " key count");
 					totalTargets += keyCount;
-					check(!kc.canTogglePlaySide(), "2A split OFF: canTogglePlaySide() == false on slot " + slot);
+					boolean expectToggle = (slot == 0 || slot == 1 || slot == 5); // 5K, 7K, 24K
+					checkEq(expectToggle, kc.canTogglePlaySide(), "2A split OFF: canTogglePlaySide() on slot " + slot);
 					checkEq(expectedCtrl2[slot], kc.hasController2(), "2A hasController2() on slot " + slot);
 
 					// Last 3 rows MUST be START, SELECT, FUNCTION
@@ -284,7 +285,7 @@ public final class Phase7KKeyConfigArenaTest extends ApplicationAdapter {
 					checkEq("SELECT", kc.getKeyLabel(keyCount - 2), "2A slot " + slot + " row N-2 == SELECT");
 					checkEq("FUNCTION", kc.getKeyLabel(keyCount - 1), "2A slot " + slot + " row N-1 == FUNCTION");
 
-					// Verify KC6_SLOT_2 absent when !hasController2(), present when hasController2(), in BOTH Theme A & C
+					// Verify KC6_SLOT_2 & KC6_SIDE_TOGGLE presence/absence in BOTH Theme A & C
 					for (Variant v : new Variant[] { Variant.DARK_MONOCHROME, Variant.LIGHT_PAPER_INK }) {
 						overlay.setThemeVariant(v);
 						overlay.syncFromState();
@@ -294,9 +295,128 @@ public final class Phase7KKeyConfigArenaTest extends ApplicationAdapter {
 						} else {
 							check(slot2 == null, "2A " + v + " slot " + slot + " MUST omit KC6_SLOT_2");
 						}
+						Actor sideToggle = findByName(kc.getStage().getRoot(), "KC6_SIDE_TOGGLE");
+						if (expectToggle) {
+							check(sideToggle != null && sideToggle.isVisible(),
+									"2A " + v + " slot " + slot + " MUST show KC6_SIDE_TOGGLE");
+						} else {
+							check(sideToggle == null,
+									"2A " + v + " slot " + slot + " MUST omit KC6_SIDE_TOGGLE");
+						}
 					}
 				}
 				checkEq(156, totalTargets, "2A split OFF total targets == 156");
+				check(!fx.player.isIndependentPlaySides(), "2A independentPlaySides remains false");
+
+				// 2C. Phase 7K.1 Dual-Side Cabinet (5K/7K) & Cross-Side Isolation with independentPlaySides == false
+				PlayModeConfig p1Mode7 = fx.player.getPlayInputConfig(Mode.BEAT_7K, PlaySide.P1);
+				PlayModeConfig p2Mode7 = fx.player.getPlayInputConfig(Mode.BEAT_7K, PlaySide.P2);
+				p1Mode7.getKeyboardConfig().getKeyAssign()[0] = Keys.Z;
+				p2Mode7.getKeyboardConfig().getKeyAssign()[0] = Keys.U;
+
+				setMode(kc, 1); // 7 KEYS (1P)
+				check(!kc.isEditingRightSide(), "2C starts on 1P");
+				checkEq("Z", kc.getKeyTextForSide(0, KeyConfiguration.SLOT_KEYBOARD, false),
+						"2C getKeyTextForSide(0, KB, 1P) == Z");
+				checkEq("U", kc.getKeyTextForSide(0, KeyConfiguration.SLOT_KEYBOARD, true),
+						"2C getKeyTextForSide(0, KB, 2P) == U");
+				check(!fx.player.isIndependentPlaySides(), "2C getKeyTextForSide never mutates independentPlaySides");
+
+				// Verify both KC6_HALF_1P & KC6_HALF_2P, active/inactive naming & alpha, and real opposite binding text
+				Stage stage = kc.getStage();
+				overlay.setReducedMotion(true);
+				for (int slot : new int[] { 0, 1 }) { // 5K, 7K
+					setMode(kc, slot);
+					moveCursorTo(kc, 0);
+					for (Variant v : new Variant[] { Variant.DARK_MONOCHROME, Variant.LIGHT_PAPER_INK }) {
+						overlay.setThemeVariant(v);
+						overlay.syncFromState();
+						Actor h1 = findByName(stage.getRoot(), "KC6_HALF_1P");
+						Actor h2 = findByName(stage.getRoot(), "KC6_HALF_2P");
+						check(h1 != null && h1.isVisible() && h2 != null && h2.isVisible(),
+								"2C dual-side halves visible on slot " + slot + " " + v);
+						Actor activeKey0 = findByName(stage.getRoot(), "KC6_KEY_0");
+						Actor inactiveKey0 = findByName(stage.getRoot(), "KC6_INACTIVE_KEY_0");
+						check(activeKey0 != null && inactiveKey0 != null,
+								"2C active KC6_KEY_0 & inactive KC6_INACTIVE_KEY_0 both exist on slot " + slot + " " + v);
+						check(effectiveAlpha(activeKey0) >= 0.99f,
+								"2C active half keycap alpha == 1.0 on slot " + slot + " " + v);
+						check(effectiveAlpha(inactiveKey0) <= 0.45f,
+								"2C inactive half keycap dimmed (alpha <= 0.45) on slot " + slot + " " + v
+										+ ", got " + effectiveAlpha(inactiveKey0));
+						if (slot == 1) {
+							String oppText = collectVisibleText(inactiveKey0);
+							check(oppText.contains("U"),
+									"2C 7K dimmed 2P KC6_INACTIVE_KEY_0 must show real 2P binding 'U', got: " + oppText);
+						}
+					}
+				}
+
+				// Same-row cross-side click safety (#888 + #1153): 1P cursor 0 -> click dimmed KC6_INACTIVE_KEY_0
+				setMode(kc, 1);
+				moveCursorTo(kc, 0);
+				overlay.setThemeVariant(Variant.DARK_MONOCHROME);
+				overlay.syncFromState();
+				clickByName(stage, "KC6_INACTIVE_KEY_0");
+				overlay.syncFromState();
+				check(kc.isEditingRightSide(), "2C same-row cross-side click switched 1P -> 2P");
+				checkEq(0, kc.getCursor(), "2C same-row cross-side click kept cursor == 0");
+				check(!kc.isWaitingInput(), "2C #888/#1153 same-row cross-side click MUST NOT enter waiting capture");
+				check(!fx.player.isIndependentPlaySides(), "2C setEditingRightSide never mutates independentPlaySides");
+
+				// Different-row cross-side click back to 1P row 2
+				clickByName(stage, "KC6_INACTIVE_KEY_2");
+				overlay.syncFromState();
+				check(!kc.isEditingRightSide(), "2C cross-side click switched 2P -> 1P");
+				checkEq(2, kc.getCursor(), "2C cross-side click selected row 2");
+				check(!kc.isWaitingInput(), "2C different-row cross-side click MUST NOT enter waiting capture");
+
+				// Waiting-state cross-side click block
+				kc.startSlotAssign(KeyConfiguration.SLOT_KEYBOARD);
+				overlay.syncFromState();
+				check(kc.isWaitingInput(), "2C entered waiting capture on 1P");
+				Actor dimmedWhileWait = findByName(stage.getRoot(), "KC6_INACTIVE_KEY_0");
+				check(dimmedWhileWait != null, "2C KC6_INACTIVE_KEY_0 present while waiting");
+				Vector2 waitClickScr = dimmedWhileWait.localToScreenCoordinates(
+						new Vector2(dimmedWhileWait.getWidth() * 0.5f, dimmedWhileWait.getHeight() * 0.5f));
+				stage.touchDown(Math.round(waitClickScr.x), Math.round(waitClickScr.y), 0, 0);
+				stage.touchUp(Math.round(waitClickScr.x), Math.round(waitClickScr.y), 0, 0);
+				overlay.syncFromState();
+				check(!kc.isEditingRightSide(), "2C waiting-state click on inactive half MUST NOT switch side");
+				check(kc.isWaitingInput(), "2C waiting-state click on inactive half MUST stay in waiting capture");
+				kc.cancel();
+				overlay.syncFromState();
+
+				// Cross-cabinet 90ms focus glide on 7K (1P -> 2P via clicking KC6_INACTIVE_KEY_2)
+				Field fGlideElapsed = KeyConfigurationArenaOverlay.class.getDeclaredField("focusGlideElapsed");
+				Field fStartX = KeyConfigurationArenaOverlay.class.getDeclaredField("focusStartX");
+				Field fCurX = KeyConfigurationArenaOverlay.class.getDeclaredField("focusCurX");
+				Field fTargetX = KeyConfigurationArenaOverlay.class.getDeclaredField("focusTargetX");
+				fGlideElapsed.setAccessible(true);
+				fStartX.setAccessible(true);
+				fCurX.setAccessible(true);
+				fTargetX.setAccessible(true);
+				withProxiedGraphics(1280, 720, 1f / 60f, () -> {
+					overlay.setReducedMotion(false);
+					moveCursorTo(kc, 0);
+					for (int i = 0; i < 12; i++) {
+						kc.render();
+					}
+					clickByName(stage, "KC6_INACTIVE_KEY_2");
+					kc.render();
+					kc.render(); // ~33ms mid-glide across cabinet
+					float elapsed = fGlideElapsed.getFloat(overlay);
+					float startX = fStartX.getFloat(overlay);
+					float curX = fCurX.getFloat(overlay);
+					float targetX = fTargetX.getFloat(overlay);
+					check(elapsed > 0.015f && elapsed < 0.090f,
+							"2C cross-cabinet glide 0 < focusGlideElapsed < 0.090s, got " + elapsed);
+					check(targetX > startX + 100f,
+							"2C cross-cabinet targetX strictly across right half (start=" + startX + ", target=" + targetX + ")");
+					check(curX > startX + 5f && curX < targetX - 5f,
+							"2C cross-cabinet focusCurX smoothly interpolated across cabinet (start="
+									+ startX + ", cur=" + curX + ", target=" + targetX + ")");
+				});
 			} finally {
 				kc.dispose();
 			}
@@ -613,8 +733,17 @@ public final class Phase7KKeyConfigArenaTest extends ApplicationAdapter {
 					});
 				}
 
-				// 4F. Right-rail + top-bar horizontal & vertical zero-cutoff (#1132 #4, #1147, #1151)
+				// 4F. Square Bold Contrast (#1146/#1147), Concise 640x480 Footer (#1177), and Right-rail + top-bar zero-cutoff
 				// Across 1280x720 (EN) AND 640x480 across ALL 3 languages (EN, ZH, JA) x Theme A & C x {7K, 14K, 48K}
+				Field fDarkTheme = KeyConfigurationArenaOverlay.class.getDeclaredField("darkTheme");
+				Field fLightTheme = KeyConfigurationArenaOverlay.class.getDeclaredField("lightTheme");
+				fDarkTheme.setAccessible(true);
+				fLightTheme.setAccessible(true);
+				KeyConfigurationArenaTheme darkT = (KeyConfigurationArenaTheme) fDarkTheme.get(overlay);
+				KeyConfigurationArenaTheme lightT = (KeyConfigurationArenaTheme) fLightTheme.get(overlay);
+				check(darkT.cMuted.r >= 0.72f, "4F #1147 Theme A cMuted bright (>= 0.72), got r=" + darkT.cMuted.r);
+				check(lightT.cMuted.r <= 0.36f, "4F #1147 Theme C cMuted deep (<= 0.36), got r=" + lightT.cMuted.r);
+
 				Field fFooter = KeyConfigurationArenaOverlay.class.getDeclaredField("footerLegendLabel");
 				fFooter.setAccessible(true);
 				String[] railBtns = {
@@ -645,6 +774,11 @@ public final class Phase7KKeyConfigArenaTest extends ApplicationAdapter {
 										float footerTop = footerLbl.localToStageCoordinates(new Vector2(0f, footerLbl.getHeight())).y;
 										float stageW = stage.getWidth();
 										String ctx = res[0] + "x" + res[1] + " " + lang + " " + v + " mode=" + slot;
+										if (res[0] == 640) {
+											check(footerLbl.getPrefWidth() <= 620f,
+													"4F #1177 concise 640x480 footer zero-ellipsis (" + ctx
+															+ "): prefW=" + footerLbl.getPrefWidth());
+										}
 										for (String btnName : topBtns) {
 											Actor btn = findByName(stage.getRoot(), btnName);
 											check(btn != null, "4F top button " + btnName + " exists (" + ctx + ")");
@@ -891,6 +1025,44 @@ public final class Phase7KKeyConfigArenaTest extends ApplicationAdapter {
 					renderAndAudit(kc, overlay, 3840, 2055, "A_7K_4K.png", null);
 					overlay.setThemeVariant(Variant.LIGHT_PAPER_INK);
 					renderAndAudit(kc, overlay, 3840, 2055, "C_7K_4K.png", null);
+
+					// Phase 7K.1 ZH Dual-Side Showcase PNGs (6 extra -> 28 PNGs total)
+					String origLang = fx.player.getMenuLanguage();
+					try {
+						fx.player.setMenuLanguage("ZH");
+						// Distinct 2P bindings on 7K & 5K so opposite dimmed half displays real 2P bindings
+						fx.player.getPlayInputConfig(Mode.BEAT_7K, PlaySide.P2).getKeyboardConfig().getKeyAssign()[0] = Keys.U;
+						fx.player.getPlayInputConfig(Mode.BEAT_5K, PlaySide.P2).getKeyboardConfig().getKeyAssign()[0] = Keys.U;
+
+						setMode(kc, 1); // 7K
+						kc.setEditingRightSide(false);
+						moveCursorTo(kc, 0);
+						overlay.setThemeVariant(Variant.DARK_MONOCHROME);
+						renderAndAudit(kc, overlay, 1280, 720, "A_7K_1P_ZH_1280.png", null);
+						overlay.setThemeVariant(Variant.LIGHT_PAPER_INK);
+						renderAndAudit(kc, overlay, 1280, 720, "C_7K_1P_ZH_1280.png", null);
+
+						kc.setEditingRightSide(true);
+						moveCursorTo(kc, 0);
+						overlay.setThemeVariant(Variant.DARK_MONOCHROME);
+						renderAndAudit(kc, overlay, 1280, 720, "A_7K_2P_ZH_1280.png", null);
+						overlay.setThemeVariant(Variant.LIGHT_PAPER_INK);
+						renderAndAudit(kc, overlay, 1280, 720, "C_7K_2P_ZH_1280.png", null);
+
+						setMode(kc, 0); // 5K
+						kc.setEditingRightSide(true);
+						moveCursorTo(kc, 0);
+						overlay.setThemeVariant(Variant.DARK_MONOCHROME);
+						renderAndAudit(kc, overlay, 1280, 720, "A_5K_2P_ZH_1280.png", null);
+
+						setMode(kc, 1); // 7K ZH 640x480
+						kc.setEditingRightSide(false);
+						moveCursorTo(kc, 0);
+						overlay.setThemeVariant(Variant.DARK_MONOCHROME);
+						renderAndAudit(kc, overlay, 640, 480, "A_7K_ZH_640.png", null);
+					} finally {
+						fx.player.setMenuLanguage(origLang != null ? origLang : "EN");
+					}
 				}
 			} finally {
 				kc.dispose();
@@ -1103,6 +1275,14 @@ public final class Phase7KKeyConfigArenaTest extends ApplicationAdapter {
 			}
 		}
 		return null;
+	}
+
+	private static float effectiveAlpha(Actor actor) {
+		float a = 1f;
+		for (Actor cur = actor; cur != null; cur = cur.getParent()) {
+			a *= cur.getColor().a;
+		}
+		return a;
 	}
 
 	private static boolean isSelfOrDescendant(Actor actor, Actor ancestor) {

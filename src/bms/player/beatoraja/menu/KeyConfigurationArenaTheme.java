@@ -1,5 +1,11 @@
 package bms.player.beatoraja.menu;
 
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.LinkedHashSet;
+import java.util.List;
+
 import com.badlogic.gdx.graphics.Color;
 import com.badlogic.gdx.graphics.Pixmap;
 import com.badlogic.gdx.graphics.Texture;
@@ -57,19 +63,21 @@ public final class KeyConfigurationArenaTheme implements Disposable {
 	final Color cConflictBg, cConflictInk, cConflictBorder;
 	final Color cPlatterTint, cPlatterActiveTint;
 
-	// Typography (CrispMenuFont Recipe E/G)
-	final BitmapFont titleBold, keyCodeBold, body, bodyBold, small, smallBold, micro, microBold;
+	// Typography (Square geometric bold sans-serif via CrispMenuFont)
+	final BitmapFont titleBold, keyCodeBold, body, bodyBold, small, smallBold, micro, microBold, tightMicro;
 
 	// Label styles (static ink/semantic + white-base dynamic styles for Actor.setColor tinting)
 	final Label.LabelStyle title, heroKey, bodyLbl, bodyBoldLbl, secondaryLbl, mutedLbl;
 	final Label.LabelStyle smallLbl, smallBoldLbl, microLbl, microBoldLbl, microSecondaryLbl;
+	final Label.LabelStyle tightMicroBoldLbl;
 	final Label.LabelStyle invertedSmallBold, invertedMicroBold, conflictSmallBold, conflictMicroBold;
 	final Label.LabelStyle selBadgeMicroBold;
-	final Label.LabelStyle dynBody, dynBodyBold, dynSmall, dynSmallBold, dynMicro, dynMicroBold;
+	final Label.LabelStyle dynBody, dynBodyBold, dynSmall, dynSmallBold, dynMicro, dynMicroBold, dynTightMicroBold;
 
 	// Button styles
 	final TextButton.TextButtonStyle btnPrimary, btnSecondary, btnGhost, btnInverted, btnDanger;
 	final TextButton.TextButtonStyle btnSmallSecondary, btnSmallInverted, btnSmallGhost;
+	final TextButton.TextButtonStyle btnTightSecondary, btnTightInverted, btnTightGhost;
 
 	// Drawables & textures
 	final TextureRegionDrawable solid, circle, platterRegion;
@@ -84,18 +92,20 @@ public final class KeyConfigurationArenaTheme implements Disposable {
 
 	static KeyConfigurationArenaTheme create(String fontPath, Variant variant, float rasterScale) {
 		final float effScale = Float.isFinite(rasterScale) ? Math.max(1f, Math.min(3.5f, rasterScale)) : 1f;
-		final String[] fallbacks = CrispMenuFont.discoverSystemCjkFallbackFonts();
-		final BitmapFont titleBold = CrispMenuFont.create(fontPath, 18, fallbacks, effScale, true);
-		final BitmapFont keyCodeBold = CrispMenuFont.create(fontPath, 18, fallbacks, effScale, true);
-		final BitmapFont body = CrispMenuFont.create(fontPath, 14, fallbacks, effScale, false);
-		final BitmapFont bodyBold = CrispMenuFont.create(fontPath, 14, fallbacks, effScale, true);
-		final BitmapFont small = CrispMenuFont.create(fontPath, 12, fallbacks, effScale, false);
-		final BitmapFont smallBold = CrispMenuFont.create(fontPath, 12, fallbacks, effScale, true);
-		final BitmapFont micro = CrispMenuFont.create(fontPath, 10, fallbacks, effScale, false);
-		final BitmapFont microBold = CrispMenuFont.create(fontPath, 10, fallbacks, effScale, true);
+		final String[] fallbacks = discoverSquareBoldFallbacks();
+		final String effectivePath = (fontPath != null && !fontPath.isBlank())
+				? fontPath
+				: "font/VL-Gothic-Regular.ttf";
+		// Default/bundled effectivePath still picks fallbacks[0] (Dengb.ttf) first when OS fonts exist,
+		// while falling back cleanly to bundled VL-Gothic-Regular.ttf if an OS has zero CJK system fonts.
+		final BitmapFont titleBold = CrispMenuFont.create(effectivePath, 18, fallbacks, effScale, true);
+		final BitmapFont bodyBold = CrispMenuFont.create(effectivePath, 14, fallbacks, effScale, true);
+		final BitmapFont smallBold = CrispMenuFont.create(effectivePath, 12, fallbacks, effScale, true);
+		final BitmapFont microBold = CrispMenuFont.create(effectivePath, 11, fallbacks, effScale, true);
+		final BitmapFont tightMicro = CrispMenuFont.create(effectivePath, 10, fallbacks, effScale, true);
 		return new KeyConfigurationArenaTheme(
 				variant, effScale,
-				titleBold, keyCodeBold, body, bodyBold, small, smallBold, micro, microBold,
+				titleBold, titleBold, bodyBold, bodyBold, smallBold, smallBold, microBold, microBold, tightMicro,
 				null, true);
 	}
 
@@ -103,8 +113,34 @@ public final class KeyConfigurationArenaTheme implements Disposable {
 		return new KeyConfigurationArenaTheme(
 				variant, primary.atlasScale,
 				primary.titleBold, primary.keyCodeBold, primary.body, primary.bodyBold,
-				primary.small, primary.smallBold, primary.micro, primary.microBold,
+				primary.small, primary.smallBold, primary.micro, primary.microBold, primary.tightMicro,
 				primary.atlas, false);
+	}
+
+	private static String[] discoverSquareBoldFallbacks() {
+		final LinkedHashSet<String> ordered = new LinkedHashSet<>();
+		final String winDir = System.getenv("WINDIR");
+		final Path fontsDir = Path.of((winDir != null && !winDir.isBlank()) ? winDir : "C:\\Windows", "Fonts");
+		final String[] preferred = {
+				"Dengb.ttf",
+				"simhei.ttf",
+				"BIZ-UDGothicB.ttc",
+				"YuGothB.ttc",
+				"msyhbd.ttc"
+		};
+		for (String name : preferred) {
+			final Path candidate = fontsDir.resolve(name);
+			if (Files.isReadable(candidate)) {
+				ordered.add(candidate.toString());
+			}
+		}
+		for (String fallback : CrispMenuFont.discoverSystemCjkFallbackFonts()) {
+			if (fallback != null && !fallback.isBlank()) {
+				ordered.add(fallback);
+			}
+		}
+		final List<String> out = new ArrayList<>(ordered);
+		return out.toArray(new String[0]);
 	}
 
 	private static int computeAtlasScale(float rasterScale) {
@@ -125,6 +161,7 @@ public final class KeyConfigurationArenaTheme implements Disposable {
 			BitmapFont smallBold,
 			BitmapFont micro,
 			BitmapFont microBold,
+			BitmapFont tightMicro,
 			Texture sharedAtlas,
 			boolean ownsResources) {
 		this.variant = variant != null ? variant : Variant.DARK_MONOCHROME;
@@ -137,6 +174,7 @@ public final class KeyConfigurationArenaTheme implements Disposable {
 		this.smallBold = smallBold;
 		this.micro = micro;
 		this.microBold = microBold;
+		this.tightMicro = tightMicro;
 		this.ownsResources = ownsResources;
 
 		final boolean light = this.variant == Variant.LIGHT_PAPER_INK;
@@ -152,9 +190,9 @@ public final class KeyConfigurationArenaTheme implements Disposable {
 			cSubBorder = Color.valueOf("9A9589");
 			cInk = Color.valueOf("141413");
 			cInvertedInk = Color.valueOf("FFFFFF");
-			cSecondary = Color.valueOf("635F57");
-			cMuted = Color.valueOf("78736A");
-			cDisabledInk = Color.valueOf("A8A399");
+			cSecondary = Color.valueOf("3F3C36");
+			cMuted = Color.valueOf("524E47");
+			cDisabledInk = Color.valueOf("8A857C");
 			cKeyBlackFill = Color.valueOf("141413");
 			cKeyBlackBorder = Color.valueOf("141413");
 			cKeyBlackInk = Color.valueOf("FFFFFF");
@@ -184,9 +222,9 @@ public final class KeyConfigurationArenaTheme implements Disposable {
 			cSubBorder = Color.valueOf("52525B");
 			cInk = Color.valueOf("FAFAFA");
 			cInvertedInk = Color.valueOf("09090B");
-			cSecondary = Color.valueOf("A1A1AA");
-			cMuted = Color.valueOf("94949E");
-			cDisabledInk = Color.valueOf("5A5A64");
+			cSecondary = Color.valueOf("D4D4D8");
+			cMuted = Color.valueOf("C2C2CC");
+			cDisabledInk = Color.valueOf("767682");
 			cKeyBlackFill = Color.valueOf("09090B");
 			cKeyBlackBorder = Color.valueOf("3F3F46");
 			cKeyBlackInk = Color.valueOf("FAFAFA");
@@ -230,6 +268,7 @@ public final class KeyConfigurationArenaTheme implements Disposable {
 		microLbl = new Label.LabelStyle(micro, cInk);
 		microBoldLbl = new Label.LabelStyle(microBold, cInk);
 		microSecondaryLbl = new Label.LabelStyle(micro, cSecondary);
+		tightMicroBoldLbl = new Label.LabelStyle(tightMicro, cInk);
 		invertedSmallBold = new Label.LabelStyle(smallBold, cInvertedInk);
 		invertedMicroBold = new Label.LabelStyle(microBold, cInvertedInk);
 		conflictSmallBold = new Label.LabelStyle(smallBold, cConflictInk);
@@ -241,6 +280,7 @@ public final class KeyConfigurationArenaTheme implements Disposable {
 		dynSmallBold = new Label.LabelStyle(smallBold, Color.WHITE);
 		dynMicro = new Label.LabelStyle(micro, Color.WHITE);
 		dynMicroBold = new Label.LabelStyle(microBold, Color.WHITE);
+		dynTightMicroBold = new Label.LabelStyle(tightMicro, Color.WHITE);
 
 		// Surfaces
 		final Color clear = new Color(0f, 0f, 0f, 0f);
@@ -291,6 +331,13 @@ public final class KeyConfigurationArenaTheme implements Disposable {
 		btnSmallInverted = sharpButton(microBold, cInk, invHover, invDown, cInk, disabledFill, disabledBorder,
 				cInvertedInk, cInvertedInk, cDisabledInk);
 		btnSmallGhost = sharpButton(micro, cPanel, cHover, cDown, cHairline, disabledFill, disabledBorder,
+				cSecondary, cInk, cDisabledInk);
+
+		btnTightSecondary = sharpButton(tightMicro, cElevated, cHover, cDown, cStrong, disabledFill, disabledBorder,
+				cInk, cInk, cDisabledInk);
+		btnTightInverted = sharpButton(tightMicro, cInk, invHover, invDown, cInk, disabledFill, disabledBorder,
+				cInvertedInk, cInvertedInk, cDisabledInk);
+		btnTightGhost = sharpButton(tightMicro, cPanel, cHover, cDown, cHairline, disabledFill, disabledBorder,
 				cSecondary, cInk, cDisabledInk);
 
 		final Drawable track = solid.tint(light ? Color.valueOf("E5E1D7") : Color.valueOf("18181B"));
@@ -560,13 +607,14 @@ public final class KeyConfigurationArenaTheme implements Disposable {
 			atlas.dispose();
 		}
 		disposeFont(titleBold);
-		disposeFont(keyCodeBold);
-		disposeFont(body);
+		if (keyCodeBold != titleBold) disposeFont(keyCodeBold);
 		disposeFont(bodyBold);
-		disposeFont(small);
+		if (body != bodyBold) disposeFont(body);
 		disposeFont(smallBold);
-		disposeFont(micro);
+		if (small != smallBold) disposeFont(small);
 		disposeFont(microBold);
+		if (micro != microBold) disposeFont(micro);
+		disposeFont(tightMicro);
 	}
 
 	private static void disposeFont(BitmapFont font) {

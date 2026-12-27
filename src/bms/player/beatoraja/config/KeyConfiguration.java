@@ -1015,19 +1015,133 @@ public class KeyConfiguration extends MainState {
 	}
 
 	public boolean canTogglePlaySide() {
-		if (!isIndependentPlaySides()) return false;
 		if (keyboardConfig == null) setMode(modeSlot);
-		return findOppositeSideSlot() >= 0;
+		return mode >= 0 && mode < MODE_HINT.length && PlaySide.supports(MODE_HINT[mode]);
+	}
+
+	public void setEditingRightSide(boolean rightSide) {
+		if (config == null || editingShortcuts || keyinput || deviceSelectionSlot >= 0 || !canTogglePlaySide()) return;
+		if (this.editingRightSide == rightSide) return;
+		int savedCursor = cursorpos;
+		if (config.isIndependentPlaySides()) {
+			int targetSlot = findOppositeSideSlot();
+			if (targetSlot < 0) return;
+			setMode(targetSlot);
+		} else {
+			this.editingRightSide = rightSide;
+			pc = config.getPlayInputConfig(MODE_HINT[mode], editingRightSide ? PlaySide.P2 : PlaySide.P1);
+			keyboardConfig = pc.getKeyboardConfig();
+			controllerConfigs = pc.getController();
+			midiconfig = pc.getMidiConfig();
+			validateKeyboardLength();
+			validateControllerLength();
+			validateMidiLength();
+		}
+		cursorpos = Math.max(0, Math.min(savedCursor, KEYS[mode].length - 1));
+		cursorButton = 0;
 	}
 
 	public void togglePlaySide() {
-		if (config == null || editingShortcuts || keyinput || deviceSelectionSlot >= 0 || !canTogglePlaySide()) return;
-		int targetSlot = findOppositeSideSlot();
-		if (targetSlot < 0) return;
-		int savedCursor = cursorpos;
-		setMode(targetSlot);
-		cursorpos = Math.max(0, Math.min(savedCursor, KEYS[mode].length - 1));
-		cursorButton = 0;
+		setEditingRightSide(!editingRightSide);
+	}
+
+	public String getKeyTextForSide(int row, int slot, boolean rightSide) {
+		if (keyboardConfig == null) setMode(modeSlot);
+		if (rightSide == this.editingRightSide) {
+			return getKeyText(row, slot);
+		}
+		if (config == null || mode < 0 || mode >= MODE_HINT.length || !PlaySide.supports(MODE_HINT[mode])
+				|| row < 0 || row >= KEYSA[mode].length) {
+			return "";
+		}
+		PlayModeConfig otherPc = config.getPlayInputConfig(MODE_HINT[mode], rightSide ? PlaySide.P2 : PlaySide.P1);
+		if (otherPc == null) return "";
+		int index = KEYSA[mode][row];
+		return switch (slot) {
+			case SLOT_KEYBOARD -> {
+				KeyboardConfig kbCfg = otherPc.getKeyboardConfig();
+				if (kbCfg == null) yield "";
+				int key = readKeyboardKeyAssign(kbCfg, index);
+				String name = readMouseScratchKeyString(kbCfg, index, key != -1 ? keyboardKeyName(key) : "");
+				yield name != null ? name : "";
+			}
+			case SLOT_CONTROLLER1, SLOT_CONTROLLER2 -> {
+				int dev = slot - SLOT_CONTROLLER1;
+				ControllerConfig[] ccs = otherPc.getController();
+				if (ccs == null || dev < 0 || dev >= ccs.length || ccs[dev] == null) yield "";
+				int button = readControllerKeyAssign(ccs[dev], index);
+				yield button != -1 ? BMControllerInputProcessor.BMKeys.toString(button) : "";
+			}
+			case SLOT_MIDI -> {
+				MidiConfig mc = otherPc.getMidiConfig();
+				if (mc == null) yield "";
+				MidiConfig.Input midi = readMidiKeyAssign(mc, index);
+				String name = midi != null ? midi.toString() : null;
+				yield name != null ? name : "";
+			}
+			default -> "";
+		};
+	}
+
+	private static int readKeyboardKeyAssign(KeyboardConfig kbCfg, int index) {
+		if (index >= 0) {
+			int[] keys = kbCfg.getKeyAssign();
+			return keys != null && index < keys.length ? keys[index] : -1;
+		} else if (index == -1) {
+			return kbCfg.getStart();
+		} else if (index == -2) {
+			return kbCfg.getSelect();
+		} else if (index == -3) {
+			return kbCfg.getFunction();
+		}
+		return -1;
+	}
+
+	private static String readMouseScratchKeyString(KeyboardConfig kbCfg, int index, String defaultKeyString) {
+		MouseScratchConfig msc = kbCfg.getMouseScratchConfig();
+		if (msc == null) return defaultKeyString;
+		String keyString = null;
+		if (index >= 0) {
+			int[] keys = msc.getKeyAssign();
+			if (keys != null && index < keys.length) {
+				keyString = msc.getKeyString(index);
+			}
+		} else if (index == -1) {
+			keyString = msc.getStartString();
+		} else if (index == -2) {
+			keyString = msc.getSelectString();
+		} else if (index == -3) {
+			keyString = msc.getFunctionString();
+		}
+		return keyString != null ? keyString : defaultKeyString;
+	}
+
+	private static int readControllerKeyAssign(ControllerConfig cc, int index) {
+		if (index >= 0) {
+			int[] keys = cc.getKeyAssign();
+			return keys != null && index < keys.length ? keys[index] : -1;
+		} else if (index == -1) {
+			return cc.getStart();
+		} else if (index == -2) {
+			return cc.getSelect();
+		} else if (index == -3) {
+			return cc.getFunction();
+		}
+		return -1;
+	}
+
+	private static MidiConfig.Input readMidiKeyAssign(MidiConfig mc, int index) {
+		if (index >= 0) {
+			MidiConfig.Input[] keys = mc.getKeys();
+			return keys != null && index < keys.length ? mc.getKeyAssign(index) : null;
+		} else if (index == -1) {
+			return mc.getStart();
+		} else if (index == -2) {
+			return mc.getSelect();
+		} else if (index == -3) {
+			return mc.getFunction();
+		}
+		return null;
 	}
 
 	private int findOppositeSideSlot() {

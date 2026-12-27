@@ -124,6 +124,28 @@ public class KeyConfiguration extends MainState {
 	private boolean editingRightSide;
 
 	private ShapeRenderer shape;
+	private boolean useNativeArenaUi;
+	private bms.player.beatoraja.menu.KeyConfigurationArenaOverlay arenaOverlay;
+
+	public static final class BindingConflict {
+		public final int slot;
+		public final String bindingText;
+		public final String otherKeyLabel;
+
+		public BindingConflict(int slot, String bindingText, String otherKeyLabel) {
+			this.slot = slot;
+			this.bindingText = bindingText;
+			this.otherKeyLabel = otherKeyLabel;
+		}
+	}
+
+	public enum AssignmentOutcome {
+		NONE, ASSIGNED, CONFLICT, CANCELLED, DELETED, RESET
+	}
+
+	private long outcomeSequence;
+	private AssignmentOutcome lastOutcome = AssignmentOutcome.NONE;
+	private String lastOutcomeMessage = "";
 
 	private BMSPlayerInputProcessor input;
 	private KeyBoardInputProcesseor keyboard;
@@ -152,6 +174,7 @@ public class KeyConfiguration extends MainState {
 	}
 
 	public void create() {
+		releaseView();
 		keyinput = false;
 		editingShortcuts = capturingShortcut = false;
 		shortcutCursor = shortcutScroll = 0;
@@ -161,13 +184,23 @@ public class KeyConfiguration extends MainState {
 		assignmentResult = "";
 		captureSlot = -1;
 		cursorButton = 0;
+		outcomeSequence = 0L;
+		lastOutcome = AssignmentOutcome.NONE;
+		lastOutcomeMessage = "";
 		setMode(0);
 		loadSkin(SkinType.KEY_CONFIG);
 		// Some themes supply a valid KEY_CONFIG document with no drawing instructions.
-		// Use the bundled controller view for this visit only, keeping the user's selection intact.
+		// Use the bundled controller view (or native arena UI) for this visit only, keeping the user's selection intact.
 		SkinConfig configured = config.getSkinConfig(SkinType.KEY_CONFIG, PlaySide.P1);
-		if (getSkin() instanceof KeyConfigurationSkin keySkin && !keySkin.drawsKeyConfiguration()
-				&& configured != null && !SkinCatalog.samePath(configured.getPath(), SkinConfig.Default.KEYCONFIG.path)) {
+		boolean isDefaultConfigured = configured == null || configured.getPath() == null
+				|| configured.getPath().isEmpty()
+				|| SkinCatalog.samePath(configured.getPath(), SkinConfig.Default.KEYCONFIG.path);
+		boolean isEmptyThirdPartyFallback = !isDefaultConfigured
+				&& getSkin() instanceof KeyConfigurationSkin keySkin && !keySkin.drawsKeyConfiguration();
+		useNativeArenaUi = (isDefaultConfigured || isEmptyThirdPartyFallback)
+				&& Gdx.graphics != null
+				&& !Boolean.getBoolean("beatoraja.keyconfig.legacySkin");
+		if (!useNativeArenaUi && isEmptyThirdPartyFallback) {
 			tryDefaultKeyLayout(() -> SkinLoader.loadPracticePreview(this, SkinType.KEY_CONFIG,
 					SkinConfig.getDefault(SkinType.KEY_CONFIG.getId())));
 		}
@@ -204,6 +237,13 @@ public class KeyConfiguration extends MainState {
 			logController(controller);
 		}
 		midiinput = input.getMidiInputProcessor();
+
+		if (useNativeArenaUi) {
+			arenaOverlay = new bms.player.beatoraja.menu.KeyConfigurationArenaOverlay(this, main);
+			arenaOverlay.resize(Gdx.graphics.getWidth(), Gdx.graphics.getHeight());
+			arenaOverlay.syncFromState();
+			setStage(arenaOverlay.stage());
+		}
 	}
 
 	public void render() {
@@ -257,6 +297,7 @@ public class KeyConfiguration extends MainState {
 					selectController(controllerConfigs, deviceSelectionSlot, controller.getName());
 					assignmentDevice = displayDeviceName(controller.getName());
 					assignmentResult = "Selected as Controller " + (deviceSelectionSlot + 1);
+					recordOutcome(AssignmentOutcome.ASSIGNED, assignmentResult);
 					finishDeviceSelection();
 					break;
 				}
@@ -296,7 +337,12 @@ public class KeyConfiguration extends MainState {
 						+ bmc.getAssignmentTraceId() + ", name=" + assignmentDevice + ", logical=" + button
 						+ ", target=" + keys[cursorpos] + ", slot=" + (slot + 1)
 						+ ", result=" + (slot >= 0 ? "assigned (pending config save)" : "not selected; still waiting"));
-				if (slot >= 0) keyinput = false;
+				if (slot >= 0) {
+					recordOutcome(AssignmentOutcome.ASSIGNED, assignmentResult);
+					keyinput = false;
+				} else {
+					recordOutcome(AssignmentOutcome.CONFLICT, assignmentResult);
+				}
 			}
 			if (keyinput && midiinput.hasLastPressedKey()) {
 				if (accepts(SLOT_MIDI)) {
@@ -358,8 +404,24 @@ public class KeyConfiguration extends MainState {
 		} else if (cursorpos - scrollpos > 24) {
 			scrollpos = cursorpos - 24;
 		}
-		if (drawsLegacyView()) {
+		if (arenaOverlay != null) {
+			syncArenaOverlay();
+		} else if (drawsLegacyView()) {
 			drawLegacyView(keys, keysa);
+		}
+	}
+
+	private void syncArenaOverlay() {
+		if (arenaOverlay == null) return;
+		arenaOverlay.syncFromState();
+	}
+
+	@Override
+	public void resize(int width, int height) {
+		if (arenaOverlay != null) {
+			arenaOverlay.resize(width, height);
+		} else {
+			super.resize(width, height);
 		}
 	}
 
@@ -377,6 +439,7 @@ public class KeyConfiguration extends MainState {
 	 * スキンが描画オブジェクトを持たないときだけ、従来の文字だけの画面を描く。
 	 */
 	private boolean drawsLegacyView() {
+		if (useNativeArenaUi) return false;
 		return !(getSkin() instanceof KeyConfigurationSkin skin) || !skin.drawsKeyConfiguration();
 	}
 
@@ -519,12 +582,15 @@ public class KeyConfiguration extends MainState {
 			controllerConfigs[i].setKeyAssign(MODE_HINT[mode], i, device == SLOT_CONTROLLER1 || device == SLOT_CONTROLLER2);
 		}
 		midiconfig.setKeyAssign(MODE_HINT[mode], device == SLOT_MIDI);
+		String slotLabel = device >= 0 && device < SLOT_NAME.length ? SLOT_NAME[device] : "";
+		recordOutcome(AssignmentOutcome.RESET, slotLabel);
 	}
 
 	/** 選択中の対象の割り当てを削除する */
 	public void deleteAssign() {
 		if (!idle()) return;
 		deleteKeyAssign(KEYSA[mode][cursorpos]);
+		recordOutcome(AssignmentOutcome.DELETED, KEYS[mode][cursorpos]);
 	}
 
 	/** 入力待ち・コントローラー選択を取り消す */
@@ -532,9 +598,11 @@ public class KeyConfiguration extends MainState {
 		if (deviceSelectionSlot >= 0) {
 			finishDeviceSelection();
 			assignmentResult = "Device selection cancelled";
+			recordOutcome(AssignmentOutcome.CANCELLED, assignmentResult);
 		} else if (keyinput) {
 			keyinput = false;
 			assignmentResult = "Assignment cancelled";
+			recordOutcome(AssignmentOutcome.CANCELLED, assignmentResult);
 			finishAssignment();
 		}
 	}
@@ -921,6 +989,252 @@ public class KeyConfiguration extends MainState {
 		return assignmentResult;
 	}
 
+	public boolean isNativeArenaUiActive() {
+		return useNativeArenaUi;
+	}
+
+	public int getKeyCount() {
+		if (keyboardConfig == null) setMode(modeSlot);
+		return KEYS[mode].length;
+	}
+
+	public int getModeSlot() {
+		return modeSlot;
+	}
+
+	public int getModeCount() {
+		if (config == null) setMode(modeSlot);
+		return modeCount();
+	}
+
+	public boolean isIndependentPlaySides() {
+		if (config == null && main != null && main.getPlayerResource() != null) {
+			config = main.getPlayerResource().getPlayerConfig();
+		}
+		return config != null && config.isIndependentPlaySides();
+	}
+
+	public boolean canTogglePlaySide() {
+		if (!isIndependentPlaySides()) return false;
+		if (keyboardConfig == null) setMode(modeSlot);
+		return findOppositeSideSlot() >= 0;
+	}
+
+	public void togglePlaySide() {
+		if (config == null || editingShortcuts || keyinput || deviceSelectionSlot >= 0 || !canTogglePlaySide()) return;
+		int targetSlot = findOppositeSideSlot();
+		if (targetSlot < 0) return;
+		int savedCursor = cursorpos;
+		setMode(targetSlot);
+		cursorpos = Math.max(0, Math.min(savedCursor, KEYS[mode].length - 1));
+		cursorButton = 0;
+	}
+
+	private int findOppositeSideSlot() {
+		int targetModeId = editingRightSide ? mode : mode + MODE.length;
+		for (int slot = 0; slot < INDEPENDENT_MODE_ORDER.length; slot++) {
+			if (INDEPENDENT_MODE_ORDER[slot] == targetModeId) {
+				return slot;
+			}
+		}
+		return -1;
+	}
+
+	public String getBaseModeName() {
+		if (keyboardConfig == null) setMode(modeSlot);
+		return MODE[mode];
+	}
+
+	public int getDeviceSelectionSlot() {
+		return deviceSelectionSlot;
+	}
+
+	public boolean isRowPhysicallyPressed(int row) {
+		if (keyboardConfig == null || row < 0 || row >= KEYSA[mode].length || Gdx.input == null || input == null) {
+			return false;
+		}
+		int index = KEYSA[mode][row];
+		int kbKey = getKeyboardKeyAssign(index);
+		if (kbKey >= 0 && Gdx.input.isKeyPressed(kbKey)) {
+			return true;
+		}
+		if (controllers != null && controllerConfigs != null) {
+			for (int dev = 0; dev < controllerConfigs.length; dev++) {
+				int button = getControllerKeyAssign(dev, index);
+				if (button < 0) continue;
+				String devName = controllerConfigs[dev].getName();
+				if (devName == null || devName.isEmpty()) continue;
+				for (BMControllerInputProcessor bmc : controllers) {
+					if (bmc != null && devName.equals(bmc.getName()) && bmc.isButtonPhysicallyPressed(button)) {
+						return true;
+					}
+				}
+			}
+		}
+		return false;
+	}
+
+	public int getScratchLiveDirection(int playerSide) {
+		if (keyboardConfig == null) return 0;
+		int fRow = -1;
+		int rRow = -1;
+		switch (mode) {
+			case 0 -> {
+				if (playerSide == 0 || (playerSide == 1 && editingRightSide)) {
+					fRow = 5;
+					rRow = 6;
+				}
+			}
+			case 1 -> {
+				if (playerSide == 0 || (playerSide == 1 && editingRightSide)) {
+					fRow = 7;
+					rRow = 8;
+				}
+			}
+			case 3 -> {
+				if (playerSide == 0) {
+					fRow = 5;
+					rRow = 6;
+				} else if (playerSide == 1) {
+					fRow = 12;
+					rRow = 13;
+				}
+			}
+			case 4 -> {
+				if (playerSide == 0) {
+					fRow = 7;
+					rRow = 8;
+				} else if (playerSide == 1) {
+					fRow = 16;
+					rRow = 17;
+				}
+			}
+			case 5 -> {
+				if (playerSide == 0 || (playerSide == 1 && editingRightSide)) {
+					fRow = 24;
+					rRow = 25;
+				}
+			}
+			case 6 -> {
+				if (playerSide == 0) {
+					fRow = 24;
+					rRow = 25;
+				} else if (playerSide == 1) {
+					fRow = 50;
+					rRow = 51;
+				}
+			}
+			default -> {
+				return 0;
+			}
+		}
+		if (fRow < 0) return 0;
+		if (isRowPhysicallyPressed(fRow)) return 1;
+		if (isRowPhysicallyPressed(rRow)) return -1;
+		return 0;
+	}
+
+	public BindingConflict findBindingConflict(int row) {
+		if (keyboardConfig == null) setMode(modeSlot);
+		if (row < 0 || row >= KEYSA[mode].length) return null;
+		int rows = KEYSA[mode].length;
+		int index = KEYSA[mode][row];
+		if (isSlotAvailable(SLOT_KEYBOARD)) {
+			int kb = getKeyboardKeyAssign(index);
+			if (kb >= 0) {
+				for (int r = 0; r < rows; r++) {
+					if (r == row) continue;
+					if (getKeyboardKeyAssign(KEYSA[mode][r]) == kb) {
+						return new BindingConflict(SLOT_KEYBOARD, keyboardKeyName(kb), KEYS[mode][r]);
+					}
+				}
+			}
+			String ms = getMouseScratchKeyString(index, null);
+			if (ms != null && !ms.isEmpty()) {
+				for (int r = 0; r < rows; r++) {
+					if (r == row) continue;
+					if (ms.equals(getMouseScratchKeyString(KEYSA[mode][r], null))) {
+						return new BindingConflict(SLOT_KEYBOARD, ms, KEYS[mode][r]);
+					}
+				}
+			}
+		}
+		for (int slot = SLOT_CONTROLLER1; slot <= SLOT_CONTROLLER2; slot++) {
+			if (!isSlotAvailable(slot)) continue;
+			int dev = slot - SLOT_CONTROLLER1;
+			int btn = getControllerKeyAssign(dev, index);
+			if (btn < 0) continue;
+			for (int r = 0; r < rows; r++) {
+				if (r == row) continue;
+				if (getControllerKeyAssign(dev, KEYSA[mode][r]) == btn) {
+					return new BindingConflict(slot, BMControllerInputProcessor.BMKeys.toString(btn), KEYS[mode][r]);
+				}
+			}
+		}
+		if (isSlotAvailable(SLOT_MIDI)) {
+			MidiConfig.Input midi = getMidiKeyAssign(index);
+			if (midi != null) {
+				for (int r = 0; r < rows; r++) {
+					if (r == row) continue;
+					MidiConfig.Input other = getMidiKeyAssign(KEYSA[mode][r]);
+					if (other != null && midi.type == other.type && midi.value == other.value) {
+						return new BindingConflict(SLOT_MIDI, midi.toString(), KEYS[mode][r]);
+					}
+				}
+			}
+		}
+		return null;
+	}
+
+	private void recordOutcome(AssignmentOutcome outcome, String message) {
+		outcomeSequence++;
+		lastOutcome = outcome != null ? outcome : AssignmentOutcome.NONE;
+		lastOutcomeMessage = message != null ? message : "";
+	}
+
+	public long getOutcomeSequence() {
+		return outcomeSequence;
+	}
+
+	public AssignmentOutcome getLastOutcome() {
+		return lastOutcome;
+	}
+
+	public String getLastOutcomeMessage() {
+		return lastOutcomeMessage;
+	}
+
+	public int getShortcutCount() {
+		return SHORTCUTS.length;
+	}
+
+	public int getShortcutCursorIndex() {
+		return shortcutCursor;
+	}
+
+	public String getShortcutLabelAt(int index) {
+		return index >= 0 && index < SHORTCUTS.length ? SHORTCUTS[index].label() : "";
+	}
+
+	public String getShortcutBindingAt(int index) {
+		if (index < 0 || index >= SHORTCUTS.length) return "";
+		if (config == null) setMode(modeSlot);
+		return formatShortcut(config.getShortcutBinding(SHORTCUTS[index]));
+	}
+
+	public String getShortcutScopeAt(int index) {
+		return index >= 0 && index < SHORTCUTS.length ? SHORTCUTS[index].scopeLabel() : "";
+	}
+
+	public void selectShortcutIndex(int index) {
+		if (!editingShortcutsIdle() || index < 0 || index >= SHORTCUTS.length) return;
+		if (index == shortcutCursor) {
+			startShortcutCapture();
+		} else {
+			shortcutCursor = index;
+		}
+	}
+
 	public String getMusicSelectInputName() {
 		if (keyboardConfig == null) setMode(modeSlot);
 		return SELECTKEY[config.getMusicselectinput()];
@@ -939,6 +1253,7 @@ public class KeyConfiguration extends MainState {
 			if (key != -1) keyboard.setLastPressedKey(-1);
 		} else if (input.isControlKeyPressed(ControlKeys.ESCAPE)) {
 			closeShortcuts();
+			syncArenaOverlay();
 			return;
 		} else if (input.isControlKeyPressed(ControlKeys.UP)) {
 			moveShortcutCursor(-1);
@@ -956,6 +1271,10 @@ public class KeyConfiguration extends MainState {
 
 		Gdx.gl.glClearColor(0, 0, 0, 1);
 		Gdx.gl.glClear(GL20.GL_COLOR_BUFFER_BIT);
+		if (arenaOverlay != null) {
+			syncArenaOverlay();
+			return;
+		}
 		if (titlefont == null || skinDrawsShortcuts()) return;
 		var sprite = main.getSpriteBatch();
 		float sx = (float) getSkin().getScaleX(), sy = (float) getSkin().getScaleY();
@@ -992,6 +1311,7 @@ public class KeyConfiguration extends MainState {
 
 	/** 今の画面でスキンを描くか。ショートカット編集中は、スキンが対応しているときだけ描く */
 	public boolean drawsSkin() {
+		if (useNativeArenaUi) return false;
 		return !editingShortcuts || skinDrawsShortcuts();
 	}
 
@@ -1016,24 +1336,26 @@ public class KeyConfiguration extends MainState {
 		if (!editingShortcuts || !capturingShortcut) return;
 		capturingShortcut = false;
 		shortcutStatus = "Assignment cancelled";
+		recordOutcome(AssignmentOutcome.CANCELLED, shortcutStatus);
 		keyboard.suppressHeldControlKeys();
 	}
 
 	public void disableShortcut() {
 		if (!editingShortcutsIdle()) return;
-		setShortcut(SHORTCUTS[shortcutCursor], KeyboardShortcut.DISABLED);
+		setShortcut(SHORTCUTS[shortcutCursor], KeyboardShortcut.DISABLED, AssignmentOutcome.DELETED);
 	}
 
 	public void restoreShortcutDefault() {
 		if (!editingShortcutsIdle()) return;
 		var action = SHORTCUTS[shortcutCursor];
-		setShortcut(action, action.defaultBinding());
+		setShortcut(action, action.defaultBinding(), AssignmentOutcome.RESET);
 	}
 
 	public void resetAllShortcuts() {
 		if (!editingShortcutsIdle()) return;
 		config.resetShortcuts();
 		shortcutStatus = "All shortcuts restored";
+		recordOutcome(AssignmentOutcome.RESET, shortcutStatus);
 	}
 
 	/** ショートカット編集を閉じてキーコンフィグに戻る */
@@ -1136,17 +1458,26 @@ public class KeyConfiguration extends MainState {
 	}
 
 	private void setShortcut(KeyboardShortcut action, int binding) {
+		setShortcut(action, binding,
+				binding == KeyboardShortcut.DISABLED ? AssignmentOutcome.DELETED : AssignmentOutcome.ASSIGNED);
+	}
+
+	private void setShortcut(KeyboardShortcut action, int binding, AssignmentOutcome successOutcome) {
 		var conflict = config.getShortcutConflict(action, binding);
 		if (conflict != null) {
 			shortcutStatus = "Already assigned: " + conflict.label();
+			recordOutcome(AssignmentOutcome.CONFLICT, shortcutStatus);
 		} else if (binding >= 0 && conflictsWithLayout(config, action, KeyboardShortcut.key(binding))) {
 			shortcutStatus = "Already used by a keyboard layout in this screen";
+			recordOutcome(AssignmentOutcome.CONFLICT, shortcutStatus);
 		} else if (config.setShortcutBinding(action, binding)) {
 			capturingShortcut = false;
 			shortcutStatus = binding == KeyboardShortcut.DISABLED ? "Shortcut disabled" : "Shortcut updated";
+			recordOutcome(successOutcome, shortcutStatus);
 			keyboard.suppressHeldControlKeys();
 		} else {
 			shortcutStatus = "This key is reserved";
+			recordOutcome(AssignmentOutcome.CONFLICT, shortcutStatus);
 		}
 	}
 
@@ -1312,6 +1643,7 @@ public class KeyConfiguration extends MainState {
 				"target=" + index + ", result=" + (rejection == null ? "accepted" : rejection));
 		if (rejection != null) {
 			assignmentResult = rejection;
+			recordOutcome(AssignmentOutcome.CONFLICT, rejection);
 			keyboard.setLastPressedKey(-1);
 			return false;
 		}
@@ -1325,6 +1657,7 @@ public class KeyConfiguration extends MainState {
 		} else if (index == -3) {
 			keyboardConfig.setFunction(key);
 		}
+		recordOutcome(AssignmentOutcome.ASSIGNED, keyboardKeyName(key));
 		return true;
 	}
 
@@ -1391,6 +1724,7 @@ public class KeyConfiguration extends MainState {
 		} else if (index == -3) {
 			keyboardConfig.getMouseScratchConfig().setFunction(lastMouseScratch);
 		}
+		recordOutcome(AssignmentOutcome.ASSIGNED, getMouseScratchKeyString(index, ""));
 	}
 
 	private int getControllerKeyAssign(int device, int index) {
@@ -1524,15 +1858,17 @@ public class KeyConfiguration extends MainState {
 
 	private void setMidiKeyAssign(int index) {
 		resetMidiKeyAssign(index);
+		MidiConfig.Input pressed = midiinput.getLastPressedKey();
 		if (index >= 0) {
-			midiconfig.setKeyAssign(index, midiinput.getLastPressedKey());
+			midiconfig.setKeyAssign(index, pressed);
 		} else if (index == -1) {
-			midiconfig.setStart(midiinput.getLastPressedKey());
+			midiconfig.setStart(pressed);
 		} else if (index == -2) {
-			midiconfig.setSelect(midiinput.getLastPressedKey());
+			midiconfig.setSelect(pressed);
 		} else if (index == -3) {
-			midiconfig.setFunction(midiinput.getLastPressedKey());
+			midiconfig.setFunction(pressed);
 		}
+		recordOutcome(AssignmentOutcome.ASSIGNED, pressed != null ? pressed.toString() : "");
 	}
 
 	private void validateKeyboardLength() {
@@ -1611,6 +1947,12 @@ public class KeyConfiguration extends MainState {
 	private void releaseView() {
 		finishDeviceSelection();
 		stopAssignmentTrace();
+		if (arenaOverlay != null) {
+			arenaOverlay.dispose();
+			arenaOverlay = null;
+			setStage(null);
+		}
+		useNativeArenaUi = false;
 		if (titlefont != null) {
 			titlefont.dispose();
 			titlefont = null;

@@ -546,7 +546,8 @@ val regressionClasses = listOf(
     "bms.player.beatoraja.menu.RandomTrainerMenuControllerTest",
     "bms.player.beatoraja.menu.MenuRedesignInteractionTest",
     "bms.player.beatoraja.menu.Phase7IBetaPolishTest",
-    "bms.player.beatoraja.menu.Phase7JOfflineRivalAndFloatingTest"
+    "bms.player.beatoraja.menu.Phase7JOfflineRivalAndFloatingTest",
+    "bms.player.beatoraja.menu.Phase7KKeyConfigArenaTest"
 )
 val regressionTasks = regressionClasses.map { className ->
     tasks.register<JavaExec>("regression${className.substringAfterLast('.')}") {
@@ -561,6 +562,11 @@ val regressionTasks = regressionClasses.map { className ->
         systemProperty("java.awt.headless", "true")
         if (className.endsWith(".Nanasi1552ComparisonTest")) {
             providers.gradleProperty("nanasi1552Observations").orNull?.let { args("--observations", it) }
+        }
+        if (className.endsWith(".Phase7KKeyConfigArenaTest")) {
+            System.getProperty("beatoraja.phase7k.shotDir")?.takeIf { it.isNotBlank() }?.let {
+                systemProperty("beatoraja.phase7k.shotDir", it)
+            }
         }
     }
 }

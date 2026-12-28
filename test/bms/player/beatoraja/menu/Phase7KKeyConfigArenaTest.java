@@ -417,6 +417,217 @@ public final class Phase7KKeyConfigArenaTest extends ApplicationAdapter {
 							"2C cross-cabinet focusCurX smoothly interpolated across cabinet (start="
 									+ startX + ", cur=" + curX + ", target=" + targetX + ")");
 				});
+
+				// 2D. Phase 7K.2 Per-Side System Keys (5K & SP/7K) + Symmetrical Arcade Mode Naming
+				overlay.setReducedMotion(true);
+				PlayModeConfig p1Mode5 = fx.player.getPlayInputConfig(Mode.BEAT_5K, PlaySide.P1);
+				PlayModeConfig p2Mode5 = fx.player.getPlayInputConfig(Mode.BEAT_5K, PlaySide.P2);
+				p1Mode5.getKeyboardConfig().setStart(Keys.Q);
+				p1Mode5.getKeyboardConfig().setSelect(Keys.W);
+				p1Mode5.getKeyboardConfig().setFunction(Keys.R);
+				p2Mode5.getKeyboardConfig().setStart(Keys.U);
+				p2Mode5.getKeyboardConfig().setSelect(Keys.I);
+				p2Mode5.getKeyboardConfig().setFunction(Keys.O);
+				p1Mode7.getKeyboardConfig().setStart(Keys.Q);
+				p1Mode7.getKeyboardConfig().setSelect(Keys.W);
+				p1Mode7.getKeyboardConfig().setFunction(Keys.R);
+				p2Mode7.getKeyboardConfig().setStart(Keys.U);
+				p2Mode7.getKeyboardConfig().setSelect(Keys.I);
+				p2Mode7.getKeyboardConfig().setFunction(Keys.O);
+
+				for (int slot : new int[] { 0, 1 }) { // 5K (sys 7,8,9), SP/7K (sys 9,10,11)
+					setMode(kc, slot);
+					int sysStart = kc.getKeyCount() - 3;
+					for (boolean rightSide : new boolean[] { false, true }) {
+						kc.setEditingRightSide(rightSide);
+						moveCursorTo(kc, 0);
+						for (Variant v : new Variant[] { Variant.DARK_MONOCHROME, Variant.LIGHT_PAPER_INK }) {
+							overlay.setThemeVariant(v);
+							overlay.syncFromState();
+							Actor activeHalf = findByName(stage.getRoot(), rightSide ? "KC6_HALF_2P" : "KC6_HALF_1P");
+							Actor inactiveHalf = findByName(stage.getRoot(), rightSide ? "KC6_HALF_1P" : "KC6_HALF_2P");
+							check(activeHalf != null && inactiveHalf != null,
+									"2D halves present slot=" + slot + " right=" + rightSide + " " + v);
+							String[] expectedOppBinds = rightSide
+									? new String[] { "Q", "W", "R" }
+									: new String[] { "U", "I", "O" };
+							for (int k = 0; k < 3; k++) {
+								int sysRow = sysStart + k;
+								Actor actSys = findByName(activeHalf, "KC6_KEY_" + sysRow);
+								Actor inactSys = findByName(inactiveHalf, "KC6_INACTIVE_KEY_" + sysRow);
+								check(actSys != null && actSys.isVisible(),
+										"2D active half contains KC6_KEY_" + sysRow + " slot=" + slot + " right=" + rightSide + " " + v);
+								check(inactSys != null && inactSys.isVisible(),
+										"2D inactive half contains KC6_INACTIVE_KEY_" + sysRow + " slot=" + slot + " right=" + rightSide + " " + v);
+								check(effectiveAlpha(actSys) >= 0.99f,
+										"2D active sys key alpha >= 0.99 row=" + sysRow + " " + v);
+								check(effectiveAlpha(inactSys) <= 0.45f,
+										"2D inactive sys key alpha <= 0.45 row=" + sysRow + " " + v
+												+ ", got " + effectiveAlpha(inactSys));
+								String oppTxt = collectVisibleText(inactSys);
+								check(oppTxt.contains(expectedOppBinds[k]),
+										"2D inactive sys key " + sysRow + " shows real opposite binding '"
+												+ expectedOppBinds[k] + "', got: " + oppTxt);
+							}
+						}
+					}
+				}
+
+				// Same-row cross-side click safety on START (7K row 9)
+				setMode(kc, 1);
+				kc.setEditingRightSide(false);
+				moveCursorTo(kc, 9);
+				overlay.setThemeVariant(Variant.DARK_MONOCHROME);
+				overlay.syncFromState();
+				clickByName(stage, "KC6_INACTIVE_KEY_9");
+				overlay.syncFromState();
+				check(kc.isEditingRightSide(), "2D same-row START click switched 1P -> 2P");
+				checkEq(9, kc.getCursor(), "2D same-row START click preserved cursor == 9");
+				check(!kc.isWaitingInput(), "2D same-row START click MUST NOT enter waiting capture");
+				check(!fx.player.isIndependentPlaySides(), "2D START cross-side click never mutates independentPlaySides");
+
+				// Different-row cross-side clicks on SELECT (10) & FUNCTION (11)
+				clickByName(stage, "KC6_INACTIVE_KEY_10");
+				overlay.syncFromState();
+				check(!kc.isEditingRightSide(), "2D SELECT cross-side click switched 2P -> 1P");
+				checkEq(10, kc.getCursor(), "2D SELECT cross-side click selected row 10");
+				check(!kc.isWaitingInput(), "2D SELECT cross-side click MUST NOT enter waiting capture");
+
+				clickByName(stage, "KC6_INACTIVE_KEY_11");
+				overlay.syncFromState();
+				check(kc.isEditingRightSide(), "2D FUNCTION cross-side click switched 1P -> 2P");
+				checkEq(11, kc.getCursor(), "2D FUNCTION cross-side click selected row 11");
+				check(!kc.isWaitingInput(), "2D FUNCTION cross-side click MUST NOT enter waiting capture");
+
+				// Waiting-state block on dimmed START
+				kc.setEditingRightSide(false);
+				moveCursorTo(kc, 9);
+				kc.startSlotAssign(KeyConfiguration.SLOT_KEYBOARD);
+				overlay.syncFromState();
+				Actor dimmedStart = findByName(stage.getRoot(), "KC6_INACTIVE_KEY_9");
+				check(dimmedStart != null, "2D KC6_INACTIVE_KEY_9 present while waiting");
+				Vector2 dsScr = dimmedStart.localToScreenCoordinates(
+						new Vector2(dimmedStart.getWidth() * 0.5f, dimmedStart.getHeight() * 0.5f));
+				stage.touchDown(Math.round(dsScr.x), Math.round(dsScr.y), 0, 0);
+				stage.touchUp(Math.round(dsScr.x), Math.round(dsScr.y), 0, 0);
+				overlay.syncFromState();
+				check(!kc.isEditingRightSide() && kc.isWaitingInput(),
+						"2D waiting-state click on dimmed START MUST NOT switch side and MUST stay waiting");
+				kc.cancel();
+				overlay.syncFromState();
+
+				// Same-row cross-cabinet 90ms focus glide on START (1P row 9 -> 2P row 9)
+				withProxiedGraphics(1280, 720, 1f / 60f, () -> {
+					overlay.setReducedMotion(false);
+					kc.setEditingRightSide(false);
+					moveCursorTo(kc, 9);
+					for (int i = 0; i < 12; i++) {
+						kc.render();
+					}
+					clickByName(stage, "KC6_INACTIVE_KEY_9");
+					kc.render();
+					kc.render(); // ~33ms mid-glide across cabinet
+					float elapsed = fGlideElapsed.getFloat(overlay);
+					float startX = fStartX.getFloat(overlay);
+					float curX = fCurX.getFloat(overlay);
+					float targetX = fTargetX.getFloat(overlay);
+					check(elapsed > 0.015f && elapsed < 0.090f,
+							"2D same-row START cross-cabinet glide 0 < focusGlideElapsed < 0.090s, got " + elapsed);
+					check(targetX > startX + 100f,
+							"2D same-row START targetX strictly across right half (start=" + startX + ", target=" + targetX + ")");
+					check(curX > startX + 5f && curX < targetX - 5f,
+							"2D same-row START focusCurX smoothly interpolated across cabinet (start="
+									+ startX + ", cur=" + curX + ", target=" + targetX + ")");
+				});
+				overlay.setReducedMotion(true);
+
+				// Non-dual-side modes (9K, 10K, DP, 24K, 48K): top-level system keys exist, ZERO KC6_INACTIVE_KEY_*
+				for (int slot : new int[] { 2, 3, 4, 5, 6 }) {
+					setMode(kc, slot);
+					overlay.syncFromState();
+					int sysStart = kc.getKeyCount() - 3;
+					for (int k = 0; k < 3; k++) {
+						check(findByName(stage.getRoot(), "KC6_KEY_" + (sysStart + k)) != null,
+								"2D non-dual slot=" + slot + " has top-level KC6_KEY_" + (sysStart + k));
+					}
+					check(findByNamePrefix(stage.getRoot(), "KC6_INACTIVE_KEY_") == null,
+							"2D non-dual slot=" + slot + " has ZERO KC6_INACTIVE_KEY_* actors");
+				}
+
+				// Symmetrical Arcade Mode Naming across ALL 7 modes x {1280x720, 640x480} & ALL 3 surfaces + upstream getModeName()
+				Object[][] modeCases = {
+						{ 0, false, "5K (1P)", "5 KEYS" },
+						{ 0, true, "5K (2P)", "5 KEYS (2P)" },
+						{ 1, false, "SP (1P)", "7 KEYS" },
+						{ 1, true, "SP (2P)", "7 KEYS (2P)" },
+						{ 2, false, "9K", "9 KEYS" },
+						{ 3, false, "10K", "10 KEYS" },
+						{ 4, false, "DP", "14 KEYS" },
+						{ 5, false, "24K (1P)", "24 KEYS" },
+						{ 5, true, "24K (2P)", "24 KEYS (2P)" },
+						{ 6, false, "48K", "24 KEYS DOUBLE" }
+				};
+				for (int[] res : new int[][] { { 1280, 720 }, { 640, 480 } }) {
+					withProxiedGraphics(res[0], res[1], 1f / 60f, () -> {
+						overlay.resize(res[0], res[1]);
+						for (Object[] mc : modeCases) {
+							int slot = (Integer) mc[0];
+							boolean right = (Boolean) mc[1];
+							String expectedArena = (String) mc[2];
+							String expectedUpstream = (String) mc[3];
+							setMode(kc, slot);
+							if (kc.canTogglePlaySide()) {
+								kc.setEditingRightSide(right);
+							}
+							checkEq(expectedUpstream, kc.getModeName(),
+									"2D upstream kc.getModeName() preserved for slot=" + slot + " right=" + right);
+
+							// Deck view: KC6_MODE_LABEL, KC6_DECK_TITLE, KC6_DECK_META
+							overlay.setListView(false);
+							overlay.syncFromState();
+							Label modeLbl = (Label) findByName(stage.getRoot(), "KC6_MODE_LABEL");
+							Label deckTitle = (Label) findByName(stage.getRoot(), "KC6_DECK_TITLE");
+							Label deckMeta = (Label) findByName(stage.getRoot(), "KC6_DECK_META");
+							check(modeLbl != null && deckTitle != null && deckMeta != null,
+									"2D mode/title/meta labels exist at " + res[0] + "x" + res[1] + " " + expectedArena);
+							checkEq(expectedArena, modeLbl.getText().toString(),
+									"2D KC6_MODE_LABEL exact text at " + res[0] + "x" + res[1]);
+							check(modeLbl.getPrefWidth() <= modeLbl.getWidth() + 0.5f,
+									"2D KC6_MODE_LABEL zero ellipsis at " + res[0] + "x" + res[1] + " (" + expectedArena
+											+ "): prefW=" + modeLbl.getPrefWidth() + " w=" + modeLbl.getWidth());
+							check(deckTitle.getText().toString().contains(expectedArena),
+									"2D Deck KC6_DECK_TITLE contains '" + expectedArena + "', got: " + deckTitle.getText());
+							check(deckMeta.getText().toString().contains(expectedArena),
+									"2D Deck KC6_DECK_META contains '" + expectedArena + "', got: " + deckMeta.getText());
+
+							// List view: KC6_DECK_TITLE contains exact mode name
+							overlay.setListView(true);
+							overlay.syncFromState();
+							Label listTitle = (Label) findByName(stage.getRoot(), "KC6_DECK_TITLE");
+							check(listTitle != null && listTitle.getText().toString().contains(expectedArena),
+									"2D List KC6_DECK_TITLE contains '" + expectedArena + "', got: "
+											+ (listTitle != null ? listTitle.getText() : "null"));
+							overlay.setListView(false);
+						}
+					});
+				}
+				// Verify Music Select Input button formats SP/9K/DP while upstream getMusicSelectInputName() stays 7/9/14 KEYS
+				withProxiedGraphics(1280, 720, 1f / 60f, () -> {
+					overlay.resize(1280, 720);
+					setMode(kc, 1);
+					String[][] selCases = { { "7 KEYS", "SP" }, { "9 KEYS", "9K" }, { "14 KEYS", "DP" } };
+					for (int i = 0; i < selCases.length; i++) {
+						fx.player.setMusicselectinput(i);
+						overlay.syncFromState();
+						checkEq(selCases[i][0], kc.getMusicSelectInputName(), "2D upstream getMusicSelectInputName(" + i + ")");
+						Actor selBtn = findByName(stage.getRoot(), "KC6_SELECT_INPUT");
+						check(selBtn != null, "2D KC6_SELECT_INPUT exists");
+						String btnTxt = collectVisibleText(selBtn);
+						check(btnTxt.contains(selCases[i][1]),
+								"2D KC6_SELECT_INPUT displays '" + selCases[i][1] + "', got: " + btnTxt);
+					}
+					fx.player.setMusicselectinput(0);
+				});
 			} finally {
 				kc.dispose();
 			}
@@ -759,7 +970,7 @@ public final class Phase7KKeyConfigArenaTest extends ApplicationAdapter {
 				try {
 					for (int[] res : new int[][] { { 1280, 720 }, { 640, 480 } }) {
 						String[] langs = res[0] == 640 ? new String[] { "EN", "ZH", "JA" } : new String[] { "EN" };
-						int[] modeSlots = res[0] == 640 ? new int[] { 1, 4, 6 } : new int[] { 4, 6 };
+						int[] modeSlots = res[0] == 640 ? new int[] { 0, 1, 4, 6 } : new int[] { 4, 6 };
 						withProxiedGraphics(res[0], res[1], 1f / 60f, () -> {
 							overlay.resize(res[0], res[1]);
 							for (String lang : langs) {
@@ -778,6 +989,38 @@ public final class Phase7KKeyConfigArenaTest extends ApplicationAdapter {
 											check(footerLbl.getPrefWidth() <= 620f,
 													"4F #1177 concise 640x480 footer zero-ellipsis (" + ctx
 															+ "): prefW=" + footerLbl.getPrefWidth());
+										}
+										Label modeLbl = (Label) findByName(stage.getRoot(), "KC6_MODE_LABEL");
+										check(modeLbl != null, "4F KC6_MODE_LABEL exists (" + ctx + ")");
+										Vector2 mlBL = modeLbl.localToStageCoordinates(new Vector2(0f, 0f));
+										Vector2 mlTR = modeLbl.localToStageCoordinates(new Vector2(modeLbl.getWidth(), modeLbl.getHeight()));
+										check(mlBL.x >= -0.5f && mlTR.x <= stageW + 0.5f
+														&& modeLbl.getPrefWidth() <= modeLbl.getWidth() + 0.5f,
+												"4F KC6_MODE_LABEL zero clip/ellipsis (" + ctx + "): prefW="
+														+ modeLbl.getPrefWidth() + " w=" + modeLbl.getWidth());
+										if (slot == 0 || slot == 1) {
+											int sysStart = kc.getKeyCount() - 3;
+											for (String halfName : new String[] { "KC6_HALF_1P", "KC6_HALF_2P" }) {
+												Actor half = findByName(stage.getRoot(), halfName);
+												check(half != null, "4F " + halfName + " exists (" + ctx + ")");
+												Vector2 hBL = half.localToStageCoordinates(new Vector2(0f, 0f));
+												Vector2 hTR = half.localToStageCoordinates(new Vector2(half.getWidth(), half.getHeight()));
+												check(hBL.x >= -0.5f && hTR.x <= stageW + 0.5f && hBL.y >= footerTop - 0.5f,
+														"4F " + halfName + " bounds (" + ctx + "): x=[" + hBL.x + "," + hTR.x
+																+ "] y=" + hBL.y + " footerTop=" + footerTop);
+											}
+											for (int k = 0; k < 3; k++) {
+												int r = sysStart + k;
+												for (String sysName : new String[] { "KC6_KEY_" + r, "KC6_INACTIVE_KEY_" + r }) {
+													Actor sysBtn = findByName(stage.getRoot(), sysName);
+													check(sysBtn != null, "4F " + sysName + " exists (" + ctx + ")");
+													Vector2 sBL = sysBtn.localToStageCoordinates(new Vector2(0f, 0f));
+													Vector2 sTR = sysBtn.localToStageCoordinates(new Vector2(sysBtn.getWidth(), sysBtn.getHeight()));
+													check(sBL.x >= -0.5f && sTR.x <= stageW + 0.5f && sBL.y >= footerTop - 0.5f,
+															"4F " + sysName + " bounds (" + ctx + "): x=[" + sBL.x + "," + sTR.x
+																	+ "] y=" + sBL.y + " footerTop=" + footerTop);
+												}
+											}
 										}
 										for (String btnName : topBtns) {
 											Actor btn = findByName(stage.getRoot(), btnName);
@@ -1026,15 +1269,27 @@ public final class Phase7KKeyConfigArenaTest extends ApplicationAdapter {
 					overlay.setThemeVariant(Variant.LIGHT_PAPER_INK);
 					renderAndAudit(kc, overlay, 3840, 2055, "C_7K_4K.png", null);
 
-					// Phase 7K.1 ZH Dual-Side Showcase PNGs (6 extra -> 28 PNGs total)
+					// Phase 7K.1 / 7K.2 ZH Dual-Side Showcase PNGs (6 extra -> 28 PNGs total)
 					String origLang = fx.player.getMenuLanguage();
+					var kb7P1 = fx.player.getPlayInputConfig(Mode.BEAT_7K, PlaySide.P1).getKeyboardConfig();
+					var kb7P2 = fx.player.getPlayInputConfig(Mode.BEAT_7K, PlaySide.P2).getKeyboardConfig();
+					var kb5P1 = fx.player.getPlayInputConfig(Mode.BEAT_5K, PlaySide.P1).getKeyboardConfig();
+					var kb5P2 = fx.player.getPlayInputConfig(Mode.BEAT_5K, PlaySide.P2).getKeyboardConfig();
+					int[] saved7P1 = { kb7P1.getStart(), kb7P1.getSelect(), kb7P1.getFunction() };
+					int[] saved7P2 = { kb7P2.getStart(), kb7P2.getSelect(), kb7P2.getFunction(), kb7P2.getKeyAssign()[0] };
+					int[] saved5P1 = { kb5P1.getStart(), kb5P1.getSelect(), kb5P1.getFunction() };
+					int[] saved5P2 = { kb5P2.getStart(), kb5P2.getSelect(), kb5P2.getFunction(), kb5P2.getKeyAssign()[0] };
 					try {
 						fx.player.setMenuLanguage("ZH");
-						// Distinct 2P bindings on 7K & 5K so opposite dimmed half displays real 2P bindings
-						fx.player.getPlayInputConfig(Mode.BEAT_7K, PlaySide.P2).getKeyboardConfig().getKeyAssign()[0] = Keys.U;
-						fx.player.getPlayInputConfig(Mode.BEAT_5K, PlaySide.P2).getKeyboardConfig().getKeyAssign()[0] = Keys.U;
+						// Distinct 1P (Q/W/R) vs 2P (U/I/O) system keys + distinct non-conflicting 2P key 0 (M) on 7K & 5K
+						kb7P1.setStart(Keys.Q); kb7P1.setSelect(Keys.W); kb7P1.setFunction(Keys.R);
+						kb7P2.setStart(Keys.U); kb7P2.setSelect(Keys.I); kb7P2.setFunction(Keys.O);
+						kb7P2.getKeyAssign()[0] = Keys.M;
+						kb5P1.setStart(Keys.Q); kb5P1.setSelect(Keys.W); kb5P1.setFunction(Keys.R);
+						kb5P2.setStart(Keys.U); kb5P2.setSelect(Keys.I); kb5P2.setFunction(Keys.O);
+						kb5P2.getKeyAssign()[0] = Keys.M;
 
-						setMode(kc, 1); // 7K
+						setMode(kc, 1); // SP/7K
 						kc.setEditingRightSide(false);
 						moveCursorTo(kc, 0);
 						overlay.setThemeVariant(Variant.DARK_MONOCHROME);
@@ -1055,12 +1310,18 @@ public final class Phase7KKeyConfigArenaTest extends ApplicationAdapter {
 						overlay.setThemeVariant(Variant.DARK_MONOCHROME);
 						renderAndAudit(kc, overlay, 1280, 720, "A_5K_2P_ZH_1280.png", null);
 
-						setMode(kc, 1); // 7K ZH 640x480
+						setMode(kc, 1); // SP/7K ZH 640x480
 						kc.setEditingRightSide(false);
 						moveCursorTo(kc, 0);
 						overlay.setThemeVariant(Variant.DARK_MONOCHROME);
 						renderAndAudit(kc, overlay, 640, 480, "A_7K_ZH_640.png", null);
 					} finally {
+						kb7P1.setStart(saved7P1[0]); kb7P1.setSelect(saved7P1[1]); kb7P1.setFunction(saved7P1[2]);
+						kb7P2.setStart(saved7P2[0]); kb7P2.setSelect(saved7P2[1]); kb7P2.setFunction(saved7P2[2]);
+						kb7P2.getKeyAssign()[0] = saved7P2[3];
+						kb5P1.setStart(saved5P1[0]); kb5P1.setSelect(saved5P1[1]); kb5P1.setFunction(saved5P1[2]);
+						kb5P2.setStart(saved5P2[0]); kb5P2.setSelect(saved5P2[1]); kb5P2.setFunction(saved5P2[2]);
+						kb5P2.getKeyAssign()[0] = saved5P2[3];
 						fx.player.setMenuLanguage(origLang != null ? origLang : "EN");
 					}
 				}
@@ -1263,6 +1524,18 @@ public final class Phase7KKeyConfigArenaTest extends ApplicationAdapter {
 		Method m = KeyConfiguration.class.getDeclaredMethod("setMode", int.class);
 		m.setAccessible(true);
 		m.invoke(kc, slot);
+	}
+
+	private static Actor findByNamePrefix(Actor root, String prefix) {
+		if (root == null) return null;
+		if (root.getName() != null && root.getName().startsWith(prefix)) return root;
+		if (root instanceof Group g) {
+			for (Actor child : g.getChildren()) {
+				Actor found = findByNamePrefix(child, prefix);
+				if (found != null) return found;
+			}
+		}
+		return null;
 	}
 
 	private static Actor findByName(Actor root, String name) {

@@ -404,6 +404,7 @@ public final class JInputControllerManager implements ControllerManager, Control
         private float povValue;
         private final Array<ControllerListener> localListeners = new Array<>();
         private volatile boolean connected = true;
+        private volatile boolean initialPollDone;
         private volatile boolean hasLocalListeners;
 
         RawController(net.java.games.input.Controller device, int index) {
@@ -477,6 +478,7 @@ public final class JInputControllerManager implements ControllerManager, Control
         }
 
         public synchronized long inputGeneration() { return inputGeneration; }
+        @Override public boolean windowBaselineReady() { return initialPollDone; }
         public ControllerEventQueue events() { return events; }
         public ControllerInputDiagnostics diagnostics() { return diagnostics; }
 
@@ -630,6 +632,7 @@ public final class JInputControllerManager implements ControllerManager, Control
                 }
             }
             if (!continuous) resetEvents(captureEvents);
+            initialPollDone = true;
             connected = true; // Publish the updated polling snapshot to rendering/Lua readers.
             if (diagnostics != null) diagnostics.endPoll(System.nanoTime(), true);
             if (events.isOverflowed() && !overflowReported) {

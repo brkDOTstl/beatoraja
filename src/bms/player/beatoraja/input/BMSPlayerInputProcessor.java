@@ -1188,7 +1188,16 @@ public class BMSPlayerInputProcessor {
         }
         if (!newlyAdded.isEmpty()) {
             if (currentControllerConfigs != null) {
-                applyControllerConfigsLocked(currentControllerConfigs);
+                if (bminput.length == newlyAdded.size()) {
+                    applyControllerConfigsLocked(currentControllerConfigs);
+                } else {
+                    for (BMControllerInputProcessor added : newlyAdded) {
+                        applyNewControllerConfig(added);
+                    }
+                }
+            }
+            for (BMControllerInputProcessor added : newlyAdded) {
+                added.requireInitialBaseline();
             }
             if (!replayInput) {
                 for (BMControllerInputProcessor added : newlyAdded) {

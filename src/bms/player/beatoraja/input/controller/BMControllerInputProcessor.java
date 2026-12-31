@@ -436,6 +436,12 @@ public class BMControllerInputProcessor extends BMSPlayerInputDevice {
         clear();
     }
 
+    /** Establishes a held-key baseline on the first live snapshot so late-attached controllers emit no phantom edges. */
+    public synchronized void requireInitialBaseline() {
+        windowBaseline = true;
+        resetEvents();
+    }
+
     public synchronized int[] getQueuedGameKeys() {
         if (!enabled || rawController() == null) return new int[0];
         return java.util.stream.IntStream.range(0, buttons.length)

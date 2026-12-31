@@ -554,9 +554,74 @@ public final class JInputControllerCompatibilityTest {
             failedManager.poll();
             check(failedManager.getControllers().size == 0, "Failed async init keeps keyboard-only safe state");
             failedManager.dispose();
+
+            // 6. Held-button start-boundary baseline: late async completion after beginInputJudge/setStartTime
+            //    must establish a silent held-key baseline (0 phantom KeyInputLog), leave keyboard undisturbed,
+            //    and immediately accept fresh presses after release (matching synchronous startup).
+            for (boolean replay : new boolean[] { false, true }) {
+                for (boolean held : new boolean[] { false, true }) {
+                    int earlyInitial = runStartBoundaryCase(true, held, replay);
+                    int lateInitial = runStartBoundaryCase(false, held, replay);
+                    check(earlyInitial == lateInitial && lateInitial == 0,
+                            "Delayed JInput init must emit 0 phantom edges across start boundary: replay="
+                                    + replay + " held=" + held + " early=" + earlyInitial + " late=" + lateInitial);
+                }
+            }
         } finally {
             BMSPlayerInputProcessor.controllerPollRunner = oldRunner;
             com.badlogic.gdx.Gdx.input = oldInput;
+        }
+    }
+
+    private static int runStartBoundaryCase(boolean early, boolean held, boolean replay) throws Exception {
+        var pending = new java.util.concurrent.CompletableFuture<JInputControllerManager.Devices>();
+        FakeDevice left = new FakeDevice(2, 0);
+        left.name = "Left";
+        left.buttons[1] = held;
+        var devices = JInputControllerManager.createDevicesForTest(
+                new net.java.games.input.Controller[] { left.device }, () -> { }, () -> { });
+        if (early) pending.complete(devices);
+        var manager = new JInputControllerManager(pending, Runnable::run);
+        var runnerField = JInputControllerManager.class.getDeclaredField("pollRunner");
+        runnerField.setAccessible(true);
+        BMSPlayerInputProcessor.controllerPollRunner = (Runnable) runnerField.get(manager);
+        var input = KeyboardQueueTestSupport.input(new bms.player.beatoraja.Config(),
+                new bms.player.beatoraja.PlayerConfig(), manager.getControllers());
+        try {
+            var cfg = new ControllerConfig(new int[] { 1 }, -1, -1);
+            cfg.setDuration(0);
+            cfg.setName("Left");
+            input.setControllerConfig(new ControllerConfig[] { cfg });
+            input.poll();
+            input.poll();
+            if (replay) input.setEnable(false);
+            input.beginInputJudge(null, replay ? new int[] { 4 } : null, replay);
+            input.setStartTime(System.nanoTime() / 1000L - 100_000L);
+            int[] initialReplayKeys = input.getControllerReplayKeys();
+            if (!early) pending.complete(devices);
+            input.poll();
+            input.poll();
+            int initialLog = input.getKeyInputLog().length;
+            int[] afterReplayKeys = input.getControllerReplayKeys();
+            left.buttons[1] = false;
+            input.poll();
+            input.poll();
+            left.buttons[1] = true;
+            input.poll();
+            input.poll();
+            int finalLog = input.getKeyInputLog().length;
+            if (replay) {
+                check(finalLog == 0 && Arrays.equals(initialReplayKeys, afterReplayKeys),
+                        "Replay mode must not be altered by delayed JInput arrival");
+            } else {
+                check(input.getKeyState(0) && finalLog >= 1,
+                        "Fresh press after release must be accepted immediately");
+            }
+            return initialLog;
+        } finally {
+            input.endInputJudge();
+            input.dispose();
+            manager.dispose();
         }
     }
 

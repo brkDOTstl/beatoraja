@@ -433,6 +433,11 @@ public abstract class AbstractAudioDriver<T> implements AudioDriver {
 		Map<Integer, List<Note>> map = new HashMap<>();
 		notemap.iterator().forEachRemaining(m -> map.put(m.key, m.value));
 		final long loadsBefore = cache.getLoadAttempts();
+		final OggVorbisDecoder.DecodeStats oggBefore = OggVorbisDecoder.snapshotStats();
+		final AtomicInteger cacheGets = new AtomicInteger();
+		final AtomicInteger sliceGets = new AtomicInteger();
+		final AtomicInteger registeredFull = new AtomicInteger();
+		final AtomicInteger registeredSlices = new AtomicInteger();
 		try (SongArchives.Lease ignoredLease = SongArchives.openLease(directory)) {
 			map.entrySet().parallelStream().forEach(waventry -> {
 				final int wavid = waventry.getKey();
@@ -450,10 +455,12 @@ public abstract class AbstractAudioDriver<T> implements AudioDriver {
 						// 音切りあり・なし両方のデータが必要になるケースがある
 						if (note.getMicroStarttime() == 0 && note.getMicroDuration() == 0) {
 							// 音切りなしのケース
+							cacheGets.incrementAndGet();
 							wavmap[wavid] = cache.get(new AudioKey(soundResource, note, timeStretchRate));
 							if (wavmap[wavid] == null) {
 								break;
 							}
+							registeredFull.incrementAndGet();
 						} else {
 							// 音切りありのケース
 							boolean b = true;
@@ -467,9 +474,12 @@ public abstract class AbstractAudioDriver<T> implements AudioDriver {
 								}
 							}
 							if (b) {
+								cacheGets.incrementAndGet();
+								sliceGets.incrementAndGet();
 								T sliceaudio = cache.get(new AudioKey(soundResource, note, timeStretchRate));
 								if (sliceaudio != null) {
 									slicesound[note.getWav()].add(new SliceWav<T>(note, sliceaudio));
+									registeredSlices.incrementAndGet();
 								} else {
 									return;
 								}
@@ -483,7 +493,21 @@ public abstract class AbstractAudioDriver<T> implements AudioDriver {
 				progress.incrementAndGet();
 			});
 
-			Logger.getGlobal().info("音源ファイル読み込み完了。音源数:" + wavmap.length);
+			final long cacheLoads = cache.getLoadAttempts() - loadsBefore;
+			final long cacheHits = Math.max(0L, cacheGets.get() - cacheLoads);
+			final OggVorbisDecoder.DecodeStats oggAfter = OggVorbisDecoder.snapshotStats();
+			Logger.getGlobal().info("音源ファイル読み込み完了。音源数:" + wavmap.length
+					+ " (cacheGets=" + cacheGets.get()
+					+ ", cacheHits=" + cacheHits
+					+ ", cacheLoads=" + cacheLoads
+					+ ", sliceGets=" + sliceGets.get()
+					+ ", registeredFull=" + registeredFull.get()
+					+ ", registeredSlices=" + registeredSlices.get()
+					+ ", oggDecoder=" + (OggVorbisDecoder.isNativeDecoderEnabled() ? "stb" : "jorbis")
+					+ ", oggNative=" + (oggAfter.nativeSuccess - oggBefore.nativeSuccess)
+					+ ", oggFallback=" + (oggAfter.jorbisFallback - oggBefore.jorbisFallback)
+					+ ", oggIrregular=" + (oggAfter.irregularFallback - oggBefore.irregularFallback)
+					+ ", oggNativeErr=" + (oggAfter.nativeErrorFallback - oggBefore.nativeErrorFallback) + ")");
 			for (int i = 0; i < wavmap.length; i++) {
 				this.slicesound[i] = slicesound[i] != null ? slicesound[i].toArray(SliceWav.class) : new SliceWav[0];
 			}
@@ -871,7 +895,7 @@ public abstract class AbstractAudioDriver<T> implements AudioDriver {
 		}
 
 		private final AtomicLong loadAttempts = new AtomicLong();
-		private ObjectMap<String, PCM> pcmMap = new ObjectMap<String, PCM>();
+		private final java.util.concurrent.ConcurrentHashMap<String, PCM> pcmMap = new java.util.concurrent.ConcurrentHashMap<>();
 
 		long getLoadAttempts() {
 			return loadAttempts.get();
@@ -879,21 +903,13 @@ public abstract class AbstractAudioDriver<T> implements AudioDriver {
 
 		private T loadSlice(AudioKey key) {
             PCM wav = null;
-            synchronized(pcmMap) {
-				for (SongResource resource : AudioDriver.getResources(key.resource)) {
-					final String resourceKey = resource.cacheKey();
-					wav = pcmMap.get(resourceKey);
-					if (wav == null) {
-						wav = PCM.load(resource, AbstractAudioDriver.this);
-						if(wav != null) {
-							pcmMap.put(resourceKey, wav);
-						}
-					}
-					if (wav != null) {
-						break;
-					}
+			for (SongResource resource : AudioDriver.getResources(key.resource)) {
+				final String resourceKey = resource.cacheKey();
+				wav = pcmMap.computeIfAbsent(resourceKey, k -> PCM.load(resource, AbstractAudioDriver.this));
+				if (wav != null) {
+					break;
 				}
-            }
+			}
 
             if (wav != null) {
                 try {

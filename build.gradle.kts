@@ -189,6 +189,9 @@ tasks.named<JavaExec>("run") {
     providers.gradleProperty("frameLimiterHighResTimer").orNull?.let {
         systemProperty("beatoraja.frameLimiter.highResTimer", it)
     }
+    providers.gradleProperty("oggDecoder").orNull?.let {
+        systemProperty("beatoraja.audio.oggDecoder", it)
+    }
     providers.gradleProperty("videoWarmup").orNull?.let { systemProperty("beatoraja.videoWarmup", it) }
     providers.gradleProperty("movieUploadBuffers").orNull?.let { systemProperty("beatoraja.movieUploadBuffers", it) }
     providers.gradleProperty("skinImageDecodeThreads").orNull?.let {

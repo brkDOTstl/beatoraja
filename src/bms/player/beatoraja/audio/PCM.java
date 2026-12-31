@@ -239,9 +239,10 @@ public abstract class PCM<T> {
 					Logger.getGlobal().warning("WAV処理中の例外 - file : " + name + " error : "+ e.getMessage());
 				}
 			} else if (lowerName.endsWith(".ogg")) {
-				// Pure-heap Vorbis decode (eliminates LibGDX OggInputStream's 2,048,000 B DirectByteBuffer per file)
+				// Native STBVorbis fast path (float + legacy quantization) with transparent JOrbis fallback;
+				// allocates zero JVM DirectByteBuffers prior to exact post-trim/post-resample allocation.
 				try (BufferedInputStream buffered = new BufferedInputStream(source)) {
-					OggVorbisDecoder.DecodedOgg decoded = OggVorbisDecoder.decode(buffered);
+					OggVorbisDecoder.DecodedOgg decoded = OggVorbisDecoder.decodeForPlayback(buffered);
 					channels = decoded.channels;
 					sampleRate = decoded.sampleRate;
 					bitsPerSample = 16;
@@ -400,7 +401,7 @@ public abstract class PCM<T> {
 			return output;
 		}
 
-		private static ByteBuffer changeSampleRate(ByteBuffer source, int channels, int sourceSampleRate, int targetSampleRate, int bitsPerSample) {
+		static ByteBuffer changeSampleRate(ByteBuffer source, int channels, int sourceSampleRate, int targetSampleRate, int bitsPerSample) {
 			int bytesPerSample = bitsPerSample / 8;
 			int sourceFrames = source.limit() / (channels * bytesPerSample);
 			long targetFramesLong = (((long) sourceFrames) * targetSampleRate) / sourceSampleRate;
@@ -410,6 +411,12 @@ public abstract class PCM<T> {
 			}
 			int targetFrames = (int) targetFramesLong;
 			ByteBuffer output = allocateHeapBuffer((int) capacityLong);
+			if (bitsPerSample == 16 && source.hasArray() && output.hasArray()) {
+				resample16BitHeap(source.array(), source.arrayOffset(), sourceFrames,
+						output.array(), output.arrayOffset(), targetFrames,
+						channels, sourceSampleRate, targetSampleRate);
+				return output;
+			}
 
 			for (long frame = 0; frame < targetFrames; frame++) {
 				long position = frame * sourceSampleRate / targetSampleRate;
@@ -424,6 +431,51 @@ public abstract class PCM<T> {
 				}
 			}
 			return output;
+		}
+
+		private static void resample16BitHeap(byte[] src, int srcBase, int sourceFrames,
+				byte[] dst, int dstBase, int targetFrames,
+				int channels, int sourceSampleRate, int targetSampleRate) {
+			final int frameBytes = channels * 2;
+			final int step = sourceSampleRate / targetSampleRate;
+			final int rem = sourceSampleRate % targetSampleRate;
+			int pos = 0;
+			int mod = 0;
+			int dstOff = dstBase;
+			for (int frame = 0; frame < targetFrames; frame++) {
+				final int srcFrameOff = srcBase + pos * frameBytes;
+				if (mod == 0 || pos + 1 >= sourceFrames) {
+					for (int channel = 0; channel < channels; channel++) {
+						final int sOff = srcFrameOff + (channel << 1);
+						dst[dstOff] = src[sOff];
+						dst[dstOff + 1] = src[sOff + 1];
+						dstOff += 2;
+					}
+				} else {
+					final int nextFrameOff = srcFrameOff + frameBytes;
+					final long weightPrev = targetSampleRate - mod;
+					final long weightNext = mod;
+					for (int channel = 0; channel < channels; channel++) {
+						final int chOff = channel << 1;
+						final int sOff = srcFrameOff + chOff;
+						final int nOff = nextFrameOff + chOff;
+						final double sample = (short) ((src[sOff] & 0xff) | (src[sOff + 1] << 8));
+						final double nextSample = (short) ((src[nOff] & 0xff) | (src[nOff + 1] << 8));
+						final int interpolated = clamp(
+								(int) ((sample * weightPrev + nextSample * weightNext) / targetSampleRate),
+								Short.MIN_VALUE, Short.MAX_VALUE);
+						dst[dstOff] = (byte) interpolated;
+						dst[dstOff + 1] = (byte) (interpolated >>> 8);
+						dstOff += 2;
+					}
+				}
+				pos += step;
+				mod += rem;
+				if (mod >= targetSampleRate) {
+					mod -= targetSampleRate;
+					pos++;
+				}
+			}
 		}
 
 		private static ByteBuffer allocateHeapBuffer(int capacity) {

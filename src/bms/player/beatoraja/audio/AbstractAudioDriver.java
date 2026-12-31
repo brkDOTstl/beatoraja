@@ -480,8 +480,6 @@ public abstract class AbstractAudioDriver<T> implements AudioDriver {
 								if (sliceaudio != null) {
 									slicesound[note.getWav()].add(new SliceWav<T>(note, sliceaudio));
 									registeredSlices.incrementAndGet();
-								} else {
-									return;
 								}
 							}
 						}

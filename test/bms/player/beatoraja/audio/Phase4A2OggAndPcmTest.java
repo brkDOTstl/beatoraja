@@ -21,7 +21,13 @@ import org.bytedeco.javacv.FFmpegFrameRecorder;
 
 import com.badlogic.gdx.backends.lwjgl3.audio.OggInputStream;
 
+import bms.model.BMSModel;
+import bms.model.Mode;
+import bms.model.NormalNote;
+import bms.model.Note;
+import bms.model.TimeLine;
 import bms.player.beatoraja.song.SongResource;
+import bms.player.beatoraja.song.SongResources;
 
 /**
  * Verifies Phase 4A-2 audio decoding & DirectByteBuffer lifecycle:
@@ -71,6 +77,7 @@ public final class Phase4A2OggAndPcmTest {
 		verifyPlaybackNativeAndToggle(ogg44, ogg48);
 		verifyPlaybackChainedCorruptTruncatedFallback(ogg44, ogg48);
 		verifyPlaybackTailAndSliceBoundaries();
+		verifySetModelDualOrderNullSliceRetention();
 		verifyFast16BitResamplerParity();
 		verifyPcmSingleExactDirectAllocationAndTrimming(ogg44);
 		verifyPcmFormatsAndBoundaries();
@@ -482,6 +489,70 @@ public final class Phase4A2OggAndPcmTest {
 				else System.setProperty(OggVorbisDecoder.DECODER_PROPERTY, prev);
 			}
 		} finally {
+			deleteRecursively(tmp);
+		}
+	}
+
+	/**
+	 * Verifies that an empty/out-of-bounds slice on a wavId (e.g. a tail slice beyond strict Vorbis EOS)
+	 * never aborts registration of subsequent full keysounds or valid partial slices on the same wavId,
+	 * regardless of note ordering (tail-first vs tail-last) and across both stb and jorbis decoders.
+	 */
+	private static void verifySetModelDualOrderNullSliceRetention() throws Exception {
+		Path tmp = Files.createTempDirectory("p4a2-setmodel-order-");
+		String prev = System.getProperty(OggVorbisDecoder.DECODER_PROPERTY);
+		try {
+			// Short 48kHz stereo clip (129 active frames, ~2.687ms) so a 10ms tail slice is always null
+			// while full (0,0) and partial (0,1000us) are valid.
+			short[] samples = new short[129 * 2];
+			for (int f = 0; f < 129; f++) {
+				short v = (short) (Math.sin(2.0 * Math.PI * 1000.0 * f / 48000.0) * 18000.0);
+				samples[f * 2] = v;
+				samples[f * 2 + 1] = v;
+			}
+			Files.write(tmp.resolve("short.ogg"), encodeVorbisOgg(48000, 2, samples));
+
+			for (String mode : new String[] { "jorbis", "stb" }) {
+				System.setProperty(OggVorbisDecoder.DECODER_PROPERTY, mode);
+				// 10ms exceeds strict Vorbis EOS (2.687ms) on stb while 50ms exceeds JOrbis block padding (~21.3ms) too.
+				long[] tailStarts = "stb".equals(mode) ? new long[] { 10_000L, 50_000L } : new long[] { 50_000L };
+				for (long tailStartUs : tailStarts) {
+					for (boolean tailFirst : new boolean[] { true, false }) {
+						DummyDriver drv = new DummyDriver(2, 48000);
+						try {
+							BMSModel model = new BMSModel();
+							model.setMode(Mode.BEAT_7K);
+							model.setWavList(new String[] { "short.ogg" });
+							Note tail = new NormalNote(0, tailStartUs, 0L);
+							Note full = new NormalNote(0);
+							Note part = new NormalNote(0, 0L, 1_000L);
+							Note[] order = tailFirst ? new Note[] { tail, full, part } : new Note[] { full, part, tail };
+							TimeLine[] tls = new TimeLine[3];
+							for (int i = 0; i < 3; i++) {
+								tls[i] = new TimeLine(i, i * 100_000L, 8);
+								tls[i].setNote(0, order[i]);
+							}
+							model.setAllTimeLine(tls);
+							drv.setModel(model, SongResources.local(tmp.resolve("test.bms")));
+							long tailUs = drv.getNoteDurationMicros(tail);
+							long fullUs = drv.getNoteDurationMicros(full);
+							long partUs = drv.getNoteDurationMicros(part);
+							check(tailUs == 0L, mode + " " + (tailFirst ? "tail-first" : "tail-last")
+									+ " start=" + tailStartUs + " out-of-bounds tail slice must be 0us, got " + tailUs);
+							check(fullUs > 0L, mode + " " + (tailFirst ? "tail-first" : "tail-last")
+									+ " full keysound must not be dropped after null slice: fullUs=" + fullUs);
+							check(partUs == 1_000L, mode + " " + (tailFirst ? "tail-first" : "tail-last")
+									+ " valid partial slice must not be dropped after null slice: partUs=" + partUs);
+							check(drv.getProgress() == 1.0f, "setModel progress must reach 1.0");
+						} finally {
+							drv.dispose();
+						}
+					}
+				}
+			}
+		} finally {
+			if (prev == null) System.clearProperty(OggVorbisDecoder.DECODER_PROPERTY);
+			else System.setProperty(OggVorbisDecoder.DECODER_PROPERTY, prev);
 			deleteRecursively(tmp);
 		}
 	}

@@ -219,6 +219,10 @@ final class MovieUploadBuffers {
 		release();
 	}
 
+	void reset() {
+		release();
+	}
+
 	/** 書き込み中のメモリを解放すると JVM ごと落ちるので、1 フレーム分のコピーが終わるのを待つ。 / Freeing memory while it is written would crash the JVM, so wait for that one frame copy. */
 	private void release() {
 		final Slot[] released;

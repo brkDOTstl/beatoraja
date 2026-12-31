@@ -177,6 +177,7 @@ public final class Lwjgl3BgaSkinIntegrationTest {
                 cleanupScene();
                 if (++cycle == cycles) {
                     verifySingleTextureSkinMovieColor(fixtures[1]);
+                    verifySameSizeCrossRouteTransitions();
                     completed = true;
                     Gdx.app.exit();
                 } else {
@@ -348,6 +349,125 @@ public final class Lwjgl3BgaSkinIntegrationTest {
                 Runnable r;
                 while ((r = held.poll()) != null) r.run();
                 check(ledger.liveCount() == baseline, "Single-texture skinMovie releases all GL objects: " + ledger.live);
+            }
+        }
+
+        /**
+         * Verifies same-size BGRA -> YUV420P -> BGRA -> YUV420P route switches on one FFmpegProcessor:
+         * first frame AND subsequent PBO frames of every segment must produce a live texture with exact color
+         * and leave zero leaked GL objects on disposal.
+         */
+        private void verifySameSizeCrossRouteTransitions() {
+            holdUploads.set(true);
+            boolean pboEnabled = Boolean.parseBoolean(System.getProperty("beatoraja.movieUploadBuffers", "true"));
+            int w = 64, h = 48;
+            FFmpegProcessor proc = new FFmpegProcessor(1, true);
+            FFmpegProcessor.MovieSeekThread worker = proc.new MovieSeekThread(SongResources.fromPath(Path.of("cross-route.avi")));
+            var bgraFrame = new Frame(w, h, Frame.DEPTH_UBYTE, 4);
+            var yuvAv = av_frame_alloc();
+            try {
+                yuvAv.width(w).height(h).format(AV_PIX_FMT_YUV420P);
+                yuvAv.colorspace(AVCOL_SPC_BT470BG);
+                yuvAv.color_range(AVCOL_RANGE_MPEG);
+                check(av_frame_get_buffer(yuvAv, 32) >= 0, "Allocate cross-route YUV420P AVFrame");
+
+                // 1) BGRA red (2 frames: Pixmap + BGRA PBO)
+                fillBgraFrame(bgraFrame, 15, 15, 230);
+                worker.publishFrame(bgraFrame); drainHeld();
+                worker.publishFrame(bgraFrame); drainHeld();
+                check(proc.getYuvFrame(0) == null && proc.getFrame(0) != null, "BGRA phase 1 must expose single texture");
+                assertCrossRouteColor(proc, 0, "BGRA phase 1 red");
+
+                // 2) Switch same-size -> YUV420P green (2 frames: YUV direct + YUV PBO)
+                fillYuvAvFrame(yuvAv, 145, 54, 34); // BT.601 limited green
+                worker.publishYuvFrame(yuvAv); drainHeld();
+                worker.publishYuvFrame(yuvAv); drainHeld();
+                check(proc.getYuvFrame(0) != null && proc.getFrame(0) != null, "YUV phase 2 must expose YUV frame");
+                assertCrossRouteColor(proc, 1, "YUV phase 2 green");
+
+                // 3) Switch same-size BACK -> BGRA blue (2 frames: must re-create BGRA texture, never black screen!)
+                fillBgraFrame(bgraFrame, 230, 15, 15);
+                worker.publishFrame(bgraFrame); drainHeld();
+                check(proc.getYuvFrame(0) == null && proc.getFrame(0) != null,
+                        "BGRA phase 3 first frame after YUV must have non-null texture");
+                assertCrossRouteColor(proc, 2, "BGRA phase 3 first frame blue");
+                worker.publishFrame(bgraFrame); drainHeld();
+                assertCrossRouteColor(proc, 2, "BGRA phase 3 PBO frame blue");
+
+                // 4) Switch same-size BACK -> YUV420P red (2 frames: must re-create Y/U/V textures cleanly!)
+                fillYuvAvFrame(yuvAv, 81, 90, 240); // BT.601 limited red
+                worker.publishYuvFrame(yuvAv); drainHeld();
+                check(proc.getYuvFrame(0) != null && proc.getFrame(0) != null,
+                        "YUV phase 4 first frame after BGRA must have non-null YUV frame");
+                assertCrossRouteColor(proc, 0, "YUV phase 4 first frame red");
+                worker.publishYuvFrame(yuvAv); drainHeld();
+                assertCrossRouteColor(proc, 0, "YUV phase 4 PBO frame red");
+
+                FFmpegProcessor.UploadRouteStats st = proc.getUploadRouteStats();
+                if (pboEnabled) {
+                    check(st.pixmapUploads() == 2 && st.bgraPboUploads() == 2
+                            && st.yuvDirectUploads() == 2 && st.yuvPboUploads() == 2,
+                            "Cross-route PBO counts must record 2 per stage (1 staging + 1 PBO each): " + st);
+                } else {
+                    check(st.pixmapUploads() == 4 && st.bgraPboUploads() == 0
+                            && st.yuvDirectUploads() == 4 && st.yuvPboUploads() == 0,
+                            "Cross-route non-PBO counts must record 4 staging each: " + st);
+                }
+            } finally {
+                av_frame_free(yuvAv);
+                worker.closePixmaps();
+                proc.dispose();
+                holdUploads.set(false);
+                drainHeld();
+                check(ledger.liveCount() == baseline, "Cross-route transition releases all GL objects: " + ledger.live);
+            }
+        }
+
+        private void drainHeld() {
+            Runnable r;
+            while ((r = held.poll()) != null) r.run();
+        }
+
+        private void assertCrossRouteColor(FFmpegProcessor proc, int expectedChannel, String label) {
+            Gdx.gl.glClearColor(0, 0, 0, 1);
+            Gdx.gl.glClear(GL20.GL_COLOR_BUFFER_BIT);
+            batch.begin();
+            renderer.setColor(Color.WHITE);
+            renderer.setBlend(0);
+            VideoProcessor.YuvFrame yuv = proc.getYuvFrame(0);
+            if (yuv != null) {
+                renderer.drawYuv(new TextureRegion(yuv.yPlane()), yuv.uPlane(), yuv.vPlane(),
+                        yuv.bt709(), yuv.fullRange(), 20, 40, 120, 90);
+            } else {
+                renderer.setType(SkinObjectRenderer.TYPE_FFMPEG);
+                renderer.draw(proc.getFrame(0), 20, 40, 120, 90);
+            }
+            batch.end();
+            check(hasColor(80, 85, expectedChannel), label + " pixel=" + Arrays.toString(pixel(80, 85)));
+        }
+
+        private static void fillBgraFrame(Frame frame, int b, int g, int r) {
+            ByteBuffer pixels = (ByteBuffer) frame.image[0];
+            for (int y = 0; y < frame.imageHeight; y++) {
+                for (int x = 0; x < frame.imageWidth; x++) {
+                    int p = y * frame.imageStride + x * 4;
+                    pixels.put(p, (byte) b);
+                    pixels.put(p + 1, (byte) g);
+                    pixels.put(p + 2, (byte) r);
+                    pixels.put(p + 3, (byte) 255);
+                }
+            }
+        }
+
+        private static void fillYuvAvFrame(org.bytedeco.ffmpeg.avutil.AVFrame av, int yVal, int uVal, int vVal) {
+            int w = av.width(), h = av.height(), uvW = w / 2, uvH = h / 2;
+            ByteBuffer yBuf = av.data(0).capacity((long) av.linesize(0) * h).asByteBuffer();
+            ByteBuffer uBuf = av.data(1).capacity((long) av.linesize(1) * uvH).asByteBuffer();
+            ByteBuffer vBuf = av.data(2).capacity((long) av.linesize(2) * uvH).asByteBuffer();
+            for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) yBuf.put(y * av.linesize(0) + x, (byte) yVal);
+            for (int y = 0; y < uvH; y++) for (int x = 0; x < uvW; x++) {
+                uBuf.put(y * av.linesize(1) + x, (byte) uVal);
+                vBuf.put(y * av.linesize(2) + x, (byte) vVal);
             }
         }
 

@@ -290,6 +290,8 @@ public class FFmpegProcessor implements VideoProcessor {
 		private boolean pixmapFresh;
 		private boolean yuvModePending;
 		private boolean yuvStagingFresh;
+		private boolean hasPublishedFrame;
+		private boolean lastPublishedYuv;
 		private final boolean[] yuvColorMeta = new boolean[2];
 		private volatile byte[] movieBytes;
 		private volatile boolean usingDirectSlice;
@@ -464,7 +466,11 @@ public class FFmpegProcessor implements VideoProcessor {
 		void publishYuvFrame(AVFrame raw) {
 			final int frameW = raw.width();
 			final int frameH = raw.height();
-			final boolean buffered = yuvUploadBuffers.write(raw);
+			// Always force staging on route entry/transition so uploadLatestFrame creates fresh Y/U/V textures.
+			final boolean routeTransition = !hasPublishedFrame || !lastPublishedYuv;
+			final boolean buffered = !routeTransition && yuvUploadBuffers.write(raw);
+			hasPublishedFrame = true;
+			lastPublishedYuv = true;
 			if (buffered) {
 				if (writeYuv != null) {
 					writeYuv.free();
@@ -510,8 +516,12 @@ public class FFmpegProcessor implements VideoProcessor {
 		}
 
 		void publishFrame(Frame frame) {
+			// Always force Pixmap staging on route entry/transition so uploadLatestFrame creates a fresh BGRA texture.
+			final boolean routeTransition = !hasPublishedFrame || lastPublishedYuv;
 			// ロックを持たずに書くので、描画スレッドはコピーを待たない。 / Written without the lock, so the render thread never waits for the copy.
-			final boolean buffered = uploadBuffers.write(frame);
+			final boolean buffered = !routeTransition && uploadBuffers.write(frame);
+			hasPublishedFrame = true;
+			lastPublishedYuv = false;
 			if (buffered) {
 				if (writePixmap != null) {
 					writePixmap.dispose();
@@ -697,6 +707,9 @@ public class FFmpegProcessor implements VideoProcessor {
 							int h = yuvFrame.height;
 							if (texture == null || uTex == null || vTex == null
 									|| texture.getWidth() != w || texture.getHeight() != h) {
+								if (uTex == null && vTex == null && texture != null) {
+									uploadBuffers.reset();
+								}
 								if (texture != null) { texture.dispose(); texture = null; }
 								if (uTex != null) { uTex.dispose(); uTex = null; }
 								if (vTex != null) { vTex.dispose(); vTex = null; }
@@ -717,6 +730,8 @@ public class FFmpegProcessor implements VideoProcessor {
 						fullRange = yuvColorMeta[1];
 						uploaded = true;
 						uploadedYuvPbo = true;
+					} else if (texture == null || uTex == null || vTex == null) {
+						yuvUploadBuffers.reset();
 					}
 				} else {
 					if (uTex != null || vTex != null) {
@@ -724,6 +739,7 @@ public class FFmpegProcessor implements VideoProcessor {
 						if (uTex != null) { uTex.dispose(); uTex = null; }
 						if (vTex != null) { vTex.dispose(); vTex = null; }
 						yuvUploadBuffers.reset();
+						uploadBuffers.reset();
 					}
 					if (usePixmap) {
 						if (frame != null) {
@@ -744,6 +760,8 @@ public class FFmpegProcessor implements VideoProcessor {
 					} else if (texture != null && uploadBuffers.upload(texture)) {
 						uploaded = true;
 						uploadedBgraPbo = true;
+					} else if (texture == null) {
+						uploadBuffers.reset();
 					}
 				}
 			} catch (Throwable e) {

@@ -275,7 +275,11 @@ public final class GameLauncher {
 					}
 
 					public void dispose() {
-						main.dispose();
+						try {
+							main.dispose();
+						} finally {
+							FrameLimiter.disposeAll();
+						}
 						listenerDisposed[0] = true;
 						DistributionDiagnostics.event("game-dispose-complete");
 					}
@@ -292,6 +296,7 @@ public final class GameLauncher {
 					@Override public Lwjgl3Input createInput(Lwjgl3Window window) { return new PollingLwjgl3Input(window, frames); }
 				};
 			} finally {
+				FrameLimiter.disposeAll();
 				if (watchdog != null) {
 					watchdog.close();
 				}

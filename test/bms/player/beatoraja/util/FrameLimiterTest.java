@@ -150,12 +150,20 @@ public final class FrameLimiterTest {
             }
             @Override public int waitForSingleObject(long handle, int timeoutMs) {
                 waitCalls[0]++;
-                check(timeoutMs >= 1000, "Wait timeout must be bounded positive ms: " + timeoutMs);
+                int expectedTimeout = FrameLimiter.WindowsHighResTime.computeWaitTimeoutMs((-lastDueTicks[0]) * 100L);
+                check(timeoutMs == expectedTimeout && timeoutMs >= 101 && timeoutMs <= 120,
+                        "Wait timeout for 1.3456ms must be tightly bounded [101, 120] and equal ceil(ms)+100: got " + timeoutMs);
                 nowRef[0] += (-lastDueTicks[0]) * 100L + 100_000L;
                 return FrameLimiter.WindowsHighResTime.WAIT_OBJECT_0;
             }
             @Override public void closeHandle(long handle) { closeCalls[0]++; }
         };
+        check(FrameLimiter.WindowsHighResTime.computeWaitTimeoutMs(100_000L) == 101, "0.1ms -> 101ms timeout");
+        check(FrameLimiter.WindowsHighResTime.computeWaitTimeoutMs(1_000_000L) == 101, "1.0ms -> 101ms timeout");
+        check(FrameLimiter.WindowsHighResTime.computeWaitTimeoutMs(1_500_000L) == 102, "1.5ms -> 102ms timeout");
+        check(FrameLimiter.WindowsHighResTime.computeWaitTimeoutMs(500_000_000L) == 600, "500ms -> 600ms timeout");
+        check(FrameLimiter.WindowsHighResTime.computeWaitTimeoutMs(Long.MAX_VALUE)
+                == FrameLimiter.WindowsHighResTime.MAX_WAIT_TIMEOUT_MS, "Long.MAX_VALUE must clamp cleanly");
         var hiRes = new FrameLimiter.WindowsHighResTime(okOps, 0x1234L, mockFallback, false);
         check(hiRes.step(FrameLimiter.LEGACY_WINDOWS_STEP_NS) == FrameLimiter.HIGH_RES_WINDOWS_STEP_NS,
                 "Active high-res timer must report 100ns step");

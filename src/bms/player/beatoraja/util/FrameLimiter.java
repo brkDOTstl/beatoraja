@@ -345,6 +345,8 @@ public final class FrameLimiter implements AutoCloseable {
      */
     static final class WindowsHighResTime implements Time {
         static final int WAIT_OBJECT_0 = 0;
+        static final int WAIT_TIMEOUT_MARGIN_MS = 100;
+        static final int MAX_WAIT_TIMEOUT_MS = Integer.MAX_VALUE / 2;
 
         private final Win32TimerOps ops;
         private final Time fallback;
@@ -426,7 +428,7 @@ public final class FrameLimiter implements AutoCloseable {
                 degradeAndSleepRemaining(deadline, "SetWaitableTimer returned false", null);
                 return;
             }
-            int timeoutMs = (int) Math.min(Integer.MAX_VALUE / 2L, Math.max(1000L, nanos / 1_000_000L + 1000L));
+            int timeoutMs = computeWaitTimeoutMs(nanos);
             int waitResult;
             try {
                 waitResult = ops.waitForSingleObject(handle, timeoutMs);
@@ -448,6 +450,18 @@ public final class FrameLimiter implements AutoCloseable {
         public void close() {
             degraded = true;
             releaseNativeResources();
+        }
+
+        static int computeWaitTimeoutMs(long nanos) {
+            if (nanos <= 0L) {
+                return WAIT_TIMEOUT_MARGIN_MS;
+            }
+            long ceilMs = (nanos - 1L) / 1_000_000L + 1L;
+            long bounded = ceilMs + WAIT_TIMEOUT_MARGIN_MS;
+            if (bounded < 0L || bounded > MAX_WAIT_TIMEOUT_MS) {
+                return MAX_WAIT_TIMEOUT_MS;
+            }
+            return (int) bounded;
         }
 
         private void degradeAndSleepRemaining(long deadline, String reason, Throwable error) {

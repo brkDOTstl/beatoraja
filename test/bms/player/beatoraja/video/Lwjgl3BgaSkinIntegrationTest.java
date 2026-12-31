@@ -120,6 +120,7 @@ public final class Lwjgl3BgaSkinIntegrationTest {
             var camera = new OrthographicCamera(); camera.setToOrtho(false, WIDTH, HEIGHT);
             renderer = new SkinObjectRenderer(batch, camera);
             check(ShaderManager.getShader("bilinear") != null, "Bilinear shader compiles on the real GL backend");
+            check(ShaderManager.getShader("ffmpeg_yuv") != null, "YUV420P video shader compiles on the real GL backend");
             var transparent = new Pixmap(16, 16, Pixmap.Format.RGBA8888);
             Path stillImage = output.resolve("generated-transparent.png");
             try {
@@ -174,8 +175,13 @@ public final class Lwjgl3BgaSkinIntegrationTest {
             if (phase == 8) {
                 if (held.isEmpty()) { movieTime += 100; return; }
                 cleanupScene();
-                if (++cycle == cycles) { completed = true; Gdx.app.exit(); }
-                else newScene();
+                if (++cycle == cycles) {
+                    verifySingleTextureSkinMovieColor(fixtures[1]);
+                    completed = true;
+                    Gdx.app.exit();
+                } else {
+                    newScene();
+                }
                 return;
             }
             if (!hasColor(80, 85, wanted) || !hasColor(260, 85, wanted)) return;
@@ -191,6 +197,8 @@ public final class Lwjgl3BgaSkinIntegrationTest {
                     "Buffer alignment must not resize or pad the displayed texture");
             if (phase == 0) {
                 verifyVideoSource(fixtures[cycle % fixtures.length]);
+                long restarts = ((Number) get(scene.worker, "restartCount")).longValue();
+                check(restarts == 1L, "BGA draw must invoke movie play() strictly once at start, got restarts=" + restarts);
                 if (cycle == 0 || cycle == cycles - 1) capture("scene-" + cycle + ".png");
             }
             switch (phase) {
@@ -203,28 +211,65 @@ public final class Lwjgl3BgaSkinIntegrationTest {
                 case 7 -> { holdUploads.set(true); movieTime += 550; next(8); }
             }
         }
-        /** After the first frame, movies stream through the upload buffers, or keep the Pixmap when those are disabled. */
+        /** After the first frame, movies stream through the upload buffers, or keep staging/Pixmap when PBOs are disabled. */
         private void verifyUploadRoute() {
             boolean buffers = Boolean.parseBoolean(System.getProperty("beatoraja.movieUploadBuffers", "true"));
+            boolean yuvActive = scene.movie.getYuvFrame(movieTime) != null;
+            FFmpegProcessor.UploadRouteStats routes = scene.movie.getUploadRouteStats();
+            if (yuvActive) {
+                check(((Object[]) get(get(scene.movie, "yuvUploadBuffers"), "slots")).length == (buffers ? 2 : 0),
+                        "YUV upload buffers: " + buffers);
+                check(routes.bgraPboUploads() == 0 && routes.pixmapUploads() == 0,
+                        "YUV420P route must bypass BGRA/Pixmap uploads: " + routes);
+                if (buffers) {
+                    check(get(scene.worker, "readyYuv") == null && get(scene.worker, "uploadYuv") == null,
+                            "YUV frames keep to PBO route without retaining staging buffers");
+                    if (phase >= 2) {
+                        check(routes.yuvPboUploads() > 0 && routes.yuvDirectUploads() >= 1,
+                                "YUV PBO route must upload subsequent frames via PBO: " + routes);
+                    }
+                } else {
+                    check(routes.yuvDirectUploads() > 0 && routes.yuvPboUploads() == 0,
+                            "Disabled PBO keeps direct YUV staging route: " + routes);
+                }
+                return;
+            }
             check(((Object[]) get(get(scene.movie, "uploadBuffers"), "slots")).length == (buffers ? 2 : 0), "Upload buffers: " + buffers);
             var pixmap = (Pixmap) get(scene.worker, "pixmap");
             var uploadPixmap = (Pixmap) get(scene.worker, "uploadPixmap");
             if (buffers) {
                 check(pixmap == null && uploadPixmap == null, "Frames keep to PBO route without retaining Pixmaps");
+                if (phase >= 2) {
+                    check(routes.bgraPboUploads() > 0 && routes.pixmapUploads() >= 1,
+                            "BGRA PBO route must upload subsequent frames via PBO: " + routes);
+                }
             } else {
                 Pixmap active = pixmap != null ? pixmap : uploadPixmap;
                 check(active != null && active.getPixels().isDirect(), "Disabled PBO keeps direct Pixmap route");
+                check(routes.pixmapUploads() > 0 && routes.bgraPboUploads() == 0,
+                        "Disabled PBO keeps Pixmap upload route: " + routes);
             }
         }
         private void verifyVideoSource(Path fixture) {
             boolean archived = SongArchives.isVirtualPath(fixture);
-            var converter = get(scene.worker, "converter");
-            var converted = (Frame) get(converter, "result");
-            // BGRA rows of 80 and 96 pixels fill the 32-byte alignment exactly; 66 pixels need padding.
-            int rowBytes = converted.imageWidth * 4;
-            check(converted.imageWidth == 66 ? converted.imageStride > rowBytes : converted.imageStride == rowBytes,
-                    "Fixture exercises the expected packed or padded rows: " + fixture);
-            check(((ByteBuffer) converted.image[0]).isDirect(), "Converted pixels use a direct buffer");
+            boolean expectYuv = FFmpegProcessor.isYuvShaderEnabled()
+                    && !fixture.getFileName().toString().equals("generated-colors.avi");
+            if (expectYuv) {
+                check(scene.movie.getYuvFrame(movieTime) != null,
+                        "Compressed YUV420P fixture must take GPU YUV shader route: " + fixture);
+                check(get(scene.worker, "converter") == null,
+                        "YUV420P route must bypass BgrFrameConverter/sws_scale: " + fixture);
+            } else {
+                check(scene.movie.getYuvFrame(movieTime) == null,
+                        "BGR24 or yuvShader=false fixture must stay on BGRA route: " + fixture);
+                var converter = get(scene.worker, "converter");
+                var converted = (Frame) get(converter, "result");
+                // BGRA rows of 80 and 96 pixels fill the 32-byte alignment exactly; 66 pixels need padding.
+                int rowBytes = converted.imageWidth * 4;
+                check(converted.imageWidth == 66 ? converted.imageStride > rowBytes : converted.imageStride == rowBytes,
+                        "Fixture exercises the expected packed or padded rows: " + fixture);
+                check(((ByteBuffer) converted.image[0]).isDirect(), "Converted pixels use a direct buffer");
+            }
             verifyUploadRoute();
             check(inputStreamCount() == inputStreamBaseline + (archived ? 1 : 0),
                     "Only archived videos use JavaCV's InputStream route: " + fixture);
@@ -262,6 +307,50 @@ public final class Lwjgl3BgaSkinIntegrationTest {
                 throw new AssertionError(e);
             }
         }
+        /** Verifies that default single-texture callers (such as SkinSourceMovie) remain on BGRA and preserve full color. */
+        private void verifySingleTextureSkinMovieColor(Path yuvFixture) {
+            holdUploads.set(true);
+            FFmpegProcessor skinMovie = new FFmpegProcessor(1);
+            skinMovie.create(SongResources.fromPath(yuvFixture));
+            Thread worker = (Thread) get(skinMovie, "movieseek");
+            try {
+                skinMovie.play(0, false);
+                long end = System.nanoTime() + 5_000_000_000L;
+                Texture tex = null;
+                while (tex == null && System.nanoTime() < end) {
+                    Runnable r;
+                    while ((r = held.poll()) != null) r.run();
+                    tex = skinMovie.getFrame(0);
+                    if (tex == null) {
+                        try { Thread.sleep(5); } catch (InterruptedException ignored) {}
+                    }
+                }
+                check(tex != null, "Default single-texture FFmpegProcessor must decode frame 0");
+                check(skinMovie.getYuvFrame(0) == null, "Default single-texture FFmpegProcessor must not switch to YUV output");
+                FFmpegProcessor.UploadRouteStats st = skinMovie.getUploadRouteStats();
+                check(st.yuvPboUploads() == 0 && st.yuvDirectUploads() == 0 && st.pixmapUploads() >= 1,
+                        "Default single-texture FFmpegProcessor must stay on BGRA/Pixmap route: " + st);
+                Gdx.gl.glClearColor(0, 0, 0, 1);
+                Gdx.gl.glClear(GL20.GL_COLOR_BUFFER_BIT);
+                batch.begin();
+                renderer.setColor(Color.WHITE);
+                renderer.setBlend(0);
+                renderer.setType(SkinObjectRenderer.TYPE_FFMPEG);
+                renderer.draw(tex, 20, 40, 120, 90);
+                batch.end();
+                check(hasColor(80, 85, 0), "Single-texture SkinSourceMovie YUV420P source must render red (not grayscale): "
+                        + Arrays.toString(pixel(80, 85)));
+            } finally {
+                skinMovie.dispose();
+                try { worker.join(5000); } catch (InterruptedException e) { throw new AssertionError(e); }
+                check(!worker.isAlive(), "Single-texture skinMovie worker exits cleanly");
+                holdUploads.set(false);
+                Runnable r;
+                while ((r = held.poll()) != null) r.run();
+                check(ledger.liveCount() == baseline, "Single-texture skinMovie releases all GL objects: " + ledger.live);
+            }
+        }
+
         private void cleanupScene() {
             int[] textures = ledger.textureNames();
             scene.skin.dispose(); scene.skin.dispose();

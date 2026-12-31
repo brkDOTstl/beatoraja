@@ -197,6 +197,7 @@ tasks.named<JavaExec>("run") {
     }
     providers.gradleProperty("videoWarmup").orNull?.let { systemProperty("beatoraja.videoWarmup", it) }
     providers.gradleProperty("movieUploadBuffers").orNull?.let { systemProperty("beatoraja.movieUploadBuffers", it) }
+    providers.gradleProperty("videoYuvShader").orNull?.let { systemProperty("beatoraja.video.yuvShader", it) }
     providers.gradleProperty("skinImageDecodeThreads").orNull?.let {
         systemProperty("beatoraja.skinImageDecodeThreads", it)
     }
@@ -1226,6 +1227,7 @@ tasks.register<JavaExec>("lwjgl3BgaSkinIntegrationTest") {
     args(layout.buildDirectory.dir("gl-integration").get().asFile.absolutePath)
     systemProperty("beatoraja.glIntegration.cycles", providers.gradleProperty("glIntegrationCycles").getOrElse("8"))
     providers.gradleProperty("movieUploadBuffers").orNull?.let { systemProperty("beatoraja.movieUploadBuffers", it) }
+    providers.gradleProperty("videoYuvShader").orNull?.let { systemProperty("beatoraja.video.yuvShader", it) }
     if (System.getProperty("os.name").startsWith("Mac")) jvmArgs("-XstartOnFirstThread")
 }
 

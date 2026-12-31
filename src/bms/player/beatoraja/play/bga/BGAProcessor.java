@@ -89,7 +89,7 @@ public final class BGAProcessor {
 		mpgresource = new ResourcePool<String, VideoProcessor>(Math.max(config.getSongResourceGen(), 1)) {
 			@Override
 			protected VideoProcessor load(String key) {
-				FFmpegProcessor mm = new FFmpegProcessor(config.getFrameskip());
+				FFmpegProcessor mm = new FFmpegProcessor(config.getFrameskip(), true);
 				mm.create(key);
 				return mm;
 			}
@@ -153,7 +153,7 @@ public final class BGAProcessor {
 								try {
 									SongResource movieResource = f;
 									VideoProcessor mm = mpgresource.get(f.cacheKey(), () -> {
-										FFmpegProcessor processor = new FFmpegProcessor(config.getFrameskip());
+										FFmpegProcessor processor = new FFmpegProcessor(config.getFrameskip(), true);
 										processor.create(movieResource);
 										return processor;
 									});
@@ -222,6 +222,12 @@ public final class BGAProcessor {
 		playinglayerid = -1;
 		misslayertime = 0;
 		misslayer = null;
+	}
+
+	private void ensureMovieStarted(long time, int id, boolean cont) {
+		if (progress == 1 && id != -1 && movies[id] != null && !cont) {
+			movies[id].play(time, false);
+		}
 	}
 
 	private Texture getBGAData(long time, int id, boolean cont) {
@@ -309,29 +315,48 @@ public final class BGAProcessor {
 			final Sequence[] seq = misslayer.sequence[0];
 			final int index = seq[(int) ((seq.length - 1) * (time - misslayertime) / getMisslayerduration)].id;
 			if(index != Integer.MIN_VALUE) {
-				Texture miss = getBGAData(time, index, true);
-				if (miss != null) {
-					sprite.setType(SkinObjectRenderer.TYPE_LINEAR);
-					drawBGAFixRatio(dst, sprite, r, miss);
-				}				
+				drawBgaSlot(dst, sprite, r, index, true, SkinObjectRenderer.TYPE_LINEAR, SkinObjectRenderer.TYPE_LINEAR, false);
 			}
 		} else {
-			// draw BGA
-			final Texture playingbgatex = getBGAData(time, playingbgaid, rbga);
+			// draw BGA (ensure playback starts at most once regardless of YUV vs BGRA route)
+			ensureMovieStarted(time, playingbgaid, rbga);
 			rbga = true;
-			if (playingbgatex != null) {
-				sprite.setType(movies[playingbgaid] != null ? SkinObjectRenderer.TYPE_FFMPEG : SkinObjectRenderer.TYPE_LINEAR);
-				drawBGAFixRatio(dst, sprite, r, playingbgatex);
-			} else {
+			drawBgaSlot(dst, sprite, r, playingbgaid, true, SkinObjectRenderer.TYPE_FFMPEG, SkinObjectRenderer.TYPE_LINEAR, true);
+			// draw layer
+			ensureMovieStarted(time, playinglayerid, rlayer);
+			rlayer = true;
+			drawBgaSlot(dst, sprite, r, playinglayerid, true, SkinObjectRenderer.TYPE_FFMPEG, SkinObjectRenderer.TYPE_LAYER, false);
+		}
+	}
+
+	private void drawBgaSlot(SkinBGA dst, SkinObjectRenderer sprite, Rectangle r, int id, boolean alreadyStarted,
+			int bgraMovieType, int imageType, boolean drawBlankIfNull) {
+		if (progress == 1 && id != -1 && movies[id] != null) {
+			if (!alreadyStarted) {
+				movies[id].play(time, false);
+			}
+			VideoProcessor.YuvFrame yuv = movies[id].getYuvFrame(time);
+			if (yuv != null) {
+				drawBGAYuvFixRatio(dst, sprite, r, yuv);
+				return;
+			}
+			Texture movieTex = movies[id].getFrame(time);
+			if (movieTex != null) {
+				sprite.setType(bgraMovieType);
+				drawBGAFixRatio(dst, sprite, r, movieTex);
+				return;
+			}
+			if (drawBlankIfNull) {
 				sprite.draw(blankTexture(), r.x, r.y, r.width, r.height);
 			}
-			// draw layer
-			final Texture playinglayertex = getBGAData(time, playinglayerid, rlayer);
-			rlayer = true;
-			if (playinglayertex != null) {
-				sprite.setType(movies[playinglayerid] != null ? SkinObjectRenderer.TYPE_FFMPEG : SkinObjectRenderer.TYPE_LAYER);
-				drawBGAFixRatio(dst, sprite, r, playinglayertex);
-			}
+			return;
+		}
+		Texture imgTex = getBGAData(time, id, alreadyStarted);
+		if (imgTex != null) {
+			sprite.setType(imageType);
+			drawBGAFixRatio(dst, sprite, r, imgTex);
+		} else if (drawBlankIfNull) {
+			sprite.draw(blankTexture(), r.x, r.y, r.width, r.height);
 		}
 	}
 	
@@ -344,6 +369,16 @@ public final class BGAProcessor {
 		image.setRegion(0, 0, bga.getWidth(), bga.getHeight());
 		dst.getStretch().stretchRect(tmpRect, image, image);
 		sprite.draw(image, tmpRect.x, tmpRect.y, tmpRect.width, tmpRect.height);
+	}
+
+	private void drawBGAYuvFixRatio(SkinBGA dst, SkinObjectRenderer sprite, Rectangle r, VideoProcessor.YuvFrame yuv) {
+		Texture yPlane = yuv.yPlane();
+		tmpRect.set(r);
+		image.setTexture(yPlane);
+		image.setRegion(0, 0, yPlane.getWidth(), yPlane.getHeight());
+		dst.getStretch().stretchRect(tmpRect, image, image);
+		sprite.drawYuv(image, yuv.uPlane(), yuv.vPlane(), yuv.bt709(), yuv.fullRange(),
+				tmpRect.x, tmpRect.y, tmpRect.width, tmpRect.height);
 	}
 
 	/**

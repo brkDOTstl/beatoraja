@@ -770,7 +770,7 @@ public class Skin {
 		}
 		private final Camera camera;
 		
-		private final ShaderProgram[] shaders = new ShaderProgram[6];
+		private final ShaderProgram[] shaders = new ShaderProgram[7];
 		
 		private int current;
 		
@@ -793,6 +793,7 @@ public class Skin {
 		public static final int TYPE_FFMPEG = 3;
 		public static final int TYPE_LAYER = 4;
 		public static final int TYPE_DISTANCE_FIELD = 5;
+		public static final int TYPE_FFMPEG_YUV = 6;
 		
 		private final Color color = new Color(Color.WHITE);
 		
@@ -809,6 +810,7 @@ public class Skin {
 			shaders[TYPE_FFMPEG] = ShaderManager.getShader("ffmpeg");
 			shaders[TYPE_LAYER] = ShaderManager.getShader("layer");
 			shaders[TYPE_DISTANCE_FIELD] = ShaderManager.getShader("distance_field");
+			shaders[TYPE_FFMPEG_YUV] = ShaderManager.getShader("ffmpeg_yuv");
 
 			sprite.setShader(shaders[current]);
 			sprite.setColor(Color.WHITE);
@@ -1029,6 +1031,50 @@ public class Skin {
 			postDraw();
 		}
 
+		/**
+		 * Draws a 3-plane YUV420P video frame on the GPU using {@code glsl/ffmpeg_yuv.frag},
+		 * binding U/V planes to units 1/2, flushing, and restoring active texture unit 0.
+		 */
+		public void drawYuv(TextureRegion yPlane, Texture uPlane, Texture vPlane, boolean bt709, boolean fullRange,
+				float x, float y, float w, float h) {
+			final int prevType = this.type;
+			this.type = TYPE_FFMPEG_YUV;
+			setFilter(yPlane);
+			setFilter(uPlane);
+			setFilter(vPlane);
+			try {
+				preDraw(shader -> {
+					uPlane.bind(1);
+					vPlane.bind(2);
+					Gdx.gl.glActiveTexture(GL20.GL_TEXTURE0);
+					shader.setUniformi("u_textureU", 1);
+					shader.setUniformi("u_textureV", 2);
+					shader.setUniformf("u_yOffset", fullRange ? 0.0f : (16.0f / 255.0f));
+					shader.setUniformf("u_yScale", fullRange ? 1.0f : (255.0f / 219.0f));
+					shader.setUniformf("u_cScale", fullRange ? 1.0f : (255.0f / 224.0f));
+					if (bt709) {
+						shader.setUniformf("u_rCoeff", 1.0f, 0.0f, 1.5748f);
+						shader.setUniformf("u_gCoeff", 1.0f, -0.187324f, -0.468124f);
+						shader.setUniformf("u_bCoeff", 1.0f, 1.8556f, 0.0f);
+					} else {
+						shader.setUniformf("u_rCoeff", 1.0f, 0.0f, 1.402f);
+						shader.setUniformf("u_gCoeff", 1.0f, -0.344136f, -0.714136f);
+						shader.setUniformf("u_bCoeff", 1.0f, 1.772f, 0.0f);
+					}
+				}, true);
+				sprite.draw(yPlane, x + 0.01f, y + 0.01f, w, h);
+				// Flush immediately so U/V texture bindings on units 1/2 stay matched to this draw.
+				sprite.flush();
+			} catch (RuntimeException | Error failure) {
+				restoreAfterFailure(failure);
+				throw failure;
+			} finally {
+				Gdx.gl.glActiveTexture(GL20.GL_TEXTURE0);
+				this.type = prevType;
+			}
+			postDraw();
+		}
+
 		private void setFilter(TextureRegion image) {
 			Texture tex = image != null ? image.getTexture() : null;
 			if (tex != null) {
@@ -1039,7 +1085,7 @@ public class Skin {
 		private void setFilter(Texture image) {
 			textureWidth = image.getWidth();
 			textureHeight = image.getHeight();
-			if(type == TYPE_LINEAR || type == TYPE_FFMPEG || type == TYPE_DISTANCE_FIELD) {
+			if(type == TYPE_LINEAR || type == TYPE_FFMPEG || type == TYPE_FFMPEG_YUV || type == TYPE_DISTANCE_FIELD) {
 				if (!isRenderBatchOptEnabled()
 						|| image.getMinFilter() != TextureFilter.Linear
 						|| image.getMagFilter() != TextureFilter.Linear) {

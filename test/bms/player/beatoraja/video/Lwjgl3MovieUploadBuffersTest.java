@@ -11,11 +11,23 @@ import com.badlogic.gdx.ApplicationAdapter;
 import com.badlogic.gdx.Gdx;
 import com.badlogic.gdx.backends.lwjgl3.Lwjgl3Application;
 import com.badlogic.gdx.backends.lwjgl3.Lwjgl3ApplicationConfiguration;
+import com.badlogic.gdx.graphics.Color;
 import com.badlogic.gdx.graphics.GL20;
+import com.badlogic.gdx.graphics.GL30;
+import com.badlogic.gdx.graphics.OrthographicCamera;
 import com.badlogic.gdx.graphics.Pixmap;
 import com.badlogic.gdx.graphics.Texture;
+import com.badlogic.gdx.graphics.g2d.SpriteBatch;
+import com.badlogic.gdx.graphics.g2d.TextureRegion;
+import com.badlogic.gdx.graphics.glutils.GLOnlyTextureData;
 import com.badlogic.gdx.utils.BufferUtils;
+import org.bytedeco.ffmpeg.avutil.AVFrame;
 import org.bytedeco.javacv.Frame;
+import org.lwjgl.opengl.GL11;
+import org.lwjgl.opengl.GL21;
+import bms.player.beatoraja.ShaderManager;
+import bms.player.beatoraja.skin.Skin.SkinObjectRenderer;
+import static org.bytedeco.ffmpeg.global.avutil.*;
 
 /**
  * Real GL: a second thread keeps writing frames while the render thread uploads, changes sizes and disposes at arbitrary
@@ -85,10 +97,168 @@ public final class Lwjgl3MovieUploadBuffersTest {
         var plain = new Texture(pixmap); pixmap.dispose();
         check(pixel(framebuffer, plain, 4, 4) == 0x336699ff, "Ordinary textures upload normally afterwards");
         plain.dispose();
+        runYuvBuffersAndShaderChecks(framebuffer);
         Gdx.gl.glDeleteFramebuffer(framebuffer);
         check(Gdx.gl.glGetError() == GL20.GL_NO_ERROR, "No GL errors");
         check(uploads > 200, "Enough uploads to be meaningful: " + uploads);
         System.out.println("uploads=" + uploads + ", polls without a new frame=" + refused);
+    }
+
+    private static void runYuvBuffersAndShaderChecks(int framebuffer) throws Exception {
+        check(YuvUploadBuffers.isRgTextureSupported(), "GL_R8 / ARB_texture_rg supported on real desktop GL");
+        int yuvUploads = 0;
+        var random = new Random(17);
+        int[][] sizes = { { 66, 48 }, { 640, 360 } };
+        for (int round = 0; round < 16; round++) {
+            final int width = sizes[round % sizes.length][0];
+            final int height = sizes[round % sizes.length][1];
+            final boolean useBt709 = round % 2 != 0;
+            var yuv = new YuvUploadBuffers();
+            check(yuv.prepare(width, height) && yuv.prepare(width, height), "YUV PBOs prepared and reused");
+            Texture yTex = createR8(width, height);
+            Texture uTex = createR8(width / 2, height / 2);
+            Texture vTex = createR8(width / 2, height / 2);
+            var stop = new AtomicBoolean();
+            var error = new Throwable[1];
+            Thread writer = new Thread(() -> {
+                AVFrame av = av_frame_alloc();
+                try {
+                    av.width(width).height(height).format(AV_PIX_FMT_YUV420P);
+                    av.colorspace(useBt709 ? AVCOL_SPC_BT709 : AVCOL_SPC_BT470BG);
+                    av.color_range(AVCOL_RANGE_MPEG);
+                    check(av_frame_get_buffer(av, 32) >= 0, "Allocate YUV420P AVFrame");
+                    for (int val = 16; !stop.get() && val < 220; ) {
+                        fillYuvFrame(av, val, 128, 128);
+                        if (yuv.write(av)) val++;
+                        else Thread.onSpinWait();
+                    }
+                } catch (Throwable e) {
+                    error[0] = e;
+                } finally {
+                    av_frame_free(av);
+                }
+            });
+            writer.start();
+            int last = 0;
+            boolean[] meta = new boolean[2];
+            long until = System.nanoTime() + 8_000_000L + random.nextInt(10_000_000);
+            while (System.nanoTime() < until || last == 0) {
+                check(error[0] == null, "YUV writer: " + error[0]);
+                if (!yuv.upload(yTex, uTex, vTex, meta)) continue;
+                int yVal = redChannel(framebuffer, yTex, width - 1, height - 1);
+                int yCorner = redChannel(framebuffer, yTex, 0, 0);
+                check(yVal == yCorner && yVal >= last && yVal >= 16,
+                        "YUV PBO frame coherent & monotonic (no odd-width stride bleed): " + yCorner + "/" + yVal + " prev=" + last);
+                check(meta[0] == (round % 2 != 0) && !meta[1], "Color space metadata preserved");
+                last = yVal;
+                yuvUploads++;
+            }
+            if (round % 2 == 0) yuv.dispose(); else check(yuv.prepare(width + 2, height), "YUV resize while writing");
+            stop.set(true);
+            writer.join(5000);
+            check(!writer.isAlive() && error[0] == null, "YUV writer exited cleanly: " + error[0]);
+            yuv.dispose();
+            yTex.dispose(); uTex.dispose(); vTex.dispose();
+        }
+        check(yuvUploads > 40, "Meaningful YUV PBO uploads: " + yuvUploads);
+        check(GL11.glGetInteger(GL11.GL_UNPACK_ALIGNMENT) == 4, "GL_UNPACK_ALIGNMENT restored to 4");
+        check(GL11.glGetInteger(GL21.GL_PIXEL_UNPACK_BUFFER_BINDING) == 0, "PBO binding restored to 0");
+
+        // Verify BT.601 limited, BT.709 limited, and JPEG full-range shader color accuracy on real GL
+        var batch = new SpriteBatch();
+        var cam = new OrthographicCamera(); cam.setToOrtho(false, 64, 64);
+        batch.setProjectionMatrix(cam.combined);
+        var renderer = new SkinObjectRenderer(batch, cam);
+        Texture target = new Texture(64, 64, Pixmap.Format.RGBA8888);
+        Texture yTex = createR8(16, 16);
+        Texture uTex = createR8(8, 8);
+        Texture vTex = createR8(8, 8);
+        AVFrame av = av_frame_alloc();
+        try {
+            av.width(16).height(16).format(AV_PIX_FMT_YUV420P);
+            check(av_frame_get_buffer(av, 32) >= 0, "Allocate shader probe AVFrame");
+            var staging = org.lwjgl.system.MemoryUtil.memAlloc(YuvUploadBuffers.totalByteSize(16, 16));
+            try {
+                // 1) BT.601 limited red: Y=81, U=90, V=240 -> RGB ~= (255, 0, 0)
+                fillYuvFrame(av, 81, 90, 240);
+                YuvUploadBuffers.copyYuvPlanes(av, staging, 16, 16);
+                YuvUploadBuffers.uploadDirect(staging, 16, 16, yTex, uTex, vTex);
+                int redPx = renderYuvToPixel(framebuffer, target, batch, renderer, yTex, uTex, vTex, false, false);
+                check(((redPx >>> 24) & 255) > 240 && ((redPx >>> 16) & 255) < 15 && ((redPx >>> 8) & 255) < 15,
+                        "BT.601 limited red accuracy: 0x" + Integer.toHexString(redPx));
+
+                // 2) BT.709 limited green: Y=173, U=42, V=26 -> RGB ~= (0, 255, 0)
+                fillYuvFrame(av, 173, 42, 26);
+                YuvUploadBuffers.copyYuvPlanes(av, staging, 16, 16);
+                YuvUploadBuffers.uploadDirect(staging, 16, 16, yTex, uTex, vTex);
+                int greenPx = renderYuvToPixel(framebuffer, target, batch, renderer, yTex, uTex, vTex, true, false);
+                check(((greenPx >>> 24) & 255) < 15 && ((greenPx >>> 16) & 255) > 240 && ((greenPx >>> 8) & 255) < 15,
+                        "BT.709 limited green accuracy: 0x" + Integer.toHexString(greenPx));
+
+                // 3) Full-range JPEG white: Y=255, U=128, V=128 -> RGB ~= (255, 255, 255) (LibGDX packs vertex alpha as 254/255)
+                fillYuvFrame(av, 255, 128, 128);
+                YuvUploadBuffers.copyYuvPlanes(av, staging, 16, 16);
+                YuvUploadBuffers.uploadDirect(staging, 16, 16, yTex, uTex, vTex);
+                int whitePx = renderYuvToPixel(framebuffer, target, batch, renderer, yTex, uTex, vTex, false, true);
+                check(((whitePx >>> 24) & 255) >= 252 && ((whitePx >>> 16) & 255) >= 252 && ((whitePx >>> 8) & 255) >= 252,
+                        "JPEG full-range white accuracy: 0x" + Integer.toHexString(whitePx));
+                check(GL11.glGetInteger(GL20.GL_ACTIVE_TEXTURE) == GL20.GL_TEXTURE0, "Active texture unit restored to GL_TEXTURE0");
+            } finally {
+                org.lwjgl.system.MemoryUtil.memFree(staging);
+            }
+        } finally {
+            av_frame_free(av);
+            yTex.dispose(); uTex.dispose(); vTex.dispose(); target.dispose();
+            batch.dispose();
+            ShaderManager.dispose();
+        }
+        System.out.println("yuvUploads=" + yuvUploads + ", yuvShaderColorAccuracy=OK");
+    }
+
+    private static int renderYuvToPixel(int framebuffer, Texture target, SpriteBatch batch, SkinObjectRenderer renderer,
+            Texture yTex, Texture uTex, Texture vTex, boolean bt709, boolean fullRange) {
+        Gdx.gl.glBindFramebuffer(GL20.GL_FRAMEBUFFER, framebuffer);
+        Gdx.gl.glFramebufferTexture2D(GL20.GL_FRAMEBUFFER, GL20.GL_COLOR_ATTACHMENT0, GL20.GL_TEXTURE_2D, target.getTextureObjectHandle(), 0);
+        Gdx.gl.glViewport(0, 0, 64, 64);
+        Gdx.gl.glClearColor(0, 0, 0, 1);
+        Gdx.gl.glClear(GL20.GL_COLOR_BUFFER_BIT);
+        batch.begin();
+        renderer.setColor(Color.WHITE);
+        renderer.setBlend(0);
+        renderer.drawYuv(new TextureRegion(yTex), uTex, vTex, bt709, fullRange, 0, 0, 64, 64);
+        batch.end();
+        var p = BufferUtils.newByteBuffer(4);
+        Gdx.gl.glReadPixels(32, 32, 1, 1, GL11.GL_RGBA, GL11.GL_UNSIGNED_BYTE, p);
+        Gdx.gl.glBindFramebuffer(GL20.GL_FRAMEBUFFER, 0);
+        return p.order(ByteOrder.BIG_ENDIAN).getInt(0);
+    }
+
+    private static Texture createR8(int w, int h) {
+        Texture t = new Texture(new GLOnlyTextureData(w, h, 0, GL30.GL_R8, GL30.GL_RED, GL20.GL_UNSIGNED_BYTE));
+        t.setFilter(Texture.TextureFilter.Linear, Texture.TextureFilter.Linear);
+        t.setWrap(Texture.TextureWrap.ClampToEdge, Texture.TextureWrap.ClampToEdge);
+        return t;
+    }
+
+    private static void fillYuvFrame(AVFrame av, int yVal, int uVal, int vVal) {
+        int w = av.width(), h = av.height(), uvW = w / 2, uvH = h / 2;
+        fillPlane(av.data(0).capacity((long) av.linesize(0) * h).asByteBuffer(), av.linesize(0), w, h, (byte) yVal);
+        fillPlane(av.data(1).capacity((long) av.linesize(1) * uvH).asByteBuffer(), av.linesize(1), uvW, uvH, (byte) uVal);
+        fillPlane(av.data(2).capacity((long) av.linesize(2) * uvH).asByteBuffer(), av.linesize(2), uvW, uvH, (byte) vVal);
+    }
+
+    private static void fillPlane(ByteBuffer buf, int stride, int rowBytes, int rows, byte value) {
+        for (int y = 0; y < rows; y++) {
+            int row = y * stride;
+            for (int x = 0; x < stride; x++) {
+                buf.put(row + x, x < rowBytes ? value : (byte) 0xFF);
+            }
+        }
+    }
+
+    private static int redChannel(int framebuffer, Texture texture, int x, int y) {
+        int px = pixel(framebuffer, texture, x, y);
+        return (px >>> 24) & 255;
     }
 
     private static Frame frame(int width, int height, boolean padded) {

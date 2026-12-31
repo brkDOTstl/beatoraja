@@ -15,16 +15,22 @@ import java.util.concurrent.LinkedBlockingDeque;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 
+import org.bytedeco.ffmpeg.avutil.AVFrame;
 import org.bytedeco.javacv.FFmpegFrameGrabber;
 import org.bytedeco.javacv.Frame;
 import org.bytedeco.javacv.FrameGrabber.ImageMode;
 import org.bytedeco.javacv.FrameGrabber.Exception;
+import org.lwjgl.system.MemoryUtil;
 
 import com.badlogic.gdx.Gdx;
+import com.badlogic.gdx.graphics.GL20;
+import com.badlogic.gdx.graphics.GL30;
 import com.badlogic.gdx.graphics.Pixmap;
 import com.badlogic.gdx.graphics.Texture;
+import com.badlogic.gdx.graphics.glutils.GLOnlyTextureData;
 import com.badlogic.gdx.utils.GdxRuntimeException;
 
+import bms.player.beatoraja.ShaderManager;
 import bms.player.beatoraja.song.SeekableSongResource;
 import bms.player.beatoraja.song.SongResource;
 import bms.player.beatoraja.song.SongResources;
@@ -35,6 +41,19 @@ import bms.player.beatoraja.song.SongResources;
  * @author exch
  */
 public class FFmpegProcessor implements VideoProcessor {
+	public static final String YUV_SHADER_PROPERTY = "beatoraja.video.yuvShader";
+
+	/** Explicit per-frame upload route counts for benchmark/review verification. */
+	public record UploadRouteStats(long yuvPboUploads, long yuvDirectUploads, long bgraPboUploads, long pixmapUploads) {
+		public long totalUploads() {
+			return yuvPboUploads + yuvDirectUploads + bgraPboUploads + pixmapUploads;
+		}
+	}
+
+	public static boolean isYuvShaderEnabled() {
+		return Boolean.parseBoolean(System.getProperty(YUV_SHADER_PROPERTY, "true"));
+	}
+
 	/** Hard upper bound for in-memory buffering of compressed/non-seekable archived videos. */
 	static final long MAX_BUFFERED_ARCHIVE_MOVIE_BYTES = 256L * 1024 * 1024;
 	private static volatile long maxBufferedArchiveMovieBytes = MAX_BUFFERED_ARCHIVE_MOVIE_BYTES;
@@ -58,13 +77,18 @@ public class FFmpegProcessor implements VideoProcessor {
 	}
 
 	/**
-	 * 現在表示中のフレームのTexture
+	 * 現在表示中のフレームのTexture (YUV420P 経路では Y 平面テクスチャ)
 	 */
 	private volatile Texture showingtex;
+	private volatile Texture showingUTex;
+	private volatile Texture showingVTex;
+	private volatile YuvFrame showingYuvFrame;
 	/**
 	 * 動画のフレーム表示率(1/n)
 	 */
 	private int fpsd = 1;
+	/** Only multi-plane YUV consumers (such as BGAProcessor) opt into 3-plane YUV420P output. */
+	private final boolean allowYuvOutput;
 	/**
 	 * 動画再生用スレッド
 	 */
@@ -72,6 +96,12 @@ public class FFmpegProcessor implements VideoProcessor {
 	private final Object pixmapLock = new Object();
 	/** 使える環境では、最初のフレーム以降を Pixmap の代わりにここへ書く。 / Where available, frames after the first are written here instead of the Pixmap. */
 	private final MovieUploadBuffers uploadBuffers = new MovieUploadBuffers();
+	private final YuvUploadBuffers yuvUploadBuffers = new YuvUploadBuffers();
+	private volatile boolean yuvGlUnsupported;
+	private volatile long yuvPboUploads;
+	private volatile long yuvDirectUploads;
+	private volatile long bgraPboUploads;
+	private volatile long pixmapUploads;
 
 	private volatile long time;
 	/**
@@ -80,7 +110,16 @@ public class FFmpegProcessor implements VideoProcessor {
 	private volatile ProcessorStatus processorStatus = ProcessorStatus.TEXTURE_INACTIVE;
 
 	public FFmpegProcessor(int fpsd) {
+		this(fpsd, false);
+	}
+
+	/**
+	 * @param fpsd frame skip divisor
+	 * @param allowYuvOutput {@code true} only when the caller renders {@link #getYuvFrame(long)} via the 3-plane YUV shader
+	 */
+	public FFmpegProcessor(int fpsd, boolean allowYuvOutput) {
 		this.fpsd = fpsd;
+		this.allowYuvOutput = allowYuvOutput;
 	}
 
 	public void create(String filepath) {
@@ -106,6 +145,20 @@ public class FFmpegProcessor implements VideoProcessor {
 			return null;
 		}
 	}
+
+	@Override
+	public YuvFrame getYuvFrame(long time) {
+		this.time = time;
+		MovieSeekThread worker = movieseek;
+		if (worker != null && time * 1000 >= worker.wakeAtMicros) {
+			worker.signalPlaybackUpdate();
+		}
+		return processorStatus == ProcessorStatus.TEXTURE_ACTIVE ? showingYuvFrame : null;
+	}
+
+	public UploadRouteStats getUploadRouteStats() {
+		return new UploadRouteStats(yuvPboUploads, yuvDirectUploads, bgraPboUploads, pixmapUploads);
+	}
 	
 	public void play(long time, boolean loop) {
 		MovieSeekThread worker = movieseek;
@@ -122,7 +175,9 @@ public class FFmpegProcessor implements VideoProcessor {
 	@Override
 	public void dispose() {
 		MovieSeekThread worker;
-		Texture retired;
+		Texture retiredY;
+		Texture retiredU;
+		Texture retiredV;
 		boolean inFlight;
 		synchronized (pixmapLock) {
 			if (processorStatus == ProcessorStatus.DISPOSED) return;
@@ -131,12 +186,22 @@ public class FFmpegProcessor implements VideoProcessor {
 			movieseek = null;
 			// An in-flight GL upload owns the texture and upload buffers until its finally block.
 			inFlight = worker != null && worker.uploadInProgress;
-			retired = inFlight ? null : showingtex;
+			retiredY = inFlight ? null : showingtex;
+			retiredU = inFlight ? null : showingUTex;
+			retiredV = inFlight ? null : showingVTex;
 			showingtex = null;
+			showingUTex = null;
+			showingVTex = null;
+			showingYuvFrame = null;
 		}
 		if (worker != null) worker.exec(Command.HALT);
-		if (retired != null) retired.dispose();
-		if (!inFlight) uploadBuffers.dispose();
+		if (retiredY != null) retiredY.dispose();
+		if (retiredU != null) retiredU.dispose();
+		if (retiredV != null) retiredV.dispose();
+		if (!inFlight) {
+			uploadBuffers.dispose();
+			yuvUploadBuffers.dispose();
+		}
 	}
 
 	/** Returns the compressed movie bytes currently retained for stream-backed decoding. */
@@ -170,11 +235,29 @@ public class FFmpegProcessor implements VideoProcessor {
 			setVideoFrameNumber = method;
 		}
 
+		private static final class YuvStaging {
+			final ByteBuffer buffer;
+			final int width;
+			final int height;
+			boolean bt709;
+			boolean fullRange;
+
+			YuvStaging(int width, int height) {
+				this.width = width;
+				this.height = height;
+				this.buffer = MemoryUtil.memAlloc(YuvUploadBuffers.totalByteSize(width, height));
+			}
+
+			void free() {
+				MemoryUtil.memFree(buffer);
+			}
+		}
+
 		/**
 		 * ffmpegアクセサ
 		 */
 		private FFmpegFrameGrabber grabber;
-		private BgrFrameConverter converter = new BgrFrameConverter(4);
+		private BgrFrameConverter converter;
 		/**
 		 * コマンドキュー
 		 */
@@ -196,12 +279,18 @@ public class FFmpegProcessor implements VideoProcessor {
 		private Pixmap writePixmap;
 		private Pixmap pixmap;
 		private Pixmap uploadPixmap;
+		private YuvStaging writeYuv;
+		private YuvStaging readyYuv;
+		private YuvStaging uploadYuv;
 		private boolean uploadPending;
 		private boolean uploadInProgress;
 		private boolean invalidateUpload;
 		private boolean buffersClosed;
 		/** 最新のフレームが pixmap にある(false なら uploadBuffers)。 / The newest frame is in pixmap, not in uploadBuffers. */
 		private boolean pixmapFresh;
+		private boolean yuvModePending;
+		private boolean yuvStagingFresh;
+		private final boolean[] yuvColorMeta = new boolean[2];
 		private volatile byte[] movieBytes;
 		private volatile boolean usingDirectSlice;
 		private File movieFile;
@@ -267,13 +356,26 @@ public class FFmpegProcessor implements VideoProcessor {
 								commands.offerLast(Command.LOOP);
 							}
 						} else {
-							phase = "convert";
-							Frame converted = converter.convert(frame);
-							try {
-								phase = "pixmap-copy";
-								publishFrame(converted);
-							} catch (Throwable e) {
-								throw new GdxRuntimeException("Couldn't load pixmap from image data", e);
+							AVFrame rawAv = frame.opaque instanceof AVFrame av ? av : null;
+							if (allowYuvOutput && isYuvShaderEnabled() && !yuvGlUnsupported && YuvUploadBuffers.isYuv420pCandidate(rawAv)) {
+								try {
+									phase = "yuv-copy";
+									publishYuvFrame(rawAv);
+								} catch (Throwable e) {
+									throw new GdxRuntimeException("Couldn't stage YUV420P frame", e);
+								}
+							} else {
+								phase = "convert";
+								if (converter == null) {
+									converter = new BgrFrameConverter(4);
+								}
+								Frame converted = converter.convert(frame);
+								try {
+									phase = "pixmap-copy";
+									publishFrame(converted);
+								} catch (Throwable e) {
+									throw new GdxRuntimeException("Couldn't load pixmap from image data", e);
+								}
 							}
 						}
 					} else {
@@ -333,6 +435,8 @@ public class FFmpegProcessor implements VideoProcessor {
 						Logger.getGlobal().info("動画リソースの開放 : " + resource.displayPath()
 								+ " reason=" + exitReason + " phase=" + phase + " lastCommand=" + lastCommand
 								+ " frameCount=" + framecount + " uploads=" + uploadCount + " restarts=" + restartCount
+								+ " routes=[yuvPbo=" + yuvPboUploads + ",yuvDirect=" + yuvDirectUploads
+								+ ",bgraPbo=" + bgraPboUploads + ",pixmap=" + pixmapUploads + "]"
 								+ " waitMillis=" + waitMillis + " haltRequested=" + haltRequested + " cleanupFailed=" + cleanupFailed);
 					}
 				}
@@ -355,6 +459,54 @@ public class FFmpegProcessor implements VideoProcessor {
 
 		private synchronized void signalPlaybackUpdate() {
 			notifyAll();
+		}
+
+		void publishYuvFrame(AVFrame raw) {
+			final int frameW = raw.width();
+			final int frameH = raw.height();
+			final boolean buffered = yuvUploadBuffers.write(raw);
+			if (buffered) {
+				if (writeYuv != null) {
+					writeYuv.free();
+					writeYuv = null;
+				}
+			} else {
+				if (writeYuv == null) {
+					synchronized (pixmapLock) {
+						writeYuv = uploadYuv;
+						uploadYuv = null;
+					}
+				}
+				if (writeYuv != null && (writeYuv.width != frameW || writeYuv.height != frameH)) {
+					writeYuv.free();
+					writeYuv = null;
+				}
+				if (writeYuv == null) {
+					writeYuv = new YuvStaging(frameW, frameH);
+				}
+				YuvUploadBuffers.copyYuvPlanes(raw, writeYuv.buffer, frameW, frameH);
+				writeYuv.bt709 = YuvUploadBuffers.isBt709(raw);
+				writeYuv.fullRange = YuvUploadBuffers.isFullRange(raw);
+			}
+			boolean post;
+			synchronized (pixmapLock) {
+				if (processorStatus == ProcessorStatus.DISPOSED || uploadFailure != null) return;
+				uploadBuffers.discardReady();
+				pixmapFresh = false;
+				yuvModePending = true;
+				if (!buffered) {
+					YuvStaging previous = readyYuv;
+					readyYuv = writeYuv;
+					writeYuv = previous;
+					yuvUploadBuffers.discardReady();
+					yuvStagingFresh = true;
+				} else {
+					yuvStagingFresh = false;
+				}
+				post = !uploadPending && !uploadInProgress;
+				uploadPending = true;
+			}
+			if (post) Gdx.app.postRunnable(this::uploadLatestFrame);
 		}
 
 		void publishFrame(Frame frame) {
@@ -384,6 +536,9 @@ public class FFmpegProcessor implements VideoProcessor {
 			boolean post;
 			synchronized (pixmapLock) {
 				if (processorStatus == ProcessorStatus.DISPOSED || uploadFailure != null) return;
+				yuvUploadBuffers.discardReady();
+				yuvModePending = false;
+				yuvStagingFresh = false;
 				if (!buffered) {
 					Pixmap previous = pixmap;
 					pixmap = writePixmap;
@@ -403,12 +558,16 @@ public class FFmpegProcessor implements VideoProcessor {
 		// uploaded is held in a render-thread local, never in one of these slots.
 		void closePixmaps() {
 			Pixmap ready, spare;
+			YuvStaging yuvReady, yuvSpare;
 			synchronized (pixmapLock) {
 				buffersClosed = true;
 				uploadPending = false;
 				ready = pixmap;
 				spare = uploadPixmap;
 				pixmap = uploadPixmap = null;
+				yuvReady = readyYuv;
+				yuvSpare = uploadYuv;
+				readyYuv = uploadYuv = null;
 				if (processorStatus != ProcessorStatus.DISPOSED) processorStatus = ProcessorStatus.TEXTURE_INACTIVE;
 			}
 			if (ready != null) ready.dispose();
@@ -417,49 +576,175 @@ public class FFmpegProcessor implements VideoProcessor {
 				writePixmap.dispose();
 				writePixmap = null;
 			}
+			if (yuvReady != null) yuvReady.free();
+			if (yuvSpare != null) yuvSpare.free();
+			if (writeYuv != null) {
+				writeYuv.free();
+				writeYuv = null;
+			}
+		}
+
+		private static Texture createR8Texture(int width, int height) {
+			Texture tex = new Texture(new GLOnlyTextureData(width, height, 0, GL30.GL_R8, GL30.GL_RED, GL20.GL_UNSIGNED_BYTE));
+			tex.setFilter(Texture.TextureFilter.Linear, Texture.TextureFilter.Linear);
+			tex.setWrap(Texture.TextureWrap.ClampToEdge, Texture.TextureWrap.ClampToEdge);
+			return tex;
+		}
+
+		private static Pixmap convertYuvStagingToBgraPixmap(YuvStaging yuv) {
+			int w = yuv.width;
+			int h = yuv.height;
+			int uvW = w / 2;
+			int ySize = w * h;
+			int uvSize = uvW * (h / 2);
+			Pixmap pixmap = new Pixmap(w, h, Pixmap.Format.RGBA8888);
+			ByteBuffer dst = pixmap.getPixels();
+			ByteBuffer src = yuv.buffer;
+			float yOffset = yuv.fullRange ? 0.0f : (16.0f / 255.0f);
+			float yScale = yuv.fullRange ? 1.0f : (255.0f / 219.0f);
+			float cScale = yuv.fullRange ? 1.0f : (255.0f / 224.0f);
+			for (int row = 0; row < h; row++) {
+				int uvRow = (row >> 1) * uvW;
+				for (int col = 0; col < w; col++) {
+					float y = (((src.get(row * w + col) & 0xFF) / 255.0f) - yOffset) * yScale;
+					float u = (((src.get(ySize + uvRow + (col >> 1)) & 0xFF) / 255.0f) - (128.0f / 255.0f)) * cScale;
+					float v = (((src.get(ySize + uvSize + uvRow + (col >> 1)) & 0xFF) / 255.0f) - (128.0f / 255.0f)) * cScale;
+					float r = Math.max(0.0f, Math.min(1.0f, y + (yuv.bt709 ? 1.5748f : 1.402f) * v));
+					float g = Math.max(0.0f, Math.min(1.0f, y - (yuv.bt709 ? 0.187324f : 0.344136f) * u - (yuv.bt709 ? 0.468124f : 0.714136f) * v));
+					float b = Math.max(0.0f, Math.min(1.0f, y + (yuv.bt709 ? 1.8556f : 1.772f) * u));
+					int out = (row * w + col) * 4;
+					// Match TYPE_FFMPEG BGRA byte order so single-texture fallback draws identically.
+					dst.put(out, (byte) Math.round(b * 255.0f));
+					dst.put(out + 1, (byte) Math.round(g * 255.0f));
+					dst.put(out + 2, (byte) Math.round(r * 255.0f));
+					dst.put(out + 3, (byte) 255);
+				}
+			}
+			dst.position(0);
+			dst.limit(w * h * 4);
+			return pixmap;
 		}
 
 		private void uploadLatestFrame() {
 			final Pixmap frame;
+			final YuvStaging yuvFrame;
+			final boolean useYuv;
+			final boolean useYuvStaging;
 			final boolean usePixmap;
 			Texture texture;
+			Texture uTex;
+			Texture vTex;
 			synchronized (pixmapLock) {
 				if (!uploadPending || processorStatus == ProcessorStatus.DISPOSED || uploadFailure != null) return;
 				uploadPending = false;
 				uploadInProgress = true;
 				invalidateUpload = false;
-				usePixmap = pixmapFresh;
-				if (usePixmap) {
+				useYuv = yuvModePending;
+				useYuvStaging = useYuv && yuvStagingFresh;
+				usePixmap = !useYuv && pixmapFresh;
+				if (useYuvStaging) {
+					yuvFrame = readyYuv;
+					readyYuv = uploadYuv;
+					uploadYuv = null;
+					yuvStagingFresh = false;
+					frame = null;
+				} else if (usePixmap) {
 					frame = pixmap;
 					pixmap = uploadPixmap;
 					uploadPixmap = null;
 					pixmapFresh = false;
+					yuvFrame = null;
 				} else {
 					frame = null;
+					yuvFrame = null;
 				}
 				texture = showingtex;
+				uTex = showingUTex;
+				vTex = showingVTex;
 			}
 			boolean post;
 			boolean uploaded = false;
 			boolean pboPrepared = false;
+			boolean yuvPboPrepared = false;
+			boolean uploadedYuvPbo = false;
+			boolean uploadedYuvDirect = false;
+			boolean uploadedBgraPbo = false;
+			boolean uploadedPixmap = false;
+			boolean bt709 = false;
+			boolean fullRange = false;
 			try {
-				if (usePixmap) {
-					if (frame != null) {
-						preparePixmapForDraw(frame);
-						if (texture != null && texture.getWidth() == frame.getWidth() && texture.getHeight() == frame.getHeight()) {
-							texture.draw(frame, 0, 0);
-						} else {
-							if (texture != null) {
-								texture.dispose();
-								texture = null;
+				if (useYuv) {
+					if (!YuvUploadBuffers.isRgTextureSupported() || ShaderManager.getShader("ffmpeg_yuv") == null) {
+						yuvGlUnsupported = true;
+						if (yuvFrame != null) {
+							// Ancient GL2 / headless mock GL fallback: convert staged YUV420P frame 0 directly to RGBA Pixmap
+							// so frame 0 is never dropped while subsequent frames take the BGRA converter path.
+							Pixmap fallbackPixmap = convertYuvStagingToBgraPixmap(yuvFrame);
+							try {
+								if (texture != null) { texture.dispose(); texture = null; }
+								if (uTex != null) { uTex.dispose(); uTex = null; }
+								if (vTex != null) { vTex.dispose(); vTex = null; }
+								texture = new Texture(fallbackPixmap);
+								uploaded = true;
+								uploadedPixmap = true;
+							} finally {
+								fallbackPixmap.dispose();
 							}
-							texture = new Texture(frame);
 						}
+					} else if (useYuvStaging) {
+						if (yuvFrame != null) {
+							int w = yuvFrame.width;
+							int h = yuvFrame.height;
+							if (texture == null || uTex == null || vTex == null
+									|| texture.getWidth() != w || texture.getHeight() != h) {
+								if (texture != null) { texture.dispose(); texture = null; }
+								if (uTex != null) { uTex.dispose(); uTex = null; }
+								if (vTex != null) { vTex.dispose(); vTex = null; }
+								texture = createR8Texture(w, h);
+								uTex = createR8Texture(w / 2, h / 2);
+								vTex = createR8Texture(w / 2, h / 2);
+							}
+							YuvUploadBuffers.uploadDirect(yuvFrame.buffer, w, h, texture, uTex, vTex);
+							bt709 = yuvFrame.bt709;
+							fullRange = yuvFrame.fullRange;
+							uploaded = true;
+							uploadedYuvDirect = true;
+							yuvPboPrepared = yuvUploadBuffers.prepare(w, h);
+						}
+					} else if (texture != null && uTex != null && vTex != null
+							&& yuvUploadBuffers.upload(texture, uTex, vTex, yuvColorMeta)) {
+						bt709 = yuvColorMeta[0];
+						fullRange = yuvColorMeta[1];
 						uploaded = true;
-						pboPrepared = uploadBuffers.prepare(frame.getWidth(), frame.getHeight());
+						uploadedYuvPbo = true;
 					}
-				} else if (texture != null && uploadBuffers.upload(texture)) {
-					uploaded = true;
+				} else {
+					if (uTex != null || vTex != null) {
+						if (texture != null) { texture.dispose(); texture = null; }
+						if (uTex != null) { uTex.dispose(); uTex = null; }
+						if (vTex != null) { vTex.dispose(); vTex = null; }
+						yuvUploadBuffers.reset();
+					}
+					if (usePixmap) {
+						if (frame != null) {
+							preparePixmapForDraw(frame);
+							if (texture != null && texture.getWidth() == frame.getWidth() && texture.getHeight() == frame.getHeight()) {
+								texture.draw(frame, 0, 0);
+							} else {
+								if (texture != null) {
+									texture.dispose();
+									texture = null;
+								}
+								texture = new Texture(frame);
+							}
+							uploaded = true;
+							uploadedPixmap = true;
+							pboPrepared = uploadBuffers.prepare(frame.getWidth(), frame.getHeight());
+						}
+					} else if (texture != null && uploadBuffers.upload(texture)) {
+						uploaded = true;
+						uploadedBgraPbo = true;
+					}
 				}
 			} catch (Throwable e) {
 				// 描画スレッドで投げ直すとゲームごと終了するので、この動画だけを止める。 / Rethrowing on the render thread would end the game.
@@ -467,31 +752,62 @@ public class FFmpegProcessor implements VideoProcessor {
 				logFailure("texture-upload", e);
 				exec(Command.HALT);
 			} finally {
-				boolean disposed, releaseFrame;
+				boolean disposed, releaseFrame, releaseYuv;
 				Pixmap extraSpare = null;
+				YuvStaging extraSpareYuv = null;
 				synchronized (pixmapLock) {
 					uploadInProgress = false;
 					disposed = processorStatus == ProcessorStatus.DISPOSED;
 					releaseFrame = frame != null && (disposed || buffersClosed || uploadFailure != null || pboPrepared);
-					if (!disposed) showingtex = texture;
+					releaseYuv = yuvFrame != null && (disposed || buffersClosed || uploadFailure != null || yuvPboPrepared || yuvGlUnsupported);
+					if (!disposed) {
+						showingtex = texture;
+						showingUTex = uTex;
+						showingVTex = vTex;
+						if (useYuv && !yuvGlUnsupported && uploaded && texture != null && uTex != null && vTex != null) {
+							YuvFrame current = showingYuvFrame;
+							if (current == null || current.yPlane() != texture || current.uPlane() != uTex
+									|| current.vPlane() != vTex || current.bt709() != bt709 || current.fullRange() != fullRange) {
+								showingYuvFrame = new YuvFrame(texture, uTex, vTex, bt709, fullRange);
+							}
+						} else if (!useYuv || yuvGlUnsupported) {
+							showingYuvFrame = null;
+						}
+					}
 					if (pboPrepared && !pixmapFresh && pixmap != null) {
 						extraSpare = pixmap;
 						pixmap = null;
 					}
+					if (yuvPboPrepared && !yuvStagingFresh && readyYuv != null) {
+						extraSpareYuv = readyYuv;
+						readyYuv = null;
+					}
 					if (frame != null && !releaseFrame) {
 						uploadPixmap = frame;
+					}
+					if (yuvFrame != null && !releaseYuv) {
+						uploadYuv = yuvFrame;
 					}
 					if (uploaded && !disposed && !buffersClosed && uploadFailure == null) {
 						if (!invalidateUpload) processorStatus = ProcessorStatus.TEXTURE_ACTIVE;
 						uploadCount++;
+						if (uploadedYuvPbo) yuvPboUploads++;
+						else if (uploadedYuvDirect) yuvDirectUploads++;
+						else if (uploadedBgraPbo) bgraPboUploads++;
+						else if (uploadedPixmap) pixmapUploads++;
 					}
 					post = !disposed && !buffersClosed && uploadFailure == null && uploadPending;
 				}
 				if (releaseFrame) frame.dispose();
 				if (extraSpare != null) extraSpare.dispose();
+				if (releaseYuv) yuvFrame.free();
+				if (extraSpareYuv != null) extraSpareYuv.free();
 				if (disposed) {
 					if (texture != null) texture.dispose();
+					if (uTex != null) uTex.dispose();
+					if (vTex != null) vTex.dispose();
 					uploadBuffers.dispose();
+					yuvUploadBuffers.dispose();
 				}
 			}
 			if (post) Gdx.app.postRunnable(this::uploadLatestFrame);

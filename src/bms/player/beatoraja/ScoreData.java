@@ -156,6 +156,8 @@ public final class ScoreData implements Validatable {
 
 	private transient int[][] arrangementPattern;
 
+	private String replayFile;
+
 	public ScoreData() {
 		this(Mode.BEAT_7K);
 	}
@@ -558,6 +560,14 @@ public final class ScoreData implements Validatable {
 
 	public void setSkin(String skin) {
 		this.skin = skin;
+	}
+
+	public String getReplayFile() {
+		return replayFile;
+	}
+
+	public void setReplayFile(String replayFile) {
+		this.replayFile = replayFile;
 	}
 
 	public String getGhost() {

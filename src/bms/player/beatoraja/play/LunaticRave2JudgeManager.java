@@ -323,7 +323,8 @@ final class LunaticRave2JudgeManager extends AbstractJudgeManager {
 			Note note = state.scorableNotes[state.nextNote];
 			long noteUs = state.scorableNoteTimes[state.nextNote];
 			long earlyMs = noteUs / 1_000 - inputMs;
-			if (!chained && rules.isLate(inputMs, noteUs, note instanceof LongNote)) {
+			boolean longNoteHead = !chained && note instanceof LongNote;
+			if (rules.isLate(inputMs, noteUs, longNoteHead)) {
 				state.nextNote++;
 				updateMicro(state, note, nowUs, 4, noteUs - inputMs * 1_000, true);
 				return;

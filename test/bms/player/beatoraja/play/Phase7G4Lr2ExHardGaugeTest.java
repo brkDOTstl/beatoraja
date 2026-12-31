@@ -208,7 +208,9 @@ public final class Phase7G4Lr2ExHardGaugeTest {
             checkDouble(0.2, rules.gaugeChanges(NORMAL, 2000)[0], "LR2 NORMAL unchanged");
             checkDouble(0.24, rules.gaugeChanges(EASY, 2000)[0], "LR2 EASY unchanged");
             checkDouble(-10.0, rules.gaugeChanges(HARD, 2000)[4], "LR2 HARD unchanged");
-            check(rules.gaugeChanges(HAZARD, 2000) == null, "LR2 HAZARD remains standardGauge");
+            check(Arrays.equals(rules.gaugeChanges(HAZARD, 2000), new double[]{0, 0, 0, -100, -100, 0}),
+                    "LR2 HAZARD uses OpenLR2 hazard gauge");
+            check(rules.gaugeChanges(ASSISTEASY, 2000) == null, "LR2 ASSISTEASY remains standardGauge");
         }
     }
 

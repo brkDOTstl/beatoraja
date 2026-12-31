@@ -807,6 +807,8 @@ public class SQLiteSongDatabaseAccessor extends SQLiteDatabaseAccessor implement
 			// Execute all CREATE TEMP DDL before starting any transaction.
 			if (sources != null) {
 				stmt.execute("CREATE TEMP TABLE IF NOT EXISTS primary_rules (sha256 TEXT PRIMARY KEY, rule TEXT NOT NULL, mode INTEGER)");
+				String modeCondition = "COALESCE(r.mode, CASE WHEN EXISTS (SELECT 1 FROM main.song c WHERE c.sha256 = s.sha256 AND (c.feature & "
+						+ SongData.FEATURE_UNDEFINEDLN + ") != 0) THEN " + lnmode + " ELSE 0 END)";
 				var scores = new ArrayList<String>();
 				var logs = new ArrayList<String>();
 				for (int i = 0; i < sources.size(); i++) {
@@ -814,8 +816,7 @@ public class SQLiteSongDatabaseAccessor extends SQLiteDatabaseAccessor implement
 					String scoreSchema = i == 0 ? "scoredb" : "rule_score" + i;
 					String logSchema = i == 0 ? "scorelogdb" : "rule_log" + i;
 					String filter = " JOIN primary_rules r ON r.sha256 = s.sha256 AND r.rule = '" + source.rule().replace("'", "''")
-							+ "' WHERE s.mode = COALESCE(r.mode, CASE WHEN EXISTS (SELECT 1 FROM main.song c WHERE c.sha256 = s.sha256 AND (c.feature & "
-							+ SongData.FEATURE_UNDEFINEDLN + ") != 0) THEN " + lnmode + " ELSE 0 END)";
+							+ "' WHERE s.mode = " + modeCondition;
 					String ex = "(s.epg * 2 + s.lpg * 2 + s.egr + s.lgr)";
 					String nativeJoin = source.rule().equals("beatoraja") ? "" : " LEFT JOIN " + scoreSchema + ".native_score n ON n.sha256 = s.sha256 AND n.mode = s.mode";
 					String points = source.rule().equals("beatoraja") ? ex : "COALESCE(n.native_score, " + ex + ")";
@@ -1702,7 +1703,7 @@ public class SQLiteSongDatabaseAccessor extends SQLiteDatabaseAccessor implement
 							}
 							continue;
 						}
-						String filename = child.getFileName().toString().toLowerCase();
+						String filename = child.getFileName().toString().toLowerCase(Locale.ROOT);
 						if (!txt && filename.endsWith(".txt")) {
 							txt = true;
 						}
@@ -1785,7 +1786,7 @@ public class SQLiteSongDatabaseAccessor extends SQLiteDatabaseAccessor implement
 
 					BMSModel model;
 					try {
-						if (pathname.toLowerCase().endsWith(".bmson")) {
+						if (pathname.toLowerCase(Locale.ROOT).endsWith(".bmson")) {
 							if (bmsondecoder == null) {
 								bmsondecoder = new BMSONDecoder(BMSModel.LNTYPE_LONGNOTE);
 							}
@@ -1887,8 +1888,8 @@ public class SQLiteSongDatabaseAccessor extends SQLiteDatabaseAccessor implement
 				if (song.getDifficulty() != 0) {
 					return;
 				}
-				String fullTitle = (song.getTitle() + song.getSubtitle()).toLowerCase();
-				String diffName = song.getSubtitle().toLowerCase();
+				String fullTitle = (song.getTitle() + song.getSubtitle()).toLowerCase(Locale.ROOT);
+				String diffName = song.getSubtitle().toLowerCase(Locale.ROOT);
 				if (diffName.contains("beginner")) song.setDifficulty(1);
 				else if (diffName.contains("normal")) song.setDifficulty(2);
 				else if (diffName.contains("hyper")) song.setDifficulty(3);
@@ -2289,8 +2290,8 @@ public class SQLiteSongDatabaseAccessor extends SQLiteDatabaseAccessor implement
 				final SongData sd = decoded.song();
 				if (sd.getNotes() != 0 || model.getWavList().length != 0) {
 					if (sd.getDifficulty() == 0) {
-						final String fulltitle = (sd.getTitle() + sd.getSubtitle()).toLowerCase();
-						final String diffname = (sd.getSubtitle()).toLowerCase();
+						final String fulltitle = (sd.getTitle() + sd.getSubtitle()).toLowerCase(Locale.ROOT);
+						final String diffname = (sd.getSubtitle()).toLowerCase(Locale.ROOT);
 						if (diffname.contains("beginner")) {
 							sd.setDifficulty(1);
 						} else if (diffname.contains("normal")) {

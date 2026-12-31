@@ -128,6 +128,10 @@ public abstract class AbstractJudgeManager {
 	private KeyPressLog keyPressLog;
 	/** 処理中の押下のレーン。押下で出た判定を打鍵ログに付けるのに使う / Lane of the press being processed, for tagging its judgement */
 	private int pendingPressLane = -1;
+	/** 処理中の押下のレーン。その押下の最初の判定だけを自動調整に数える / Lane of the press being processed; only its first judgment feeds auto adjust */
+	private int adjustPressLane = -1;
+	/** ノーツ表示タイミングの自動調整。使わないときは null / Notes display timing auto adjust, or null */
+	private NotesDisplayTimingAutoAdjuster timingAdjuster;
 	private int pendingPressJudge = KeyPressLog.JUDGE_NONE;
 	private long pendingPressFast;
 	private final AutoJudgeCalibrator autoJudgeCalibrator = new AutoJudgeCalibrator();
@@ -223,6 +227,12 @@ public abstract class AbstractJudgeManager {
 			keyPressLog.configure(players, offsets);
 		}
 		pendingPressLane = -1;
+		adjustPressLane = -1;
+		final PlayerConfig displayConfig = resource.getPlayerConfig();
+		final BMSPlayerMode.Mode playMode = resource.getPlayMode() != null ? resource.getPlayMode().mode : null;
+		timingAdjuster = !isHeadless() && displayConfig != null && displayConfig.isNotesDisplayTimingAutoAdjust()
+				&& (playMode == BMSPlayerMode.Mode.PLAY || playMode == BMSPlayerMode.Mode.PRACTICE)
+				? new NotesDisplayTimingAutoAdjuster(displayConfig) : null;
 		final int judgerank = usesChartJudgeRank() ? model.getJudgerank() : 100;
 		final PlayerConfig config = resource.getScoringConfig();
 		final int[] keyJudgeWindowRate = usesChartJudgeRank() && config.isCustomJudge()
@@ -357,12 +367,14 @@ public abstract class AbstractJudgeManager {
 	/** 入力イベントの処理前に呼ぶ / Call before processing an input event */
 	final void beginKeyLog(int key, boolean pressed) {
 		pendingPressLane = keyPressLog != null && pressed ? laneOfKey(key) : -1;
+		adjustPressLane = pressed ? laneOfKey(key) : -1;
 		pendingPressJudge = KeyPressLog.JUDGE_NONE;
 		pendingPressFast = 0;
 	}
 
 	/** 入力イベントの処理後に呼ぶ / Call after processing an input event */
 	final void endKeyLog(int key, long pmtime, boolean pressed) {
+		adjustPressLane = -1;
 		if (keyPressLog == null) {
 			return;
 		}
@@ -558,11 +570,15 @@ public abstract class AbstractJudgeManager {
 		}
 
 		if (calibrate) {
-			applyAutoJudgeCalibration(judge, mfast);
+			applyAutoJudgeCalibration(judge, mfast, state, n, side2P != null);
 		}
 	}
 
 	protected void applyAutoJudgeCalibration(int judge, long mfast) {
+		applyAutoJudgeCalibration(judge, mfast, null, null, false);
+	}
+
+	private void applyAutoJudgeCalibration(int judge, long mfast, LaneState state, Note n, boolean isSide2P) {
 		if (isHeadless()) {
 			return;
 		}
@@ -573,11 +589,13 @@ public abstract class AbstractJudgeManager {
 				final int calMode = player.getAutoJudgeCalibrationMode();
 				autoJudgeCalibrator.useMode(calMode);
 				if (calMode == PlayerConfig.AUTO_JUDGE_CALIBRATION_BEATORAJA) {
-					if (judge <= 2 && mfast >= -150000 && mfast <= 150000) {
-						final int next = player.getJudgetiming()
-								- (int) ((mfast >= 0 ? mfast + 15000 : mfast - 15000) / 30000);
-						player.setJudgetiming(Math.max(PlayerConfig.JUDGETIMING_MIN,
-								Math.min(PlayerConfig.JUDGETIMING_MAX, next)));
+					// ノーツ表示タイミングの自動調整は、1P が押したときの最初の判定だけを数える。LN の終端(BSS 終端を含む)と BATTLE の 2P は数えない。
+					// Auto adjust counts only the first judgment of a 1P press: never LN ends (BSS ends included) or BATTLE 2P.
+					if (timingAdjuster != null && (state == null || state.lane == adjustPressLane)) {
+						adjustPressLane = -1;
+						if (!isSide2P && !(n instanceof LongNote ln && ln.isEnd())) {
+							timingAdjuster.add(judge, mfast);
+						}
 					}
 				} else if (calMode == PlayerConfig.AUTO_JUDGE_CALIBRATION_LR2) {
 					player.setJudgetiming(autoJudgeCalibrator.recordLr2Hit(judge, mfast, player.getJudgetiming(),
@@ -586,6 +604,16 @@ public abstract class AbstractJudgeManager {
 					player.setJudgetiming(autoJudgeCalibrator.recordHit(judge, mfast, player.getJudgetiming()));
 				}
 			}
+		}
+	}
+
+	/**
+	 * 曲が終わったときに呼ぶ。自動調整が「曲の終わりにまとめて」なら、ここでノーツ表示タイミングを動かす。
+	 * Call when the song ends; the once-per-song auto adjust moves the notes display timing here.
+	 */
+	public final void finishTimingAutoAdjust() {
+		if (timingAdjuster != null) {
+			timingAdjuster.finish();
 		}
 	}
 	public long[] getRecentJudges() {

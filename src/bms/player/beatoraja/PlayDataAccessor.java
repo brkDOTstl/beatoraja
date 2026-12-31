@@ -1,13 +1,23 @@
 package bms.player.beatoraja;
 
 import java.io.*;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.Paths;
 import java.security.MessageDigest;
 import java.sql.SQLException;
+import java.time.Instant;
+import java.time.ZoneId;
+import java.time.ZonedDateTime;
+import java.time.format.DateTimeFormatter;
 import java.util.*;
 import java.util.logging.Level;
 import java.util.logging.Logger;
+import java.util.zip.GZIPOutputStream;
+
+import com.badlogic.gdx.utils.Json;
+import com.badlogic.gdx.utils.JsonWriter.OutputType;
 
 import bms.model.BMSModel;
 import bms.model.Mode;
@@ -68,6 +78,11 @@ public final class PlayDataAccessor implements AutoCloseable {
 	private ScoreHeaderPair writeChainEnd;
 	private boolean writeChainBroken;
 
+	private static final String[] replay = { "", "C", "H" };
+	private static final DateTimeFormatter REPLAY_LOG_MONTH_FORMATTER = DateTimeFormatter.ofPattern("yyyy-MM", Locale.ROOT);
+	private static final DateTimeFormatter REPLAY_LOG_DAY_FORMATTER = DateTimeFormatter.ofPattern("dd", Locale.ROOT);
+	private static final DateTimeFormatter REPLAY_LOG_TIMESTAMP_FORMATTER = DateTimeFormatter.ofPattern("yyyyMMdd_HHmmss", Locale.ROOT);
+
 	public PlayDataAccessor(Config config) {
 		this.player = config.getPlayername();
 		this.playerpath = config.getPlayerpath();
@@ -103,7 +118,7 @@ public final class PlayDataAccessor implements AutoCloseable {
 	public record ScoreMetadata(long avgjudge, long totalDuration, long playtime, int option, long seed, int assist,
 			bms.player.beatoraja.input.BMSPlayerInputDevice.Type deviceType,
 			bms.player.beatoraja.play.JudgeAlgorithm judgeAlgorithm, BMSPlayerRule rule, String skin, String ghost, Mode playmode, int[] progressMaxima,
-			String arrangementSource, int[][] arrangementPattern) {
+			String arrangementSource, int[][] arrangementPattern, String replayFile) {
 		public ScoreMetadata {
 			progressMaxima = progressMaxima != null ? progressMaxima.clone() : null;
 			arrangementPattern = ReplayData.copyLanePattern(arrangementPattern);
@@ -111,14 +126,25 @@ public final class PlayDataAccessor implements AutoCloseable {
 		public ScoreMetadata(long avgjudge, long totalDuration, long playtime, int option, long seed, int assist,
 				bms.player.beatoraja.input.BMSPlayerInputDevice.Type deviceType,
 				bms.player.beatoraja.play.JudgeAlgorithm judgeAlgorithm, BMSPlayerRule rule, String skin, String ghost, Mode playmode, int[] progressMaxima) {
-			this(avgjudge, totalDuration, playtime, option, seed, assist, deviceType, judgeAlgorithm, rule, skin, ghost, playmode, progressMaxima, null, null);
+			this(avgjudge, totalDuration, playtime, option, seed, assist, deviceType, judgeAlgorithm, rule, skin, ghost, playmode, progressMaxima, null, null, null);
+		}
+		public ScoreMetadata(long avgjudge, long totalDuration, long playtime, int option, long seed, int assist,
+				bms.player.beatoraja.input.BMSPlayerInputDevice.Type deviceType,
+				bms.player.beatoraja.play.JudgeAlgorithm judgeAlgorithm, BMSPlayerRule rule, String skin, String ghost, Mode playmode, int[] progressMaxima, String replayFile) {
+			this(avgjudge, totalDuration, playtime, option, seed, assist, deviceType, judgeAlgorithm, rule, skin, ghost, playmode, progressMaxima, null, null, replayFile);
+		}
+		public ScoreMetadata(long avgjudge, long totalDuration, long playtime, int option, long seed, int assist,
+				bms.player.beatoraja.input.BMSPlayerInputDevice.Type deviceType,
+				bms.player.beatoraja.play.JudgeAlgorithm judgeAlgorithm, BMSPlayerRule rule, String skin, String ghost, Mode playmode, int[] progressMaxima,
+				String arrangementSource, int[][] arrangementPattern) {
+			this(avgjudge, totalDuration, playtime, option, seed, assist, deviceType, judgeAlgorithm, rule, skin, ghost, playmode, progressMaxima, arrangementSource, arrangementPattern, null);
 		}
 		@Override public int[] progressMaxima() { return progressMaxima != null ? progressMaxima.clone() : null; }
 		@Override public int[][] arrangementPattern() { return ReplayData.copyLanePattern(arrangementPattern); }
 		public ScoreMetadata(ScoreData score) {
 			this(score.getAvgjudge(), score.getTotalDuration(), score.getPlaytime(), score.getOption(), score.getSeed(),
 					score.getAssist(), score.getDeviceType(), score.getJudgeAlgorithm(), score.getRule(), score.getSkin(), score.getGhost(), score.getPlaymode(), score.getRuleProgressMaxima(),
-					score.getArrangementSource(), score.getArrangementPattern());
+					score.getArrangementSource(), score.getArrangementPattern(), score.getReplayFile());
 		}
 		void apply(ScoreData score) {
 			score.setAvgjudge(avgjudge); score.setTotalDuration(totalDuration); score.setPlaytime(playtime);
@@ -127,6 +153,7 @@ public final class PlayDataAccessor implements AutoCloseable {
 			score.setRuleProgressMaxima(progressMaxima);
 			score.setArrangementSource(arrangementSource);
 			score.setArrangementPattern(arrangementPattern);
+			score.setReplayFile(replayFile);
 		}
 	}
 
@@ -1567,6 +1594,64 @@ public final class PlayDataAccessor implements AutoCloseable {
 		}
 		String slotKey = ReplayStore.singleSlotKey(model.getSHA256(), model.containsUndefinedLongNote(), lnmode, index);
 		return store.writeSingle(rd, slotKey, model.getSHA256(), index, rule);
+	}
+
+	/**
+	 * Saves a per-play replay log under {@code replaylog/YYYY-MM/DD/} and returns its
+	 * player-relative path using forward slashes, or {@code null} when not saved.
+	 */
+	public String writeReplayLog(ReplayData rd) {
+		return writeReplayLog(rd, ZoneId.systemDefault());
+	}
+
+	String writeReplayLog(ReplayData rd, ZoneId zone) {
+		if (bms.player.beatoraja.preview.PreviewGuard.blocks("replay write")) return null;
+		if (rd == null) return null;
+		boolean hasKeylog = rd.keylog != null && rd.keylog.length > 0;
+		boolean hasKeyinput = rd.keyinput != null && !rd.keyinput.isEmpty();
+		if (!hasKeylog && !hasKeyinput) {
+			return null;
+		}
+		if (hasKeylog) {
+			rd.shrink();
+		}
+		if (rd.keyinput == null || rd.keyinput.isEmpty()) {
+			return null;
+		}
+
+		long epochSeconds = rd.date > 0 ? rd.date : Instant.now().getEpochSecond();
+		ZonedDateTime timestampZdt = Instant.ofEpochSecond(epochSeconds).atZone(zone != null ? zone : ZoneId.systemDefault());
+		String monthDir = REPLAY_LOG_MONTH_FORMATTER.format(timestampZdt);
+		String dayDir = REPLAY_LOG_DAY_FORMATTER.format(timestampZdt);
+		String timestamp = REPLAY_LOG_TIMESTAMP_FORMATTER.format(timestampZdt);
+
+		Path targetDir = Paths.get(playerpath, player, "replaylog", monthDir, dayDir);
+		try {
+			Files.createDirectories(targetDir);
+		} catch (IOException e) {
+			Logger.getGlobal().log(Level.WARNING, "リプレイ履歴ディレクトリ作成失敗 : " + targetDir, e);
+			return null;
+		}
+
+		Json json = new Json();
+		json.setOutputType(OutputType.json);
+		String payload = json.prettyPrint(rd);
+		String baseName = timestamp;
+		String fileName = baseName + ".brd";
+		Path target = targetDir.resolve(fileName);
+		for (int suffix = 1; Files.exists(target); suffix++) {
+			fileName = baseName + "_" + suffix + ".brd";
+			target = targetDir.resolve(fileName);
+		}
+
+		try (var writer = new OutputStreamWriter(
+				new BufferedOutputStream(new GZIPOutputStream(Files.newOutputStream(target))), StandardCharsets.UTF_8)) {
+			writer.write(payload);
+			return "replaylog/" + monthDir + "/" + dayDir + "/" + fileName;
+		} catch (IOException e) {
+			Logger.getGlobal().log(Level.WARNING, "リプレイ履歴保存失敗 : " + target, e);
+			return null;
+		}
 	}
 
 	public ReplayData[] readReplayData(BMSModel[] models, int lnmode, int index,

@@ -17,7 +17,6 @@ import com.badlogic.gdx.utils.*;
 import bms.player.beatoraja.pattern.KeyModeConvert;
 import bms.player.beatoraja.*;
 import bms.player.beatoraja.ScoreDatabaseAccessor.ScoreDataCollector;
-import bms.player.beatoraja.Config.SongPreview;
 import bms.player.beatoraja.input.BMSPlayerInputProcessor;
 import bms.player.beatoraja.input.keyboard.KeyboardShortcut;
 
@@ -105,10 +104,6 @@ public class MusicSelector extends MainState {
 	 * 楽曲が選択されてからbmsを読み込むまでの時間(ms)
 	 */
 	private final int notesGraphDuration = 350;
-	/**
-	 * 楽曲が選択されてからプレビュー曲を再生するまでの時間(ms)
-	 */
-	private final int previewDuration = 400;
 	
 	private final int rankingDuration = 5000;
 	private final int rankingReloadDuration = 10 * 60 * 1000;
@@ -627,8 +622,8 @@ public class MusicSelector extends MainState {
 			manager.markStructureDirty();
 		}
 
-		preview = new PreviewMusicProcessor(main.getAudioProcessor(), resource.getConfig());
-		preview.setDefault(getSound(SELECT));
+		// Building the initial bars may fire callbacks before the screen is ready.
+		preview = null;
 
 		final BMSPlayerInputProcessor input = main.getInputProcessor();
 		var bindings = config.getMusicSelectInputConfig(getSelectedPlaySide());
@@ -654,6 +649,8 @@ public class MusicSelector extends MainState {
 	}
 
 	public void prepare() {
+		preview = main.enterSongPreview();
+		preview.setDefault(getSound(SELECT));
 		preview.start(null);
 	}
 
@@ -694,14 +691,7 @@ public class MusicSelector extends MainState {
 		resource.setSongdata(current instanceof SongBar ? ((SongBar) current).getSongData() : null);
 		resource.setCourseData(current instanceof GradeBar ? ((GradeBar) current).getCourseData() : null);
 
-		// preview music
-		if (current instanceof SongBar && resource.getConfig().getSongPreview() != SongPreview.NONE) {
-			final SongData song = resource.getSongdata();
-			if (song != preview.getSongData() && timer.getNowTime() > timer.getTimer(TIMER_SONGBAR_CHANGE) + previewDuration
-					&& play == null) {
-				this.preview.start(song);
-			}
-		}
+		preview.selectionChanged(play == null ? resource.getSongdata() : null);
 
 		if (graphLoader != null && (play != null || graphLoader.song != resource.getSongdata())) {
 			stopGraphLoader();
@@ -817,12 +807,14 @@ public class MusicSelector extends MainState {
 	}
 
 	public void shutdown() {
+		if (preview != null) {
+			preview.leave();
+		}
 		stopLoading(true);
 		clearScoringRuleNotice();
 		if (folderLampIndex != null) {
 			folderLampIndex.persist(this);
 		}
-		preview.stop();
 	}
 
 	private void stopLoading(boolean recreatePools) {
@@ -1213,6 +1205,9 @@ public class MusicSelector extends MainState {
 	}
 
 	public void dispose() {
+		if (preview != null) {
+			preview.leave();
+		}
 		stopLoading(false);
 		clearScoringRuleNotice();
 		if (folderLampIndex != null) {
@@ -1360,9 +1355,10 @@ public class MusicSelector extends MainState {
 		updateScoringRuleNotice();
 
 		timer.setTimerOn(TIMER_SONGBAR_CHANGE);
-		if(preview.getSongData() != null && (!(manager.getSelected() instanceof SongBar) ||
-				((SongBar) manager.getSelected()).getSongData().getFolder().equals(preview.getSongData().getFolder()) == false))
-		preview.start(null);
+		if (preview != null) {
+			preview.selectionChanged(play == null && manager.getSelected() instanceof SongBar song
+					? song.getSongData() : null);
+		}
 		showNoteGraph = false;
 
 		final Bar current = manager.getSelected();
@@ -1402,6 +1398,7 @@ public class MusicSelector extends MainState {
 
 	public void selectSong(BMSPlayerMode mode) {
 		play = mode;
+		if (mode != null && preview != null) preview.selectionChanged(null);
 	}
 
     public PlayConfig getSelectedBarPlayConfig() {

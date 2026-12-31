@@ -3,6 +3,7 @@ package bms.player.beatoraja.play.bga;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.util.Arrays;
+import java.util.Locale;
 import java.util.logging.Logger;
 
 import bms.model.Layer.Sequence;
@@ -146,8 +147,9 @@ public final class BGAProcessor {
 
 					if (f != null) {
 						boolean isMovie = false;
+						final String lowerName = f.name().toLowerCase(java.util.Locale.ROOT);
 						for (String mov : VideoFormat.getAllExtensions()) {
-							if (f.name().toLowerCase().endsWith(mov)) {
+							if (lowerName.endsWith("." + mov)) {
 								try {
 									SongResource movieResource = f;
 									VideoProcessor mm = mpgresource.get(f.cacheKey(), () -> {

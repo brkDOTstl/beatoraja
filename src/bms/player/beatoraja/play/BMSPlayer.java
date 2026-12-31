@@ -2405,6 +2405,8 @@ public class BMSPlayer extends MainState {
 	}
 
 	private void saveConfig() {
+		// 曲の終わり(完奏・途中終了・リトライ・練習)はすべてここを通る / Every end of a song comes here
+		players[0].judge.finishTimingAutoAdjust();
 		saveConfig(0);
         if (battleLaneRenderer != null) saveConfig(1);
 	}
@@ -2503,6 +2505,7 @@ public class BMSPlayer extends MainState {
 		replay.mode = config.getLnmode();
 		replay.date = Calendar.getInstance().getTimeInMillis() / 1000;
 		replay.keylog = main.getInputProcessor().getKeyInputLog();
+		replay.keyinput = null;
 		replay.keyboardEventKeys = main.getInputProcessor().getKeyboardReplayKeys();
         replay.controllerEventKeys = main.getInputProcessor().getControllerReplayKeys();
         replay.mouseScratchEventKeys = main.getInputProcessor().getMouseScratchReplayKeys();

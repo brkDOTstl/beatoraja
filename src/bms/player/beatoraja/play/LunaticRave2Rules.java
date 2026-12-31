@@ -22,7 +22,7 @@ final class LunaticRave2Rules {
     private final JudgeTable judgeTable;
     private final int effectiveRank;
     private final int[] hitWindows;
-    private final double total;
+    private final int total;
 
     LunaticRave2Rules(BMSPlayerRule.ChartParameters chart, int notes) {
         this(chart, notes, JudgeTable.LOAD, 0);
@@ -143,7 +143,7 @@ final class LunaticRave2Rules {
     }
 
     double[] gaugeChanges(int type, int notes) {
-        double recovery = total / Math.max(notes, 1);
+        double recovery = total / (double) Math.max(notes, 1);
         return switch (type) {
             case GrooveGauge.NORMAL -> new double[]{recovery, recovery, recovery / 2, -4, -6, -2};
             case GrooveGauge.EASY -> new double[]{recovery * 1.2, recovery * 1.2, recovery / 2 * 1.2, -3.2, -4.800000000000001, -1.6};
@@ -155,6 +155,7 @@ final class LunaticRave2Rules {
                 double damage = hardDamageMultiplier(notes);
                 yield new double[]{0.1, 0.1, 0.05, -12 * damage, -20 * damage, -4 * damage};
             }
+            case GrooveGauge.HAZARD -> new double[]{0, 0, 0, -100, -100, 0};
             case GrooveGauge.CLASS -> new double[]{0.1, 0.1, 0.05, -2, -3, -2};
             default -> null;
         };

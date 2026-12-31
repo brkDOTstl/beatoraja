@@ -159,6 +159,7 @@ public class MusicResult extends AbstractResult {
 			property = ResultKeyProperty.BEAT_7K;
 		}
 
+		saveReplayLog();
 		updateScoreDatabase();
 		// リプレイの自動保存。BATTLE は自己ベストと比べる条件が意味を持たず、通常のリプレイを上書きしうるので自動保存しない
 		// 自己ベストを読めなかったときも、良いリプレイを上書きしうるので自動保存しない
@@ -887,6 +888,16 @@ public class MusicResult extends AbstractResult {
 
 	private boolean unplayedCourseMinbpAdded;
 
+	void saveReplayLog() {
+		ScoreData score = resource.getScoreData();
+		if (score == null || resource.getPlayMode() == null || resource.getPlayMode().mode != BMSPlayerMode.Mode.PLAY
+				|| isBattleResult() || !resource.getPlayerConfig().isSaveReplayLog()) {
+			return;
+		}
+		String replayFile = main.getPlayDataAccessor().writeReplayLog(resource.getReplayData());
+		score.setReplayFile(replayFile);
+	}
+
 	private void updateScoreDatabase() {
 		unplayedCourseMinbpAdded = false;
 		resetResultScore();
@@ -932,6 +943,7 @@ public class MusicResult extends AbstractResult {
 							alternate.score().setSkin(newscore.getSkin());
 							alternate.score().setArrangementSource(newscore.getArrangementSource());
 							alternate.score().setArrangementPattern(newscore.getArrangementPattern());
+							alternate.score().setReplayFile(newscore.getReplayFile());
 							var eligibility = resource.getScoringEligibility(SecondaryScoringRule.BEATORAJA);
 							alternate.score().setAssist(eligibility.assist());
 							if (alternate.score().getJudgeAlgorithm() == null)

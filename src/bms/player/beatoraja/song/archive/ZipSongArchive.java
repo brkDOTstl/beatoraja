@@ -10,6 +10,8 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.BooleanSupplier;
+import java.util.function.Predicate;
 
 import bms.player.beatoraja.song.SeekableSongResource.StoredSlice;
 
@@ -86,16 +88,21 @@ public final class ZipSongArchive extends SongArchive {
 	}
 
 	@Override
-	public void extract(Path archive, Path root) throws IOException {
+	public void extract(Path archive, Path root, Predicate<String> filter, long maxSize, BooleanSupplier active)
+			throws IOException {
 		PackHandleCache.PackIndex index = PackHandleCache.getIndex(archive);
 		long extractedSize = 0;
 		Set<String> names = new HashSet<>();
 		byte[] buffer = new byte[8192];
 		try (SongArchives.Lease ignored = PackHandleCache.openLease(archive)) {
 			for (String entryName : index.orderedEntries) {
+				requireActive(active);
 				String name = checkedEntryName(names, entryName);
+				if (!filter.test(name)) {
+					continue;
+				}
 				try (InputStream input = PackHandleCache.openEntry(archive, name)) {
-					extractedSize = extractEntry(input, root, name, buffer, extractedSize, archive);
+					extractedSize = extractEntry(input, root, name, buffer, extractedSize, archive, maxSize, active);
 				}
 			}
 		}
@@ -110,14 +117,16 @@ public final class ZipSongArchive extends SongArchive {
 	}
 
 	private long extractEntry(InputStream input, Path root, String entryName, byte[] buffer, long extractedSize,
-			Path archive) throws IOException {
+			Path archive, long maxSize, BooleanSupplier active) throws IOException {
+		requireActive(active);
 		Path target = extractionTarget(root, entryName, "ZIP entry");
 		Files.createDirectories(target.getParent());
 		try (OutputStream output = Files.newOutputStream(target)) {
 			int read;
 			while ((read = input.read(buffer)) >= 0) {
+				requireActive(active);
 				extractedSize += read;
-				if (extractedSize > MAX_EXTRACTED_SIZE) {
+				if (extractedSize > maxSize) {
 					throw new IOException("ZIP is too large after extraction: " + archive);
 				}
 				output.write(buffer, 0, read);

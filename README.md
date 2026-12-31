@@ -6,6 +6,8 @@ Windows 向けに入力・音声処理・描画を最適化した [beatoraja](ht
 
 This fork of [beatoraja](https://github.com/exch-bms2/beatoraja) optimizes input, audio, and rendering on Windows.
 
+[外部ツールの導入・更新・復旧（BMSDripper / BMSBrewer）](docs/external-tools-ja.md)
+
 # Features
 - 3 types of Long Note mode : Long Notes, Charge Notes, Hell Charge Notes, and Back Spin Scratch like IIDX
 - show note timing duration (like IIDX green number), judge details (fast/slow or +-ms)

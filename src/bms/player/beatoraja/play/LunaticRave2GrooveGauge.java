@@ -92,8 +92,8 @@ public final class LunaticRave2GrooveGauge extends AbstractGrooveGauge {
 			var clearType = ClearType.getClearTypeByGauge(i);
 			double[] changes = rules.gaugeChanges(i, model.getTotalNotes());
 			gauges[i] = changes != null
-					? new LunaticRave2Gauge(properties[i], clearType, changes, i == HARD || i == CLASS,
-							i == HARD || i == EXHARD || i == CLASS)
+					? new LunaticRave2Gauge(properties[i], clearType, changes, i == HARD || i == HAZARD || i == CLASS,
+							i == HARD || i == EXHARD || i == HAZARD || i == CLASS)
 					: GrooveGauge.standardGauge(model, properties[i], clearType);
 		}
 		return gauges;
@@ -120,14 +120,14 @@ public final class LunaticRave2GrooveGauge extends AbstractGrooveGauge {
 				return;
 			}
 			double change = changes[judge] * rate;
-			// HARD's low-health correction uses the lower 2% step; EXHARD has no low-health correction.
+			// HARD/HAZARD/CLASS low-health correction uses the lower 2% step; EXHARD has no low-health correction.
 			if (lowHealthCorrection && change < 0 && hp < 32) change *= 0.6;
 			setClampedValue(hp + change);
 		}
 
 		@Override
 		void applyMine(double damage) {
-			// Mine damage bypasses the HARD low-health correction.
+			// Mine damage bypasses the low-health correction.
 			setClampedValue(value - damage);
 		}
 

@@ -132,6 +132,17 @@ public abstract class ResourcePool<K, V> implements Disposable {
 		}
 	}
 	
+	/** Removes and returns an entry without disposing it immediately (caller owns lifecycle). */
+	protected V detach(K key) {
+		lifecycleLock.writeLock().lock();
+		try {
+			ResourceCacheElement<V> element = resourceMap.remove(key);
+			return element != null ? element.resource : null;
+		} finally {
+			lifecycleLock.writeLock().unlock();
+		}
+	}
+
 	/** Release entries outside the active selection. */
 	public void retainOnly(java.util.function.Predicate<V> retain) {
 		lifecycleLock.writeLock().lock();

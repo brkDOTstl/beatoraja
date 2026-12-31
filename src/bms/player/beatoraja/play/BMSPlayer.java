@@ -1814,13 +1814,19 @@ public class BMSPlayer extends MainState {
 
 	@Override
 	public boolean applyInGameMenuSkinChange(SkinHeader target, SkinConfig.Property draft) {
-		return applyInGameMenuSkinChange(target, draft, (type, candidate) -> SkinLoader.loadPracticePreview(this, type, candidate));
+		final boolean replaced = applyInGameMenuSkinChange(target, draft,
+				(type, candidate) -> SkinLoader.loadLiveReload(this, type, candidate));
+		if (replaced) {
+			SkinLoader.ageLiveReloadCaches();
+		}
+		return replaced;
 	}
 
 	@Override
 	protected boolean applyInGameMenuSkinChange(
 			SkinHeader target, SkinConfig.Property draft, BiFunction<SkinType, SkinConfig, Skin> loader) {
 		setLastMenuSkinPersistFailed(false);
+		setLastMenuSkinTimingMs(0L, 0L, 0L);
 		if (preparingSkinPreview || !canSwitchSkinFromMenu() || loader == null) {
 			return false;
 		}
@@ -1855,8 +1861,11 @@ public class BMSPlayer extends MainState {
 		final SkinConfig.Property candidateProps = menuCandidateProperties(profile, side, path, switching, saved, draft);
 		final SkinConfig candidateConfig = new SkinConfig(path);
 		candidateConfig.setProperties(candidateProps);
+		final long loadStartNs = System.nanoTime();
 		final Skin loaded = loader.apply(type, candidateConfig);
+		final long loadMs = Math.max(0L, (System.nanoTime() - loadStartNs) / 1_000_000L);
 		if (!(loaded instanceof PlaySkin candidate) || (switching && !SkinCatalog.supports(candidate.header, type))) {
+			setLastMenuSkinTimingMs(loadMs, 0L, 0L);
 			disposeMenuCandidate(loaded);
 			Logger.getGlobal().warning("In-game menu play skin switch could not load: " + path);
 			return false;
@@ -1866,11 +1875,16 @@ public class BMSPlayer extends MainState {
 			final int[] expansion = candidate.getNoteExpansionRate();
 			nextRhythm = new RhythmTimerProcessor(model, expansion[0] != 100 || expansion[1] != 100);
 		} catch (RuntimeException failure) {
+			setLastMenuSkinTimingMs(loadMs, 0L, 0L);
 			disposeMenuCandidate(candidate);
 			Logger.getGlobal().log(java.util.logging.Level.WARNING, "In-game menu play skin rhythm preparation failed", failure);
 			return false;
 		}
-		if (!tryReplaceSkin(candidate)) {
+		final long replaceStartNs = System.nanoTime();
+		final boolean replaced = tryReplaceSkin(candidate);
+		final long replaceMs = Math.max(0L, (System.nanoTime() - replaceStartNs) / 1_000_000L);
+		if (!replaced) {
+			setLastMenuSkinTimingMs(loadMs, replaceMs, 0L);
 			return false;
 		}
 
@@ -1890,10 +1904,14 @@ public class BMSPlayer extends MainState {
 				profile, type, side, configured, path, switching, saved, candidateProps);
 		candidate.setEditableNoteProperties(storedProps);
 		activeSkinKey = SettingsResolver.skinPathFor(profile, type, side);
+		long persistMs = 0L;
 		if (resource.getConfig() != null && !PreviewGuard.blocks("player config write")) {
+			final long persistStartNs = System.nanoTime();
 			final boolean persisted = PlayerConfig.writeWithResult(resource.getConfig().getPlayerpath(), profile);
+			persistMs = Math.max(0L, (System.nanoTime() - persistStartNs) / 1_000_000L);
 			setLastMenuSkinPersistFailed(!persisted);
 		}
+		setLastMenuSkinTimingMs(loadMs, replaceMs, persistMs);
 		if (switching && restoredHSReplayConfig == null) {
 			refreshAllLivePlaySettingsFromMenu();
 		}

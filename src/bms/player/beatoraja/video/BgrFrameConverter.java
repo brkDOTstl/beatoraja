@@ -11,6 +11,7 @@ import static org.bytedeco.ffmpeg.global.swscale.*;
 
 /** Worker-owned, aligned BGR24/BGRA conversion. Input AVFrames are borrowed until the next grab. */
 final class BgrFrameConverter implements AutoCloseable {
+    static final int BYTES_PER_PIXEL = 4;
     private final int channels;
     private final int pixelFormat;
     private int sourceFormat = AV_PIX_FMT_NONE;

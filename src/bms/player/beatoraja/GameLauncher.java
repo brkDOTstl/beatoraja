@@ -40,6 +40,7 @@ import bms.player.beatoraja.input.PollingLwjgl3Input;
 import bms.player.beatoraja.ir.IRConnectionManager;
 import bms.player.beatoraja.song.SQLiteSongDatabaseAccessor;
 import bms.player.beatoraja.song.SongData;
+import bms.player.beatoraja.util.FrameLimiter;
 import bms.player.beatoraja.song.SongDatabaseAccessor;
 import bms.player.beatoraja.song.SongInformationAccessor;
 import bms.player.beatoraja.song.SongLibV2DatabaseAccessor;
@@ -334,7 +335,8 @@ public final class GameLauncher {
 	static void applyRuntimeVsyncForegroundFps(Config config) {
 		if (Gdx.graphics instanceof com.badlogic.gdx.backends.lwjgl3.Lwjgl3Graphics graphics) {
 			int refreshHz = GlfwWindowSupport.refreshRate(graphics);
-			graphics.setForegroundFPS(effectiveForegroundFps(config.isVsync(), config.getMaxFramePerSecond(), refreshHz));
+			FrameLimiter.applyRuntimeFps(graphics,
+					effectiveForegroundFps(config.isVsync(), config.getMaxFramePerSecond(), refreshHz));
 		}
 	}
 
@@ -351,7 +353,7 @@ public final class GameLauncher {
 		int monitorRefreshHz = StartupMonitor.configure(cfg, config);
 		int targetRefreshHz = monitorRefreshHz > 0 ? monitorRefreshHz : knownRefreshHz;
 		cfg.useVsync(config.isVsync());
-		cfg.setForegroundFPS(effectiveForegroundFps(config.isVsync(), config.getMaxFramePerSecond(), targetRefreshHz));
+		FrameLimiter.configure(cfg, effectiveForegroundFps(config.isVsync(), config.getMaxFramePerSecond(), targetRefreshHz));
 		cfg.setIdleFPS(Math.max(1, config.getMaxFramePerSecond()));
 		cfg.setPauseWhenMinimized(false);
 		cfg.setHdpiMode(HdpiMode.Logical);

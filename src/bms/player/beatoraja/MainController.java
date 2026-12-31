@@ -1034,6 +1034,9 @@ public final class MainController {
 		bms.player.beatoraja.input.WindowDiagnostics.describeSkinProjection(sprite,
 				config.getResolution().width, config.getResolution().height);
 		SkinLoader.initPixmapResourcePool(config.getSkinPixmapGen());
+		bms.player.beatoraja.skin.SkinTextureCache.configureDefaultLimitMB(
+				bms.player.beatoraja.skin.SkinTextureCache.DEFAULT_GAME_LIMIT_MB);
+		bms.player.beatoraja.skin.SkinPreloader.open(java.nio.file.Path.of("cache", "skin-files.txt"));
 		// ビットマップフォントも画像と同じ世代数だけ残す(既定の 0 はテスト等で従来どおりすぐ解放)。 / Bitmap fonts are kept for the same generations as images (the default 0 frees at once, e.g. in tests).
 		bms.player.beatoraja.skin.BitmapFontCache.setMaxIdleGenerations(config.getSkinPixmapGen());
 		// 初めて動画付きのスキンを読み込むときに描画スレッドで行っていた FFmpeg のクラス読み込みを、先に別スレッドで済ませる。
@@ -1539,6 +1542,7 @@ public final class MainController {
 		Optional.ofNullable(skinconfig).ifPresent(MainState::dispose);
 		closeIRConnections();
 		resource.dispose();
+		bms.player.beatoraja.skin.SkinTextureCache.disposeIdle();
 		SkinLoader.getResource().dispose();
 		ShaderManager.dispose();
 		Optional.ofNullable(download).ifPresent(SongDownloadService::close);
@@ -2138,7 +2142,8 @@ public final class MainController {
 		if (disposing || dbShutdown.isDisposing()) {
 			return;
 		}
-		songUpdates.request(new SongUpdateTask(path, config.getBmsroot(), rebuildTime, () -> songWritesHeld), task -> {
+		songUpdates.request(new SongUpdateTask(path, config.getBmsroot(), rebuildTime, () -> songWritesHeld,
+				config.isListUnchangedSongFolders()), task -> {
 			if (!dbShutdown.tryAcquireWorker()) {
 				task.cancel();
 				return false;

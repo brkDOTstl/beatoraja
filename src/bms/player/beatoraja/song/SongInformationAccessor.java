@@ -1,6 +1,7 @@
 package bms.player.beatoraja.song;
 
 import java.sql.Connection;
+import java.sql.PreparedStatement;
 import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -38,6 +39,8 @@ public class SongInformationAccessor extends SQLiteDatabaseAccessor implements A
 	private final QueryRunner qr;
 
 	private Connection conn;
+	/** 1回の更新の間使い回す。1行ごとに作り直すと、書き込みの時間の半分以上がそれに使われる。 / Reused within one update; preparing it per row took most of the time. */
+	private PreparedStatement insert;
 
 	/**
 	 * No-arg constructor for subclasses (such as {@link SongLibV2InformationAccessor})
@@ -184,7 +187,7 @@ public class SongInformationAccessor extends SQLiteDatabaseAccessor implements A
 			return;
 		}
 		try {
-			insert(qr, conn, "information", info);
+			write(info);
 		} catch (SQLException | RuntimeException e) {
 			Logger.getGlobal().warning("楽曲情報の更新をスキップしました : " + info.getSha256() + " : " + e.getMessage());
 		}
@@ -195,16 +198,38 @@ public class SongInformationAccessor extends SQLiteDatabaseAccessor implements A
 			return;
 		}
 		try {
-			SongInformation info = new SongInformation(model);
-			insert(qr, conn, "information", info);
+			write(new SongInformation(model));
 		} catch (SQLException | RuntimeException e) {
 			Logger.getGlobal().warning("楽曲情報の更新をスキップしました : " + model.getPath() + " : " + e.getMessage());
 		}
 	}
 
+	private void write(SongInformation info) throws SQLException {
+		if (insert == null) {
+			insert = conn.prepareStatement("INSERT OR REPLACE INTO information "
+					+ "(sha256,n,ln,s,ls,total,density,peakdensity,enddensity,mainbpm,distribution,speedchange,lanenotes) "
+					+ "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)");
+		}
+		final Object[] row = { info.getSha256(), info.getN(), info.getLn(), info.getS(), info.getLs(), info.getTotal(),
+				info.getDensity(), info.getPeakdensity(), info.getEnddensity(), info.getMainbpm(), info.getDistribution(),
+				info.getSpeedchange(), info.getLanenotes() };
+		for (int i = 0; i < row.length; i++) {
+			insert.setObject(i + 1, row[i]);
+		}
+		insert.executeUpdate();
+	}
+
 	public void endUpdate() {
 		Connection current = conn;
 		conn = null;
+		PreparedStatement statement = insert;
+		insert = null;
+		if (statement != null) {
+			try {
+				statement.close();
+			} catch (SQLException ignored) {
+			}
+		}
 		if (current != null) {
 			try {
 				current.commit();

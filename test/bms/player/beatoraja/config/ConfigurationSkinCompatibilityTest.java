@@ -22,6 +22,7 @@ public final class ConfigurationSkinCompatibilityTest {
         verifyChangeSkinEvent(fixture);
         verifyFiles(fixture);
         verifyPreviewOffsets(fixture);
+        verifyLegacySkinSelectPreviewFallback();
         verifyKeyEvents(fixture);
         verifyDefaultKeyConfigSkin();
         System.out.println("ConfigurationSkinCompatibilityTest passed");
@@ -193,6 +194,96 @@ public final class ConfigurationSkinCompatibilityTest {
             view.withPreviewOffsets(view.getSelectedSkin(), () -> near(view.getOffsetValue(10).x, 84, "loaded preview offset"));
             near(view.getOffsetValue(10).x, 5, "UI offset after loading");
         } finally { view.shutdown(); Files.deleteIfExists(path); }
+    }
+
+    private static void verifyLegacySkinSelectPreviewFallback() {
+        // 1) Legacy SKIN_SELECT skin with a single preview-bg (alpha=155, like Starseeker) and no skinpreview:
+        //    must inject exactly one opaque white SkinPreview right after preview-bg with no click intercept.
+        var legacy = new JsonSkin.Skin();
+        var bgImg = new JsonSkin.Image();
+        bgImg.id = "preview-bg";
+        bgImg.src = "missing";
+        legacy.image = new JsonSkin.Image[]{bgImg};
+        var bgDst = new JsonSkin.Destination();
+        bgDst.id = "preview-bg";
+        bgDst.blend = 2;
+        var bgAnim = new JsonSkin.Animation();
+        bgAnim.time = 0; bgAnim.x = 56; bgAnim.y = 421; bgAnim.w = 1024; bgAnim.h = 576;
+        bgAnim.r = 200; bgAnim.g = 180; bgAnim.b = 160; bgAnim.a = 155;
+        bgDst.dst = new JsonSkin.Animation[]{bgAnim};
+        legacy.destination = new JsonSkin.Destination[]{bgDst};
+        var font = new JsonSkin.Font();
+        font.id = "0";
+        font.path = "../font/VL-Gothic-Regular.ttf";
+        var text = new JsonSkin.Text();
+        text.id = "preview-bg";
+        text.font = "0";
+        text.size = 24;
+        text.constantText = "";
+        legacy.image = new JsonSkin.Image[0];
+        legacy.font = new JsonSkin.Font[]{font};
+        legacy.text = new JsonSkin.Text[]{text};
+        var loaded = (SkinConfigurationSkin) new Loader().load(legacy);
+        try {
+            int previews = 0;
+            SkinPreview found = null;
+            for (SkinObject obj : loaded.getAllSkinObjects()) {
+                if (obj instanceof SkinPreview p) {
+                    previews++;
+                    found = p;
+                }
+            }
+            eq(previews, 1, "legacy skinselect with single preview-bg injects exactly 1 SkinPreview");
+            check(found != null && found.getAllDestination().length == 1, "injected SkinPreview has 1 destination");
+            var dest = found.getAllDestination()[0];
+            near(dest.color.r, 1.0, "injected preview red forced opaque white");
+            near(dest.color.g, 1.0, "injected preview green forced opaque white");
+            near(dest.color.b, 1.0, "injected preview blue forced opaque white");
+            near(dest.color.a, 1.0, "injected preview alpha forced 255 (not 155)");
+            eq(found.getBlend(), 0, "injected preview uses normal blend");
+        } finally {
+            loaded.dispose();
+        }
+
+        // 2) Explicit skinpreview present: must NOT duplicate SkinPreview.
+        var explicit = new JsonSkin.Skin();
+        explicit.font = new JsonSkin.Font[]{font};
+        explicit.text = new JsonSkin.Text[]{text};
+        explicit.skinpreview = new JsonSkin.SkinPreview();
+        explicit.skinpreview.id = "skin-preview";
+        var explicitDst = new JsonSkin.Destination();
+        explicitDst.id = "skin-preview";
+        explicitDst.dst = new JsonSkin.Animation[]{bgAnim};
+        explicit.destination = new JsonSkin.Destination[]{bgDst, explicitDst};
+        var loadedExplicit = (SkinConfigurationSkin) new Loader().load(explicit);
+        try {
+            int previews = 0;
+            for (SkinObject obj : loadedExplicit.getAllSkinObjects()) {
+                if (obj instanceof SkinPreview) previews++;
+            }
+            eq(previews, 1, "explicit skinpreview must not be duplicated");
+        } finally {
+            loadedExplicit.dispose();
+        }
+
+        // 3) Ambiguous (two preview-bg destinations): must NOT inject.
+        var dup = new JsonSkin.Skin();
+        dup.font = new JsonSkin.Font[]{font};
+        dup.text = new JsonSkin.Text[]{text};
+        var bgDst2 = new JsonSkin.Destination();
+        bgDst2.id = "preview-bg";
+        bgDst2.dst = new JsonSkin.Animation[]{bgAnim};
+        dup.destination = new JsonSkin.Destination[]{bgDst, bgDst2};
+        var loadedDup = (SkinConfigurationSkin) new Loader().load(dup);
+        try {
+            int previews = 0;
+            for (SkinObject obj : loadedDup.getAllSkinObjects()) {
+                if (obj instanceof SkinPreview) previews++;
+            }
+            eq(previews, 0, "ambiguous duplicate preview-bg must not inject");
+        } finally {
+            loadedDup.dispose();
+        }
     }
 
     private static void verifyKeyEvents(Fixture f) throws Exception {

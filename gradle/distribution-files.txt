@@ -81,8 +81,10 @@ skin/default/select/background/select2.png
 skin/default/select/background/select3.png
 skin/default/skinselect.json
 skin/default/skinselect.png
+skin/default/skinselect/palette.png
 skin/default/skinselect/skinselect.luaskin
 skin/default/skinselect/skinselectmain.lua
+skin/default/skinselect/studio.png
 skin/default/songbar.png
 skin/default/system.png
 skin/default/trophy.png

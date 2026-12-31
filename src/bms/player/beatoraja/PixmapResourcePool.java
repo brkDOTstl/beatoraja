@@ -46,6 +46,14 @@ public class PixmapResourcePool extends ResourcePool<String, PixmapResourcePool.
 	private static final byte[] PNG_SIGNATURE = { (byte) 0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n' };
 	private static final int PNG_IEND = 0x49454e44;
 
+	private record FileStamp(long lastModified, long length) {
+	}
+
+	/** Local file stamps recorded when decoding into this pool, so on-disk edits invalidate stale Pixmaps. */
+	private final java.util.concurrent.ConcurrentHashMap<String, FileStamp> fileStamps = new java.util.concurrent.ConcurrentHashMap<>();
+	/** Replaced stale Pixmaps kept alive until {@link #disposeOld()} / {@link #dispose()} so live-reload rollbacks remain safe. */
+	private final List<PixmapResource> retiredOnReplace = java.util.Collections.synchronizedList(new ArrayList<>());
+
 	/** Point-in-time estimate for native Pixmap memory retained by this pool. */
 	public record MemoryStatistics(int pixmapCount, long estimatedNativeBytes, int songResourceCount) {
 	}
@@ -110,8 +118,73 @@ public class PixmapResourcePool extends ResourcePool<String, PixmapResourcePool.
 	
 	@Override
 	protected PixmapResource load(String path) {
+		final FileStamp stamp = stampLocalFile(path);
 		final PixmapResource resource = loadPictureResource(path);
+		if (resource != null && stamp != null) {
+			fileStamps.put(path, stamp);
+		}
 		return resource != null ? convert(resource) : null;
+	}
+
+	/**
+	 * Returns {@code true} if {@code path} is pooled and (for local files) its modification time and size match
+	 * what was decoded. If a local file changed on disk, detaches the stale entry so callers re-decode the new file
+	 * while deferring disposal of the old Pixmap until {@link #disposeOld()} / {@link #dispose()} for rollback safety.
+	 */
+	public boolean existsFresh(String path) {
+		if (path == null || !exists(path)) {
+			return false;
+		}
+		final FileStamp cached = fileStamps.get(path);
+		if (cached == null) {
+			return true;
+		}
+		final FileStamp current = stampLocalFile(path);
+		if (current != null && current.equals(cached)) {
+			return true;
+		}
+		fileStamps.remove(path, cached);
+		final PixmapResource stale = detach(path);
+		if (stale != null) {
+			retiredOnReplace.add(stale);
+		}
+		return false;
+	}
+
+	@Override
+	public void disposeOld() {
+		super.disposeOld();
+		fileStamps.keySet().removeIf(key -> !exists(key));
+		disposeRetired();
+	}
+
+	@Override
+	public void dispose() {
+		fileStamps.clear();
+		super.dispose();
+		disposeRetired();
+	}
+
+	private void disposeRetired() {
+		final List<PixmapResource> toDispose;
+		synchronized (retiredOnReplace) {
+			if (retiredOnReplace.isEmpty()) {
+				return;
+			}
+			toDispose = new ArrayList<>(retiredOnReplace);
+			retiredOnReplace.clear();
+		}
+		for (PixmapResource stale : toDispose) {
+			dispose(stale);
+		}
+	}
+
+	private static FileStamp stampLocalFile(String path) {
+		if (path == null || path.isEmpty() || path.indexOf('!') >= 0) {
+			return null;
+		}
+		final File file = new File(path);
+		return file.isFile() ? new FileStamp(file.lastModified(), file.length()) : null;
 	}
 
 	public Pixmap getPixmap(String path) {

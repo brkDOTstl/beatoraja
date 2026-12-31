@@ -185,10 +185,14 @@ tasks.named<JavaExec>("run") {
     }
     providers.gradleProperty("luaDiagnostics").orNull?.let { systemProperty("beatoraja.luaDiagnostics", it) }
     providers.gradleProperty("drawDiagnostics").orNull?.let { systemProperty("beatoraja.drawDiagnostics", it) }
+    providers.gradleProperty("frameLimiter").orNull?.let { systemProperty("beatoraja.frameLimiter", it) }
     providers.gradleProperty("videoWarmup").orNull?.let { systemProperty("beatoraja.videoWarmup", it) }
+    providers.gradleProperty("movieUploadBuffers").orNull?.let { systemProperty("beatoraja.movieUploadBuffers", it) }
     providers.gradleProperty("skinImageDecodeThreads").orNull?.let {
         systemProperty("beatoraja.skinImageDecodeThreads", it)
     }
+    providers.gradleProperty("skinPreload").orNull?.let { systemProperty("beatoraja.skinPreload", it) }
+    providers.gradleProperty("skinTextureCacheMB").orNull?.let { systemProperty("beatoraja.skinTextureCacheMB", it) }
     providers.gradleProperty("skinLoadJfrSamplePeriod").orNull?.let { systemProperty("beatoraja.skinLoadJfr.samplePeriod", it) }
     providers.gradleProperty("skinLoadJfr").orNull?.let {
         systemProperty("beatoraja.skinLoadJfr", file(it).absolutePath)
@@ -348,6 +352,7 @@ val regressionClasses = listOf(
     "bms.player.beatoraja.input.midi.MidiInputLifecycleTest",
     "bms.player.beatoraja.video.VideoFrameCopyTest",
     "bms.player.beatoraja.FramePacingDiagnosticsTest",
+    "bms.player.beatoraja.util.FrameLimiterTest",
     "bms.player.beatoraja.VsyncFramePacingPolicyTest",
     "bms.player.beatoraja.play.NotePositionSmootherTest",
     "bms.player.beatoraja.audio.AudioBackendLifecycleTest",
@@ -480,6 +485,9 @@ val regressionClasses = listOf(
     "bms.player.beatoraja.launcher.IRConfigurationViewTest",
     "bms.player.beatoraja.skin.SkinResourceLifecycleTest",
     "bms.player.beatoraja.skin.BitmapFontCacheTest",
+    "bms.player.beatoraja.skin.SkinTextureCacheTest",
+    "bms.player.beatoraja.skin.SkinPreloaderTest",
+    "bms.player.beatoraja.decide.PlaySkinTypeTest",
     "bms.player.beatoraja.skin.LibGdxCompatibilityTest",
     "bms.player.beatoraja.skin.lr2.LR2SkinResourceLifecycleTest",
     "bms.player.beatoraja.skin.lr2.LR2SkinSelectNullClickEventTest",
@@ -1167,7 +1175,7 @@ tasks.register<JavaExec>("lwjgl3GameCleanupTest") {
     timeout.set(Duration.ofMinutes(2))
     if (System.getProperty("os.name").startsWith("Mac")) jvmArgs("-XstartOnFirstThread")
 }
-val glIntegrationTasks = listOf("lwjgl3BgaSkinIntegrationTest", "lwjgl3StageFramebufferTest", "lwjgl3GameCleanupTest",
+val glIntegrationTasks = listOf("lwjgl3BgaSkinIntegrationTest", "lwjgl3MovieUploadBuffersTest", "lwjgl3StageFramebufferTest", "lwjgl3GameCleanupTest",
     "lwjgl3TextInputTest", "lwjgl3WindowInputLifecycleTest", "lwjgl3StateEnduranceTest",
     "lwjgl3StateEnduranceFailureTest", "glDiagnosticFailureTest", "packagedGameIntegrationTest")
 tasks.withType<JavaExec>().configureEach {
@@ -1189,6 +1197,16 @@ tasks.register("linuxGlIntegrationTest") {
     dependsOn(glIntegrationTasks)
 }
 
+tasks.register<JavaExec>("lwjgl3MovieUploadBuffersTest") {
+    group = "verification"
+    description = "Stress concurrent movie frame writes, uploads, resizing and disposal with real GL pixel buffers."
+    dependsOn(tasks.testClasses)
+    classpath = sourceSets.test.get().runtimeClasspath
+    mainClass.set("bms.player.beatoraja.video.Lwjgl3MovieUploadBuffersTest")
+    timeout.set(Duration.ofMinutes(5))
+    if (System.getProperty("os.name").startsWith("Mac")) jvmArgs("-XstartOnFirstThread")
+}
+
 tasks.register<JavaExec>("lwjgl3BgaSkinIntegrationTest") {
     group = "verification"
     description = "Verify real FFmpeg/GL pixels, skin clipping/fonts and repeated resource disposal with generated video."
@@ -1198,6 +1216,7 @@ tasks.register<JavaExec>("lwjgl3BgaSkinIntegrationTest") {
     timeout.set(Duration.ofMinutes(10))
     args(layout.buildDirectory.dir("gl-integration").get().asFile.absolutePath)
     systemProperty("beatoraja.glIntegration.cycles", providers.gradleProperty("glIntegrationCycles").getOrElse("8"))
+    providers.gradleProperty("movieUploadBuffers").orNull?.let { systemProperty("beatoraja.movieUploadBuffers", it) }
     if (System.getProperty("os.name").startsWith("Mac")) jvmArgs("-XstartOnFirstThread")
 }
 
@@ -1281,6 +1300,18 @@ tasks.register<JavaExec>("lwjgl3StageFramebufferTest") {
     mainClass.set("bms.player.beatoraja.skin.Lwjgl3StageFramebufferTest")
     timeout.set(Duration.ofMinutes(3))
     systemProperty("beatoraja.viewportTest.fullscreen", providers.gradleProperty("viewportFullscreen").getOrElse("false"))
+    if (System.getProperty("os.name").startsWith("Mac")) jvmArgs("-XstartOnFirstThread")
+}
+
+tasks.register<JavaExec>("lwjgl3SkinTextureCacheTest") {
+    group = "verification"
+    description = "Verify that kept skin textures draw like fresh uploads, with real GL. -PskinTextureFolders=a,b measures instead."
+    dependsOn(tasks.testClasses)
+    classpath = sourceSets.test.get().runtimeClasspath
+    mainClass.set("bms.player.beatoraja.skin.Lwjgl3SkinTextureCacheTest")
+    systemProperty("beatoraja.skinTextureCacheMB", providers.gradleProperty("skinTextureCacheMB").getOrElse("512"))
+    providers.gradleProperty("skinTextureFolders").orNull?.let { args(it.split(",")) }
+    timeout.set(Duration.ofMinutes(2))
     if (System.getProperty("os.name").startsWith("Mac")) jvmArgs("-XstartOnFirstThread")
 }
 

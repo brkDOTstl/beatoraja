@@ -249,17 +249,20 @@ public final class EnhancedReleasePackageTest {
         check(depsManagedMap.containsKey("bin/beatoraja") && depsManagedMap.containsKey("bin/beatoraja.bat"),
                 "deps.managedFiles missing bin/beatoraja or bin/beatoraja.bat");
 
-        // Deps seed expectations: font (3), skin/default (67), defaultsound (4), folder/default.json, LICENSE, README.md, manual (2)
+        // Deps seed expectations: font (3), skin/default (69), defaultsound (4), folder/default.json, random/default.json, LICENSE, README.md, manual (2)
         Map<String, ManifestEntry> depsSeedMap = toPathMap(deps.seedFiles);
         long fontCount = deps.seedFiles.stream().filter(e -> e.path.startsWith("font/")).count();
         long skinDefaultCount = deps.seedFiles.stream().filter(e -> e.path.startsWith("skin/default/")).count();
         long defaultSoundCount = deps.seedFiles.stream().filter(e -> e.path.startsWith("defaultsound/")).count();
         long manualCount = deps.seedFiles.stream().filter(e -> e.path.startsWith("manual/")).count();
         check(fontCount == 3L, "Expected 3 font/ seed files, got " + fontCount);
-        check(skinDefaultCount == 67L, "Expected 67 skin/default/ seed files, got " + skinDefaultCount);
+        check(skinDefaultCount == 69L, "Expected 69 skin/default/ seed files, got " + skinDefaultCount);
         check(defaultSoundCount == 4L, "Expected 4 defaultsound/ seed files, got " + defaultSoundCount);
         check(manualCount == 2L, "Expected 2 manual/ seed files, got " + manualCount);
         check(depsSeedMap.containsKey("folder/default.json"), "deps.seedFiles missing folder/default.json");
+        check(depsSeedMap.containsKey("random/default.json"), "deps.seedFiles missing random/default.json");
+        check(depsSeedMap.containsKey("skin/default/skinselect/palette.png"), "deps.seedFiles missing skin/default/skinselect/palette.png");
+        check(depsSeedMap.containsKey("skin/default/skinselect/studio.png"), "deps.seedFiles missing skin/default/skinselect/studio.png");
         check(depsSeedMap.containsKey("LICENSE"), "deps.seedFiles missing LICENSE");
         check(depsSeedMap.containsKey("README.md"), "deps.seedFiles missing README.md");
 

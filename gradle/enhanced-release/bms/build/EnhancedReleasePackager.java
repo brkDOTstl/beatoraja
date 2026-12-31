@@ -544,6 +544,7 @@ public final class EnhancedReleasePackager {
         return "LICENSE".equals(path)
                 || "README.md".equals(path)
                 || "folder/default.json".equals(path)
+                || "random/default.json".equals(path)
                 || path.startsWith("skin/default/")
                 || path.startsWith("defaultsound/")
                 || path.startsWith("font/")

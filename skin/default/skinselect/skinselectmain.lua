@@ -1,136 +1,165 @@
--- Coordinates use the skin's bottom-left origin. Keep legacy event IDs intact.
+-- F12 skin settings. 1280x720 design coordinates from the top left.
+-- The engine owns preview time, option data, skin history and the selected play side.
 local header = {
-    type = 9, name = "beatoraja default (lua)",
-    w = 1280, h = 720, scene = 3000, input = 500, fadeout = 500,
-    property = {}, filepath = {}
+    type = 9, name = "Enhanced / Skin Studio", w = 1280, h = 720,
+    scene = 3000, input = 500, fadeout = 500, property = {}, filepath = {}
 }
 
 local function main()
-    local skin = {}
-    for k, v in pairs(header) do skin[k] = v end
-    skin.source = {{id = "palette", path = "palette.png"}}
-    skin.font = {{id = 0, path = "../../../font/VL-Gothic-Regular.ttf"}}
-    skin.image = {
-        {id = "white", src = "palette", x = 0, y = 0, w = 1, h = 1},
-        {id = "nav-off", src = "palette", x = 1, y = 0, w = 1, h = 1},
-        {id = "nav-on", src = "palette", x = 2, y = 0, w = 1, h = 1}
-    }
-    skin.imageset, skin.text, skin.destination = {}, {}, {}
-    skin.skinpreview = {id = "skin-preview"}
-    skin.skinSelect = {
-        defaultType = 6, customOffsetStyle = 0, customPropertyCount = 6, sampleBMS = {}
-    }
-    -- Mocha-Repository dark palette
-    local c = {
-        bg = {33, 26, 23}, panel = {45, 36, 32}, field = {59, 47, 41},
-        line = {96, 76, 65}, text = {244, 232, 222}, muted = {203, 185, 171},
-        accent = {233, 185, 143}, well = {26, 20, 17}
-    }
-    local function place(id, x, y, w, h, color, extra)
-        color = color or c.text
-        local dest = {id = id, dst = {{x = x, y = y, w = w, h = h,
-            r = color[1], g = color[2], b = color[3], a = 255}}}
-        for k, v in pairs(extra or {}) do dest[k] = v end
-        table.insert(skin.destination, dest)
+    local state = require("main_state")
+    local s = {}
+    for k,v in pairs(header) do s[k] = v end
+    s.source = {{id = "ui", path = "studio.png"}}
+    s.font = {{id = 0, path = "../../../font/VL-Gothic-Regular.ttf"}}
+    s.image, s.imageset, s.text, s.destination = {}, {}, {}, {}
+    s.skinpreview = {id = "preview"}
+    s.skinSelect = {defaultCategory = 0, customOffsetStyle = 0, customPropertyCount = 10, customBMS = {}}
+    local bg, surface, field, line = {11,12,14}, {18,20,23}, {27,30,34}, {46,49,55}
+    local ink, light, muted, accent = {245,246,248}, {198,204,212}, {148,157,170}, {106,238,202}
+    local white = {255,255,255}
+
+    local visibleIf
+    local function place(id,x,y,w,h,color,show,hover)
+        local d = {id=id, dst={{x=x, y=720-y-h, w=w, h=h,
+            r=color[1], g=color[2], b=color[3], a=color[4] or 255}}}
+        d.draw=show or visibleIf
+        if hover then d.mouseRect={x=0,y=0,w=w,h=h} end
+        table.insert(s.destination,d)
     end
-    local function rect(x, y, w, h, color) place("white", x, y, w, h, color) end
-    local function text(id, label, x, y, w, size, color, ref, align)
-        table.insert(skin.text, {id = id, font = 0, size = size, align = align or 0,
-            constantText = label, ref = ref or 0, overflow = 1})
-        place(id, x, y, w, size, color)
+    local function tile(id,n,action,click)
+        local flat = n==0 or n==10 or n==11
+        table.insert(s.image,{id=id,src="ui",x=n*32+(flat and 8 or 0),y=flat and 8 or 0,
+            w=flat and 16 or 32,h=flat and 16 or 32,act=action,click=click or 0})
     end
-    local function button(id, event, x, y, w, h, label, click, transparent)
-        table.insert(skin.image, {id = id, src = "palette", x = 0, y = 0,
-            w = 1, h = 1, act = event, click = click or 0})
-        place(id, x, y, w, h, c.field)
-        if transparent then
-            skin.destination[#skin.destination].dst[1].a = 0
-        else
-            place("white", x, y, w, h, c.line,
-                {mouseRect = {x = 0, y = 0, w = w, h = h}})
+    local icons={"left","right","restart","toggle","back","forward","layers","brand","tune","off","on","mouse"}
+    tile("fill",0)
+    for i,name in ipairs(icons) do tile(name,i) end
+    local function rect(x,y,w,h,c,show) place("fill",x,y,w,h,c,show) end
+    local function icon(id,x,y,size,c,show) place(id,x,y,size,size,c,show) end
+    local function text(id,label,x,y,w,size,c,align,show)
+        local spec={id=id,font=0,size=size,align=align or 0,overflow=1}
+        if type(label)=="number" then spec.ref=label else spec.constantText=label end
+        table.insert(s.text,spec)
+        place(id,x,y,w,size,c,show)
+    end
+    local function hit(id,event,click,x,y,w,h,c,show)
+        tile(id,0,event,click)
+        place(id,x,y,w,h,c,show)
+    end
+    local function hover(x,y,w,h,show)
+        place("fill",x,y,w,h,{160,220,215,27},show,true)
+    end
+    local function present(ref)
+        local value=state.text(ref)
+        return value~=nil and value~=""
+    end
+
+    rect(0,0,1280,720,bg)
+    rect(0,0,1280,58,surface)
+    rect(0,57,1280,1,line)
+    icon("brand",22,15,28,accent)
+    text("title","皮膚設定",62,18,142,22,ink)
+    rect(169,19,1,20,line)
+    text("sub","SKIN STUDIO",187,22,200,15,muted)
+    text("side","F5   1P / 2P（獨立設定）",1048,22,300,14,light,2)
+    rect(1072,18,1,22,line)
+    rect(1096,16,48,26,field)
+    text("esc","ESC",1120,22,42,14,ink,1)
+    text("exit","保存並返回",1256,21,102,16,ink,2)
+
+    -- A non-interactive demo with its own pause target, separate from change_skin.
+    local function empty() return not present(50) or state.event_index(179)==1 end
+    rect(23,77,770,434,line)
+    rect(24,78,768,432,{5,6,8})
+    text("empty","無可用預覽",408,282,640,20,muted,1,empty)
+    place("preview",24,78,768,432,white)
+    visibleIf = function() return not empty() end
+    rect(24,510,768,48,surface)
+    hit("preview-click",192,0,24,78,768,432,{0,0,0,0})
+    local function control(id,action,x,w,symbol,caption)
+        hit("action-"..id,action,0,x,513,w,42,surface)
+        hover(x,513,w,42)
+        icon(symbol,x+12,523,22,accent)
+        text("control-"..id,caption,x+41,527,w-48,15,light)
+    end
+    control("restart",191,28,134,"restart","重新播放")
+    control("pause",192,162,158,"toggle","播放 / 暫停")
+    rect(325,523,1,22,line)
+    hit("seek",193,2,336,513,214,42,surface)
+    hover(336,513,107,42)
+    hover(443,513,107,42)
+    icon("back",350,523,22,light)
+    text("minus","-5 s",383,527,48,16,ink)
+    text("plus","+5 s",463,527,48,16,ink)
+    icon("forward",514,523,22,light)
+    rect(560,523,1,22,line)
+    hit("scenario",194,2,572,513,216,42,surface)
+    hover(572,513,108,42)
+    hover(680,513,108,42)
+    icon("left",582,524,20,muted)
+    icon("layers",626,524,20,accent)
+    text("scene","場景",654,526,86,16,ink)
+    icon("right",758,524,20,muted)
+
+    visibleIf=nil
+
+    -- Type IDs 0..15 and 16..18 occupy different native event ranges.
+    local function group(name,y,items)
+        text("group-"..name,name,24,y+9,74,14,muted)
+        local step=688/#items
+        for i,it in ipairs(items) do
+            local t=it[1]
+            local event=t<16 and 170+t or 386+t-16
+            local key="type-"..t
+            local x,w=104+(i-1)*step,step-4
+            table.insert(s.imageset,{id=key,images={"off","on"},act=event,ref=event})
+            place(key,x,y,w,33,white)
+            hover(x,y,w,33)
+            rect(x,y+31,w,2,accent,function() return state.event_index(event)==1 end)
+            text(key.."-label",it[2],x+w/2,y+9,w-6,15,ink,1)
         end
-        if label then
-            text(id .. "-text", label, x + w / 2, y + (h - 16) / 2, w - 12, 16, c.text, nil, 1)
-        end
     end
+    group("PLAY",578,{{0,"7 KEY"},{1,"5 KEY"},{2,"14 KEY"},{3,"10 KEY"},{4,"9 KEY"},{16,"24 KEY"},{17,"24 DOUBLE"}})
+    group("BATTLE",619,{{12,"7 KEY"},{13,"5 KEY"},{14,"9 KEY"},{18,"24 KEY"}})
+    group("SCREEN",660,{{5,"選曲"},{6,"決定"},{7,"結果"},{15,"段位"},{8,"按鍵"},{9,"皮膚"},{10,"音效"},{11,"主題"}})
 
-    rect(0, 0, 1280, 720, c.bg)
-    rect(0, 0, 208, 720, c.panel)
-    rect(208, 64, 1, 592, c.line)
-    rect(0, 656, 1280, 1, c.line)
-    rect(0, 0, 1280, 64, c.panel)
-    rect(0, 64, 1280, 1, c.line)
-    rect(24, 678, 4, 22, c.accent)
-    text("title", "スキン設定", 40, 678, 240, 26, c.text)
-
-    -- All 19 categories remain visible, grouped by purpose.
-    local groups = {
-        {title = "SCREENS", items = {
-            {5, "選曲"}, {6, "曲決定"}, {7, "リザルト"}, {15, "コースリザルト"},
-            {8, "キーコンフィグ"}, {9, "スキン設定"}, {10, "サウンドセット"}, {11, "テーマ"}}},
-        {title = "PLAY", items = {
-            {0, "7 KEYS"}, {2, "14 KEYS"}, {1, "5 KEYS"}, {3, "10 KEYS"},
-            {4, "9 KEYS"}, {16, "24 KEYS"}, {17, "24 KEYS DOUBLE"}}},
-        {title = "BATTLE", items = {
-            {12, "7 KEYS BATTLE"}, {13, "5 KEYS BATTLE"},
-            {14, "9 KEYS BATTLE"}, {18, "24 KEYS BATTLE"}}}
-    }
-    local y = 628
-    for gi, group in ipairs(groups) do
-        text("group-" .. gi, group.title, 24, y, 160, 12, c.muted)
-        y = y - 29
-        for _, item in ipairs(group.items) do
-            local id, label = item[1], item[2]
-            local event = id < 16 and 170 + id or 386 + id - 16
-            local name = "type-" .. id
-            table.insert(skin.imageset, {id = name, images = {"nav-off", "nav-on"}, act = event, ref = event})
-            place(name, 12, y, 184, 24, {255, 255, 255})
-            text(name .. "-label", label, 24, y + 5, 164, 14, c.text)
-            y = y - 24
-        end
-        y = y - 10
+    -- Only draw rows backed by a native option or file/offset slot.
+    rect(813,58,1,662,line)
+    rect(814,58,466,662,surface)
+    icon("layers",836,78,20,accent)
+    text("skin-title","使用中的皮膚",865,80,300,16,ink)
+    hit("cycle",190,2,836,111,420,48,field)
+    hover(836,111,210,48)
+    hover(1046,111,210,48)
+    icon("left",848,123,24,accent)
+    icon("right",1220,123,24,accent)
+    text("skin-name",50,1046,125,332,20,ink,1)
+    text("unselected","未選擇",1046,126,332,17,muted,1,function() return not present(50) end)
+    rect(836,178,420,1,line)
+    icon("tune",836,195,20,accent)
+    text("options","自訂選項",865,197,192,16,ink)
+    local function atCapacity() return present(109) end
+    icon("mouse",1167,196,17,muted,atCapacity)
+    text("scroll-help","滾輪瀏覽",1256,198,96,14,muted,2,atCapacity)
+    local function noOptions() return not present(100) end
+    text("no-options","無自訂選項",1046,328,360,16,muted,1,noOptions)
+    for i=0,9 do
+        local y=229+46*i
+        local function shown() return present(100+i) end
+        text("label-"..i,100+i,836,y+11,172,15,light,0,shown)
+        hit("option-"..i,220+i,2,1018,y+2,222,36,field,shown)
+        hover(1018,y+2,111,36,shown)
+        hover(1129,y+2,111,36,shown)
+        icon("left",1024,y+11,18,muted,shown)
+        icon("right",1216,y+11,18,muted,shown)
+        text("value-"..i,110+i,1129,y+11,166,16,ink,1,shown)
     end
-
-    text("preview-heading", "PREVIEW", 232, 622, 200, 13, c.accent)
-    text("preview-note", "クリックで一時停止 / 再開", 832, 622, 360, 13, c.muted, nil, 2)
-    rect(231, 269, 602, 340, c.line)
-    rect(232, 270, 600, 338, c.well)
-    place("skin-preview", 232, 270, 600, 337.5, {255, 255, 255})
-    button("preview-pause-hit", 192, 232, 270, 600, 337.5, nil, 0, true)
-
-    -- Changing skins has a dedicated hit area, separate from preview pause.
-    text("skin-heading", "使用するスキン", 232, 234, 400, 14, c.muted)
-    button("change-skin", 190, 232, 176, 600, 44, nil, 2)
-    text("skin-prev", "<", 248, 189, 24, 18, c.accent)
-    text("skin-name", nil, 532, 189, 504, 18, c.text, 50, 1)
-    text("skin-next", ">", 804, 189, 24, 18, c.accent)
-    text("skin-help", "左側で前のスキン / 右側で次のスキン", 232, 150, 600, 13, c.muted)
-    button("restart", 191, 232, 94, 128, 34, "最初から")
-    button("pause", 192, 368, 94, 128, 34, "停止 / 再開")
-    button("seek", 193, 504, 94, 168, 34, "-5秒     /     +5秒", 2)
-    button("scenario", 194, 680, 94, 152, 34, "シナリオ切替", 2)
-
-    rect(856, 88, 400, 556, c.panel)
-    text("custom-heading", "カスタマイズ", 876, 610, 320, 22, c.text)
-    text("custom-help", "値の左側で戻す / 右側で進める", 876, 582, 344, 13, c.muted)
-    for i = 1, 6 do
-        local rowY = 498 - (i - 1) * 78
-        text("custom-label-" .. i, nil, 876, rowY + 39, 344, 15, c.muted, 99 + i)
-        button("button-custom-" .. i, 219 + i, 876, rowY, 344, 32, nil, 2)
-        text("custom-prev-" .. i, "<", 886, rowY + 8, 16, 16, c.accent)
-        text("custom-value-" .. i, nil, 1048, rowY + 7, 280, 17, c.text, 109 + i, 1)
-        text("custom-next-" .. i, ">", 1200, rowY + 8, 16, 16, c.accent)
-    end
-    skin.slider = {{id = "scroll", src = "palette", x = 0, y = 0, w = 1, h = 1,
-        angle = 2, range = 390, type = 7}}
-    rect(1238, 108, 4, 418, c.line)
-    place("scroll", 1236, 498, 8, 28, c.accent)
-    text("scroll-help", "ホイールで項目をスクロール", 876, 92, 344, 12, c.muted)
-
-    text("footer-escape", "ESC  保存して戻る", 24, 25, 280, 15, c.text)
-    text("footer-preview", "プレビュー操作  F7〜F11", 232, 25, 400, 14, c.muted)
-    text("footer-side", "F5  1P / 2P切替（個別設定時）", 1232, 25, 430, 14, c.muted, nil, 2)
-    return skin
+    -- Slider input uses the thumb's bottom edge. Both endpoints (252, 678)
+    -- map to whole pixels at 480p, 720p, 1080p and 2160p.
+    s.slider={{id="scroll",src="ui",x=8,y=8,w=16,h=16,angle=2,range=426,type=7}}
+    rect(1252,228,4,450,line,atCapacity)
+    place("scroll",1250,228,8,24,accent,atCapacity)
+    return s
 end
 
-return {header = header, main = main}
+return {header=header,main=main}

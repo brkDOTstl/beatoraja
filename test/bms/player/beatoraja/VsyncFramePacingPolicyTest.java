@@ -1,5 +1,6 @@
 package bms.player.beatoraja;
 
+import bms.player.beatoraja.util.FrameLimiter;
 import com.badlogic.gdx.backends.lwjgl3.Lwjgl3ApplicationConfiguration;
 
 /** Verifies single-limiter VSync foreground FPS policy and legacy opt-out compatibility. */
@@ -46,26 +47,40 @@ public final class VsyncFramePacingPolicyTest {
         config.setVsync(true);
         config.setMaxFramePerSecond(30);
         var unknownHzCfg = MainLoader.createApplicationConfiguration(config);
-        check((int) field(unknownHzCfg, "foregroundFPS") == 30,
+        check((int) field(unknownHzCfg, "foregroundFPS") == 0
+                        && FrameLimiter.configuredTargetFps(unknownHzCfg) == 30,
                 "1-arg startup config preserves explicit 30 FPS when monitor refresh rate is unknown");
 
         config.setVsync(true);
         config.setMaxFramePerSecond(240);
         var cfg = MainLoader.createApplicationConfiguration(config, 120);
         check((boolean) field(cfg, "vSyncEnabled"), "VSync enabled");
-        check((int) field(cfg, "foregroundFPS") == 0, "VSync ON with 240 FPS on 120Hz decouples foreground limiter");
+        check((int) field(cfg, "foregroundFPS") == 0 && FrameLimiter.configuredTargetFps(cfg) == 0,
+                "VSync ON with 240 FPS on 120Hz decouples foreground limiter");
         check((int) field(cfg, "idleFPS") == 240, "Idle FPS retains configured value");
         check(config.getMaxFramePerSecond() == 240, "Saved config maxFramePerSecond is never mutated");
 
         config.setMaxFramePerSecond(60);
         cfg = MainLoader.createApplicationConfiguration(config, 120);
-        check((int) field(cfg, "foregroundFPS") == 60, "Explicit lower cap 60 FPS on 120Hz is preserved");
+        check((int) field(cfg, "foregroundFPS") == 0 && FrameLimiter.configuredTargetFps(cfg) == 60,
+                "Explicit lower cap 60 FPS on 120Hz is preserved");
 
         config.setVsync(false);
         config.setMaxFramePerSecond(1000);
         cfg = MainLoader.createApplicationConfiguration(config, 120);
-        check(!(boolean) field(cfg, "vSyncEnabled") && (int) field(cfg, "foregroundFPS") == 1000,
-                "VSync OFF keeps 1000 FPS cap");
+        check(!(boolean) field(cfg, "vSyncEnabled")
+                        && (int) field(cfg, "foregroundFPS") == 0
+                        && FrameLimiter.configuredTargetFps(cfg) == 1000,
+                "VSync OFF keeps 1000 FPS cap via FrameLimiter");
+
+        System.setProperty("beatoraja.frameLimiter", "false");
+        try {
+            cfg = MainLoader.createApplicationConfiguration(config, 120);
+            check((int) field(cfg, "foregroundFPS") == 1000 && FrameLimiter.configuredTargetFps(cfg) == 1000,
+                    "Disabling FrameLimiter restores libGDX foregroundFPS");
+        } finally {
+            System.clearProperty("beatoraja.frameLimiter");
+        }
     }
 
     private static void testLegacyOptOut() throws Exception {
@@ -76,13 +91,16 @@ public final class VsyncFramePacingPolicyTest {
         config.setVsync(true);
         config.setMaxFramePerSecond(30);
         var unknownHzCfg = MainLoader.createApplicationConfiguration(config);
-        check((int) field(unknownHzCfg, "foregroundFPS") == 30,
+        check((int) field(unknownHzCfg, "foregroundFPS") == 0
+                        && FrameLimiter.configuredTargetFps(unknownHzCfg) == 30,
                 "1-arg startup config preserves explicit 30 FPS when monitor refresh rate is unknown");
 
         config.setVsync(true);
         config.setMaxFramePerSecond(240);
         var cfg = MainLoader.createApplicationConfiguration(config, 120);
-        check((int) field(cfg, "foregroundFPS") == 240, "Legacy property restores previous double-limited behavior");
+        check((int) field(cfg, "foregroundFPS") == 0
+                        && FrameLimiter.configuredTargetFps(cfg) == 240,
+                "Legacy property restores previous double-limited behavior");
     }
 
     private static Object field(Lwjgl3ApplicationConfiguration instance, String name) throws Exception {

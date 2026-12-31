@@ -256,7 +256,12 @@ public abstract class MainState {
 	 * @return {@code true} if the new skin is active; on failure the previous skin and offsets are kept
 	 */
 	public boolean applyInGameMenuSkinChange(SkinHeader target, SkinConfig.Property draft) {
-		return applyInGameMenuSkinChange(target, draft, (type, candidate) -> SkinLoader.loadPracticePreview(this, type, candidate));
+		final boolean replaced = applyInGameMenuSkinChange(target, draft,
+				(type, candidate) -> SkinLoader.loadLiveReload(this, type, candidate));
+		if (replaced) {
+			SkinLoader.ageLiveReloadCaches();
+		}
+		return replaced;
 	}
 
 	public boolean wasLastMenuSkinPersistFailed() {

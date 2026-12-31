@@ -54,7 +54,6 @@ import bms.player.beatoraja.result.MusicResult;
 import bms.player.beatoraja.select.BarManager;
 import bms.player.beatoraja.select.BarRenderer;
 import bms.player.beatoraja.select.MusicSelector;
-import bms.player.beatoraja.select.PreviewMusicProcessor;
 import bms.player.beatoraja.select.PrimaryScoreDataCache;
 import bms.player.beatoraja.select.bar.Bar;
 import bms.player.beatoraja.select.bar.GradeBar;
@@ -1128,7 +1127,6 @@ public final class Stage2DualSwitchAndReplaySplitTest {
 			set(selector, MusicSelector.class, "config", pconfig);
 			set(selector, MusicSelector.class, "scorecache", cache);
 			set(selector, MusicSelector.class, "manager", barManager);
-			set(selector, MusicSelector.class, "preview", allocate(NoOpPreviewMusicProcessor.class));
 			set(selector, MusicSelector.class, "bar", allocate(BarRenderer.class));
 			set(selector, MusicSelector.class, "banners", new PixmapResourcePool(0));
 			set(selector, MusicSelector.class, "stagefiles", new PixmapResourcePool(0));
@@ -1980,11 +1978,5 @@ public final class Stage2DualSwitchAndReplaySplitTest {
 		@Override public boolean setBMSFile(BMSModel model, bms.player.beatoraja.song.SongResource chartResource, Config config, BMSPlayerMode mode) { return true; }
 		@Override public void setBanner(com.badlogic.gdx.graphics.Pixmap banner) { }
 		@Override public void setStagefile(com.badlogic.gdx.graphics.Pixmap stagefile) { }
-	}
-
-	private static final class NoOpPreviewMusicProcessor extends PreviewMusicProcessor {
-		NoOpPreviewMusicProcessor() { super(null, null); }
-		@Override public void start(SongData song) { }
-		@Override public void stop() { }
 	}
 }

@@ -77,7 +77,7 @@ public final class SkinImagePrefetcher {
 		final SkinLoader.PixmapLoadContext context = SkinLoader.capturePixmapLoadContext(usecim);
 		final Map<String, Future<?>> pending = new HashMap<>();
 		for (String path : paths) {
-			if (pending.containsKey(path) || !isPrefetchable(path) || context.resource.exists(path)
+			if (pending.containsKey(path) || !isPrefetchable(path) || context.resource.existsFresh(path)
 					|| !new java.io.File(path).isFile()) {
 				continue;
 			}

@@ -108,9 +108,11 @@
 	],
 	"value":[
 	],
+	"skinpreview":{"id":"skin-preview"},
 	"destination":[
 		{"id":"button-skin", "dst":[{"x":450, "y": 350, "w":680, "h":360}]},
 		{"id":"preview-bg", "dst":[{"x":470, "y": 350, "w":640, "h":360}]},
+		{"id":"skin-preview", "dst":[{"x":470, "y": 350, "w":640, "h":360}]},
 		{"id":"skin-name", "dst":[{"x":790, "y": 310, "w":640, "h":24}]},
 		{"id":"arrow-l", "dst":[{"x": 448, "y": 514, "w": 12, "h": 12}]},
 		{"id":"arrow-r", "dst":[{"x": 1120, "y": 514, "w": 12, "h": 12}]},

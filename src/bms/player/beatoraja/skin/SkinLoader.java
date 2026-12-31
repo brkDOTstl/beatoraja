@@ -27,9 +27,11 @@ public abstract class SkinLoader {
      */
     private static PixmapResourcePool resource;
     private static final ThreadLocal<PixmapResourcePool> previewResources = new ThreadLocal<>();
+    private static final ThreadLocal<Boolean> liveReloading = new ThreadLocal<>();
 
     public static void initPixmapResourcePool(int gen) {
     	if(resource != null) {
+            SkinTextureCache.disposeIdle();
     		resource.dispose();
     	}
     	resource = new PixmapResourcePool(gen);
@@ -119,13 +121,50 @@ public abstract class SkinLoader {
         }
     }
 
+    /**
+     * Loads a candidate skin for live in-game replacement ({@link MainState#applyInGameMenuSkinChange}).
+     * Reuses the shared {@link PixmapResourcePool} and allows ref-counted sharing of currently live immutable
+     * skin textures in {@link SkinTextureCache} without aging/evicting the active skin before replacement succeeds.
+     * Callers MUST invoke {@link #ageLiveReloadCaches()} after the replacement succeeds and the old skin is disposed.
+     */
+    public static Skin loadLiveReload(MainState state, SkinType skinType, SkinConfig sc) {
+        final Boolean previous = liveReloading.get();
+        liveReloading.set(Boolean.TRUE);
+        try {
+            return load(state, skinType, sc, false);
+        } finally {
+            if (previous == null) liveReloading.remove();
+            else liveReloading.set(previous);
+        }
+    }
+
+    /** Ages pooled pixmaps, trims stale cached textures, and ages idle bitmap fonts after a live reload commits. */
+    public static void ageLiveReloadCaches() {
+        var phase = SkinLoadEvents.begin("dispose-old");
+        if (SkinLoader.resource != null) {
+            SkinLoader.resource.disposeOld();
+        }
+        SkinTextureCache.INSTANCE.trim();
+        SkinPreloader.finish();
+        BitmapFontCache.ageIdle();
+        SkinLoadEvents.end(phase, null);
+    }
+
     private static Skin load(MainState state, SkinType skinType, SkinConfig sc, boolean ageCache) {
         if (sc == null || !sc.validate()) {
             return null;
         }
         final SkinLoadEvents.Load event = new SkinLoadEvents.Load();
         event.begin();
-        final Skin skin = loadUntimed(state, skinType, sc, ageCache);
+        // プレビューの読み込みは記録しない。 / Preview loads are not recorded.
+        final boolean record = (ageCache || Boolean.TRUE.equals(liveReloading.get())) && previewResources.get() == null;
+        if (record) SkinPreloader.beginLoad(sc.getPath());
+        Skin skin = null;
+        try {
+            skin = loadUntimed(state, skinType, sc, ageCache);
+        } finally {
+            if (record) SkinPreloader.endLoad(sc.getPath(), skin != null);
+        }
         event.end();
         if (event.shouldCommit()) {
             event.skinType = String.valueOf(skinType);
@@ -161,6 +200,8 @@ public abstract class SkinLoader {
             if (ageCache) {
                 var phase = SkinLoadEvents.begin("dispose-old");
                 SkinLoader.resource.disposeOld();
+                SkinTextureCache.INSTANCE.trim();
+                SkinPreloader.finish();
                 BitmapFontCache.ageIdle();
                 SkinLoadEvents.end(phase, null);
             }
@@ -242,9 +283,24 @@ public abstract class SkinLoader {
         if (pixmap == null) {
             return null;
         }
+        // .cim を使う設定では、もともとデコードを省いている。 / With .cim files there is no decode to prepare.
+        if (!usecim) SkinPreloader.imageUsed(path);
         try {
+            // プレビューの Pixmap は読み込み直後に捨てられるので、残しても使い回せない
+            final SkinTextureCache cache = SkinTextureCache.INSTANCE;
+            final boolean shared = previewResources.get() == null;
+            final boolean allowLiveShare = shared && Boolean.TRUE.equals(liveReloading.get());
+            if (shared) {
+                var reuse = SkinLoadEvents.begin("texture-reuse");
+                Texture kept = cache.reuse(pixmap, useMipMaps, allowLiveShare);
+                if (kept != null) {
+                    bms.player.beatoraja.DrawDiagnostics.label(kept, path);
+                    SkinLoadEvents.end(reuse, path, (long) pixmap.getWidth() * pixmap.getHeight() * 4);
+                    return kept;
+                }
+            }
             var upload = SkinLoadEvents.begin("texture-upload");
-            Texture texture = new Texture(pixmap, useMipMaps);
+            Texture texture = shared ? cache.upload(pixmap, useMipMaps) : new Texture(pixmap, useMipMaps);
             bms.player.beatoraja.DrawDiagnostics.label(texture, path);
             SkinLoadEvents.end(upload, path, (long) pixmap.getWidth() * pixmap.getHeight() * 4);
             return texture;
@@ -274,7 +330,7 @@ public abstract class SkinLoader {
     // .cim 書き込みは非アトミックなので、並列利用時は呼び出し側で同一パスを重複排除すること
     static Pixmap loadPixmap(PixmapLoadContext context, String path) {
         final PixmapResourcePool resource = context.resource;
-        if (resource.exists(path)) {
+        if (resource.existsFresh(path)) {
             var hit = SkinLoadEvents.begin("pixmap-pool-hit");
             Pixmap pooled = resource.getPixmap(path);
             SkinLoadEvents.end(hit, path);

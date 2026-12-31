@@ -1234,7 +1234,6 @@ public final class Phase7ALibraryEnhancementsTest {
 			set(selector, MusicSelector.class, "songdb", stubSongDb);
 			set(selector, MusicSelector.class, "scorecache", primaryCache);
 			set(selector, MusicSelector.class, "folderLampIndex", new FolderLampIndex());
-			set(selector, MusicSelector.class, "preview", allocate(PreviewMusicProcessor.class));
 
 			this.barManager = new BarManager(selector);
 			set(barManager, BarManager.class, "randomFolderList", List.of());

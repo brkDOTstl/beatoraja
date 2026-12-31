@@ -12,6 +12,7 @@ import com.badlogic.gdx.utils.*;
 
 import bms.player.beatoraja.*;
 import bms.player.beatoraja.config.SkinConfigurationSkin;
+import bms.player.beatoraja.config.SkinPreview;
 import bms.player.beatoraja.play.SkinNote;
 import bms.player.beatoraja.play.bga.BGAProcessor;
 import bms.player.beatoraja.skin.*;
@@ -342,6 +343,8 @@ public class JSONSkinLoader extends SkinLoader {
 			}
 			startImagePrefetch(p);
 
+			final JsonSkin.Destination legacyPreviewBg = findLegacyPreviewBackground(type, sk);
+
 			for (JsonSkin.Destination dst : sk.destination) {
 				SkinObject obj = null;
 				try {
@@ -364,6 +367,11 @@ public class JSONSkinLoader extends SkinLoader {
 				if (obj != null) {
 					skin.add(obj);
 					setDestination(skin, obj, dst);
+					if (dst == legacyPreviewBg) {
+						SkinPreview fallbackPreview = new SkinPreview();
+						skin.add(fallbackPreview);
+						setDestination(skin, fallbackPreview, opaquePreviewDestination(dst));
+					}
 				}
 			}
 
@@ -495,6 +503,70 @@ public class JSONSkinLoader extends SkinLoader {
 			}
 		}
 		return key.toString();
+	}
+
+	/**
+	 * Legacy F12 skin-select skins (such as Starseeker or older default skinselect.json) draw a single
+	 * {@code preview-bg} frame without declaring {@code skinpreview}. Returns that unique destination so the engine
+	 * can mount an opaque white {@link SkinPreview} directly above it without altering user skin files.
+	 */
+	private static JsonSkin.Destination findLegacyPreviewBackground(SkinType type, JsonSkin.Skin sk) {
+		if (type != SkinType.SKIN_SELECT || sk == null || sk.skinpreview != null || sk.destination == null) {
+			return null;
+		}
+		JsonSkin.Destination match = null;
+		for (JsonSkin.Destination dst : sk.destination) {
+			if (dst != null && "preview-bg".equals(dst.id) && dst.dst != null && dst.dst.length > 0) {
+				if (match != null) {
+					return null;
+				}
+				match = dst;
+			}
+		}
+		return match;
+	}
+
+	/**
+	 * Copies the resolved geometry, motion, and draw conditions of {@code preview-bg} for a fallback
+	 * {@link SkinPreview}, forcing opaque white ({@code r=g=b=a=255}), normal blending, and click-through.
+	 */
+	private static JsonSkin.Destination opaquePreviewDestination(JsonSkin.Destination source) {
+		JsonSkin.Destination copy = new JsonSkin.Destination();
+		copy.id = "skin-preview";
+		copy.blend = 0;
+		copy.filter = source.filter;
+		copy.timer = source.timer;
+		copy.loop = source.loop;
+		copy.center = source.center;
+		copy.offset = source.offset;
+		copy.offsetcenter = source.offsetcenter;
+		copy.offsets = source.offsets != null ? source.offsets.clone() : new int[0];
+		copy.stretch = source.stretch;
+		copy.op = source.op != null ? source.op.clone() : new JsonSkin.DestinationOption[0];
+		copy.draw = source.draw;
+		copy.mouseRect = null;
+		copy.dst = new JsonSkin.Animation[source.dst.length];
+		for (int i = 0; i < source.dst.length; i++) {
+			JsonSkin.Animation srcAnim = source.dst[i];
+			JsonSkin.Animation dstAnim = new JsonSkin.Animation();
+			dstAnim.time = srcAnim.time;
+			dstAnim.x = srcAnim.x;
+			dstAnim.y = srcAnim.y;
+			dstAnim.w = srcAnim.w;
+			dstAnim.h = srcAnim.h;
+			dstAnim.clip_x = srcAnim.clip_x;
+			dstAnim.clip_y = srcAnim.clip_y;
+			dstAnim.clip_w = srcAnim.clip_w;
+			dstAnim.clip_h = srcAnim.clip_h;
+			dstAnim.acc = srcAnim.acc;
+			dstAnim.angle = srcAnim.angle;
+			dstAnim.a = 255;
+			dstAnim.r = 255;
+			dstAnim.g = 255;
+			dstAnim.b = 255;
+			copy.dst[i] = dstAnim;
+		}
+		return copy;
 	}
 
 	int resolveOffsetCenter(SkinObject obj, JsonSkin.Destination dst) {

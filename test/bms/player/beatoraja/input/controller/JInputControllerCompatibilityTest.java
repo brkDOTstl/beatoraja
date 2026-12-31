@@ -45,6 +45,7 @@ public final class JInputControllerCompatibilityTest {
         testDisconnection();
         testJkocFourthAxis();
         testDiagnostics(!Arrays.asList(args).contains("--packaged"));
+        testAsyncInitLifecycleAndToggle();
         System.out.println("JInputControllerCompatibilityTest passed");
     }
 
@@ -445,6 +446,117 @@ public final class JInputControllerCompatibilityTest {
         } finally {
             if (previous == null) System.clearProperty("beatoraja.inputDiagnostics");
             else System.setProperty("beatoraja.inputDiagnostics", previous);
+        }
+    }
+
+    private static void testAsyncInitLifecycleAndToggle() throws Exception {
+        // 1. Feature toggle -Dbeatoraja.input.asyncJInputInit=false
+        String prev = System.getProperty(JInputControllerManager.ASYNC_INIT_PROPERTY);
+        try {
+            System.clearProperty(JInputControllerManager.ASYNC_INIT_PROPERTY);
+            check(JInputControllerManager.isAsyncInitEnabled(), "asyncJInputInit must be enabled by default");
+            System.setProperty(JInputControllerManager.ASYNC_INIT_PROPERTY, "false");
+            check(!JInputControllerManager.isAsyncInitEnabled(), "asyncJInputInit=false must disable async init");
+        } finally {
+            if (prev == null) System.clearProperty(JInputControllerManager.ASYNC_INIT_PROPERTY);
+            else System.setProperty(JInputControllerManager.ASYNC_INIT_PROPERTY, prev);
+        }
+
+        // 2. Non-blocking pending future -> returns immediately with 0 controllers; late completion attaches to manager & BMSPlayerInputProcessor
+        Runnable oldRunner = BMSPlayerInputProcessor.controllerPollRunner;
+        var oldInput = com.badlogic.gdx.Gdx.input;
+        com.badlogic.gdx.Gdx.input = (com.badlogic.gdx.Input) Proxy.newProxyInstance(
+                JInputControllerCompatibilityTest.class.getClassLoader(),
+                new Class<?>[] { com.badlogic.gdx.Input.class },
+                (proxy, method, args) -> method.getReturnType() == boolean.class ? false
+                        : method.getReturnType() == int.class ? 0 : null);
+        try {
+            var pending = new java.util.concurrent.CompletableFuture<JInputControllerManager.Devices>();
+            int[] closed = { 0 };
+            var manager = new JInputControllerManager(pending, Runnable::run);
+            check(manager.getControllers().size == 0 && manager.controllerInventory().version() == 0,
+                    "Pending async init must not block and starts with empty inventory");
+            manager.poll(); // safe no-op while pending
+
+            var runnerField = JInputControllerManager.class.getDeclaredField("pollRunner");
+            runnerField.setAccessible(true);
+            BMSPlayerInputProcessor.controllerPollRunner = (Runnable) runnerField.get(manager);
+
+            var config = new bms.player.beatoraja.Config();
+            var player = new bms.player.beatoraja.PlayerConfig();
+            var cfg1P = new ControllerConfig(new int[] { 0 }, -1, -1);
+            cfg1P.setName("DP-Left");
+            cfg1P.setDuration(0);
+            var cfg2P = new ControllerConfig(new int[] { 0 }, -1, -1);
+            cfg2P.setName("DP-Right");
+            cfg2P.setDuration(0);
+            BMSPlayerInputProcessor input = KeyboardQueueTestSupport.input(config, player, manager.getControllers());
+            try {
+                input.setControllerConfig(new ControllerConfig[] { cfg1P, cfg2P });
+                check(input.getBMInputProcessor().length == 0, "No controllers attached before async completion");
+
+                FakeDevice right = new FakeDevice(2, 0); right.name = "DP-Right";
+                FakeDevice left = new FakeDevice(2, 0); left.name = "DP-Left";
+                pending.complete(JInputControllerManager.createDevicesForTest(
+                        new net.java.games.input.Controller[] { right.device, left.device }, () -> { }, () -> closed[0]++));
+
+                check(manager.getControllers().size == 2 && manager.controllerInventory().version() == 1,
+                        "Completed async init publishes both controllers in leaf order");
+                check(manager.getControllers().get(0).getName().equals("DP-Right")
+                        && manager.getControllers().get(1).getName().equals("DP-Left"),
+                        "Leaf discovery order preserved on async completion");
+
+                input.poll();
+                check(input.getBMInputProcessor().length == 2, "BMSPlayerInputProcessor attaches async JInput batch on next poll");
+                check(input.getActiveControllerForSlot(0) != null && input.getActiveControllerForSlot(0).getName().equals("DP-Left")
+                        && input.getActiveControllerForSlot(1) != null && input.getActiveControllerForSlot(1).getName().equals("DP-Right"),
+                        "Atomic 3-pass DP remembered-name matching preserved across async batch arrival");
+
+                // Subsequent poll does not duplicate controllers and delivers live input
+                left.buttons[0] = true;
+                input.poll();
+                check(input.getBMInputProcessor().length == 2, "Async attachment must not duplicate controllers");
+                check(input.getKeyState(0), "Async-attached JInput controller delivers live button press");
+            } finally {
+                input.dispose();
+                manager.dispose();
+            }
+            check(closed[0] == 1, "Async-attached backend closes once on dispose");
+
+            // 3. Pre-completed future attaches synchronously in constructor
+            FakeDevice readyDev = new FakeDevice(1, 0); readyDev.name = "ReadyDev";
+            var preDone = java.util.concurrent.CompletableFuture.completedFuture(
+                    JInputControllerManager.createDevicesForTest(
+                            new net.java.games.input.Controller[] { readyDev.device }, () -> { }, () -> { }));
+            var syncManager = new JInputControllerManager(preDone, Runnable::run);
+            try {
+                check(syncManager.getControllers().size == 1 && syncManager.getControllers().first().getName().equals("ReadyDev"),
+                        "Pre-completed async future attaches synchronously without waiting for first poll");
+            } finally {
+                syncManager.dispose();
+            }
+
+            // 4. Dispose BEFORE future completes -> closes late devices once and leaks 0 controllers
+            var lateFuture = new java.util.concurrent.CompletableFuture<JInputControllerManager.Devices>();
+            int[] lateClosed = { 0 };
+            var earlyDisposed = new JInputControllerManager(lateFuture, Runnable::run);
+            earlyDisposed.dispose();
+            FakeDevice lateDev = new FakeDevice(1, 0);
+            lateFuture.complete(JInputControllerManager.createDevicesForTest(
+                    new net.java.games.input.Controller[] { lateDev.device }, () -> { }, () -> lateClosed[0]++));
+            check(lateClosed[0] == 1 && earlyDisposed.getControllers().size == 0,
+                    "Disposing before async completion must close late devices once and attach nothing");
+
+            // 5. Failed async future degrades cleanly without crashing poll/dispose
+            var failedFuture = new java.util.concurrent.CompletableFuture<JInputControllerManager.Devices>();
+            var failedManager = new JInputControllerManager(failedFuture, Runnable::run);
+            failedFuture.completeExceptionally(new RuntimeException("Simulated HID timeout"));
+            failedManager.poll();
+            check(failedManager.getControllers().size == 0, "Failed async init keeps keyboard-only safe state");
+            failedManager.dispose();
+        } finally {
+            BMSPlayerInputProcessor.controllerPollRunner = oldRunner;
+            com.badlogic.gdx.Gdx.input = oldInput;
         }
     }
 

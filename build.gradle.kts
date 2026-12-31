@@ -192,6 +192,9 @@ tasks.named<JavaExec>("run") {
     providers.gradleProperty("oggDecoder").orNull?.let {
         systemProperty("beatoraja.audio.oggDecoder", it)
     }
+    providers.gradleProperty("asyncJInputInit").orNull?.let {
+        systemProperty("beatoraja.input.asyncJInputInit", it)
+    }
     providers.gradleProperty("videoWarmup").orNull?.let { systemProperty("beatoraja.videoWarmup", it) }
     providers.gradleProperty("movieUploadBuffers").orNull?.let { systemProperty("beatoraja.movieUploadBuffers", it) }
     providers.gradleProperty("skinImageDecodeThreads").orNull?.let {

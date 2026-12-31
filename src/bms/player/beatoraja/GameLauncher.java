@@ -239,6 +239,9 @@ public final class GameLauncher {
 			}
 
 			config.getControllerBackend().configure();
+			if (config.getControllerBackend() == bms.player.beatoraja.input.controller.ControllerBackend.JINPUT) {
+				bms.player.beatoraja.input.controller.JInputControllerManager.preloadAsyncIfEnabled();
+			}
 			player.selectControllerBackend(config.getControllerBackend());
 			try {
 				main = new MainController(f, config, player, auto, songUpdated, songdb, irStartup);

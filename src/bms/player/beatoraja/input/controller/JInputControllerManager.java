@@ -9,6 +9,8 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.IdentityHashMap;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.function.BooleanSupplier;
 import java.util.logging.Level;
@@ -34,17 +36,75 @@ import net.java.games.input.Event;
  * No SDL gamepad remapping is applied. Enumeration is performed at startup.
  */
 public final class JInputControllerManager implements ControllerManager, ControllerBackendManager {
+    public static final String ASYNC_INIT_PROPERTY = "beatoraja.input.asyncJInputInit";
     static final int DEVICE_EVENT_QUEUE_CAPACITY = 1024;
-    private final Array<Controller> controllers = new Array<>();
+    private static final AtomicReference<CompletableFuture<Devices>> PRELOADED_DEVICES = new AtomicReference<>();
+
+    public record ControllerInventory(long version, List<Controller> controllers) {
+        public ControllerInventory { controllers = List.copyOf(controllers); }
+    }
+
+    private volatile Array<Controller> controllers = new Array<>(0);
     private final Array<ControllerListener> listeners = new Array<>();
-    private final Runnable pollDevices;
-    private final Runnable closeDevices;
+    private Runnable pollDevices = () -> { };
+    private Runnable closeDevices = () -> { };
     private final Consumer<Runnable> dispatch;
     private final Runnable pollRunner = new PollRunner();
     private volatile BooleanSupplier pollingShutdown = () -> true;
     private volatile Controller current;
     private volatile boolean disposed;
     private volatile boolean hasListeners;
+    private long inventoryVersion;
+    private volatile ControllerInventory controllerInventory = new ControllerInventory(0, List.of());
+
+    public static boolean isAsyncInitEnabled() {
+        return Boolean.parseBoolean(System.getProperty(ASYNC_INIT_PROPERTY, "true"));
+    }
+
+    /**
+     * Begins JInput native extraction and HID enumeration on a background daemon thread so startup
+     * overlaps with window/GL/skin/audio initialization instead of stalling the render thread.
+     * No-op when {@code -Dbeatoraja.input.asyncJInputInit=false}.
+     */
+    public static void preloadAsyncIfEnabled() {
+        if (!isAsyncInitEnabled()) {
+            return;
+        }
+        if (PRELOADED_DEVICES.get() != null) {
+            return;
+        }
+        CompletableFuture<Devices> candidate = new CompletableFuture<>();
+        if (PRELOADED_DEVICES.compareAndSet(null, candidate)) {
+            startOpenDevicesThread(candidate);
+        }
+    }
+
+    private static CompletableFuture<Devices> consumeOrStartAsyncDevices() {
+        CompletableFuture<Devices> preloaded = PRELOADED_DEVICES.getAndSet(null);
+        if (preloaded != null) {
+            return preloaded;
+        }
+        CompletableFuture<Devices> future = new CompletableFuture<>();
+        startOpenDevicesThread(future);
+        return future;
+    }
+
+    private static void startOpenDevicesThread(CompletableFuture<Devices> target) {
+        long startNanos = System.nanoTime();
+        Thread initThread = new Thread(() -> {
+            try {
+                Devices devices = openDevices();
+                long elapsedMs = (System.nanoTime() - startNanos) / 1_000_000L;
+                Logger.getGlobal().info("Async JInput HID enumeration ready: rawDevices="
+                        + devices.controllers().length + ", elapsedMs=" + elapsedMs);
+                target.complete(devices);
+            } catch (Throwable error) {
+                target.completeExceptionally(error);
+            }
+        }, "JInput-HID-Init");
+        initThread.setDaemon(true);
+        initThread.start();
+    }
 
     /** Must be selected before the first call to Controllers.getControllers(). */
     public static void configure() {
@@ -53,7 +113,8 @@ public final class JInputControllerManager implements ControllerManager, Control
 
     /** Used by gdx-controllers' preferredManager factory on the application thread. */
     public JInputControllerManager() {
-        this(openDevices(), Gdx.app::postRunnable);
+        this(isAsyncInitEnabled() ? consumeOrStartAsyncDevices() : CompletableFuture.completedFuture(openDevices()),
+                Gdx.app::postRunnable, true);
         BMSPlayerInputProcessor.controllerPollRunner = pollRunner;
         Gdx.app.addLifecycleListener(new LifecycleListener() {
             @Override public void pause() { }
@@ -62,8 +123,36 @@ public final class JInputControllerManager implements ControllerManager, Control
         });
     }
 
-    private JInputControllerManager(Devices devices, Consumer<Runnable> dispatch) {
-        this(devices.controllers(), devices.poll(), devices.close(), dispatch);
+    JInputControllerManager(CompletableFuture<Devices> devicesFuture, Consumer<Runnable> dispatch) {
+        this(devicesFuture, dispatch, false);
+    }
+
+    private JInputControllerManager(CompletableFuture<Devices> devicesFuture, Consumer<Runnable> dispatch, boolean swallowSyncFailure) {
+        this.dispatch = dispatch;
+        if (devicesFuture.isDone()) {
+            try {
+                Devices devices = devicesFuture.join();
+                attachDevices(devices, swallowSyncFailure);
+            } catch (RuntimeException | LinkageError error) {
+                if (swallowSyncFailure) {
+                    Logger.getGlobal().log(Level.WARNING, "JInput controller initialization failed; keyboard remains available", error);
+                } else {
+                    dispose();
+                    throw error;
+                }
+            }
+        } else {
+            devicesFuture.whenComplete((devices, error) -> {
+                if (error != null) {
+                    Logger.getGlobal().log(Level.WARNING,
+                            "Async JInput controller initialization failed; keyboard remains available", error);
+                    return;
+                }
+                if (devices != null) {
+                    attachDevices(devices, true);
+                }
+            });
+        }
     }
 
     JInputControllerManager(net.java.games.input.Controller[] devices, Runnable poll, Runnable close,
@@ -72,13 +161,55 @@ public final class JInputControllerManager implements ControllerManager, Control
         this.closeDevices = close;
         this.dispatch = dispatch;
         try {
-            var leaves = leafDevices(devices);
-            for (int i = 0; i < leaves.size(); i++) controllers.add(new RawController(leaves.get(i), i));
+            publishDevicesLocked(devices);
         } catch (RuntimeException | LinkageError error) {
             dispose();
             throw error;
         }
-        if (controllers.notEmpty()) current = controllers.first();
+    }
+
+    private synchronized void attachDevices(Devices devices, boolean swallowFailure) {
+        if (disposed) {
+            try {
+                devices.close().run();
+            } catch (RuntimeException | LinkageError error) {
+                Logger.getGlobal().log(Level.WARNING, "JInput deferred controller cleanup failed", error);
+            }
+            return;
+        }
+        this.pollDevices = devices.poll();
+        this.closeDevices = devices.close();
+        try {
+            publishDevicesLocked(devices.controllers());
+        } catch (RuntimeException | LinkageError error) {
+            disposeStopped();
+            if (swallowFailure) {
+                Logger.getGlobal().log(Level.WARNING, "JInput controller attachment failed; keyboard remains available", error);
+            } else {
+                throw error;
+            }
+        }
+    }
+
+    private void publishDevicesLocked(net.java.games.input.Controller[] devices) {
+        var leaves = leafDevices(devices);
+        Array<Controller> next = new Array<>(leaves.size());
+        List<Controller> snapshot = new ArrayList<>(leaves.size());
+        for (int i = 0; i < leaves.size(); i++) {
+            RawController raw = new RawController(leaves.get(i), i);
+            next.add(raw);
+            snapshot.add(raw);
+        }
+        controllers = next;
+        inventoryVersion++;
+        controllerInventory = new ControllerInventory(inventoryVersion, snapshot);
+        if (current == null && next.notEmpty()) {
+            current = next.first();
+        }
+    }
+
+    public ControllerInventory controllerInventory() {
+        return controllerInventory;
     }
 
     private static Devices openDevices() {
@@ -135,11 +266,12 @@ public final class JInputControllerManager implements ControllerManager, Control
     /** Called at the input polling rate, not the rendering frame rate. */
     public synchronized void poll() {
         if (disposed) return;
+        Array<Controller> active = controllers;
         try {
             // The shared backend update can also block. Snapshot all device epochs first.
-            for (int i = 0; i < controllers.size; i++) ((RawController) controllers.get(i)).beginPoll();
+            for (int i = 0; i < active.size; i++) ((RawController) active.get(i)).beginPoll();
             pollDevices.run();
-            for (int i = 0; i < controllers.size; i++) ((RawController) controllers.get(i)).poll();
+            for (int i = 0; i < active.size; i++) ((RawController) active.get(i)).poll();
         } catch (RuntimeException | LinkageError error) {
             Logger.getGlobal().log(Level.WARNING, "JInput controller polling failed; controller input disabled", error);
             // The failed native call has returned, and this monitor excludes other controller polls.
@@ -222,7 +354,11 @@ public final class JInputControllerManager implements ControllerManager, Control
         }
     }
 
-    private record Devices(net.java.games.input.Controller[] controllers, Runnable poll, Runnable close) { }
+    static Devices createDevicesForTest(net.java.games.input.Controller[] controllers, Runnable poll, Runnable close) {
+        return new Devices(controllers, poll, close);
+    }
+
+    static record Devices(net.java.games.input.Controller[] controllers, Runnable poll, Runnable close) { }
 
     /** A neutral semantic mapping: only the legacy HAT IDs have known meanings. */
     private static final ControllerMapping RAW_MAPPING = new ControllerMapping(

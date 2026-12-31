@@ -10,6 +10,7 @@ import bms.player.beatoraja.input.keyboard.KeyboardTimingTrace;
 
 import bms.player.beatoraja.input.controller.BMControllerInputProcessor;
 import bms.player.beatoraja.input.controller.ControllerBackendManager;
+import bms.player.beatoraja.input.controller.JInputControllerManager;
 import bms.player.beatoraja.input.controller.SdlRawControllerManager;
 
 import bms.player.beatoraja.*;
@@ -67,7 +68,9 @@ public class BMSPlayerInputProcessor {
 
 	private volatile BMControllerInputProcessor[] bminput;
     private ControllerConfig[] currentControllerConfigs;
+    private final ControllerConfig[] initialMode7ControllerConfigs;
     private long sdlControllerVersion = -1;
+    private long jinputControllerVersion = -1;
 
 	private MidiInputProcessor midiinput;
 	
@@ -81,6 +84,8 @@ public class BMSPlayerInputProcessor {
 			java.util.function.Function<BMSPlayerInputProcessor, MidiInputProcessor> midiFactory) {
 		Resolution resolution = config.getResolution();
 		player.selectControllerBackend(config.getControllerBackend());
+		ControllerConfig[] mode7Controllers = player.getMode7().getController();
+		this.initialMode7ControllerConfigs = mode7Controllers != null ? mode7Controllers.clone() : new ControllerConfig[0];
 		kbinput = new KeyBoardInputProcesseor(this, player.getMode14().getKeyboardConfig(), resolution);
 		recordActiveKeyboardBindings(player.getMode14().getKeyboardConfig());
 		// Gdx.input.setInputProcessor(kbinput);
@@ -289,80 +294,84 @@ public class BMSPlayerInputProcessor {
 		synchronized (kbinput) {
 			inputBoundaryGeneration++;
 			currentControllerConfigs = configs;
-			if (configs == null || configs.length == 0) {
-				activeSlotControllers = new BMControllerInputProcessor[0];
-				for (BMControllerInputProcessor controller : bminput) {
-					controller.setEnable(false);
-				}
-				return;
-			}
-			final BMControllerInputProcessor[] slotBindings = new BMControllerInputProcessor[configs.length];
-			final boolean[] slotAssigned = new boolean[configs.length];
-			final boolean[] controllerAssigned = new boolean[bminput.length];
+			applyControllerConfigsLocked(configs);
+		}
+	}
+
+	private void applyControllerConfigsLocked(ControllerConfig[] configs) {
+		if (configs == null || configs.length == 0) {
+			activeSlotControllers = new BMControllerInputProcessor[0];
 			for (BMControllerInputProcessor controller : bminput) {
 				controller.setEnable(false);
 			}
+			return;
+		}
+		final BMControllerInputProcessor[] slotBindings = new BMControllerInputProcessor[configs.length];
+		final boolean[] slotAssigned = new boolean[configs.length];
+		final boolean[] controllerAssigned = new boolean[bminput.length];
+		for (BMControllerInputProcessor controller : bminput) {
+			controller.setEnable(false);
+		}
 
-			// Pass 1: exact remembered-name matches FIRST so DP controllers keep their saved
-			// 1P/2P side and never jump sides when the other controller is disconnected.
-			for (int c = 0; c < bminput.length; c++) {
-				final BMControllerInputProcessor controller = bminput[c];
-				if (controller == null || !controller.isConnected()) {
-					continue;
-				}
-				for (int i = 0; i < configs.length; i++) {
-					if (slotAssigned[i] || configs[i] == null) {
-						continue;
-					}
-					final String savedName = configs[i].getName();
-					if (savedName != null && !savedName.isEmpty()
-							&& matchesControllerName(savedName, controller.getName())) {
-						bindControllerToSlot(controller, configs[i], i, slotBindings, slotAssigned, controllerAssigned, c);
-						break;
-					}
-				}
+		// Pass 1: exact remembered-name matches FIRST so DP controllers keep their saved
+		// 1P/2P side and never jump sides when the other controller is disconnected.
+		for (int c = 0; c < bminput.length; c++) {
+			final BMControllerInputProcessor controller = bminput[c];
+			if (controller == null || !controller.isConnected()) {
+				continue;
 			}
-
-			// Pass 2: assign remaining connected controllers to blank/uninitialized slots first
-			// in deterministic discovery order (1st discovered -> 1P, 2nd discovered -> 2P) and record their names.
-			for (int c = 0; c < bminput.length; c++) {
-				final BMControllerInputProcessor controller = bminput[c];
-				if (controllerAssigned[c] || controller == null || !controller.isConnected()) {
+			for (int i = 0; i < configs.length; i++) {
+				if (slotAssigned[i] || configs[i] == null) {
 					continue;
 				}
-				for (int i = 0; i < configs.length; i++) {
-					if (slotAssigned[i] || configs[i] == null) {
-						continue;
-					}
-					final String savedName = configs[i].getName();
-					if (savedName == null || savedName.isEmpty()) {
-						configs[i].setName(controller.getName());
-						bindControllerToSlot(controller, configs[i], i, slotBindings, slotAssigned, controllerAssigned, c);
-						break;
-					}
-				}
-			}
-
-			// Pass 3: runtime fallback without wiping saved button numbers:
-			// - SP (1 controller slot): any connected controller seamlessly takes over slot 0.
-			// - DP (2+ controller slots): brand-new unmatched controllers fill remaining open slots
-			//   strictly in discovery order (1st -> lowest open slot, 2nd -> next open slot), while
-			//   remembered controllers bound in Pass 1 never change sides.
-			for (int c = 0; c < bminput.length; c++) {
-				final BMControllerInputProcessor controller = bminput[c];
-				if (controllerAssigned[c] || controller == null || !controller.isConnected()) {
-					continue;
-				}
-				for (int i = 0; i < configs.length; i++) {
-					if (slotAssigned[i] || configs[i] == null) {
-						continue;
-					}
+				final String savedName = configs[i].getName();
+				if (savedName != null && !savedName.isEmpty()
+						&& matchesControllerName(savedName, controller.getName())) {
 					bindControllerToSlot(controller, configs[i], i, slotBindings, slotAssigned, controllerAssigned, c);
 					break;
 				}
 			}
-			activeSlotControllers = slotBindings;
 		}
+
+		// Pass 2: assign remaining connected controllers to blank/uninitialized slots first
+		// in deterministic discovery order (1st discovered -> 1P, 2nd discovered -> 2P) and record their names.
+		for (int c = 0; c < bminput.length; c++) {
+			final BMControllerInputProcessor controller = bminput[c];
+			if (controllerAssigned[c] || controller == null || !controller.isConnected()) {
+				continue;
+			}
+			for (int i = 0; i < configs.length; i++) {
+				if (slotAssigned[i] || configs[i] == null) {
+					continue;
+				}
+				final String savedName = configs[i].getName();
+				if (savedName == null || savedName.isEmpty()) {
+					configs[i].setName(controller.getName());
+					bindControllerToSlot(controller, configs[i], i, slotBindings, slotAssigned, controllerAssigned, c);
+					break;
+				}
+			}
+		}
+
+		// Pass 3: runtime fallback without wiping saved button numbers:
+		// - SP (1 controller slot): any connected controller seamlessly takes over slot 0.
+		// - DP (2+ controller slots): brand-new unmatched controllers fill remaining open slots
+		//   strictly in discovery order (1st -> lowest open slot, 2nd -> next open slot), while
+		//   remembered controllers bound in Pass 1 never change sides.
+		for (int c = 0; c < bminput.length; c++) {
+			final BMControllerInputProcessor controller = bminput[c];
+			if (controllerAssigned[c] || controller == null || !controller.isConnected()) {
+				continue;
+			}
+			for (int i = 0; i < configs.length; i++) {
+				if (slotAssigned[i] || configs[i] == null) {
+					continue;
+				}
+				bindControllerToSlot(controller, configs[i], i, slotBindings, slotAssigned, controllerAssigned, c);
+				break;
+			}
+		}
+		activeSlotControllers = slotBindings;
 	}
 
 	private static void bindControllerToSlot(
@@ -1115,6 +1124,7 @@ public class BMSPlayerInputProcessor {
 				return;
 			}
 			if (controllerManager instanceof SdlRawControllerManager sdl) registerSdlControllers(sdl);
+			if (controllerManager instanceof JInputControllerManager jinput) registerJInputControllers(jinput);
 			if (!windowInputActive) return;
 			for (BMControllerInputProcessor controller : bminput) controller.poll(now);
 			controllerBaseline = false;
@@ -1149,6 +1159,48 @@ public class BMSPlayerInputProcessor {
             Logger.getGlobal().info("SDL3 controller attached: " + name);
         }
         sdlControllerVersion = inventory.version();
+    }
+
+    private void registerJInputControllers(JInputControllerManager manager) {
+        var inventory = manager.controllerInventory();
+        if (jinputControllerVersion == inventory.version()) return;
+        java.util.List<BMControllerInputProcessor> newlyAdded = new java.util.ArrayList<>();
+        for (Controller controller : inventory.controllers()) {
+            boolean known = false;
+            for (var existing : bminput) if (existing.getController() == controller) { known = true; break; }
+            if (known) continue;
+            Logger.getGlobal().info("コントローラーを検出 : " + controller.getName());
+            String name = controller.getName();
+            int suffix = 1;
+            for (var existing : bminput) if (existing.getName().equals(name)) name = controller.getName() + "-" + ++suffix;
+            ControllerConfig initialSettings = Stream.of(initialMode7ControllerConfigs)
+                    .filter(m -> m != null && matchesControllerName(m.getName(), controller.getName()))
+                    .findFirst()
+                    .orElse(new ControllerConfig());
+            var added = new BMControllerInputProcessor(this, name, controller, initialSettings);
+            var updated = Arrays.copyOf(bminput, bminput.length + 1);
+            updated[bminput.length] = added;
+            bminput = updated;
+            devices.add(added);
+            if (!windowInputActive) added.setWindowActive(false);
+            newlyAdded.add(added);
+            Logger.getGlobal().info("Async JInput controller attached: " + name);
+        }
+        if (!newlyAdded.isEmpty()) {
+            if (currentControllerConfigs != null) {
+                applyControllerConfigsLocked(currentControllerConfigs);
+            }
+            if (!replayInput) {
+                for (BMControllerInputProcessor added : newlyAdded) {
+                    int[] keys = added.getQueuedGameKeys();
+                    synchronized (keyboardJudgeQueue) {
+                        keyboardJudgeQueue.include(keys, keystate);
+                        controllerReplayKeys = mergeEventKeys(controllerReplayKeys, keys);
+                    }
+                }
+            }
+        }
+        jinputControllerVersion = inventory.version();
     }
 
     private void applyNewControllerConfig(BMControllerInputProcessor added) {

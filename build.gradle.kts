@@ -137,7 +137,7 @@ tasks.withType<AbstractArchiveTask>().configureEach {
 application {
     mainClass.set("bms.player.beatoraja.DesktopLauncher")
     applicationName = "beatoraja"
-    applicationDefaultJvmArgs = listOf("-Xms1g", "-Xmx4g", "-Djava.library.path=./natives")
+    applicationDefaultJvmArgs = listOf("-Xms256m", "-Xmx4g", "-Djava.library.path=./natives")
 }
 tasks.named<JavaExec>("run") {
     dependsOn(verifyBuildEnvironment)
@@ -864,7 +864,7 @@ val portableStart = """
     setlocal DisableDelayedExpansion
     pushd "%~dp0" || exit /b 1
     set "PATH=%~dp0natives;%PATH%"
-    "%~dp0runtime\bin\java.exe" -Dfile.encoding=UTF-8 -Xms1g -Xmx4g "-Djava.library.path=.;natives" -Dbeatoraja.gameProcess=true -cp "lib\*" bms.player.beatoraja.DesktopLauncher --game %*
+    "%~dp0runtime\bin\java.exe" -Dfile.encoding=UTF-8 -Xms256m -Xmx4g "-Djava.library.path=.;natives" -Dbeatoraja.gameProcess=true -cp "lib\*" bms.player.beatoraja.DesktopLauncher --game %*
     set "status=%ERRORLEVEL%"
     popd
     exit /b %status%

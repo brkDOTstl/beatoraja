@@ -87,6 +87,9 @@ public final class ArenaSession {
 
 	private String statusBanner = "";
 	private boolean recoveryNotice;
+	private boolean localChartLoaded;
+	private boolean pendingOnlinePlayStart;
+	private boolean stagePlayLaunched;
 
 	public ArenaSession() {
 		this(() -> System.nanoTime() / 1_000_000L, Hooks.NOOP);
@@ -384,6 +387,9 @@ public final class ArenaSession {
 		this.attemptId = Math.max(1, this.attemptId);
 		this.phase = ArenaPhase.WAIT;
 		this.deadlineMonoMs = monoClockMs.getAsLong() + READY_WAIT_MS;
+		this.localChartLoaded = false;
+		this.pendingOnlinePlayStart = false;
+		this.stagePlayLaunched = false;
 		for (int i = 0; i < seats.size(); i++) {
 			seats.set(i, seats.get(i).withPlayState(ArenaSeatPlayState.IDLE).withLive(ArenaModels.ArenaLiveTelemetry.EMPTY));
 		}
@@ -419,6 +425,48 @@ public final class ArenaSession {
 	}
 
 	/**
+	 * Marks that the local client has verified and loaded the current stage chart.
+	 * In online mode, if the server has already entered {@code PLAYING}, immediately attempts to
+	 * release the {@code startAt} barrier once {@code monoClockMs >= startAtMonoMs} (#delivery #1486).
+	 */
+	public synchronized boolean markLocalChartLoaded(long expectedMatchId, int expectedStage, int expectedAttempt) {
+		if (!active || this.matchId != expectedMatchId || this.stageIndex != expectedStage) {
+			return false;
+		}
+		if (expectedAttempt > 0 && this.attemptId != expectedAttempt) {
+			return false;
+		}
+		this.localChartLoaded = true;
+		updateLocalPlayState(ArenaSeatPlayState.LOADED);
+		if (online && phase == ArenaPhase.PLAY && pendingOnlinePlayStart) {
+			tryReleasePendingOnlinePlayStart();
+		}
+		return true;
+	}
+
+	/**
+	 * Returns true while {@code MusicDecide} must stay held: during {@code WAIT}/{@code LOADING},
+	 * or during online {@code PLAY} while awaiting local chart load and/or {@code startAtMonoMs} (#1486).
+	 */
+	public synchronized boolean shouldHoldDecideNow() {
+		if (!active) {
+			return false;
+		}
+		if (phase == ArenaPhase.WAIT || phase == ArenaPhase.LOADING) {
+			return true;
+		}
+		return online && phase == ArenaPhase.PLAY && pendingOnlinePlayStart;
+	}
+
+	public synchronized boolean isLocalChartLoaded() {
+		return localChartLoaded;
+	}
+
+	public synchronized boolean isPendingOnlinePlayStart() {
+		return pendingOnlinePlayStart;
+	}
+
+	/**
 	 * Transitions {@link ArenaPhase#LOADING} -> {@link ArenaPhase#PLAY} exactly once per valid attempt.
 	 */
 	public synchronized boolean onChartLoaded(long expectedMatchId, int expectedStage, int expectedAttempt) {
@@ -429,12 +477,43 @@ public final class ArenaSession {
 		if (track == null || track.candidate() == null) {
 			return onChartLoadFailed(expectedMatchId, expectedStage, expectedAttempt, "CHART_MISSING");
 		}
+		this.localChartLoaded = true;
 		this.phase = ArenaPhase.PLAY;
+		if (online && startAtMonoMs > 0L && monoClockMs.getAsLong() < startAtMonoMs) {
+			this.pendingOnlinePlayStart = true;
+			this.stagePlayLaunched = false;
+			updateLocalPlayState(ArenaSeatPlayState.LOADED);
+			this.roomRevision++;
+			return true;
+		}
+		this.pendingOnlinePlayStart = false;
+		this.stagePlayLaunched = true;
 		updateLocalPlayState(ArenaSeatPlayState.PLAYING);
 		this.roomRevision++;
 		final ArenaPlayContext ctx = createPlayContextInternal(track.candidate().identity().canonicalKey());
 		hooks.onStartPlay(matchId, stageIndex, attemptId, track, ctx);
 		return true;
+	}
+
+	private void tryReleasePendingOnlinePlayStart() {
+		if (!active || !online || phase != ArenaPhase.PLAY || !pendingOnlinePlayStart || stagePlayLaunched) {
+			return;
+		}
+		if (!isLocalSeated() || !localChartLoaded) {
+			return;
+		}
+		if (startAtMonoMs > 0L && monoClockMs.getAsLong() < startAtMonoMs) {
+			return;
+		}
+		final ArenaModels.ArenaStageTrack track = currentTrackInternal();
+		if (track == null || track.candidate() == null) {
+			return;
+		}
+		this.pendingOnlinePlayStart = false;
+		this.stagePlayLaunched = true;
+		updateLocalPlayState(ArenaSeatPlayState.PLAYING);
+		final ArenaPlayContext ctx = createPlayContextInternal(track.candidate().identity().canonicalKey());
+		hooks.onStartPlay(matchId, stageIndex, attemptId, track, ctx);
 	}
 
 	/**
@@ -549,6 +628,9 @@ public final class ArenaSession {
 		this.attemptId++;
 		this.phase = ArenaPhase.WAIT;
 		this.deadlineMonoMs = monoClockMs.getAsLong() + READY_WAIT_MS;
+		this.localChartLoaded = false;
+		this.pendingOnlinePlayStart = false;
+		this.stagePlayLaunched = false;
 		for (int i = 0; i < seats.size(); i++) {
 			seats.set(i, seats.get(i).withPlayState(ArenaSeatPlayState.IDLE).withLive(ArenaModels.ArenaLiveTelemetry.EMPTY));
 		}
@@ -562,10 +644,17 @@ public final class ArenaSession {
 	}
 
 	/**
-	 * Advances deadline-driven phases when the monotonic clock reaches {@code deadlineMonoMs}.
+	 * Advances deadline-driven phases and online {@code startAt} barriers when the monotonic clock advances.
 	 */
 	public synchronized void tick() {
-		if (!active || deadlineMonoMs <= 0L) {
+		if (!active) {
+			return;
+		}
+		if (online && phase == ArenaPhase.PLAY && pendingOnlinePlayStart) {
+			tryReleasePendingOnlinePlayStart();
+			return;
+		}
+		if (deadlineMonoMs <= 0L) {
 			return;
 		}
 		if (monoClockMs.getAsLong() < deadlineMonoMs) {
@@ -590,6 +679,10 @@ public final class ArenaSession {
 		this.stageIndex = 0;
 		this.attemptId = 0;
 		this.deadlineMonoMs = 0L;
+		this.startAtMonoMs = 0L;
+		this.localChartLoaded = false;
+		this.pendingOnlinePlayStart = false;
+		this.stagePlayLaunched = false;
 		this.sealedPicks.clear();
 		this.revealedTracks.clear();
 		this.stageResults.clear();
@@ -784,6 +877,9 @@ public final class ArenaSession {
 			this.onlineIntersectionKnown = false;
 			this.onlineCommonChartCount = -1;
 			this.onlineCommonRevision = 0L;
+			this.localChartLoaded = false;
+			this.pendingOnlinePlayStart = false;
+			this.stagePlayLaunched = false;
 			this.stageResults.clear();
 			this.settledStages.clear();
 			this.revealedTracks.clear();
@@ -819,6 +915,9 @@ public final class ArenaSession {
 		if (remoteStageIndex >= 0) {
 			if (remoteStageIndex != this.stageIndex && remoteStageIndex > 0) {
 				this.attemptId = Math.max(1, this.attemptId + 1);
+				this.localChartLoaded = false;
+				this.pendingOnlinePlayStart = false;
+				this.stagePlayLaunched = false;
 			}
 			this.stageIndex = remoteStageIndex;
 		}
@@ -878,6 +977,24 @@ public final class ArenaSession {
 			if (!(this.phase == ArenaPhase.LOADING && remotePhase == ArenaPhase.WAIT && this.stageIndex == previousStage)) {
 				this.phase = remotePhase;
 			}
+		}
+		if (this.phase == ArenaPhase.WAIT && (previousPhase != ArenaPhase.WAIT || this.stageIndex != previousStage)) {
+			this.localChartLoaded = false;
+			this.pendingOnlinePlayStart = false;
+			this.stagePlayLaunched = false;
+		}
+		if (this.phase == ArenaPhase.PLAY && !this.stagePlayLaunched) {
+			// Online PLAYING must NOT release Decide until BOTH local seat LOADED AND monoClock >= startAtMonoMs (#1486).
+			this.pendingOnlinePlayStart = true;
+			if (!this.localChartLoaded && isLocalSeated()) {
+				final ArenaModels.ArenaStageTrack track = currentTrackInternal();
+				if (track != null && track.candidate() != null) {
+					hooks.onRequestChartLoad(this.matchId, this.stageIndex, this.attemptId, track);
+				}
+			}
+			tryReleasePendingOnlinePlayStart();
+		} else if (this.phase != ArenaPhase.PLAY) {
+			this.pendingOnlinePlayStart = false;
 		}
 		if (this.phase != previousPhase || this.stageIndex != previousStage) {
 			hooks.onAdvanceScreen(this.phase, this.matchId, this.stageIndex);
@@ -975,6 +1092,9 @@ public final class ArenaSession {
 		this.stageIndex = 0;
 		this.deadlineMonoMs = 0L;
 		this.startAtMonoMs = 0L;
+		this.localChartLoaded = false;
+		this.pendingOnlinePlayStart = false;
+		this.stagePlayLaunched = false;
 		this.roomRevision++;
 		this.sealedPicks.clear();
 		this.revealedTracks.clear();
@@ -1097,7 +1217,7 @@ public final class ArenaSession {
 				List.copyOf(seats),
 				revealed ? List.copyOf(revealedTracks) : List.of(),
 				List.copyOf(stageResults),
-				ArenaMatchRules.computeStandings(seats.size(), stageResults),
+				ArenaMatchRules.computeStandingsForSeats(activeSeatIndices(), stageResults),
 				blindPick,
 				statusBanner,
 				recoveryNotice);
@@ -1138,12 +1258,16 @@ public final class ArenaSession {
 		}
 	}
 
-	private void recomputeSeatTotals() {
-		int maxSeatCount = seats.size();
+	private List<Integer> activeSeatIndices() {
+		final List<Integer> idx = new ArrayList<>(seats.size());
 		for (ArenaModels.ArenaSeat s : seats) {
-			maxSeatCount = Math.max(maxSeatCount, s.seatIndex() + 1);
+			idx.add(s.seatIndex());
 		}
-		final List<ArenaMatchRules.StandingRow> rows = ArenaMatchRules.computeStandings(maxSeatCount, stageResults);
+		return idx;
+	}
+
+	private void recomputeSeatTotals() {
+		final List<ArenaMatchRules.StandingRow> rows = ArenaMatchRules.computeStandingsForSeats(activeSeatIndices(), stageResults);
 		for (ArenaMatchRules.StandingRow row : rows) {
 			final int pos = findSeatPos(row.seatIndex());
 			if (pos >= 0) {

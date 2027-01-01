@@ -193,8 +193,13 @@ public final class ArenaModTest {
 		assertTrue(runtime.registerMod(mod, null), "Register ArenaMod");
 
 		// 1) Open Hub in Select Skin -> ACTION bars shown, non-empty; online mode includes [ CODE ] Join by Code (#delivery #1478)
+		//    and explicit leave / ESC / disable fires POST /leave at most once without clobbering a newly joined room (#delivery #1483)
 		final AtomicReference<String> joinedCodePath = new AtomicReference<>("");
+		final AtomicInteger leaveACount = new AtomicInteger(0);
+		final AtomicInteger leaveBCount = new AtomicInteger(0);
+		final java.util.concurrent.CountDownLatch releaseLeaveA = new java.util.concurrent.CountDownLatch(1);
 		final HttpServer codeServer = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+		codeServer.setExecutor(java.util.concurrent.Executors.newCachedThreadPool());
 		codeServer.createContext("/", (HttpExchange ex) -> {
 			final String p = ex.getRequestURI().getPath();
 			String resp = "{\"ok\":true}";
@@ -206,6 +211,15 @@ public final class ArenaModTest {
 			} else if (p.equals("/api/arena/rooms/code99ab/join")) {
 				joinedCodePath.set(p);
 				resp = "{\"ok\":true,\"state\":{\"code\":\"code99ab\",\"name\":\"Code Room\",\"mode\":\"4P_SCORE\",\"diffRange\":\"sl10\",\"phase\":\"LOBBY\",\"roomRevision\":1,\"matchSeq\":1,\"matchId\":\"m1\",\"stageId\":\"\",\"stageIndex\":0,\"totalTracks\":4,\"commonChartState\":\"UNKNOWN\",\"commonChartCount\":0,\"tracks\":[],\"players\":[{\"handle\":\"buranka_ir\",\"displayName\":\"Buranka\",\"seatIndex\":2,\"isBot\":false,\"ready\":false,\"loadState\":\"IDLE\",\"pickLocked\":false}],\"stageResults\":[],\"standings\":[],\"updatedAt\":1700000000000}}";
+			} else if (p.equals("/api/arena/rooms/roomb222/join")) {
+				resp = "{\"ok\":true,\"state\":{\"code\":\"roomb222\",\"name\":\"Room B\",\"mode\":\"4P_SCORE\",\"diffRange\":\"sl10\",\"phase\":\"LOBBY\",\"roomRevision\":1,\"matchSeq\":1,\"matchId\":\"m2\",\"stageId\":\"\",\"stageIndex\":0,\"totalTracks\":4,\"commonChartState\":\"UNKNOWN\",\"commonChartCount\":0,\"tracks\":[],\"players\":[{\"handle\":\"buranka_ir\",\"displayName\":\"Buranka\",\"seatIndex\":1,\"isBot\":false,\"ready\":false,\"loadState\":\"IDLE\",\"pickLocked\":false}],\"stageResults\":[],\"standings\":[],\"updatedAt\":1700000000000}}";
+			} else if (p.equals("/api/arena/rooms/code99ab/leave")) {
+				leaveACount.incrementAndGet();
+				try { releaseLeaveA.await(3, TimeUnit.SECONDS); } catch (InterruptedException ignored) {}
+				resp = "{\"ok\":true}";
+			} else if (p.equals("/api/arena/rooms/roomb222/leave")) {
+				leaveBCount.incrementAndGet();
+				resp = "{\"ok\":true}";
 			} else if (p.endsWith("/library")) {
 				resp = "{\"ok\":true,\"code\":\"code99ab\",\"roomRevision\":2,\"commonChartState\":\"EMPTY\",\"commonChartCount\":0,\"commonHashes\":[]}";
 			} else if (p.startsWith("/ws/arena/")) {
@@ -220,6 +234,10 @@ public final class ArenaModTest {
 		try {
 			mod.configureOnlineEndpoint("http://127.0.0.1:" + codeServer.getAddress().getPort(), "tok_code", "");
 			assertTrue(mod.openHub(), "Open Arena Hub on MUSICSELECT");
+			// Refresh probe in HUB must NEVER fire POST /leave
+			mod.onConfirm(ModSelectBarHandler.ModActionBar.action("refresh_rooms", "Refresh", ""));
+			Thread.sleep(60L);
+			assertEq(0, leaveACount.get() + leaveBCount.get(), "Hub list/probe never fires POST /leave (#1483)");
 			assertTrue(activeBars.get() != null && activeBars.get().length >= 5, "Online Hub shows native bars");
 			ModSelectBarHandler.ModActionBar joinCodeBar = null;
 			for (Bar b : activeBars.get()) {
@@ -247,9 +265,36 @@ public final class ArenaModTest {
 			assertEq("/api/arena/rooms/code99ab/join", joinedCodePath.get(), "join_code delegates to join_online(code)");
 			assertEq(ArenaPhase.LOBBY, mod.getSession().getPhase(), "Joined online room by code -> LOBBY");
 			assertEq(2, mod.getSession().getLocalSeatIndex(), "Confirmed handle preserved at seatIndex 2 even under UNKNOWN/EMPTY pool (#1479)");
+			// Explicit leave fires POST /code99ab/leave ONCE asynchronously; repeated leave does NOT duplicate;
+			// immediately joining roomb222 while room A's leave reply is still in-flight MUST NOT be clobbered!
 			mod.leaveArenaCleanly();
+			mod.leaveArenaCleanly();
+			for (int wait = 0; wait < 50 && leaveACount.get() == 0; wait++) {
+				Thread.sleep(20L);
+			}
+			assertEq(1, leaveACount.get(), "Explicit leave fires POST /leave exactly once (#1483)");
+			assertTrue(mod.openHub(), "Reopen Hub to join room B");
+			mod.onConfirm(ModSelectBarHandler.ModActionBar.action("join_code", "Code", "roomb222"));
+			for (int wait = 0; wait < 100 && !"roomb222".equals(mod.getSession().getRoomCode()); wait++) {
+				Thread.sleep(20L);
+				runtime.drainRenderQueue();
+			}
+			releaseLeaveA.countDown();
+			Thread.sleep(80L);
+			runtime.drainRenderQueue();
+			assertEq("roomb222", mod.getSession().getRoomCode(), "Delayed leave response from room A cannot clobber room B (#1483)");
+			assertEq(ArenaPhase.LOBBY, mod.getSession().getPhase(), "Room B remains cleanly in LOBBY");
+			// Disabling mod while seated in room B also fires POST /roomb222/leave once!
+			assertTrue(runtime.disableMod(ArenaMod.MOD_ID), "Disable ArenaMod while seated in room B");
+			for (int wait = 0; wait < 50 && leaveBCount.get() == 0; wait++) {
+				Thread.sleep(20L);
+			}
+			assertEq(1, leaveBCount.get(), "Disabling mod fires POST /leave for seated room B once (#1483)");
+			assertEq(1, leaveACount.get(), "Room A leave count stayed 1");
+			assertTrue(runtime.enableMod(ArenaMod.MOD_ID), "Re-enable ArenaMod cleanly");
 			mod.configureOnlineEndpoint("", "", "");
 		} finally {
+			releaseLeaveA.countDown();
 			codeServer.stop(0);
 		}
 		assertTrue(mod.openHub(), "Reopen offline Hub cleanly");
@@ -661,6 +706,26 @@ public final class ArenaModTest {
 			assertTrue(ArenaCandidatePool.verifyCandidateReadableAndUnchanged(c1), "Intact file ok");
 			Files.writeString(f1, "#TITLE Tampered\n", StandardCharsets.UTF_8);
 			assertTrue(!ArenaCandidatePool.verifyCandidateReadableAndUnchanged(c1), "Tampered file detected");
+
+			// Archive virtual paths (!/ and !-) MUST be admitted by build(..., requireReadable=true) (#delivery #1497)
+			final Path zipFile = tmpDir.resolve("pack.zip");
+			final byte[] chartBytes = "#PLAYER 1\n#TITLE ZipChart\n#BPM 140\n".getBytes(StandardCharsets.UTF_8);
+			try (java.util.zip.ZipOutputStream zos = new java.util.zip.ZipOutputStream(Files.newOutputStream(zipFile))) {
+				zos.putNextEntry(new java.util.zip.ZipEntry("sub/chart.bms"));
+				zos.write(chartBytes);
+				zos.closeEntry();
+			}
+			final Path zipEntrySlash = Path.of(zipFile.toAbsolutePath() + "!/sub/chart.bms");
+			final Path zipEntryDash = Path.of(zipFile.toAbsolutePath() + "!-sub/chart.bms");
+			final String zipSha = ArenaCandidatePool.hashFile(zipEntrySlash, "SHA-256");
+			final SongData sZip1 = makeSong("ZipSlash", zipSha, "", 7, 11, 1500, zipEntrySlash);
+			final SongData sZip2 = makeSong("ZipDash", zipSha, "", 7, 11, 1500, zipEntryDash);
+			final ArenaCandidatePool zipPool1 = ArenaCandidatePool.build(List.of(sZip1), 7, null, null, true);
+			final ArenaCandidatePool zipPool2 = ArenaCandidatePool.build(List.of(sZip2), 7, null, null, true);
+			assertEq(1, zipPool1.size(), "ZIP !/ virtual path admitted with requireReadable=true (#1497)");
+			assertEq(1, zipPool2.size(), "ZIP !- virtual path admitted with requireReadable=true (#1497)");
+			assertTrue(ArenaCandidatePool.verifyCandidateReadableAndUnchanged(zipPool1.candidates().get(0)), "ZIP !/ hash verified");
+			assertTrue(ArenaCandidatePool.verifyCandidateReadableAndUnchanged(zipPool2.candidates().get(0)), "ZIP !- hash verified");
 		} finally {
 			Files.walk(tmpDir).sorted((a, b) -> b.compareTo(a)).forEach(p -> {
 				try { Files.deleteIfExists(p); } catch (IOException ignored) {}
@@ -927,6 +992,50 @@ public final class ArenaModTest {
 		} finally {
 			authServer.stop(0);
 		}
+
+		// 7) Online startAt + local LOADED barrier (#delivery #1486): PLAYING snapshot MUST hold Decide until
+		//    BOTH local seat is LOADED AND monotonic clock reaches startAtMonoMs!
+		final AtomicLong fakeClock = new AtomicLong(10_000L);
+		final AtomicInteger startPlayCount = new AtomicInteger(0);
+		final ArenaSession startAtSession = new ArenaSession(fakeClock::get, new ArenaSession.Hooks() {
+			@Override public void onRequestChartLoad(long matchId, int stageIndex, int attemptId, ArenaModels.ArenaStageTrack track) {}
+			@Override public void onStartPlay(long matchId, int stageIndex, int attemptId,
+					ArenaModels.ArenaStageTrack track, ArenaPlayContext playContext) {
+				startPlayCount.incrementAndGet();
+			}
+			@Override public void onAdvanceScreen(ArenaPhase newPhase, long matchId, int stageIndex) {}
+			@Override public void onRestorePreArenaState() {}
+			@Override public void onRecoveryNotice(String message) {}
+		});
+		startAtSession.setCandidatePool(abPool);
+		final List<ArenaModels.ArenaSeat> onlineSeats = List.of(
+				new ArenaModels.ArenaSeat(0, "p1", "P1", true, false, 1.0, true, true, ArenaSeatPlayState.READY, 0, 0, 0, ArenaModels.ArenaLiveTelemetry.EMPTY),
+				new ArenaModels.ArenaSeat(1, "p2", "P2", false, false, 1.0, true, true, ArenaSeatPlayState.LOADED, 0, 0, 0, ArenaModels.ArenaLiveTelemetry.EMPTY));
+		final List<ArenaModels.ArenaStageTrack> onlineTracks = List.of(
+				new ArenaModels.ArenaStageTrack(1, 0, abPool.candidates().get(0)));
+		// Server sends PLAYING with startAt = 12_000ms while local seat is NOT YET LOADED!
+		startAtSession.applyRemoteRoomState(
+				10L, "sync01", "Sync Room", ArenaMode.SCORE_4P, "sl10", ArenaPhase.PLAY, 1L, "m1", "m1s1", 1, 4,
+				onlineSeats, onlineTracks, List.of(), 0L, 12_000L, List.of(SHA_1), 1, false);
+		assertTrue(startAtSession.shouldHoldDecideNow(), "Hold Decide when PLAYING arrived before local LOADED + startAt (#1486)");
+		assertEq(0, startPlayCount.get(), "onStartPlay MUST NOT fire before local LOADED");
+		// Clock reaches 12_500ms, STILL not local LOADED -> still held!
+		fakeClock.set(12_500L);
+		startAtSession.tick();
+		assertTrue(startAtSession.shouldHoldDecideNow(), "Still hold Decide when startAt reached but local seat not yet LOADED");
+		assertEq(0, startPlayCount.get(), "Still 0 onStartPlay without local LOADED");
+		// Now reset to before startAt (11_000ms) and mark local LOADED -> STILL held until startAt (12_000ms)!
+		fakeClock.set(11_000L);
+		assertTrue(startAtSession.markLocalChartLoaded(1L, 1, startAtSession.getAttemptId()), "Local seat marked LOADED");
+		assertTrue(startAtSession.shouldHoldDecideNow(), "Hold Decide when LOADED but clock < startAtMonoMs (#1486)");
+		assertEq(0, startPlayCount.get(), "0 onStartPlay before startAtMonoMs");
+		// Clock reaches startAt (12_000ms) -> tick releases barrier ONCE!
+		fakeClock.set(12_000L);
+		startAtSession.tick();
+		assertTrue(!startAtSession.shouldHoldDecideNow(), "Decide released at startAtMonoMs once LOADED");
+		assertEq(1, startPlayCount.get(), "onStartPlay fired exactly once at startAt");
+		startAtSession.tick();
+		assertEq(1, startPlayCount.get(), "Subsequent ticks never duplicate onStartPlay");
 	}
 
 	private static String probeStateJson(int rev, String phase, String common, String load) {

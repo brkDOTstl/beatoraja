@@ -740,7 +740,11 @@ public class MusicSelector extends MainState {
 		timer.switchTimer(TIMER_IR_CONNECT_FAIL, irstate == RankingData.FAIL);
 
 		if (play != null) {
-			if (current instanceof SongBar) {
+			if (isAnyModSelectModeActive()) {
+				// Defense-in-depth (#delivery #1490): never fall through to readChart / DOWNLOAD_SONG /
+				// readCourse / AUTOPLAY folder while a mod select or filtered-browse session owns selection.
+				play = null;
+			} else if (current instanceof SongBar) {
 				SongData song = ((SongBar) current).getSongData();
 				if (((SongBar) current).existsSong()) {
 					readChart(song, current);					
@@ -859,20 +863,69 @@ public class MusicSelector extends MainState {
 		return main != null && main.getModRuntime() != null && main.getModRuntime().isSelectBarSessionActive();
 	}
 
+	public boolean isModSelectFilterSessionActive() {
+		return main != null && main.getModRuntime() != null && main.getModRuntime().isSelectFilterSessionActive();
+	}
+
+	public boolean isAnyModSelectModeActive() {
+		return isModSelectBarSessionActive() || isModSelectFilterSessionActive();
+	}
+
 	boolean dispatchModSelectConfirm(Bar bar) {
-		return isModSelectBarSessionActive() && main.getModRuntime().dispatchSelectConfirm(bar);
+		if (isModSelectBarSessionActive()) {
+			return main.getModRuntime().dispatchSelectConfirm(bar);
+		}
+		if (isModSelectFilterSessionActive()) {
+			final bms.player.beatoraja.mod.ModSelectFilter filter = main.getModRuntime().getActiveSelectFilter();
+			if (filter == null) {
+				return false;
+			}
+			if (bar instanceof bms.player.beatoraja.mod.ModSelectBarHandler.ModActionBar) {
+				return true;
+			}
+			if (bar instanceof DirectoryBar) {
+				return false; // Let MusicSelector open the directory normally so BarManager filters its children!
+			}
+			if (bar instanceof SongBar sb) {
+				if (sb.existsSong() && sb.getSongData() != null && filter.acceptSong(sb.getSongData())) {
+					filter.onPickSong(sb.getSongData());
+				} else if (main.getMessageRenderer() != null) {
+					main.getMessageRenderer().addMessage("This chart is not eligible in the current session", 2500, Color.ORANGE, 0);
+				}
+				return true;
+			}
+			return true; // Never start normal play or download on non-directory bars while filtering.
+		}
+		return false;
 	}
 
 	boolean dispatchModSelectSecondary(Bar bar, BMSPlayerMode mode) {
-		return isModSelectBarSessionActive() && main.getModRuntime().dispatchSelectSecondary(bar, mode);
+		if (isModSelectBarSessionActive()) {
+			return main.getModRuntime().dispatchSelectSecondary(bar, mode);
+		}
+		if (isModSelectFilterSessionActive()) {
+			final bms.player.beatoraja.mod.ModSelectFilter filter = main.getModRuntime().getActiveSelectFilter();
+			return filter == null || filter.onSecondaryAction(bar, mode);
+		}
+		return false;
 	}
 
 	boolean dispatchModSelectBack() {
-		return isModSelectBarSessionActive() && main.getModRuntime().dispatchSelectBack();
+		if (isModSelectBarSessionActive()) {
+			return main.getModRuntime().dispatchSelectBack();
+		}
+		if (isModSelectFilterSessionActive()) {
+			if (manager != null && manager.getDirectory().size > 0) {
+				return false; // Let MusicSelector / BarManager walk up the real directory tree!
+			}
+			final bms.player.beatoraja.mod.ModSelectFilter filter = main.getModRuntime().getActiveSelectFilter();
+			return filter != null && filter.onBackAtRoot();
+		}
+		return false;
 	}
 
 	boolean dispatchModSelectEscape() {
-		return isModSelectBarSessionActive() && main.getModRuntime().dispatchSelectEscape();
+		return isAnyModSelectModeActive() && main.getModRuntime().dispatchSelectEscape();
 	}
 
 	void notifyModSelectCursorMoved(Bar bar) {
@@ -883,6 +936,7 @@ public class MusicSelector extends MainState {
 
 	public void select(Bar current) {
 		if (dispatchModSelectConfirm(current)) {
+			play = null;
 			return;
 		}
 		if (current instanceof DirectoryBar dirbar) {
@@ -1426,15 +1480,21 @@ public class MusicSelector extends MainState {
 	}
 
 	public void selectSong(BMSPlayerMode mode) {
-		if (isModSelectBarSessionActive()) {
+		if (isAnyModSelectModeActive()) {
 			final Bar current = manager != null ? manager.getSelected() : null;
 			if (mode == BMSPlayerMode.PLAY) {
-				if (dispatchModSelectConfirm(current)) {
-					return;
+				if (!dispatchModSelectConfirm(current) && current instanceof DirectoryBar dirbar) {
+					if (manager != null && manager.updateBar(dirbar)) {
+						play(FOLDER_OPEN);
+					}
+					execute(MusicSelectCommand.RESET_REPLAY);
 				}
-			} else if (dispatchModSelectSecondary(current, mode)) {
-				return;
+			} else {
+				dispatchModSelectSecondary(current, mode);
 			}
+			// Never queue normal play/download while a mod select or filtered-browse session is active (#1494).
+			play = null;
+			return;
 		}
 		play = mode;
 		if (mode != null && preview != null) preview.selectionChanged(null);

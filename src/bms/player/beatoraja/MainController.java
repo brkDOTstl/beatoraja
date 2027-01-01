@@ -2548,19 +2548,57 @@ public final class MainController {
 			}
 
 			@Override
+			public boolean enterSelectFilterSession(String modId, bms.player.beatoraja.mod.ModSelectFilter filter) {
+				if (selector == null) {
+					return false;
+				}
+				if (current != selector) {
+					changeState(MainStateType.MUSICSELECT);
+				}
+				return modRuntime.enterSelectFilterSession(modId, selector, filter);
+			}
+
+			@Override
+			public boolean refreshSelectFilter(String modId) {
+				return selector != null && modRuntime.refreshSelectFilter(modId, selector);
+			}
+
+			@Override
+			public boolean exitSelectFilterSession(String modId) {
+				return modRuntime.exitSelectFilterSession(modId, selector);
+			}
+
+			@Override
+			public boolean isSelectFilterSessionActive(String modId) {
+				return modRuntime.isSelectFilterSessionActive(modId);
+			}
+
+			@Override
 			public boolean launchIsolatedPlay(SongData song, ModPlayIsolationPolicy policy, boolean showDecide) {
 				if (song == null || song.getPath() == null || song.getPath().isBlank() || resource == null) {
 					return false;
 				}
 				modRuntime.setActivePlayIsolationPolicy(policy);
-				resource.clear();
-				resource.setSongdata(song);
-				if (selector != null) {
-					resource.setPlaySide(selector.getSelectedPlaySide());
-				}
-				if (!resource.setBMSFile(Paths.get(song.getPath()), BMSPlayerMode.PLAY)) {
-					modRuntime.notifyChartLoadFailed("BMS_LOAD_FAILED");
-					return false;
+				// Reuse the already-loaded BMSModel when advancing DECIDE -> PLAY for the exact same chart
+				// so WAIT + onStartPlay never re-parses setBMSFile twice (#delivery #1486).
+				final SongData loaded = resource.getSongdata();
+				final boolean alreadyLoadedSameChart = !showDecide
+						&& current == decide
+						&& resource.getBMSModel() != null
+						&& loaded != null
+						&& java.util.Objects.equals(loaded.getPath(), song.getPath())
+						&& (song.getSha256() == null || song.getSha256().isBlank()
+								|| song.getSha256().equalsIgnoreCase(loaded.getSha256()));
+				if (!alreadyLoadedSameChart) {
+					resource.clear();
+					resource.setSongdata(song);
+					if (selector != null) {
+						resource.setPlaySide(selector.getSelectedPlaySide());
+					}
+					if (!resource.setBMSFile(Paths.get(song.getPath()), BMSPlayerMode.PLAY)) {
+						modRuntime.notifyChartLoadFailed("BMS_LOAD_FAILED");
+						return false;
+					}
 				}
 				changeState(showDecide ? MainStateType.DECIDE : MainStateType.PLAY);
 				return true;

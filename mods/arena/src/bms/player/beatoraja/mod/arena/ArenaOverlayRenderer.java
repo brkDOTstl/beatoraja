@@ -7,6 +7,7 @@ import com.badlogic.gdx.graphics.Color;
 import com.badlogic.gdx.graphics.Pixmap;
 import com.badlogic.gdx.graphics.Texture;
 import com.badlogic.gdx.graphics.g2d.BitmapFont;
+import com.badlogic.gdx.graphics.g2d.GlyphLayout;
 import com.badlogic.gdx.graphics.g2d.SpriteBatch;
 import com.badlogic.gdx.math.Rectangle;
 
@@ -26,6 +27,11 @@ public final class ArenaOverlayRenderer implements AutoCloseable {
 	public enum Polarity {
 		DARK_A,
 		PAPER_C
+	}
+
+	public enum StripMode {
+		COMPACT_CORNER,
+		HIDDEN
 	}
 
 	private static final Color[] SEAT_COLORS = {
@@ -53,6 +59,7 @@ public final class ArenaOverlayRenderer implements AutoCloseable {
 
 	private Texture pixel;
 	private BitmapFont font;
+	private final GlyphLayout glyphLayout = new GlyphLayout();
 	private boolean glInitialized;
 
 	private void ensureGlResources() {
@@ -70,8 +77,8 @@ public final class ArenaOverlayRenderer implements AutoCloseable {
 	}
 
 	/**
-	 * Compact top status ribbon drawn on top of the player's own {@code MusicSelectSkin} during
-	 * Arena Hub / Lobby / Blind Pick without obstructing the native {@code SkinBar} list.
+	 * Compact floating corner status pill drawn over {@code MusicSelectSkin} during Arena Hub / Lobby /
+	 * Blind Pick without overlapping top skin toolbars or clipping seat lock/ready states (#delivery #1485).
 	 */
 	public void renderSelectStrip(
 			SpriteBatch batch,
@@ -80,47 +87,75 @@ public final class ArenaOverlayRenderer implements AutoCloseable {
 			ArenaModels.ArenaSessionSnapshot snap,
 			Polarity polarity,
 			String extraHint) {
-		if (batch == null || snap == null || !snap.active() || width <= 0f || height <= 0f) {
+		renderSelectStrip(batch, width, height, snap, polarity, StripMode.COMPACT_CORNER, extraHint);
+	}
+
+	public void renderSelectStrip(
+			SpriteBatch batch,
+			float width,
+			float height,
+			ArenaModels.ArenaSessionSnapshot snap,
+			Polarity polarity,
+			StripMode stripMode,
+			String extraHint) {
+		if (stripMode == StripMode.HIDDEN || batch == null || snap == null || !snap.active()
+				|| width <= 0f || height <= 0f) {
 			return;
 		}
 		ensureGlResources();
 		final Palette p = palette(polarity);
-		final float stripH = Math.max(28f, Math.min(40f, height * 0.055f));
-		final float y = height - stripH;
+		final float scale = Math.max(0.78f, Math.min(1.05f, height / 720f));
+		final float pillH = Math.round(Math.max(26f, Math.min(34f, height * 0.044f)));
+		final float padX = 10f;
+		final float x0 = 12f;
+		// Place in lower-left safe band (above bottom option bar, completely clear of top skin toolbar & right song list).
+		final float y0 = Math.round(Math.max(42f, height * 0.068f));
+
+		final String phaseShort = switch (snap.phase()) {
+			case HUB -> "HUB";
+			case LOBBY -> "ROOM " + snap.roomCode();
+			case PICK -> "PICK";
+			default -> snap.phase().name();
+		};
+		final String headerText = "ARENA - " + phaseShort;
+		font.getData().setScale(scale);
+		glyphLayout.setText(font, headerText);
+		final int seatCount = snap.seats().size();
+		final float headerW = Math.max(110f * scale, glyphLayout.width + 16f * scale);
+		final float chipW = Math.round(Math.max(76f, Math.min(108f, width * 0.085f)));
+		final float chipGap = 6f;
+		final float rawPillW = padX * 2f + headerW + (seatCount > 0 ? (seatCount * (chipW + chipGap)) : 0f);
+		final float pillW = Math.min(width - 24f, rawPillW);
+
 		final boolean wasDrawing = batch.isDrawing();
 		final Color prevColor = new Color(batch.getColor());
 		if (!wasDrawing) batch.begin();
 		try {
-			fillRect(batch, 0f, y, width, stripH, p.bg);
-			fillRect(batch, 0f, y, width, 1f, p.line);
+			fillRect(batch, x0, y0, pillW, pillH, p.bg);
+			strokeRect(batch, x0, y0, pillW, pillH, p.line);
 
-			final String phaseLabel = switch (snap.phase()) {
-				case HUB -> "ARENA / HUB";
-				case LOBBY -> "ARENA / ROOM " + snap.roomCode();
-				case PICK -> "ARENA / BLIND PICK";
-				default -> "ARENA / " + snap.phase().name();
-			};
-			font.getData().setScale(Math.max(0.85f, Math.min(1.25f, height / 720f)));
+			final float textY = y0 + pillH * 0.72f;
 			font.setColor(p.fg);
-			font.draw(batch, phaseLabel + "  [" + snap.mode().wireName() + "]", 14f, y + stripH * 0.72f);
+			font.draw(batch, headerText, x0 + padX, textY);
 
-			float x = Math.min(width * 0.42f, 340f);
+			float cx = x0 + padX + headerW;
 			for (ArenaModels.ArenaSeat seat : snap.seats()) {
+				if (cx + chipW > x0 + pillW - 4f) {
+					break;
+				}
 				final Color sc = seatColor(seat.seatIndex());
-				fillRect(batch, x, y + 6f, 26f, stripH - 12f, sc);
+				final float badgeW = Math.round(22f * scale);
+				fillRect(batch, cx, y0 + 5f, badgeW, pillH - 10f, sc);
 				font.setColor(INK_BLACK);
-				font.draw(batch, "P" + (seat.seatIndex() + 1), x + 4f, y + stripH * 0.72f);
-				font.setColor(p.fg);
-				final String st = snap.phase() == ArenaPhase.PICK
-						? (seat.pickLocked() ? "LOCK" : "...")
+				font.draw(batch, "P" + (seat.seatIndex() + 1), cx + 3f, textY);
+
+				// Always prioritize explicit status token (LOCK / PICK / RDY / WAIT); NEVER clip status with "..." (#1485).
+				final String statusToken = snap.phase() == ArenaPhase.PICK
+						? (seat.pickLocked() ? "LOCK" : "PICK")
 						: (seat.ready() ? "RDY" : "WAIT");
-				font.draw(batch, trimName(seat.displayName(), 8) + ":" + st, x + 31f, y + stripH * 0.72f);
-				x += Math.max(118f, width * 0.135f);
-				if (x > width - 160f) break;
-			}
-			if (extraHint != null && !extraHint.isBlank()) {
-				font.setColor(p.muted);
-				font.draw(batch, extraHint, Math.max(14f, width - 250f), y + stripH * 0.72f);
+				font.setColor(seat.pickLocked() || seat.ready() ? sc : p.muted);
+				font.draw(batch, statusToken, cx + badgeW + 5f, textY);
+				cx += chipW + chipGap;
 			}
 		} finally {
 			batch.setColor(prevColor);
@@ -264,7 +299,7 @@ public final class ArenaOverlayRenderer implements AutoCloseable {
 				font.draw(batch, "P" + (seat.seatIndex() + 1), cx + 2f, barBottom - 8f);
 				font.setColor(p.muted);
 				final String diffText = (seat.seatIndex() == localIdx)
-						? "±0"
+						? "+0"
 						: (ex >= localEx ? "+" + (ex - localEx) : String.valueOf(ex - localEx));
 				font.draw(batch, diffText, cx + 2f, barBottom - 24f);
 			}

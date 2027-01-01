@@ -23,12 +23,17 @@ import bms.player.beatoraja.mod.ModHostContext;
 import bms.player.beatoraja.mod.ModLifecycleListener;
 import bms.player.beatoraja.mod.ModPlayIsolationPolicy;
 import bms.player.beatoraja.mod.ModSelectBarHandler;
+import bms.player.beatoraja.mod.ModSelectFilter;
 import bms.player.beatoraja.mod.PlaySkinLayoutMetrics;
 import bms.player.beatoraja.play.BMSPlayer;
 import bms.player.beatoraja.play.PlaySkin;
 import bms.player.beatoraja.result.MusicResult;
 import bms.player.beatoraja.select.MusicSelector;
 import bms.player.beatoraja.select.bar.Bar;
+import bms.player.beatoraja.select.bar.DirectoryBar;
+import bms.player.beatoraja.select.bar.ExecutableBar;
+import bms.player.beatoraja.select.bar.GradeBar;
+import bms.player.beatoraja.select.bar.RandomCourseBar;
 import bms.player.beatoraja.song.SongData;
 import bms.player.beatoraja.song.SongDatabaseAccessor;
 
@@ -46,6 +51,7 @@ public final class ArenaMod implements BeatorajaMod, ModSelectBarHandler, ModLif
 
 	public static final String KEY_MODE = "arena.mode";
 	public static final String KEY_THEME = "arena.theme";
+	public static final String KEY_STRIP = "arena.stripMode";
 	public static final String KEY_IR_UPLOAD = "arena.singleSongIr";
 	public static final String KEY_STATUS = "arena.status";
 	public static final String ACTION_OPEN_HUB = "arena.openHub";
@@ -54,11 +60,13 @@ public final class ArenaMod implements BeatorajaMod, ModSelectBarHandler, ModLif
 
 	private ModHostContext host;
 	private ArenaSession session;
-	private ArenaSessionTransport transport;
+	private final AtomicReference<ArenaSessionTransport> transportRef = new AtomicReference<>();
 	private final ArenaOverlayRenderer overlay = new ArenaOverlayRenderer();
+	private final ModSelectFilter pickBrowseFilter = new ArenaPickBrowseFilter();
 
 	private ArenaMode preferredMode = ArenaMode.SCORE_4P;
 	private ArenaOverlayRenderer.Polarity overlayPolarity = ArenaOverlayRenderer.Polarity.DARK_A;
+	private ArenaOverlayRenderer.StripMode selectStripMode = ArenaOverlayRenderer.StripMode.COMPACT_CORNER;
 	private boolean allowSingleSongIr = true;
 	private boolean enabled;
 	private String riceIrBaseUrl = "";
@@ -131,6 +139,13 @@ public final class ArenaMod implements BeatorajaMod, ModSelectBarHandler, ModLif
 												new ModMenuRegistry.SelectOption("PAPER_C", "Theme C (Paper-Ink)")),
 										false, false, "immediate"),
 								new ModMenuRegistry.ModItem(
+										KEY_STRIP, ModMenuRegistry.ItemType.SELECT, "Select Status Pill",
+										"Compact corner badge or hidden during Music Select browsing", 0, 0, 0, "",
+										List.of(
+												new ModMenuRegistry.SelectOption("COMPACT_CORNER", "Compact Corner"),
+												new ModMenuRegistry.SelectOption("HIDDEN", "Hidden")),
+										false, false, "immediate"),
+								new ModMenuRegistry.ModItem(
 										KEY_IR_UPLOAD, ModMenuRegistry.ItemType.TOGGLE, "Eligible Single-Song IR Upload",
 										"Allow your own eligible single-song play to upload to IR (local DB/replays remain isolated)",
 										0, 1, 1, "", List.of(), false, false, "next_match"))));
@@ -152,6 +167,10 @@ public final class ArenaMod implements BeatorajaMod, ModSelectBarHandler, ModLif
 					overlayPolarity = "PAPER_C".equalsIgnoreCase(String.valueOf(value))
 							? ArenaOverlayRenderer.Polarity.PAPER_C
 							: ArenaOverlayRenderer.Polarity.DARK_A;
+				} else if (KEY_STRIP.equals(key) && value != null) {
+					selectStripMode = "HIDDEN".equalsIgnoreCase(String.valueOf(value))
+							? ArenaOverlayRenderer.StripMode.HIDDEN
+							: ArenaOverlayRenderer.StripMode.COMPACT_CORNER;
 				} else if (KEY_IR_UPLOAD.equals(key)) {
 					allowSingleSongIr = Boolean.TRUE.equals(value);
 				}
@@ -274,7 +293,7 @@ public final class ArenaMod implements BeatorajaMod, ModSelectBarHandler, ModLif
 		final String playerName = resolveDisplayName();
 		final LocalBotArenaTransport local = new LocalBotArenaTransport(
 				session, localHandle, playerName, System.nanoTime(), currentPlayPolicy(), null);
-		this.transport = local;
+		this.transportRef.set(local);
 		local.createRoom("LOCAL 4P ARENA", preferredMode, "ALL", pool).join();
 		final boolean entered = host.enterSelectBarSession(
 				MOD_ID, "ARENA / LOBBY", buildLobbyBars(session.snapshot()), 0, this);
@@ -283,11 +302,27 @@ public final class ArenaMod implements BeatorajaMod, ModSelectBarHandler, ModLif
 
 	public void leaveArenaCleanly() {
 		transportGeneration.incrementAndGet();
-		closeTransport();
+		final boolean wasSeatedOnline = session != null && session.isInMatch() && session.isLocalSeated();
+		final ArenaSessionTransport tr = transportRef.getAndSet(null);
+		if (tr instanceof RiceIrArenaTransport online) {
+			if (wasSeatedOnline && !online.getActiveRoomCode().isEmpty()) {
+				// Explicit leave / ESC / disable: asynchronously fire POST /leave at most once
+				// without blocking the render thread or letting late replies clobber a new room (#1483).
+				online.dispatchRemoteLeaveOnce();
+			} else {
+				online.close();
+			}
+		} else if (tr != null) {
+			try {
+				tr.close();
+			} catch (Exception ignored) {
+			}
+		}
 		if (session != null && session.isActive()) {
 			session.leaveMatch();
 		}
 		if (host != null) {
+			host.cancelShortTextInput(MOD_ID);
 			host.clearPlayIsolationPolicy(MOD_ID);
 			host.exitSelectBarSession(MOD_ID);
 		}
@@ -310,8 +345,9 @@ public final class ArenaMod implements BeatorajaMod, ModSelectBarHandler, ModLif
 				host.showMessage("Chart unavailable in current common pool", Color.ORANGE, 3000);
 				return true;
 			}
-			if (transport != null) {
-				transport.submitBlindPick(cand);
+			final ArenaSessionTransport tr = transportRef.get();
+			if (tr != null) {
+				tr.submitBlindPick(cand);
 			} else {
 				session.selectLocalCandidate(cand);
 				session.lockLocalPick(session.getMatchId());
@@ -362,7 +398,7 @@ public final class ArenaMod implements BeatorajaMod, ModSelectBarHandler, ModLif
 		final String hint = snap.statusBanner().isEmpty()
 				? (snap.online() ? "ONLINE" : "LOCAL")
 				: snap.statusBanner();
-		overlay.renderSelectStrip(batch, width, height, snap, overlayPolarity, hint);
+		overlay.renderSelectStrip(batch, width, height, snap, overlayPolarity, selectStripMode, hint);
 	}
 
 	// ---- ModLifecycleListener (Decide / Play / Result Skin-Native Hooks) ----
@@ -372,8 +408,9 @@ public final class ArenaMod implements BeatorajaMod, ModSelectBarHandler, ModLif
 		if (!enabled || session == null || !session.isActive()) {
 			return;
 		}
-		if (transport != null) {
-			transport.tick();
+		final ArenaSessionTransport tr = transportRef.get();
+		if (tr != null) {
+			tr.tick();
 		} else {
 			session.tick();
 		}
@@ -386,8 +423,9 @@ public final class ArenaMod implements BeatorajaMod, ModSelectBarHandler, ModLif
 		}
 		final ArenaModels.ArenaSessionSnapshot snap = session.snapshot();
 		if (snap.phase() == ArenaPhase.LOADING || snap.phase() == ArenaPhase.PLAY || snap.phase() == ArenaPhase.WAIT) {
-			if (transport != null) {
-				transport.reportLoadState(ArenaSeatPlayState.LOAD_FAILED);
+			final ArenaSessionTransport tr = transportRef.get();
+			if (tr != null) {
+				tr.reportLoadState(ArenaSeatPlayState.LOAD_FAILED);
 			}
 			session.onChartLoadFailed(snap.matchId(), snap.stageIndex(), snap.attemptId(), reason);
 			host.clearPlayIsolationPolicy(MOD_ID);
@@ -397,11 +435,7 @@ public final class ArenaMod implements BeatorajaMod, ModSelectBarHandler, ModLif
 
 	@Override
 	public boolean holdDecideScreen(MusicDecide decide, long elapsedMs) {
-		if (session == null || !session.isActive()) {
-			return false;
-		}
-		final ArenaPhase ph = session.getPhase();
-		return ph == ArenaPhase.WAIT || ph == ArenaPhase.LOADING;
+		return session != null && session.shouldHoldDecideNow();
 	}
 
 	@Override
@@ -419,8 +453,9 @@ public final class ArenaMod implements BeatorajaMod, ModSelectBarHandler, ModLif
 			return true;
 		}
 		if (confirmPressed && snap.phase() == ArenaPhase.WAIT) {
-			if (transport != null) {
-				transport.setReady(true);
+			final ArenaSessionTransport tr = transportRef.get();
+			if (tr != null) {
+				tr.setReady(true);
 			} else {
 				session.triggerStageLoad(snap.matchId(), snap.stageIndex(), snap.attemptId());
 			}
@@ -452,8 +487,9 @@ public final class ArenaMod implements BeatorajaMod, ModSelectBarHandler, ModLif
 		final ArenaModels.ArenaLiveTelemetry live = new ArenaModels.ArenaLiveTelemetry(
 				t.exScore(), t.judgedNotes(), t.totalNotes(), t.bp(), t.combo(),
 				t.gaugeType(), t.gaugePct(), t.alive(), t.finished(), false, lastTelemetrySeq);
-		if (transport != null) {
-			transport.sendLiveProgress(live);
+		final ArenaSessionTransport tr = transportRef.get();
+		if (tr != null) {
+			tr.sendLiveProgress(live);
 		} else {
 			final ArenaModels.ArenaSessionSnapshot snap = session.snapshot();
 			session.updateSeatTelemetry(snap.matchId(), snap.stageIndex(), snap.localSeatIndex(), live);
@@ -492,8 +528,9 @@ public final class ArenaMod implements BeatorajaMod, ModSelectBarHandler, ModLif
 		lastSingleSongIrSummary = (!forfeited && allowSingleSongIr && event.score() != null)
 				? "ELIGIBLE (CHECKED BY IR GATE)"
 				: "SKIPPED (FORFEIT / POLICY)";
-		if (transport != null) {
-			transport.submitStageFinish(localInput, Math.max(1, event.totalNotes()), event.gaugeType(), event.alive());
+		final ArenaSessionTransport tr = transportRef.get();
+		if (tr != null) {
+			tr.submitStageFinish(localInput, Math.max(1, event.totalNotes()), event.gaugeType(), event.alive());
 		} else {
 			session.settleCurrentStage(snap.matchId(), snap.stageIndex(), snap.attemptId(),
 					Math.max(1, event.totalNotes()), List.of(localInput));
@@ -536,15 +573,16 @@ public final class ArenaMod implements BeatorajaMod, ModSelectBarHandler, ModLif
 			return true;
 		}
 		if (confirmPressed) {
+			final ArenaSessionTransport tr = transportRef.get();
 			if (snap.phase() == ArenaPhase.RESULT) {
-				if (transport != null) {
-					transport.advanceStage();
+				if (tr != null) {
+					tr.advanceStage();
 				} else {
 					session.advanceFromResult(snap.matchId(), snap.stageIndex(), snap.attemptId());
 				}
 			} else if (snap.phase() == ArenaPhase.FINAL) {
-				if (transport != null) {
-					transport.requestRematch();
+				if (tr != null) {
+					tr.requestRematch();
 				} else {
 					session.rematchSameRoom();
 				}
@@ -570,8 +608,12 @@ public final class ArenaMod implements BeatorajaMod, ModSelectBarHandler, ModLif
 				session.onChartHashChanged(matchId, stageIndex, attemptId);
 				return;
 			}
-			if (transport != null) {
-				transport.reportLoadState(ArenaSeatPlayState.LOADED);
+			final ArenaSessionTransport tr = transportRef.get();
+			if (tr != null) {
+				if (tr.isOnline()) {
+					session.markLocalChartLoaded(matchId, stageIndex, attemptId);
+				}
+				tr.reportLoadState(ArenaSeatPlayState.LOADED);
 			} else {
 				session.onChartLoaded(matchId, stageIndex, attemptId);
 			}
@@ -684,7 +726,7 @@ public final class ArenaMod implements BeatorajaMod, ModSelectBarHandler, ModLif
 			closeTransport();
 			final ArenaCandidatePool pool = buildLocalCandidatePool();
 			final RiceIrArenaTransport online = new RiceIrArenaTransport(session, riceIrBaseUrl, riceIrBearerToken, riceIrHandle);
-			this.transport = online;
+			this.transportRef.set(online);
 			online.createRoom(resolveDisplayName() + " Arena", preferredMode, "ALL", pool)
 					.thenCompose(v -> transportGeneration.get() == gen ? online.syncLibrary(pool) : java.util.concurrent.CompletableFuture.completedFuture(List.of()))
 					.whenComplete((v, err) -> postGuardedOnRenderThread(gen, () -> {
@@ -727,8 +769,9 @@ public final class ArenaMod implements BeatorajaMod, ModSelectBarHandler, ModLif
 			return true;
 		}
 		if ("ready".equals(actionId)) {
-			if (transport != null) {
-				transport.setReady(true);
+			final ArenaSessionTransport tr = transportRef.get();
+			if (tr != null) {
+				tr.setReady(true);
 			} else {
 				session.beginPick(session.getMatchId());
 			}
@@ -742,9 +785,10 @@ public final class ArenaMod implements BeatorajaMod, ModSelectBarHandler, ModLif
 			return true;
 		}
 		if ("sync_library".equals(actionId)) {
-			if (transport != null) {
+			final ArenaSessionTransport tr = transportRef.get();
+			if (tr != null) {
 				final long gen = transportGeneration.get();
-				transport.syncLibrary(buildLocalCandidatePool())
+				tr.syncLibrary(buildLocalCandidatePool())
 						.whenComplete((v, err) -> postGuardedOnRenderThread(gen, this::refreshSelectBarsForPhase));
 			}
 			return true;
@@ -769,7 +813,7 @@ public final class ArenaMod implements BeatorajaMod, ModSelectBarHandler, ModLif
 		closeTransport();
 		final ArenaCandidatePool pool = buildLocalCandidatePool();
 		final RiceIrArenaTransport online = new RiceIrArenaTransport(session, riceIrBaseUrl, riceIrBearerToken, riceIrHandle);
-		this.transport = online;
+		this.transportRef.set(online);
 		online.joinRoom(code, pool)
 				.thenCompose(v -> transportGeneration.get() == gen ? online.syncLibrary(pool) : java.util.concurrent.CompletableFuture.completedFuture(List.of()))
 				.whenComplete((v, err) -> postGuardedOnRenderThread(gen, () -> {
@@ -785,10 +829,30 @@ public final class ArenaMod implements BeatorajaMod, ModSelectBarHandler, ModLif
 		if (host == null || session == null || !session.isActive()) {
 			return;
 		}
-		if (!host.isSelectBarSessionActive(MOD_ID) && host.getCurrentStateType() != MainStateType.MUSICSELECT) {
+		final boolean inAnyModSelect = host.isSelectBarSessionActive(MOD_ID) || host.isSelectFilterSessionActive(MOD_ID);
+		if (!inAnyModSelect && host.getCurrentStateType() != MainStateType.MUSICSELECT) {
 			return;
 		}
 		final ArenaModels.ArenaSessionSnapshot snap = session.snapshot();
+		if (snap.phase() == ArenaPhase.PICK) {
+			// #general #1259: Blind Pick returns to the player's normal directory tree (tables, folders,
+			// all songs) with a temporary host filter hiding ineligible/missing charts.
+			if (host.isSelectFilterSessionActive(MOD_ID)) {
+				host.refreshSelectFilter(MOD_ID);
+				return;
+			}
+			if (host.enterSelectFilterSession(MOD_ID, pickBrowseFilter)) {
+				return;
+			}
+			// Fallback for minimal test stubs that do not implement BarManager directory browsing.
+			final Bar[] fallbackBars = buildPickBars(snap);
+			if (host.isSelectBarSessionActive(MOD_ID)) {
+				host.updateSelectBars(MOD_ID, "ARENA / BLIND PICK", fallbackBars, 0);
+			} else if (host.getCurrentStateType() == MainStateType.MUSICSELECT) {
+				host.enterSelectBarSession(MOD_ID, "ARENA / BLIND PICK", fallbackBars, 0, this);
+			}
+			return;
+		}
 		final String title;
 		final Bar[] bars;
 		switch (snap.phase()) {
@@ -799,10 +863,6 @@ public final class ArenaMod implements BeatorajaMod, ModSelectBarHandler, ModLif
 			case LOBBY -> {
 				title = "ARENA / ROOM " + snap.roomCode();
 				bars = buildLobbyBars(snap);
-			}
-			case PICK -> {
-				title = "ARENA / BLIND PICK";
-				bars = buildPickBars(snap);
 			}
 			default -> {
 				return;
@@ -815,13 +875,124 @@ public final class ArenaMod implements BeatorajaMod, ModSelectBarHandler, ModLif
 		}
 	}
 
+	/**
+	 * Native directory-tree filter for Phase 04 Blind Pick (#general #1259): keeps normal tables,
+	 * local folders, and all-songs navigation while hiding ineligible/missing charts and intercepting
+	 * song confirmation to lock blind pick.
+	 */
+	private final class ArenaPickBrowseFilter implements ModSelectFilter {
+		@Override
+		public boolean acceptBar(Bar bar) {
+			if (bar == null) {
+				return false;
+			}
+			// Keep CommandBar (SQL/query folders such as All Songs / Favorites / custom folders) while
+			// blocking courses, random-play executors, and function shortcuts (#delivery #1493).
+			if (bar instanceof GradeBar || bar instanceof RandomCourseBar
+					|| bar instanceof ExecutableBar) {
+				return false;
+			}
+			return bar instanceof DirectoryBar;
+		}
+
+		@Override
+		public boolean acceptSong(SongData song) {
+			final ArenaModels.ArenaCandidate cand = findEligibleCandidate(song);
+			return cand != null && ArenaCandidatePool.isLocalChartReadable(cand);
+		}
+
+		@Override
+		public boolean onPickSong(SongData song) {
+			if (session == null || !session.isActive() || session.getPhase() != ArenaPhase.PICK) {
+				return true;
+			}
+			final ArenaModels.ArenaCandidate cand = findEligibleCandidate(song);
+			if (cand == null) {
+				if (host != null) {
+					host.showMessage("Chart unavailable in current Arena pool", Color.ORANGE, 3000);
+				}
+				return true;
+			}
+			// Verify real local/archive readability & hash integrity BEFORE locking/broadcasting (#1493).
+			if (cand.localPath() != null && !ArenaCandidatePool.verifyCandidateReadableAndUnchanged(cand)) {
+				if (host != null) {
+					host.showMessage("Chart file missing or changed on disk; pick rejected", Color.RED, 3500);
+				}
+				return true;
+			}
+			final ArenaSessionTransport tr = transportRef.get();
+			if (tr != null) {
+				tr.submitBlindPick(cand);
+			} else {
+				session.selectLocalCandidate(cand);
+				session.lockLocalPick(session.getMatchId());
+			}
+			return true;
+		}
+
+		@Override
+		public boolean onBackAtRoot() {
+			if (session != null && session.getPhase() == ArenaPhase.PICK
+					&& session.cancelLocalPick(session.getMatchId())) {
+				if (host != null) {
+					host.showMessage("Arena blind pick unlocked", Color.LIGHT_GRAY, 2000);
+				}
+				return true;
+			}
+			return false;
+		}
+
+		@Override
+		public boolean onEscape() {
+			return ArenaMod.this.onEscape();
+		}
+
+		@Override
+		public String emptyFolderLabel() {
+			if (session != null && session.snapshot().online() && !session.isOnlineIntersectionKnown()) {
+				return "[ ARENA: Syncing common chart intersection... ]";
+			}
+			return "[ ARENA: No eligible charts in this folder ]";
+		}
+
+		@Override
+		public void onRenderOverlay(MusicSelector selector, SpriteBatch batch, float width, float height) {
+			ArenaMod.this.onRenderOverlay(selector, batch, width, height);
+		}
+	}
+
+	private ArenaModels.ArenaCandidate findEligibleCandidate(SongData song) {
+		if (song == null || session == null || !session.isActive() || session.getPhase() != ArenaPhase.PICK) {
+			return null;
+		}
+		if (session.snapshot().online() && !session.isOnlineIntersectionKnown()) {
+			return null;
+		}
+		final ArenaCandidatePool pool = session.getCandidatePool();
+		if (pool == null || pool.isEmpty()) {
+			return null;
+		}
+		final String sha = song.getSha256();
+		if (sha != null && !sha.isBlank()) {
+			final ArenaModels.ArenaCandidate bySha = pool.findBySha256(sha);
+			if (bySha != null) {
+				return bySha;
+			}
+		}
+		final String md5 = song.getMd5();
+		if (md5 != null && !md5.isBlank()) {
+			return pool.findByKey("md5:" + md5.trim().toLowerCase(Locale.ROOT));
+		}
+		return null;
+	}
+
 	private Bar[] buildHubBars() {
 		final List<Bar> bars = new ArrayList<>();
 		// Existing rooms use GROUP (native Folder bar style / group tint) so players visually separate
 		// joinable rooms from room-creation & utility actions (ACTION -> Command/Feature bar style).
 		if (!riceIrBaseUrl.isEmpty()) {
 			for (ArenaModels.ArenaRoomSummary r : cachedOnlineRooms.get()) {
-				final String label = String.format(Locale.ROOT, "[ %d/%d ] %s (%s · %s)",
+				final String label = String.format(Locale.ROOT, "[ %d/%d ] %s (%s - %s)",
 						r.playerCount(), r.maxPlayers(), r.name(), r.mode().wireName(), r.diffRange());
 				bars.add(ModActionBar.group("join_online", label, r.code()));
 			}
@@ -841,7 +1012,7 @@ public final class ArenaMod implements BeatorajaMod, ModSelectBarHandler, ModLif
 		final List<Bar> bars = new ArrayList<>();
 		for (ArenaModels.ArenaSeat s : snap.seats()) {
 			bars.add(ModActionBar.group("seat_info",
-					"[ P" + (s.seatIndex() + 1) + " ] " + s.displayName() + (s.ready() ? " · READY" : " · WAITING"), ""));
+					"[ P" + (s.seatIndex() + 1) + " ] " + s.displayName() + (s.ready() ? " - READY" : " - WAITING"), ""));
 		}
 		bars.add(ModActionBar.action("ready", "[ READY ] Start Blind Pick (" + snap.roomCode() + ")", ""));
 		if (snap.online()) {
@@ -921,8 +1092,7 @@ public final class ArenaMod implements BeatorajaMod, ModSelectBarHandler, ModLif
 	}
 
 	private void closeTransport() {
-		final ArenaSessionTransport tr = this.transport;
-		this.transport = null;
+		final ArenaSessionTransport tr = this.transportRef.getAndSet(null);
 		if (tr != null) {
 			try {
 				tr.close();
@@ -946,13 +1116,14 @@ public final class ArenaMod implements BeatorajaMod, ModSelectBarHandler, ModLif
 	private ModMenuRegistry.ModStateSnapshot buildMenuSnapshot(String error) {
 		final ArenaModels.ArenaSessionSnapshot snap = session != null ? session.snapshot() : null;
 		final String phaseText = (snap != null && snap.active())
-				? (snap.phase().name() + (snap.roomCode().isEmpty() ? "" : " · " + snap.roomCode()))
+				? (snap.phase().name() + (snap.roomCode().isEmpty() ? "" : " - " + snap.roomCode()))
 				: "IDLE";
 		return new ModMenuRegistry.ModStateSnapshot(
 				"r" + (snap != null ? snap.roomRevision() : 0L),
 				Map.of(
 						KEY_MODE, preferredMode.wireName(),
 						KEY_THEME, overlayPolarity.name(),
+						KEY_STRIP, selectStripMode.name(),
 						KEY_IR_UPLOAD, allowSingleSongIr),
 				Map.of(
 						KEY_STATUS, new ModMenuRegistry.StatusValue(

@@ -20,6 +20,7 @@ import java.util.Set;
 
 import bms.player.beatoraja.TableData;
 import bms.player.beatoraja.song.SongData;
+import bms.player.beatoraja.song.archive.SongArchives;
 
 /**
  * Candidate chart filter, deduplicator, table-order sorter, and pre-load file integrity verifier.
@@ -218,6 +219,39 @@ public final class ArenaCandidatePool {
 	}
 
 	/**
+	 * Fast existence/readability check invoked during directory-level filtering (#delivery #1494/#1495):
+	 * hides candidates whose local file or archive entry disappeared after initial pooling without per-frame disk I/O.
+	 */
+	public static boolean isLocalChartReadable(ArenaModels.ArenaCandidate candidate) {
+		if (candidate == null || !candidate.identity().isValid()) {
+			return false;
+		}
+		final Path p = candidate.localPath();
+		if (p == null) {
+			return true;
+		}
+		return isReadablePath(p);
+	}
+
+	/**
+	 * Checks readability for BOTH loose filesystem charts and {@link SongArchives} virtual archive
+	 * paths ({@code !/} and {@code !-}) (#delivery #1497).
+	 */
+	public static boolean isReadablePath(Path path) {
+		if (path == null) {
+			return false;
+		}
+		if (Files.isRegularFile(path) && Files.isReadable(path)) {
+			return true;
+		}
+		try (InputStream in = SongArchives.openStream(path)) {
+			return in != null;
+		} catch (IOException e) {
+			return false;
+		}
+	}
+
+	/**
 	 * Verifies that a local candidate chart still exists on disk and (for non-archive regular files)
 	 * matches its recorded SHA-256 / MD5 hash before entering PLAY.
 	 */
@@ -226,9 +260,10 @@ public final class ArenaCandidatePool {
 			return false;
 		}
 		final Path p = candidate.localPath();
-		if (p == null || !Files.isRegularFile(p) || !Files.isReadable(p)) {
+		if (p == null) {
 			return false;
 		}
+		// SongArchives.openStream handles both loose files and .zip/.bmsz/.rar archive entries (#1493).
 		try {
 			if (candidate.identity().hasSha256()) {
 				final String actual = hashFile(p, "SHA-256");
@@ -245,7 +280,7 @@ public final class ArenaCandidatePool {
 		try {
 			final MessageDigest md = MessageDigest.getInstance(algorithm);
 			final byte[] buf = new byte[16384];
-			try (InputStream in = Files.newInputStream(path)) {
+			try (InputStream in = SongArchives.openStream(path)) {
 				int read;
 				while ((read = in.read(buf)) > 0) {
 					md.update(buf, 0, read);
@@ -331,7 +366,7 @@ public final class ArenaCandidatePool {
 				if (firstValid == null) {
 					firstValid = parsed;
 				}
-				if (Files.isRegularFile(parsed) && Files.isReadable(parsed)) {
+				if (isReadablePath(parsed)) {
 					return parsed;
 				}
 			}
@@ -341,7 +376,7 @@ public final class ArenaCandidatePool {
 		if (single == null) {
 			return null;
 		}
-		if (requireReadable && !(Files.isRegularFile(single) && Files.isReadable(single))) {
+		if (requireReadable && !isReadablePath(single)) {
 			return null;
 		}
 		return single;

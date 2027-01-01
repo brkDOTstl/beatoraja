@@ -12,6 +12,7 @@ import java.util.Locale;
 import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.regex.Pattern;
@@ -60,6 +61,7 @@ public final class RiceIrArenaTransport implements ArenaSessionTransport {
 	private final boolean useWsTicket;
 
 	private final AtomicReference<String> activeRoomCode = new AtomicReference<>("");
+	private final AtomicBoolean leaveDispatched = new AtomicBoolean(false);
 	private final AtomicReference<WebSocket> activeSocket = new AtomicReference<>();
 	private final AtomicLong socketGeneration = new AtomicLong(0L);
 	private final AtomicLong progressSeq = new AtomicLong(0L);
@@ -185,6 +187,7 @@ public final class RiceIrArenaTransport implements ArenaSessionTransport {
 				final JsonValue state = root != null ? root.get("state") : null;
 				final String code = state != null ? str(state, "code", "") : "";
 				if (!code.isEmpty()) {
+					leaveDispatched.set(false);
 					activeRoomCode.set(code);
 					applyPublicStateJson(state, null);
 					return connectWebSocket(code).exceptionally(ex -> null);
@@ -210,6 +213,7 @@ public final class RiceIrArenaTransport implements ArenaSessionTransport {
 			return sendJson(req).thenCompose(root -> {
 				absorbSelfHandle(root);
 				final JsonValue state = root != null ? root.get("state") : null;
+				leaveDispatched.set(false);
 				activeRoomCode.set(code);
 				if (state != null) {
 					applyPublicStateJson(state, null);
@@ -248,32 +252,44 @@ public final class RiceIrArenaTransport implements ArenaSessionTransport {
 
 	@Override
 	public CompletableFuture<Void> leaveRoom() {
-		final String code = currentCode();
-		closeWebSocket();
-		activeRoomCode.set("");
+		final CompletableFuture<Void> future = dispatchRemoteLeaveOnce();
 		session.leaveMatch();
-		if (code.isEmpty()) {
+		return future;
+	}
+
+	/**
+	 * Asynchronously notifies the server ({@code POST /api/arena/rooms/:code/leave}) at most once for
+	 * the room this transport actively joined, closing its WebSocket immediately without mutating
+	 * {@link ArenaSession} on completion so concurrent/late responses can never affect a newly joined room
+	 * (#delivery #1483).
+	 */
+	public CompletableFuture<Void> dispatchRemoteLeaveOnce() {
+		final String code = activeRoomCode.getAndSet("");
+		closeWebSocket();
+		final String validated = normalizeAndValidateCode(code);
+		if (validated.isEmpty() || !leaveDispatched.compareAndSet(false, true)) {
 			return CompletableFuture.completedFuture(null);
 		}
-		final HttpRequest req = baseRequest("/api/arena/rooms/" + code + "/leave", true)
+		final HttpRequest req = baseRequest("/api/arena/rooms/" + validated + "/leave", true)
 				.POST(HttpRequest.BodyPublishers.ofString("{}"))
 				.build();
-		return sendJson(req).thenAccept(root -> {});
+		return sendJson(req).handle((root, err) -> null);
 	}
 
 	@Override
 	public CompletableFuture<Void> deleteRoom() {
-		final String code = currentCode();
+		final String code = activeRoomCode.getAndSet("");
+		leaveDispatched.set(true);
 		closeWebSocket();
-		activeRoomCode.set("");
 		session.leaveMatch();
-		if (code.isEmpty()) {
+		final String validated = normalizeAndValidateCode(code);
+		if (validated.isEmpty()) {
 			return CompletableFuture.completedFuture(null);
 		}
-		final HttpRequest req = baseRequest("/api/arena/rooms/" + code, true)
+		final HttpRequest req = baseRequest("/api/arena/rooms/" + validated, true)
 				.DELETE()
 				.build();
-		return sendJson(req).thenAccept(root -> {});
+		return sendJson(req).handle((root, err) -> null);
 	}
 
 	@Override

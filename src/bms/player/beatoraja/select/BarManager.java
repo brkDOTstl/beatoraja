@@ -119,6 +119,15 @@ public final class BarManager {
 	private boolean currentDirIsSortable = true;
 	private int leadingExecutableCount = 0;
 	private boolean hasScoreFilteredRandomFolder = false;
+	private volatile bms.player.beatoraja.mod.ModSelectFilter modSelectFilter;
+
+	public void setModSelectFilter(bms.player.beatoraja.mod.ModSelectFilter filter) {
+		this.modSelectFilter = filter;
+	}
+
+	public bms.player.beatoraja.mod.ModSelectFilter getModSelectFilter() {
+		return modSelectFilter;
+	}
 
 	BarContentsLoaderThread loader;
 	private BarContentsLoaderThread initialLoader;
@@ -747,6 +756,33 @@ public final class BarManager {
 			}
 		}
 
+		// Temporary mod directory-tree filter (#general #1259): unconditionally excludes missing/ghost
+		// charts (never triggering download) and filters every folder/table level via ModSelectFilter.
+		final bms.player.beatoraja.mod.ModSelectFilter activeModFilter = this.modSelectFilter;
+		if (activeModFilter != null) {
+			for (int i = l.size - 1; i >= 0; i--) {
+				final Bar candidate = l.get(i);
+				if (candidate == null) {
+					l.removeIndex(i);
+					continue;
+				}
+				if (candidate instanceof SongBar sb) {
+					if (!sb.existsSong() || sb.getSongData() == null || !activeModFilter.acceptSong(sb.getSongData())) {
+						l.removeIndex(i);
+					}
+				} else if (!activeModFilter.acceptBar(candidate)) {
+					l.removeIndex(i);
+				}
+			}
+			if (l.size == 0) {
+				final String emptyMsg = activeModFilter.emptyFolderLabel();
+				l.add(bms.player.beatoraja.mod.ModSelectBarHandler.ModActionBar.action(
+						"__mod_filter_empty",
+						(emptyMsg == null || emptyMsg.isBlank()) ? "[ No eligible charts in this folder ]" : emptyMsg,
+						""));
+			}
+		}
+
 		if (l.size > 0) {
 			final PlayerConfig config = select.resource.getPlayerConfig();
 			int modeIndex = 0;
@@ -777,8 +813,10 @@ public final class BarManager {
 						}
 					}
 					if(l.size != remove.size) {
-						config.setModeFilter(mode);
-						config.setDifficultyFilter(difficulty);
+						if (activeModFilter == null) {
+							config.setModeFilter(mode);
+							config.setDifficultyFilter(difficulty);
+						}
 						l.removeAll(remove, true);
 						filtered = true;
 						break;
@@ -827,7 +865,7 @@ public final class BarManager {
 
 			Array<Bar> bars = new Array<Bar>();
 			boolean scoreFilteredRandom = false;
-			if (select.main.getPlayerConfig().isRandomSelect()) {
+			if (activeModFilter == null && select.main.getPlayerConfig().isRandomSelect()) {
 				try {
 					SongData[] baseTargets = Stream.of(newcurrentsongs)
 							.filter(songBar -> songBar instanceof SongBar sb && sb.getSongData() != null && sb.getSongData().getPath() != null)
@@ -967,8 +1005,8 @@ public final class BarManager {
 	}
 
 	/**
-	 * Immutable snapshot of the player's current bar navigation stack and focus so temporary
-	 * virtual bar sessions (e.g. from external Mods) can restore exact pre-session state.
+	 * Immutable snapshot of the player's current bar navigation stack, filter settings, and focus
+	 * so temporary mod sessions can restore exact pre-session state (#delivery #1493).
 	 */
 	public record SavedBarContext(
 			List<DirectoryBar> dirStack,
@@ -976,7 +1014,19 @@ public final class BarManager {
 			String dirString,
 			Bar[] currentSongs,
 			int selectedIndex,
-			boolean structureDirty) {
+			boolean structureDirty,
+			ModeFilter savedModeFilter,
+			DifficultyFilter savedDifficultyFilter) {
+
+		public SavedBarContext(
+				List<DirectoryBar> dirStack,
+				List<Bar> sourceBars,
+				String dirString,
+				Bar[] currentSongs,
+				int selectedIndex,
+				boolean structureDirty) {
+			this(dirStack, sourceBars, dirString, currentSongs, selectedIndex, structureDirty, null, null);
+		}
 	}
 
 	public SavedBarContext captureBarContext() {
@@ -989,13 +1039,16 @@ public final class BarManager {
 			sources.add(b);
 		}
 		final Bar[] songsCopy = currentsongs != null ? currentsongs.clone() : new Bar[0];
+		final PlayerConfig pc = select != null && select.resource != null ? select.resource.getPlayerConfig() : null;
 		return new SavedBarContext(
 				java.util.Collections.unmodifiableList(dirs),
 				java.util.Collections.unmodifiableList(sources),
 				dirString != null ? dirString : "",
 				songsCopy,
 				selectedindex,
-				structureDirty);
+				structureDirty,
+				pc != null ? pc.getModeFilter() : null,
+				pc != null ? pc.getDifficultyFilter() : null);
 	}
 
 	public TableData[] getTableDataList() {
@@ -1026,6 +1079,15 @@ public final class BarManager {
 			sourcebars.addLast(b);
 		}
 		dirString = ctx.dirString() != null ? ctx.dirString() : "";
+		if (select != null && select.resource != null && select.resource.getPlayerConfig() != null) {
+			final PlayerConfig pc = select.resource.getPlayerConfig();
+			if (ctx.savedModeFilter() != null) {
+				pc.setModeFilter(ctx.savedModeFilter());
+			}
+			if (ctx.savedDifficultyFilter() != null) {
+				pc.setDifficultyFilter(ctx.savedDifficultyFilter());
+			}
+		}
 		if (ctx.currentSongs() != null && ctx.currentSongs().length > 0) {
 			currentsongs = ctx.currentSongs().clone();
 			selectedindex = Math.max(0, Math.min(ctx.selectedIndex(), currentsongs.length - 1));

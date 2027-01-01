@@ -13,7 +13,7 @@ import bms.player.beatoraja.menu.ModMenuRegistry;
  */
 public interface BeatorajaMod {
 
-	/** Stable unique identifier (e.g. {@code "beatoraja.arena"}). */
+	/** Stable unique identifier (e.g. {@code "example.custom-mod"}). */
 	String id();
 
 	/** Human-readable display name shown in ESC -&gt; Mods. */

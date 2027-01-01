@@ -3,8 +3,12 @@ package bms.player.beatoraja.mod.arena;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
+import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
+import java.util.TreeMap;
 
 /**
  * Pure deterministic scoring and standings rules for 4P Score Arena.
@@ -90,7 +94,8 @@ public final class ArenaMatchRules {
 
 	/**
 	 * Settles one Arena stage using EX-only shared-high-tier competition ranking.
-	 * Returned outcomes are ordered by {@code seatIndex} (0..N-1).
+	 * Accepts both dense ({@code 0..N-1}) and sparse unique non-negative seat indices
+	 * (e.g. online rooms after a middle seat leaves). Returned outcomes are ordered by {@code seatIndex} ascending.
 	 */
 	public static StageSettlement settleStage(int stageIndex, int totalNotes, List<SeatStageInput> rawInputs) {
 		Objects.requireNonNull(rawInputs, "rawInputs");
@@ -98,17 +103,16 @@ public final class ArenaMatchRules {
 			throw new IllegalArgumentException("Stage settlement requires at least one seat");
 		}
 		final int count = rawInputs.size();
-		final SeatStageInput[] bySeat = new SeatStageInput[count];
+		final TreeMap<Integer, SeatStageInput> bySeat = new TreeMap<>();
 		for (SeatStageInput in : rawInputs) {
-			if (in == null || in.seatIndex() < 0 || in.seatIndex() >= count || bySeat[in.seatIndex()] != null) {
-				throw new IllegalArgumentException("Seats must be dense unique indices 0.." + (count - 1));
+			if (in == null || in.seatIndex() < 0 || bySeat.put(in.seatIndex(), in) != null) {
+				throw new IllegalArgumentException("Seats must be unique non-negative indices");
 			}
-			bySeat[in.seatIndex()] = in;
 		}
 
 		final List<SeatStageInput> active = new ArrayList<>(count);
 		final List<SeatStageInput> inactive = new ArrayList<>(count);
-		for (SeatStageInput in : bySeat) {
+		for (SeatStageInput in : bySeat.values()) {
 			if (in.inactive()) {
 				inactive.add(in);
 			} else {
@@ -120,8 +124,8 @@ public final class ArenaMatchRules {
 		active.sort(Comparator.comparingInt(SeatStageInput::clampedEx).reversed()
 				.thenComparingInt(SeatStageInput::seatIndex));
 
-		final int[] ranks = new int[count];
-		final int[] points = new int[count];
+		final Map<Integer, Integer> ranks = new HashMap<>(count * 2);
+		final Map<Integer, Integer> points = new HashMap<>(count * 2);
 
 		int position = 1;
 		int i = 0;
@@ -134,8 +138,8 @@ public final class ArenaMatchRules {
 			final int tierPoints = pointsForRank(position);
 			for (int k = i; k < j; k++) {
 				final int seat = active.get(k).seatIndex();
-				ranks[seat] = position;
-				points[seat] = tierPoints;
+				ranks.put(seat, position);
+				points.put(seat, tierPoints);
 			}
 			position += (j - i);
 			i = j;
@@ -143,19 +147,20 @@ public final class ArenaMatchRules {
 
 		final int inactiveRank = active.isEmpty() ? 1 : (active.size() + 1);
 		for (SeatStageInput in : inactive) {
-			ranks[in.seatIndex()] = Math.min(count, inactiveRank);
-			points[in.seatIndex()] = 0;
+			ranks.put(in.seatIndex(), Math.min(count, inactiveRank));
+			points.put(in.seatIndex(), 0);
 		}
 
 		final List<SeatStageOutcome> outcomes = new ArrayList<>(count);
-		for (int seat = 0; seat < count; seat++) {
-			final SeatStageInput in = bySeat[seat];
+		for (Map.Entry<Integer, SeatStageInput> entry : bySeat.entrySet()) {
+			final int seat = entry.getKey();
+			final SeatStageInput in = entry.getValue();
 			outcomes.add(new SeatStageOutcome(
 					seat,
 					in.clampedEx(),
 					in.clampedBp(),
-					ranks[seat],
-					points[seat],
+					ranks.getOrDefault(seat, count),
+					points.getOrDefault(seat, 0),
 					in.forfeited(),
 					in.disconnected()));
 		}
@@ -164,17 +169,47 @@ public final class ArenaMatchRules {
 
 	/**
 	 * Computes final standings across settled stages ordered by rank
-	 * ({@code totalPoints DESC -> totalEx DESC -> totalBp ASC}).
+	 * ({@code totalPoints DESC -> totalEx DESC -> totalBp ASC}) for dense seat indices {@code 0..seatCount-1}.
 	 */
 	public static List<StandingRow> computeStandings(int seatCount, List<StageSettlement> stages) {
 		if (seatCount <= 0) {
 			return List.of();
 		}
-		final int[] sumPoints = new int[seatCount];
-		final int[] sumEx = new int[seatCount];
-		final int[] sumBp = new int[seatCount];
-		final int[] played = new int[seatCount];
-		final int[] forfeits = new int[seatCount];
+		final List<Integer> seatIndices = new ArrayList<>(seatCount);
+		for (int s = 0; s < seatCount; s++) {
+			seatIndices.add(s);
+		}
+		return computeStandingsForSeats(seatIndices, stages);
+	}
+
+	/**
+	 * Computes final standings across settled stages for an explicit (dense or sparse) list of active seat indices.
+	 */
+	public static List<StandingRow> computeStandingsForSeats(List<Integer> rawSeatIndices, List<StageSettlement> stages) {
+		if (rawSeatIndices == null || rawSeatIndices.isEmpty()) {
+			return List.of();
+		}
+		final LinkedHashSet<Integer> uniqueSeats = new LinkedHashSet<>();
+		for (Integer s : rawSeatIndices) {
+			if (s != null && s >= 0) {
+				uniqueSeats.add(s);
+			}
+		}
+		if (uniqueSeats.isEmpty()) {
+			return List.of();
+		}
+		final Map<Integer, Integer> sumPoints = new HashMap<>();
+		final Map<Integer, Integer> sumEx = new HashMap<>();
+		final Map<Integer, Integer> sumBp = new HashMap<>();
+		final Map<Integer, Integer> played = new HashMap<>();
+		final Map<Integer, Integer> forfeits = new HashMap<>();
+		for (Integer seat : uniqueSeats) {
+			sumPoints.put(seat, 0);
+			sumEx.put(seat, 0);
+			sumBp.put(seat, 0);
+			played.put(seat, 0);
+			forfeits.put(seat, 0);
+		}
 
 		if (stages != null) {
 			for (StageSettlement stage : stages) {
@@ -183,43 +218,40 @@ public final class ArenaMatchRules {
 				}
 				for (SeatStageOutcome out : stage.bySeat()) {
 					final int seat = out.seatIndex();
-					if (seat < 0 || seat >= seatCount) {
+					if (!uniqueSeats.contains(seat)) {
 						continue;
 					}
-					sumPoints[seat] += out.points();
-					sumEx[seat] += out.exScore();
-					sumBp[seat] += out.bp();
-					played[seat]++;
+					sumPoints.put(seat, sumPoints.get(seat) + out.points());
+					sumEx.put(seat, sumEx.get(seat) + out.exScore());
+					sumBp.put(seat, sumBp.get(seat) + out.bp());
+					played.put(seat, played.get(seat) + 1);
 					if (out.forfeited() || out.disconnected()) {
-						forfeits[seat]++;
+						forfeits.put(seat, forfeits.get(seat) + 1);
 					}
 				}
 			}
 		}
 
-		final Integer[] order = new Integer[seatCount];
-		for (int s = 0; s < seatCount; s++) {
-			order[s] = s;
-		}
-		Arrays.sort(order, (a, b) -> {
-			int cmp = Integer.compare(sumPoints[b], sumPoints[a]);
+		final List<Integer> order = new ArrayList<>(uniqueSeats);
+		order.sort((a, b) -> {
+			int cmp = Integer.compare(sumPoints.get(b), sumPoints.get(a));
 			if (cmp != 0) return cmp;
-			cmp = Integer.compare(sumEx[b], sumEx[a]);
+			cmp = Integer.compare(sumEx.get(b), sumEx.get(a));
 			if (cmp != 0) return cmp;
-			cmp = Integer.compare(sumBp[a], sumBp[b]);
+			cmp = Integer.compare(sumBp.get(a), sumBp.get(b));
 			if (cmp != 0) return cmp;
 			return Integer.compare(a, b);
 		});
 
-		final List<StandingRow> rows = new ArrayList<>(seatCount);
+		final List<StandingRow> rows = new ArrayList<>(order.size());
 		int rank = 1;
-		for (int idx = 0; idx < seatCount; idx++) {
-			final int seat = order[idx];
+		for (int idx = 0; idx < order.size(); idx++) {
+			final int seat = order.get(idx);
 			if (idx > 0) {
-				final int prev = order[idx - 1];
-				final boolean same = sumPoints[seat] == sumPoints[prev]
-						&& sumEx[seat] == sumEx[prev]
-						&& sumBp[seat] == sumBp[prev];
+				final int prev = order.get(idx - 1);
+				final boolean same = sumPoints.get(seat).equals(sumPoints.get(prev))
+						&& sumEx.get(seat).equals(sumEx.get(prev))
+						&& sumBp.get(seat).equals(sumBp.get(prev));
 				if (!same) {
 					rank = idx + 1;
 				}
@@ -227,11 +259,11 @@ public final class ArenaMatchRules {
 			rows.add(new StandingRow(
 					seat,
 					rank,
-					sumPoints[seat],
-					sumEx[seat],
-					sumBp[seat],
-					played[seat],
-					forfeits[seat]));
+					sumPoints.get(seat),
+					sumEx.get(seat),
+					sumBp.get(seat),
+					played.get(seat),
+					forfeits.get(seat)));
 		}
 		return List.copyOf(rows);
 	}

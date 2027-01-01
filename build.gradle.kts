@@ -286,6 +286,33 @@ val arenaModRegressionTest by tasks.registering(JavaExec::class) {
     systemProperty("beatoraja.core.jar", tasks.jar.get().archiveFile.get().asFile.absolutePath)
     systemProperty("beatoraja.arenaMod.jar", arenaModJar.get().archiveFile.get().asFile.absolutePath)
 }
+val arenaModDropInJarTest by tasks.registering(JavaExec::class) {
+    group = "verification"
+    description = "Verify external beatoraja-arena-mod.jar loads strictly via child URLClassLoader with ZERO arenaMod.output on parent classpath."
+    dependsOn(tasks.jar, arenaModJar, tasks.testClasses)
+    classpath = sourceSets.test.get().runtimeClasspath
+    mainClass.set("bms.player.beatoraja.mod.HostModDropInJarTest")
+    workingDir(projectDir)
+    enableAssertions = true
+    maxHeapSize = "1g"
+    systemProperty("java.awt.headless", "true")
+    systemProperty("beatoraja.core.jar", tasks.jar.get().archiveFile.get().asFile.absolutePath)
+    systemProperty("beatoraja.arenaMod.jar", arenaModJar.get().archiveFile.get().asFile.absolutePath)
+}
+val arenaModGlSkinTest by tasks.registering(JavaExec::class) {
+    group = "verification"
+    description = "Verify ArenaMod overlays, PlaySkinLayoutMetrics zero-overlap, and ModTextPromptOverlay across 640/720/1080/4K in real invisible OpenGL."
+    dependsOn(tasks.named(arenaModTest.classesTaskName))
+    classpath = arenaModTest.runtimeClasspath + arenaMod.output
+    mainClass.set("bms.player.beatoraja.mod.arena.ArenaModGlSkinTest")
+    workingDir(projectDir)
+    enableAssertions = true
+    maxHeapSize = "1g"
+    systemProperty("java.awt.headless", "true")
+    System.getProperty("beatoraja.arena.shotDir")?.takeIf { it.isNotBlank() }?.let {
+        systemProperty("beatoraja.arena.shotDir", it)
+    }
+}
 val prepareFatJarContent by tasks.registering(JavaExec::class) {
     group = "build"
     description = "Merge the explicit runtime dependencies using Java 17 class/resource precedence."
@@ -609,7 +636,8 @@ val regressionClasses = listOf(
     "bms.player.beatoraja.menu.Phase7IBetaPolishTest",
     "bms.player.beatoraja.menu.Phase7JOfflineRivalAndFloatingTest",
     "bms.player.beatoraja.menu.Phase7KKeyConfigArenaTest",
-    "bms.player.beatoraja.mod.HostModRuntimeSpiTest"
+    "bms.player.beatoraja.mod.HostModRuntimeSpiTest",
+    "bms.player.beatoraja.mod.HostModPlayIsolationIntegrationTest"
 )
 val regressionTasks = regressionClasses.map { className ->
     tasks.register<JavaExec>("regression${className.substringAfterLast('.')}") {

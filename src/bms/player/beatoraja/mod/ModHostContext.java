@@ -67,6 +67,29 @@ public interface ModHostContext {
 	boolean isSelectBarSessionActive(String modId);
 
 	/**
+	 * Enters a generic directory-tree filter session inside {@code MusicSelector}, preserving the
+	 * player's normal folders, difficulty tables, and songs while filtering every opened level via
+	 * {@code filter} and intercepting song confirmation without launching play or downloads.
+	 */
+	default boolean enterSelectFilterSession(String modId, ModSelectFilter filter) {
+		return false;
+	}
+
+	/** Re-applies the active {@link ModSelectFilter} to the currently open directory level. */
+	default boolean refreshSelectFilter(String modId) {
+		return false;
+	}
+
+	/** Exits {@code modId}'s active directory-tree filter session and restores normal selection. */
+	default boolean exitSelectFilterSession(String modId) {
+		return false;
+	}
+
+	default boolean isSelectFilterSessionActive(String modId) {
+		return false;
+	}
+
+	/**
 	 * Launches a single-song chart under an immutable {@link ModPlayIsolationPolicy}.
 	 * When {@code showDecide} is true, transitions through the player's native {@code MusicDecideSkin};
 	 * otherwise enters {@code PLAY} directly.

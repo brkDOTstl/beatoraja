@@ -33,7 +33,7 @@ import bms.player.beatoraja.select.bar.ContainerBar;
 /**
  * Host-owned Mod Runtime surviving {@code MainController.changeState()} transitions.
  * <p>
- * Completely agnostic of any specific mod (contains zero Arena-specific types or defaults).
+ * Completely agnostic of any specific mod (contains zero feature-specific types or defaults).
  * When no mod is installed or enabled, every host dispatch is a fast no-op.
  */
 public final class ModRuntime implements AutoCloseable {
@@ -69,6 +69,8 @@ public final class ModRuntime implements AutoCloseable {
 	private final AtomicReference<ModPlayIsolationPolicy> activePlayPolicy = new AtomicReference<>(ModPlayIsolationPolicy.NONE);
 	private volatile String selectSessionModId = "";
 	private volatile ModSelectBarHandler selectSessionHandler;
+	private volatile String selectFilterModId = "";
+	private volatile ModSelectFilter selectFilter;
 	private volatile BarManager.SavedBarContext savedBarContext;
 
 	public void attachHost(ModHostContext hostContext) {
@@ -299,12 +301,16 @@ public final class ModRuntime implements AutoCloseable {
 		final Bar[] safeBars = ensureNonEmptyBars(bars);
 		final int clamped = Math.max(0, Math.min(selectedIndex, safeBars.length - 1));
 		synchronized (lock) {
-			if (!selectSessionModId.isEmpty() && !selectSessionModId.equals(modId)) {
+			if ((!selectSessionModId.isEmpty() && !selectSessionModId.equals(modId))
+					|| (!selectFilterModId.isEmpty() && !selectFilterModId.equals(modId))) {
 				return false;
 			}
 			if (savedBarContext == null) {
 				savedBarContext = bm.captureBarContext();
 			}
+			selectFilterModId = "";
+			selectFilter = null;
+			bm.setModSelectFilter(null);
 			selectSessionModId = modId;
 			selectSessionHandler = handler;
 		}
@@ -338,22 +344,36 @@ public final class ModRuntime implements AutoCloseable {
 
 	public boolean exitSelectBarSession(String modId, MusicSelector selector) {
 		final ModSelectBarHandler previousHandler;
+		final ModSelectFilter previousFilter;
 		final BarManager.SavedBarContext toRestore;
 		synchronized (lock) {
-			if (selectSessionModId.isEmpty()) {
+			if (selectSessionModId.isEmpty() && selectFilterModId.isEmpty()) {
 				return false;
 			}
-			if (modId != null && !modId.isBlank() && !modId.equals(selectSessionModId)) {
+			if (modId != null && !modId.isBlank()
+					&& !modId.equals(selectSessionModId) && !modId.equals(selectFilterModId)) {
 				return false;
 			}
 			previousHandler = selectSessionHandler;
+			previousFilter = selectFilter;
 			toRestore = savedBarContext;
 			selectSessionModId = "";
 			selectSessionHandler = null;
+			selectFilterModId = "";
+			selectFilter = null;
 			savedBarContext = null;
 		}
-		if (selector != null && selector.getBarManager() != null && toRestore != null) {
-			selector.getBarManager().restoreBarContext(toRestore);
+		if (selector != null && selector.getBarManager() != null) {
+			selector.getBarManager().setModSelectFilter(null);
+			if (toRestore != null) {
+				selector.getBarManager().restoreBarContext(toRestore);
+			}
+		}
+		if (previousFilter != null) {
+			try {
+				previousFilter.onFilterClosed();
+			} catch (Throwable ignored) {
+			}
 		}
 		if (previousHandler != null) {
 			try {
@@ -362,6 +382,76 @@ public final class ModRuntime implements AutoCloseable {
 			}
 		}
 		return true;
+	}
+
+	/**
+	 * Switches {@code MusicSelector} into filtered browsing of the player's normal directory tree
+	 * (tables, local folders, all songs). If {@code modId} was previously showing virtual bars
+	 * (e.g. a Hub/Lobby), restores the saved directory tree first while keeping {@code savedBarContext}
+	 * intact for final exit restoration.
+	 */
+	public boolean enterSelectFilterSession(String modId, MusicSelector selector, ModSelectFilter filter) {
+		if (modId == null || modId.isBlank() || selector == null || filter == null) {
+			return false;
+		}
+		final BarManager bm = selector.getBarManager();
+		if (bm == null) {
+			return false;
+		}
+		final BarManager.SavedBarContext restoreTree;
+		synchronized (lock) {
+			if ((!selectSessionModId.isEmpty() && !selectSessionModId.equals(modId))
+					|| (!selectFilterModId.isEmpty() && !selectFilterModId.equals(modId))) {
+				return false;
+			}
+			if (savedBarContext == null) {
+				savedBarContext = bm.captureBarContext();
+				restoreTree = null;
+			} else if (!selectSessionModId.isEmpty()) {
+				restoreTree = savedBarContext;
+			} else {
+				restoreTree = null;
+			}
+			selectSessionModId = "";
+			selectSessionHandler = null;
+			selectFilterModId = modId;
+			selectFilter = filter;
+		}
+		if (restoreTree != null) {
+			bm.restoreBarContext(restoreTree);
+		}
+		bm.setModSelectFilter(filter);
+		bm.updateBar();
+		return true;
+	}
+
+	public boolean refreshSelectFilter(String modId, MusicSelector selector) {
+		if (modId == null || selector == null || selector.getBarManager() == null) {
+			return false;
+		}
+		synchronized (lock) {
+			if (!modId.equals(selectFilterModId) || selectFilter == null) {
+				return false;
+			}
+		}
+		selector.getBarManager().updateBar();
+		return true;
+	}
+
+	public boolean exitSelectFilterSession(String modId, MusicSelector selector) {
+		return exitSelectBarSession(modId, selector);
+	}
+
+	public boolean isSelectFilterSessionActive() {
+		return !selectFilterModId.isEmpty() && selectFilter != null;
+	}
+
+	public boolean isSelectFilterSessionActive(String modId) {
+		return modId != null && modId.equals(selectFilterModId) && selectFilter != null;
+	}
+
+	public ModSelectFilter getActiveSelectFilter() {
+		return selectFilter;
 	}
 
 	public boolean isSelectBarSessionActive() {
@@ -413,15 +503,24 @@ public final class ModRuntime implements AutoCloseable {
 
 	public boolean dispatchSelectEscape() {
 		final ModSelectBarHandler h = selectSessionHandler;
-		if (h == null) {
-			return false;
+		if (h != null) {
+			try {
+				return h.onEscape();
+			} catch (Throwable t) {
+				LOG.warning("Mod select escape error: " + t);
+				return true;
+			}
 		}
-		try {
-			return h.onEscape();
-		} catch (Throwable t) {
-			LOG.warning("Mod select escape error: " + t);
-			return true;
+		final ModSelectFilter f = selectFilter;
+		if (f != null) {
+			try {
+				return f.onEscape();
+			} catch (Throwable t) {
+				LOG.warning("Mod select filter escape error: " + t);
+				return true;
+			}
 		}
+		return false;
 	}
 
 	public void dispatchSelectSelectionChanged(Bar selectedBar) {
@@ -436,14 +535,25 @@ public final class ModRuntime implements AutoCloseable {
 	}
 
 	public void dispatchSelectRenderOverlay(MusicSelector selector, SpriteBatch batch, float width, float height) {
-		final ModSelectBarHandler h = selectSessionHandler;
-		if (h == null || batch == null) {
+		if (batch == null) {
 			return;
 		}
-		try {
-			h.onRenderOverlay(selector, batch, width, height);
-		} catch (Throwable t) {
-			LOG.warning("Mod select overlay error: " + t);
+		final ModSelectBarHandler h = selectSessionHandler;
+		if (h != null) {
+			try {
+				h.onRenderOverlay(selector, batch, width, height);
+			} catch (Throwable t) {
+				LOG.warning("Mod select overlay error: " + t);
+			}
+			return;
+		}
+		final ModSelectFilter f = selectFilter;
+		if (f != null) {
+			try {
+				f.onRenderOverlay(selector, batch, width, height);
+			} catch (Throwable t) {
+				LOG.warning("Mod select filter overlay error: " + t);
+			}
 		}
 	}
 

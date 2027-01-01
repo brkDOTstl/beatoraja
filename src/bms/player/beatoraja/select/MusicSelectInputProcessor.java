@@ -306,6 +306,7 @@ public final class MusicSelectInputProcessor {
             bar.input();
             select.setPanelState(0);
             final boolean modSelectActive = select.isModSelectBarSessionActive();
+            final boolean modFilterActive = select.isModSelectFilterSessionActive();
 
             if (modSelectActive) {
                 if (property.isPressed(input, PLAY, true) || property.isPressed(input, MusicSelectKey.FOLDER_OPEN, true)
@@ -321,6 +322,23 @@ public final class MusicSelectInputProcessor {
                 if (property.isPressed(input, MusicSelectKey.FOLDER_CLOSE, true) || input.isControlKeyPressed(ControlKeys.LEFT)) {
                     input.resetKeyChangedTime(1);
                     select.dispatchModSelectBack();
+                }
+            } else if (modFilterActive) {
+                if (property.isPressed(input, PLAY, true) || property.isPressed(input, MusicSelectKey.FOLDER_OPEN, true)
+                        || input.isControlKeyPressed(ControlKeys.RIGHT) || input.isControlKeyPressed(ControlKeys.ENTER)) {
+                    select.select(current);
+                } else if (property.isPressed(input, PRACTICE, true)) {
+                    select.dispatchModSelectSecondary(current, BMSPlayerMode.PRACTICE);
+                } else if (property.isPressed(input, AUTO, true)) {
+                    select.dispatchModSelectSecondary(current, BMSPlayerMode.AUTOPLAY);
+                } else if (property.isPressed(input, MusicSelectKey.REPLAY, true)) {
+                    select.dispatchModSelectSecondary(current, BMSPlayerMode.REPLAY_1);
+                }
+                if (property.isPressed(input, MusicSelectKey.FOLDER_CLOSE, true) || input.isControlKeyPressed(ControlKeys.LEFT)) {
+                    input.resetKeyChangedTime(1);
+                    if (!select.dispatchModSelectBack()) {
+                        select.getBarManager().close();
+                    }
                 }
             } else {
                 if (current instanceof SelectableBar) {
@@ -388,7 +406,7 @@ public final class MusicSelectInputProcessor {
             select.notifyModSelectCursorMoved(select.getBarManager().getSelected());
         }
         select.timer.switchTimer(TIMER_SONGBAR_CHANGE, true);
-        if (!select.isModSelectBarSessionActive()) {
+        if (!select.isAnyModSelectModeActive()) {
             // update folder
             if (input.isActivated(KeyboardShortcut.UPDATE_FOLDER)) {
                 select.executeEvent(EventType.update_folder);

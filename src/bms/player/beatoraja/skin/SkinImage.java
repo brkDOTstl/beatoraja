@@ -207,6 +207,30 @@ public final class SkinImage extends SkinObject {
 		}
     }
 
+    public void draw(SkinObjectRenderer sprite, long time, MainState state, int value, float offsetX, float offsetY, com.badlogic.gdx.graphics.Color tint) {
+		prepare(time, state, value, offsetX, offsetY);
+		if (draw) {
+			if (tint != null && color != null) {
+				final float r = color.r, g = color.g, b = color.b, a = color.a;
+				color.mul(tint);
+				try {
+					draw(sprite);
+				} finally {
+					color.set(r, g, b, a);
+				}
+			} else {
+				draw(sprite);
+			}
+		}
+    }
+
+    public boolean hasDistinctSource(int indexA, int indexB) {
+		if (image == null || indexA < 0 || indexB < 0 || indexA >= image.length || indexB >= image.length) {
+			return false;
+		}
+		return image[indexA] != null && image[indexB] != null && image[indexA] != image[indexB];
+    }
+
     public void dispose() {
     	disposeAll(removedSources.toArray(SkinSource.class));
     	disposeAll(image);

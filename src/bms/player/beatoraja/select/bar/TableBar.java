@@ -54,6 +54,10 @@ public class TableBar extends DirectoryBar {
     	return tr;
     }
 
+    public TableData getTableData() {
+        return td;
+    }
+
     /** Immutable staged snapshot of a table's levels, grades, and children ready for atomic publication. */
     public record PreparedTableData(TableData td, HashBar[] levels, GradeBar[] grades, Bar[] children) {
     }

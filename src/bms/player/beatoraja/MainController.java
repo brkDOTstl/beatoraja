@@ -44,6 +44,14 @@ import bms.player.beatoraja.menu.InGameMenuController;
 import bms.player.beatoraja.menu.InGameMenuOverlay;
 import bms.player.beatoraja.menu.InGameMenuState;
 import bms.player.beatoraja.menu.MenuInputMode;
+import bms.player.beatoraja.mod.ModHostContext;
+import bms.player.beatoraja.mod.ModJarLoader;
+import bms.player.beatoraja.mod.ModLifecycleListener;
+import bms.player.beatoraja.mod.ModPlayIsolationPolicy;
+import bms.player.beatoraja.mod.ModRuntime;
+import bms.player.beatoraja.mod.ModSelectBarHandler;
+import bms.player.beatoraja.mod.ModSingleSongIrGate;
+import bms.player.beatoraja.mod.PlaySkinLayoutMetrics;
 import bms.player.beatoraja.menu.PendingSystemConfig;
 import bms.player.beatoraja.menu.PerformanceHudMode;
 import bms.player.beatoraja.menu.PlayerProfileSwitchHelper;
@@ -94,6 +102,18 @@ public final class MainController {
 	private SkinAdjustmentOverlay skinAdjustment;
 	private InGameMenuState inGameMenuState = new InGameMenuState();
 	private InGameMenuController inGameMenuController;
+	public record ModPlayOutcomeSummary(
+			String attemptKey,
+			ModLifecycleListener.PlayOutcome outcome,
+			boolean judgeSucceeded,
+			boolean completed) {
+	}
+
+	private final ModRuntime modRuntime = new ModRuntime();
+	private volatile ModPlayIsolationPolicy lastPlayIsolationPolicy = ModPlayIsolationPolicy.NONE;
+	private volatile ModPlayOutcomeSummary lastPlayOutcomeSummary;
+	private PlaySkin cachedMetricsPlaySkin;
+	private PlaySkinLayoutMetrics cachedPlaySkinMetrics;
 	private InGameMenuOverlay inGameMenuOverlay;
 	private HotkeyMenuController hotkeyMenuController;
 	private HotkeyMenuOverlay hotkeyMenuOverlay;
@@ -493,10 +513,49 @@ public final class MainController {
 		return player;
 	}
 
+	public ModRuntime getModRuntime() {
+		return modRuntime;
+	}
+
+	public ModPlayIsolationPolicy resolvePlayIsolationPolicy() {
+		final ModPlayIsolationPolicy policy = modRuntime.getActivePlayIsolationPolicy();
+		lastPlayIsolationPolicy = policy;
+		lastPlayOutcomeSummary = null;
+		return policy;
+	}
+
+	public ModPlayIsolationPolicy getLastPlayIsolationPolicy() {
+		final ModPlayIsolationPolicy p = lastPlayIsolationPolicy;
+		return p != null ? p : ModPlayIsolationPolicy.NONE;
+	}
+
+	public void recordPlayOutcomeSummary(ModPlayOutcomeSummary summary) {
+		this.lastPlayOutcomeSummary = summary;
+	}
+
+	public ModPlayOutcomeSummary getLastPlayOutcomeSummary() {
+		return lastPlayOutcomeSummary;
+	}
+
+	public boolean isConfigWritebackIsolated() {
+		if (modRuntime.isConfigWritebackIsolated()) {
+			return true;
+		}
+		if (current instanceof BMSPlayer play && play.getModPlayIsolationPolicy().isolatesConfigWriteback()) {
+			return true;
+		}
+		return current instanceof MusicResult res && res.getModPlayIsolationPolicy().isolatesConfigWriteback();
+	}
+
 	public void changeState(MainStateType state) {
 		if (bms.player.beatoraja.preview.PreviewGuard.blocks("state change")) return;
 		final long transitionStart = config.isMemoryDiagnostics() ? System.nanoTime() : 0;
+		final MainStateType previousType = current != null ? current.type : null;
+		final MainStateType requestedState = state;
 		state = playableState(state, resource);
+		if (requestedState == MainStateType.PLAY && state != MainStateType.PLAY) {
+			modRuntime.notifyChartLoadFailed("CHART_UNPLAYABLE");
+		}
 		// プレイ画面の読み込みが始まる前に止める。 / Held before the play screen starts loading.
 		songWritesHeld = state == MainStateType.DECIDE || state == MainStateType.PLAY;
 		final MainState newState = switch (state) {
@@ -522,6 +581,11 @@ public final class MainController {
 
 		final boolean stateChanged = newState != null && current != newState;
 		if (stateChanged) {
+			modRuntime.cancelShortTextInput(null);
+			if (state == MainStateType.MUSICSELECT) {
+				lastPlayIsolationPolicy = ModPlayIsolationPolicy.NONE;
+				lastPlayOutcomeSummary = null;
+			}
 			bms.player.beatoraja.skin.lua.LuaCallDiagnostics.stateChanging();
 			finishSkinAdjustment(false);
 			hotkeyMenuOpen = false;
@@ -552,6 +616,7 @@ public final class MainController {
 			timer.setMainState(newState);
 			current.prepare();
 			updateMainStateListener(0);
+			modRuntime.notifyStateChanged(previousType, current.type, current);
 		}
 		updateInputProcessor();
 		if (stateChanged) memoryDiagnostics.transitionComplete(this, current.type.name(), transitionStart);
@@ -593,7 +658,9 @@ public final class MainController {
 		if (Gdx.input == null) {
 			return;
 		}
-		if (favoriteOverlay != null) {
+		if (modRuntime.isShortTextInputActive()) {
+			Gdx.input.setInputProcessor(modRuntime.getShortTextInputProcessor());
+		} else if (favoriteOverlay != null) {
 			Gdx.input.setInputProcessor(favoriteOverlay.stage());
 		} else if (skinAdjustment != null) {
 			Gdx.input.setInputProcessor(skinAdjustment.stage());
@@ -672,6 +739,9 @@ public final class MainController {
 	}
 
 	private boolean isAnyTextInputActive() {
+		if (modRuntime.isShortTextInputActive()) {
+			return true;
+		}
 		if (inGameMenuState != null && inGameMenuState.isTextInputActive()) {
 			return true;
 		}
@@ -988,7 +1058,9 @@ public final class MainController {
 		skinAdjustment = null;
 		try {
 			overlay.finish(save);
-			if (save) PlayerConfig.write(config.getPlayerpath(), player);
+			if (save && !isConfigWritebackIsolated()) {
+				PlayerConfig.write(config.getPlayerpath(), player);
+			}
 		} finally {
 			releaseSkinAdjustment(overlay);
 		}
@@ -1011,7 +1083,9 @@ public final class MainController {
 		}
 		skinAdjustment = null;
 		try {
-			PlayerConfig.write(config.getPlayerpath(), player);
+			if (!isConfigWritebackIsolated()) {
+				PlayerConfig.write(config.getPlayerpath(), player);
+			}
 		} finally {
 			releaseSkinAdjustment(overlay);
 		}
@@ -1088,6 +1162,14 @@ public final class MainController {
 		skinconfig = new SkinConfiguration(this, player);
 		inGameMenuController = getInGameMenuController();
 		hotkeyMenuController = getHotkeyMenuController();
+		modRuntime.attachHost(createModHostContext());
+		modRuntime.setTextPromptVisibilityListener(() -> {
+			if (input != null) {
+				input.setOverlayInput(modRuntime.isShortTextInputActive());
+			}
+			updateInputProcessor();
+		});
+		modRuntime.loadFromDirectory(ModJarLoader.resolveModsDirectory());
 		if (Gdx.graphics != null) {
 			inGameMenuOverlay = new InGameMenuOverlay(this, inGameMenuController);
 			setInGameMenuHooks(inGameMenuOverlay.stage(), inGameMenuOverlay::draw, inGameMenuController::handleNavAction);
@@ -1318,6 +1400,24 @@ public final class MainController {
 			}
 		}
 		sprite.end();
+		if (modRuntime.hasEnabledMods()) {
+			modRuntime.notifyHostTick();
+			final float rw = config.getResolution().width;
+			final float rh = config.getResolution().height;
+			if (current instanceof MusicSelector sel) {
+				modRuntime.dispatchSelectRenderOverlay(sel, sprite, rw, rh);
+			} else if (current instanceof MusicDecide dec) {
+				modRuntime.dispatchDecideRenderOverlay(dec, sprite, rw, rh);
+			} else if (current instanceof BMSPlayer play && play.getSkin() instanceof PlaySkin playSkin) {
+				if (cachedMetricsPlaySkin != playSkin) {
+					cachedMetricsPlaySkin = playSkin;
+					cachedPlaySkinMetrics = PlaySkinLayoutMetrics.inspect(playSkin);
+				}
+				modRuntime.dispatchPlayRenderOverlay(play, playSkin, cachedPlaySkinMetrics, sprite, rw, rh);
+			} else if (current instanceof MusicResult res) {
+				modRuntime.dispatchResultRenderOverlay(res, sprite, rw, rh);
+			}
+		}
 		if (current == drawnState) DrawDiagnostics.frameRendered(current.type.name());
 
 		if (current == drawnState && current instanceof MusicSelector && current.getSkin() != null && StartupDiagnostics.enabled()) {
@@ -1326,6 +1426,18 @@ public final class MainController {
 
 		if (download != null) {
 			processDownloadEvents();
+		}
+
+		if (modRuntime.isShortTextInputActive()) {
+			final boolean escClose = Gdx.input != null && Gdx.input.isKeyJustPressed(Input.Keys.ESCAPE);
+			if (escClose) {
+				modRuntime.cancelShortTextInput(null);
+				consumeEscAfterModalClose();
+			} else {
+				modRuntime.renderShortTextPrompt(
+						sprite, systemfont, config.getResolution().width, config.getResolution().height);
+			}
+			return;
 		}
 
 		if (favoriteOverlay != null) {
@@ -1529,7 +1641,10 @@ public final class MainController {
 		disposeInput();
 		if (obs != null) obs.close();
 		if (reviewSync != null) reviewSync.close();
-		saveConfig();
+		if (!isConfigWritebackIsolated()) {
+			saveConfig();
+		}
+		modRuntime.close();
 		rivals.close();
 
 		Optional.ofNullable(bmsplayer).ifPresent(MainState::dispose);
@@ -2334,6 +2449,170 @@ public final class MainController {
 				barsOutdated = true;
 			}
 		}
+	}
+
+	public ModHostContext createModHostContext() {
+		return new ModHostContext() {
+			@Override
+			public bms.player.beatoraja.menu.ModMenuRegistry getModMenuRegistry() {
+				return getInGameMenuController().getModMenuRegistry();
+			}
+
+			@Override
+			public MainStateType getCurrentStateType() {
+				return current != null ? current.type : null;
+			}
+
+			@Override
+			public MainState getCurrentState() {
+				return current;
+			}
+
+			@Override
+			public PlayerConfig getPlayerConfig() {
+				return player;
+			}
+
+			@Override
+			public SongDatabaseAccessor getSongDatabase() {
+				return MainController.this.getSongDatabase();
+			}
+
+			@Override
+			public PlayDataAccessor getPlayDataAccessor() {
+				return MainController.this.getPlayDataAccessor();
+			}
+
+			@Override
+			public TableData[] getLoadedTables() {
+				return selector != null && selector.getBarManager() != null
+						? selector.getBarManager().getTableDataList() : new TableData[0];
+			}
+
+			@Override
+			public IRStatus[] getIrStatuses() {
+				return getIRStatus();
+			}
+
+			@Override
+			public ModSingleSongIrGate getSingleSongIrGate() {
+				return modRuntime.getSingleSongIrGate();
+			}
+
+			@Override
+			public void closeInGameMenu() {
+				closeInGameMenuOnPlayExit();
+			}
+
+			@Override
+			public void requestStateChange(MainStateType target) {
+				if (target != null) {
+					changeState(target);
+				}
+			}
+
+			@Override
+			public void showMessage(String text, Color color, int durationMs) {
+				if (messageRenderer != null && text != null) {
+					messageRenderer.addMessage(text, Math.max(500, durationMs), color != null ? color : Color.WHITE, 0);
+				}
+			}
+
+			@Override
+			public boolean enterSelectBarSession(
+					String modId, String parentTitle, bms.player.beatoraja.select.bar.Bar[] bars,
+					int selectedIndex, ModSelectBarHandler handler) {
+				if (selector == null) {
+					return false;
+				}
+				if (current != selector) {
+					changeState(MainStateType.MUSICSELECT);
+				}
+				return modRuntime.enterSelectBarSession(modId, selector, parentTitle, bars, selectedIndex, handler);
+			}
+
+			@Override
+			public boolean updateSelectBars(
+					String modId, String parentTitle, bms.player.beatoraja.select.bar.Bar[] bars, int selectedIndex) {
+				return selector != null && modRuntime.updateSelectBars(modId, selector, parentTitle, bars, selectedIndex);
+			}
+
+			@Override
+			public boolean exitSelectBarSession(String modId) {
+				return modRuntime.exitSelectBarSession(modId, selector);
+			}
+
+			@Override
+			public boolean isSelectBarSessionActive(String modId) {
+				return modRuntime.isSelectBarSessionActive(modId);
+			}
+
+			@Override
+			public boolean launchIsolatedPlay(SongData song, ModPlayIsolationPolicy policy, boolean showDecide) {
+				if (song == null || song.getPath() == null || song.getPath().isBlank() || resource == null) {
+					return false;
+				}
+				modRuntime.setActivePlayIsolationPolicy(policy);
+				resource.clear();
+				resource.setSongdata(song);
+				if (selector != null) {
+					resource.setPlaySide(selector.getSelectedPlaySide());
+				}
+				if (!resource.setBMSFile(Paths.get(song.getPath()), BMSPlayerMode.PLAY)) {
+					modRuntime.notifyChartLoadFailed("BMS_LOAD_FAILED");
+					return false;
+				}
+				changeState(showDecide ? MainStateType.DECIDE : MainStateType.PLAY);
+				return true;
+			}
+
+			@Override
+			public void setActivePlayIsolationPolicy(ModPlayIsolationPolicy policy) {
+				modRuntime.setActivePlayIsolationPolicy(policy);
+			}
+
+			@Override
+			public void clearPlayIsolationPolicy(String ownerModId) {
+				modRuntime.clearPlayIsolationPolicy(ownerModId);
+			}
+
+			@Override
+			public void addLifecycleListener(String modId, ModLifecycleListener listener) {
+				modRuntime.addLifecycleListener(modId, listener);
+			}
+
+			@Override
+			public void removeLifecycleListener(String modId) {
+				modRuntime.removeLifecycleListener(modId);
+			}
+
+			@Override
+			public void postToRenderThread(String modId, Runnable task) {
+				modRuntime.postToRenderThread(modId, task);
+			}
+
+			@Override
+			public boolean requestShortTextInput(
+					String modId, String title, String hint, String initialValue, int maxLength,
+					Consumer<String> onConfirm, Runnable onCancel) {
+				final boolean opened = modRuntime.requestShortTextInput(
+						modId, title, hint, initialValue, maxLength, onConfirm, onCancel);
+				if (opened && Gdx.input != null && Gdx.input.isCursorCatched()) {
+					Gdx.input.setCursorCatched(false);
+				}
+				return opened;
+			}
+
+			@Override
+			public boolean isShortTextInputActive() {
+				return modRuntime.isShortTextInputActive();
+			}
+
+			@Override
+			public void cancelShortTextInput(String modId) {
+				modRuntime.cancelShortTextInput(modId);
+			}
+		};
 	}
 
 	public static class IRStatus {

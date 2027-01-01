@@ -1,4 +1,4 @@
-package bms.player.beatoraja.arena;
+package bms.player.beatoraja.mod.arena;
 
 import java.nio.file.Path;
 import java.util.List;
@@ -192,6 +192,7 @@ public final class ArenaModels {
 			int attemptId,
 			int localSeatIndex,
 			long deadlineMonoMs,
+			long startAtMonoMs,
 			List<ArenaSeat> seats,
 			List<ArenaStageTrack> revealedTracks,
 			List<ArenaMatchRules.StageSettlement> stageResults,
@@ -199,6 +200,15 @@ public final class ArenaModels {
 			ArenaBlindPickView blindPick,
 			String statusBanner,
 			boolean recoveryNotice) {
+
+		public ArenaSeat findSeat(int seatIndex) {
+			for (ArenaSeat s : seats) {
+				if (s.seatIndex() == seatIndex) {
+					return s;
+				}
+			}
+			return null;
+		}
 
 		public ArenaStageTrack currentTrack() {
 			if (stageIndex <= 0 || stageIndex > revealedTracks.size()) {

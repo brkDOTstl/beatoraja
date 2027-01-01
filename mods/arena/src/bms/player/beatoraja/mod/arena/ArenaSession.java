@@ -1,4 +1,4 @@
-package bms.player.beatoraja.arena;
+package bms.player.beatoraja.mod.arena;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -31,6 +31,7 @@ public final class ArenaSession {
 
 	public static final long READY_WAIT_MS = 10_000L;
 	public static final long RESULT_AUTO_ADVANCE_MS = 10_000L;
+	public static final int UNSEATED = -1;
 
 	public interface Hooks {
 		void onRequestChartLoad(long matchId, int stageIndex, int attemptId, ArenaModels.ArenaStageTrack track);
@@ -67,8 +68,9 @@ public final class ArenaSession {
 	private int stageIndex;
 	private int totalStages = 4;
 	private int attemptId;
-	private int localSeatIndex;
+	private int localSeatIndex = UNSEATED;
 	private long deadlineMonoMs;
+	private long startAtMonoMs;
 
 	private final List<ArenaModels.ArenaSeat> seats = new ArrayList<>();
 	private ArenaCandidatePool rawLocalPool = ArenaCandidatePool.empty();
@@ -142,6 +144,7 @@ public final class ArenaSession {
 		this.recoveryNotice = false;
 		this.statusBanner = "";
 		this.deadlineMonoMs = 0L;
+		this.startAtMonoMs = 0L;
 		this.phase = ArenaPhase.LOBBY;
 		return this.matchId;
 	}
@@ -210,11 +213,11 @@ public final class ArenaSession {
 		this.rawLocalPool = pool == null ? ArenaCandidatePool.empty() : pool;
 		if (!this.online) {
 			applyActivePickPool(this.rawLocalPool, true, this.rawLocalPool.size());
+			this.roomRevision++;
 		} else {
 			this.onlineIntersectionKnown = false;
 			applyActivePickPool(ArenaCandidatePool.empty(), false, this.onlineCommonChartCount);
 		}
-		this.roomRevision++;
 	}
 
 	/**
@@ -238,12 +241,15 @@ public final class ArenaSession {
 			return false;
 		}
 		if (commonHashes == null) {
+			if (expectedRevision > 0) {
+				this.onlineCommonRevision = Math.max(this.onlineCommonRevision, expectedRevision);
+			}
 			this.onlineIntersectionKnown = false;
-			applyActivePickPool(ArenaCandidatePool.empty(), false, this.onlineCommonChartCount);
-			return false;
+			applyActivePickPool(ArenaCandidatePool.empty(), false, -1);
+			return true;
 		}
 		if (expectedRevision > 0) {
-			this.onlineCommonRevision = expectedRevision;
+			this.onlineCommonRevision = Math.max(this.onlineCommonRevision, expectedRevision);
 		}
 		final ArenaCandidatePool narrowed = this.rawLocalPool.intersectBySha256(commonHashes);
 		this.onlineIntersectionKnown = true;
@@ -308,7 +314,7 @@ public final class ArenaSession {
 	}
 
 	public synchronized boolean lockLocalPick(long expectedMatchId) {
-		if (!active || matchId != expectedMatchId || phase != ArenaPhase.PICK) {
+		if (!active || matchId != expectedMatchId || phase != ArenaPhase.PICK || localSeatIndex < 0) {
 			return false;
 		}
 		if (online && !onlineIntersectionKnown) {
@@ -325,14 +331,17 @@ public final class ArenaSession {
 	}
 
 	public synchronized boolean cancelLocalPick(long expectedMatchId) {
-		if (!active || matchId != expectedMatchId || phase != ArenaPhase.PICK) {
+		if (!active || matchId != expectedMatchId || phase != ArenaPhase.PICK || localSeatIndex < 0) {
 			return false;
 		}
 		if (!sealedPicks.containsKey(localSeatIndex)) {
 			return false;
 		}
 		sealedPicks.remove(localSeatIndex);
-		seats.set(localSeatIndex, seats.get(localSeatIndex).withPickLocked(false));
+		final int pos = findSeatPos(localSeatIndex);
+		if (pos >= 0) {
+			seats.set(pos, seats.get(pos).withPickLocked(false));
+		}
 		this.roomRevision++;
 		return true;
 	}
@@ -345,7 +354,8 @@ public final class ArenaSession {
 		if (!active || matchId != expectedMatchId || phase != ArenaPhase.PICK) {
 			return false;
 		}
-		if (seatIndex < 0 || seatIndex >= seats.size() || candidate == null) {
+		final int pos = findSeatPos(seatIndex);
+		if (pos < 0 || candidate == null) {
 			return false;
 		}
 		if (candidatePool.isEmpty()) {
@@ -353,7 +363,7 @@ public final class ArenaSession {
 			return false;
 		}
 		sealedPicks.put(seatIndex, candidate);
-		seats.set(seatIndex, seats.get(seatIndex).withPickLocked(true));
+		seats.set(pos, seats.get(pos).withPickLocked(true));
 		this.roomRevision++;
 
 		if (sealedPicks.size() == seats.size()) {
@@ -466,17 +476,21 @@ public final class ArenaSession {
 		if (!active || matchId != expectedMatchId || stageIndex != expectedStage || phase != ArenaPhase.PLAY) {
 			return false;
 		}
-		if (seatIndex < 0 || seatIndex >= seats.size() || telemetry == null) {
+		final int pos = findSeatPos(seatIndex);
+		if (pos < 0 || telemetry == null) {
 			return false;
 		}
-		final ArenaModels.ArenaSeat current = seats.get(seatIndex);
+		final ArenaModels.ArenaSeat current = seats.get(pos);
+		if (current.playState().isTerminalForStage()) {
+			return false;
+		}
 		if (current.live() != null && telemetry.seq() > 0 && telemetry.seq() < current.live().seq()) {
 			return false;
 		}
 		final ArenaSeatPlayState ps = telemetry.forfeited()
 				? ArenaSeatPlayState.FORFEITED
 				: (telemetry.finished() ? ArenaSeatPlayState.FINISHED : ArenaSeatPlayState.PLAYING);
-		seats.set(seatIndex, current.withLive(telemetry).withPlayState(ps));
+		seats.set(pos, current.withLive(telemetry).withPlayState(ps));
 		return true;
 	}
 
@@ -501,11 +515,12 @@ public final class ArenaSession {
 		stageResults.add(settlement);
 		recomputeSeatTotals();
 		for (ArenaMatchRules.SeatStageOutcome out : settlement.bySeat()) {
-			if (out.seatIndex() >= 0 && out.seatIndex() < seats.size()) {
+			final int pos = findSeatPos(out.seatIndex());
+			if (pos >= 0) {
 				final ArenaSeatPlayState ps = out.disconnected()
 						? ArenaSeatPlayState.DISCONNECTED
 						: (out.forfeited() ? ArenaSeatPlayState.FORFEITED : ArenaSeatPlayState.FINISHED);
-				seats.set(out.seatIndex(), seats.get(out.seatIndex()).withPlayState(ps));
+				seats.set(pos, seats.get(pos).withPlayState(ps));
 			}
 		}
 		this.phase = ArenaPhase.RESULT;
@@ -672,11 +687,6 @@ public final class ArenaSession {
 				commonHashes == null ? -1 : commonHashes.size());
 	}
 
-	/**
-	 * Full online snapshot application preserving wire {@code matchId}/{@code stageId},
-	 * revealed tracks, authoritative stage settlements, and strict common-chart intersection semantics
-	 * distinguishing "unknown / not yet fetched" from "explicitly empty".
-	 */
 	public synchronized boolean applyRemoteRoomState(
 			long incomingRevision,
 			String code,
@@ -695,28 +705,95 @@ public final class ArenaSession {
 			long remoteDeadlineMs,
 			List<String> commonHashes,
 			int reportedCommonChartCount) {
-		if (incomingRevision > 0 && incomingRevision < this.roomRevision) {
-			return false;
-		}
-		if (this.active && this.phase == ArenaPhase.FINAL && remoteMatchId == this.matchId && remotePhase != ArenaPhase.FINAL) {
-			return false;
-		}
+		return applyRemoteRoomState(
+				incomingRevision, code, name, remoteMode, remoteDiffRange, remotePhase,
+				remoteMatchId, remoteWireMatchId, remoteWireStageId, remoteStageIndex, remoteTotalStages,
+				remoteSeats, remoteTracks, remoteStageResults, remoteDeadlineMs,
+				commonHashes, reportedCommonChartCount, false);
+	}
+
+	public synchronized boolean applyRemoteRoomState(
+			long incomingRevision,
+			String code,
+			String name,
+			ArenaMode remoteMode,
+			String remoteDiffRange,
+			ArenaPhase remotePhase,
+			long remoteMatchId,
+			String remoteWireMatchId,
+			String remoteWireStageId,
+			int remoteStageIndex,
+			int remoteTotalStages,
+			List<ArenaModels.ArenaSeat> remoteSeats,
+			List<ArenaModels.ArenaStageTrack> remoteTracks,
+			List<ArenaMatchRules.StageSettlement> remoteStageResults,
+			long remoteDeadlineMs,
+			List<String> commonHashes,
+			int reportedCommonChartCount,
+			boolean explicitCommonUnknown) {
+		return applyRemoteRoomState(
+				incomingRevision, code, name, remoteMode, remoteDiffRange, remotePhase,
+				remoteMatchId, remoteWireMatchId, remoteWireStageId, remoteStageIndex, remoteTotalStages,
+				remoteSeats, remoteTracks, remoteStageResults, remoteDeadlineMs, 0L,
+				commonHashes, reportedCommonChartCount, explicitCommonUnknown);
+	}
+
+	/**
+	 * Full online snapshot application preserving wire {@code matchId}/{@code stageId},
+	 * {@code startAtMonoMs}, revealed tracks, authoritative stage settlements, and strict
+	 * common-chart intersection semantics distinguishing "explicit UNKNOWN" from "EMPTY".
+	 */
+	public synchronized boolean applyRemoteRoomState(
+			long incomingRevision,
+			String code,
+			String name,
+			ArenaMode remoteMode,
+			String remoteDiffRange,
+			ArenaPhase remotePhase,
+			long remoteMatchId,
+			String remoteWireMatchId,
+			String remoteWireStageId,
+			int remoteStageIndex,
+			int remoteTotalStages,
+			List<ArenaModels.ArenaSeat> remoteSeats,
+			List<ArenaModels.ArenaStageTrack> remoteTracks,
+			List<ArenaMatchRules.StageSettlement> remoteStageResults,
+			long remoteDeadlineMs,
+			long remoteStartAtMonoMs,
+			List<String> commonHashes,
+			int reportedCommonChartCount,
+			boolean explicitCommonUnknown) {
 		final ArenaPhase previousPhase = this.phase;
 		final int previousStage = this.stageIndex;
 		final String previousCode = this.roomCode;
-		final boolean roomChanged = code != null && !code.isBlank()
-				&& !previousCode.isBlank() && !previousCode.equalsIgnoreCase(code.trim());
+		final String nextCode = code == null ? "" : code.trim();
+		final boolean enteringNewOnlineRoom = !this.online
+				|| previousCode == null || previousCode.isBlank()
+				|| (!nextCode.isEmpty() && !previousCode.equalsIgnoreCase(nextCode));
+		if (!enteringNewOnlineRoom && incomingRevision > 0 && incomingRevision < this.roomRevision) {
+			return false;
+		}
+		if (!enteringNewOnlineRoom && this.active && this.phase == ArenaPhase.FINAL
+				&& remoteMatchId == this.matchId && remotePhase != ArenaPhase.FINAL) {
+			return false;
+		}
 		this.active = true;
 		this.online = true;
-		this.roomRevision = Math.max(this.roomRevision, incomingRevision > 0 ? incomingRevision : (this.roomRevision + 1));
-		this.roomCode = code == null ? this.roomCode : code;
-		this.roomName = name == null ? this.roomName : name;
-		if (roomChanged) {
+		if (enteringNewOnlineRoom) {
+			this.roomRevision = incomingRevision > 0 ? incomingRevision : 1L;
 			this.onlineIntersectionKnown = false;
 			this.onlineCommonChartCount = -1;
 			this.onlineCommonRevision = 0L;
+			this.stageResults.clear();
+			this.settledStages.clear();
+			this.revealedTracks.clear();
+			this.sealedPicks.clear();
 			applyActivePickPool(ArenaCandidatePool.empty(), false, -1);
+		} else {
+			this.roomRevision = Math.max(this.roomRevision, incomingRevision > 0 ? incomingRevision : (this.roomRevision + 1));
 		}
+		this.roomCode = code == null ? this.roomCode : code;
+		this.roomName = name == null ? this.roomName : name;
 		if (remoteMode != null) {
 			this.mode = remoteMode;
 		}
@@ -748,7 +825,7 @@ public final class ArenaSession {
 		if (remoteTotalStages > 0) {
 			this.totalStages = remoteTotalStages;
 		}
-		if (remoteSeats != null && !remoteSeats.isEmpty()) {
+		if (remoteSeats != null) {
 			this.seats.clear();
 			this.seats.addAll(remoteSeats);
 			this.localSeatIndex = findLocalSeatIndex(remoteSeats);
@@ -768,7 +845,13 @@ public final class ArenaSession {
 			}
 			recomputeSeatTotals();
 		}
-		if (commonHashes != null) {
+		if (explicitCommonUnknown) {
+			// Explicit READY -> UNKNOWN must always clear pickable pool and raise revision floor
+			// so older pre-UNKNOWN responses cannot resurrect stale charts (T1075).
+			this.onlineIntersectionKnown = false;
+			this.onlineCommonRevision = Math.max(this.onlineCommonRevision, this.roomRevision);
+			applyActivePickPool(ArenaCandidatePool.empty(), false, -1);
+		} else if (commonHashes != null) {
 			// Always intersect from immutable rawLocalPool (supports [A,B] -> [] -> [B]).
 			this.onlineIntersectionKnown = true;
 			this.onlineCommonRevision = Math.max(this.onlineCommonRevision, this.roomRevision);
@@ -789,6 +872,7 @@ public final class ArenaSession {
 			applyActivePickPool(ArenaCandidatePool.empty(), false, -1);
 		}
 		this.deadlineMonoMs = remoteDeadlineMs;
+		this.startAtMonoMs = remoteStartAtMonoMs;
 		if (remotePhase != null && remotePhase != ArenaPhase.IDLE) {
 			// Preserve local LOADING state while server is still in TITLE_WAIT awaiting ready barrier.
 			if (!(this.phase == ArenaPhase.LOADING && remotePhase == ArenaPhase.WAIT && this.stageIndex == previousStage)) {
@@ -810,11 +894,25 @@ public final class ArenaSession {
 			String handle,
 			ArenaModels.ArenaLiveTelemetry telemetry,
 			ArenaSeatPlayState explicitState) {
+		return updateSeatTelemetryByHandle(expectedWireMatchId, "", expectedStage, handle, telemetry, explicitState);
+	}
+
+	public synchronized boolean updateSeatTelemetryByHandle(
+			String expectedWireMatchId,
+			String expectedWireStageId,
+			int expectedStage,
+			String handle,
+			ArenaModels.ArenaLiveTelemetry telemetry,
+			ArenaSeatPlayState explicitState) {
 		if (!active || phase != ArenaPhase.PLAY || handle == null || handle.isBlank() || telemetry == null) {
 			return false;
 		}
 		if (expectedWireMatchId != null && !expectedWireMatchId.isBlank()
 				&& !this.wireMatchId.isBlank() && !this.wireMatchId.equals(expectedWireMatchId)) {
+			return false;
+		}
+		if (expectedWireStageId != null && !expectedWireStageId.isBlank()
+				&& !this.wireStageId.isBlank() && !this.wireStageId.equals(expectedWireStageId)) {
 			return false;
 		}
 		if (expectedStage > 0 && expectedStage != this.stageIndex) {
@@ -823,6 +921,9 @@ public final class ArenaSession {
 		for (int i = 0; i < seats.size(); i++) {
 			final ArenaModels.ArenaSeat seat = seats.get(i);
 			if (handle.equals(seat.handle())) {
+				if (seat.playState().isTerminalForStage()) {
+					return false;
+				}
 				if (seat.live() != null && telemetry.seq() > 0 && telemetry.seq() <= seat.live().seq()) {
 					return false;
 				}
@@ -873,12 +974,14 @@ public final class ArenaSession {
 		this.attemptId++;
 		this.stageIndex = 0;
 		this.deadlineMonoMs = 0L;
+		this.startAtMonoMs = 0L;
 		this.roomRevision++;
 		this.sealedPicks.clear();
 		this.revealedTracks.clear();
 		this.stageResults.clear();
 		this.settledStages.clear();
 		this.seats.clear();
+		this.localSeatIndex = UNSEATED;
 		this.localSelectedCandidate = null;
 		this.onlineIntersectionKnown = false;
 		this.onlineCommonChartCount = -1;
@@ -945,8 +1048,16 @@ public final class ArenaSession {
 		return onlineCommonChartCount;
 	}
 
+	public synchronized boolean isLocalSeated() {
+		return localSeatIndex >= 0 && findSeatPos(localSeatIndex) >= 0;
+	}
+
+	public synchronized int getLocalSeatIndex() {
+		return localSeatIndex;
+	}
+
 	public synchronized ArenaPlayContext currentPlayContext() {
-		if (!active || (phase != ArenaPhase.LOADING && phase != ArenaPhase.PLAY)) {
+		if (!active || localSeatIndex < 0 || (phase != ArenaPhase.LOADING && phase != ArenaPhase.PLAY)) {
 			return ArenaPlayContext.NONE;
 		}
 		final ArenaModels.ArenaStageTrack track = currentTrackInternal();
@@ -982,6 +1093,7 @@ public final class ArenaSession {
 				attemptId,
 				localSeatIndex,
 				deadlineMonoMs,
+				startAtMonoMs,
 				List.copyOf(seats),
 				revealed ? List.copyOf(revealedTracks) : List.of(),
 				List.copyOf(stageResults),
@@ -998,8 +1110,18 @@ public final class ArenaSession {
 				&& this.attemptId == expectedAttempt;
 	}
 
+	private int findSeatPos(int seatIndex) {
+		for (int i = 0; i < seats.size(); i++) {
+			if (seats.get(i).seatIndex() == seatIndex) {
+				return i;
+			}
+		}
+		return -1;
+	}
+
 	private boolean isLocalPickLocked() {
-		return localSeatIndex >= 0 && localSeatIndex < seats.size() && seats.get(localSeatIndex).pickLocked();
+		final int pos = findSeatPos(localSeatIndex);
+		return pos >= 0 && seats.get(pos).pickLocked();
 	}
 
 	private ArenaModels.ArenaStageTrack currentTrackInternal() {
@@ -1010,16 +1132,22 @@ public final class ArenaSession {
 	}
 
 	private void updateLocalPlayState(ArenaSeatPlayState state) {
-		if (localSeatIndex >= 0 && localSeatIndex < seats.size()) {
-			seats.set(localSeatIndex, seats.get(localSeatIndex).withPlayState(state));
+		final int pos = findSeatPos(localSeatIndex);
+		if (pos >= 0) {
+			seats.set(pos, seats.get(pos).withPlayState(state));
 		}
 	}
 
 	private void recomputeSeatTotals() {
-		final List<ArenaMatchRules.StandingRow> rows = ArenaMatchRules.computeStandings(seats.size(), stageResults);
+		int maxSeatCount = seats.size();
+		for (ArenaModels.ArenaSeat s : seats) {
+			maxSeatCount = Math.max(maxSeatCount, s.seatIndex() + 1);
+		}
+		final List<ArenaMatchRules.StandingRow> rows = ArenaMatchRules.computeStandings(maxSeatCount, stageResults);
 		for (ArenaMatchRules.StandingRow row : rows) {
-			if (row.seatIndex() >= 0 && row.seatIndex() < seats.size()) {
-				seats.set(row.seatIndex(), seats.get(row.seatIndex()).withTotals(
+			final int pos = findSeatPos(row.seatIndex());
+			if (pos >= 0) {
+				seats.set(pos, seats.get(pos).withTotals(
 						row.totalPoints(), row.totalEx(), row.totalBp()));
 			}
 		}
@@ -1041,6 +1169,6 @@ public final class ArenaSession {
 				return seat.seatIndex();
 			}
 		}
-		return 0;
+		return UNSEATED;
 	}
 }

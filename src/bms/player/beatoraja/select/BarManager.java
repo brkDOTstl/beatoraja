@@ -967,13 +967,95 @@ public final class BarManager {
 	}
 
 	/**
-	 * 表示するバーを直接設定する(スキンプレビューのデモ画面用)。楽曲 DB・スコアは読まない
+	 * Immutable snapshot of the player's current bar navigation stack and focus so temporary
+	 * virtual bar sessions (e.g. from external Mods) can restore exact pre-session state.
+	 */
+	public record SavedBarContext(
+			List<DirectoryBar> dirStack,
+			List<Bar> sourceBars,
+			String dirString,
+			Bar[] currentSongs,
+			int selectedIndex,
+			boolean structureDirty) {
+	}
+
+	public SavedBarContext captureBarContext() {
+		final List<DirectoryBar> dirs = new ArrayList<>(dir.size);
+		for (DirectoryBar d : dir) {
+			dirs.add(d);
+		}
+		final List<Bar> sources = new ArrayList<>(sourcebars.size);
+		for (Bar b : sourcebars) {
+			sources.add(b);
+		}
+		final Bar[] songsCopy = currentsongs != null ? currentsongs.clone() : new Bar[0];
+		return new SavedBarContext(
+				java.util.Collections.unmodifiableList(dirs),
+				java.util.Collections.unmodifiableList(sources),
+				dirString != null ? dirString : "",
+				songsCopy,
+				selectedindex,
+				structureDirty);
+	}
+
+	public TableData[] getTableDataList() {
+		if (tables == null || tables.length == 0) {
+			return new TableData[0];
+		}
+		final List<TableData> list = new ArrayList<>(tables.length);
+		for (TableBar tb : tables) {
+			if (tb != null && tb.getTableData() != null) {
+				list.add(tb.getTableData());
+			}
+		}
+		return list.toArray(new TableData[0]);
+	}
+
+	public void restoreBarContext(SavedBarContext ctx) {
+		stopLoader();
+		if (ctx == null) {
+			updateBar();
+			return;
+		}
+		dir.clear();
+		for (DirectoryBar d : ctx.dirStack()) {
+			dir.addLast(d);
+		}
+		sourcebars.clear();
+		for (Bar b : ctx.sourceBars()) {
+			sourcebars.addLast(b);
+		}
+		dirString = ctx.dirString() != null ? ctx.dirString() : "";
+		if (ctx.currentSongs() != null && ctx.currentSongs().length > 0) {
+			currentsongs = ctx.currentSongs().clone();
+			selectedindex = Math.max(0, Math.min(ctx.selectedIndex(), currentsongs.length - 1));
+			structureDirty = ctx.structureDirty();
+			if (select.getBarRender() != null) {
+				select.getBarRender().updateBarText();
+			}
+			if (select.getScoreDataProperty() != null) {
+				select.getScoreDataProperty().update(currentsongs[selectedindex].getScore(),
+						currentsongs[selectedindex].getRivalScore());
+			}
+			if (select.timer != null) {
+				select.timer.setTimerOn(bms.player.beatoraja.skin.SkinProperty.TIMER_SONGBAR_CHANGE);
+			}
+		} else {
+			updateBar();
+		}
+	}
+
+	/**
+	 * 表示するバーを直接設定する(スキンプレビューのデモ画面および拡張 Mod の仮想バー用)。楽曲 DB・スコアは読まない
 	 *
 	 * @param parent 開いているフォルダ(null ならルート)
-	 * @param bars 表示するバー
+	 * @param bars 表示するバー (空不可)
 	 * @param selected 選択中のバーのインデックス
 	 */
 	public void setBars(DirectoryBar parent, Bar[] bars, int selected) {
+		if (bars == null || bars.length == 0) {
+			throw new IllegalArgumentException("setBars requires at least one bar");
+		}
 		stopLoader();
 		initialLoader = null;
 		dir.clear();
@@ -983,11 +1065,18 @@ public final class BarManager {
 		}
 		dirString = parent != null ? parent.getTitle() + " > " : "";
 		currentsongs = bars;
-		selectedindex = selected;
+		selectedindex = Math.max(0, Math.min(selected, bars.length - 1));
 		structureDirty = true;
-		select.getBarRender().updateBarText();
-		select.getScoreDataProperty().update(currentsongs[selectedindex].getScore(),
-				currentsongs[selectedindex].getRivalScore());
+		if (select.getBarRender() != null) {
+			select.getBarRender().updateBarText();
+		}
+		if (select.getScoreDataProperty() != null) {
+			select.getScoreDataProperty().update(currentsongs[selectedindex].getScore(),
+					currentsongs[selectedindex].getRivalScore());
+		}
+		if (select.timer != null) {
+			select.timer.setTimerOn(bms.player.beatoraja.skin.SkinProperty.TIMER_SONGBAR_CHANGE);
+		}
 	}
 
 	private long currentSongMetadataRevision() {

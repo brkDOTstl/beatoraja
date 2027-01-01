@@ -579,7 +579,7 @@ public abstract class AbstractJudgeManager {
 	}
 
 	private void applyAutoJudgeCalibration(int judge, long mfast, LaneState state, Note n, boolean isSide2P) {
-		if (isHeadless()) {
+		if (isHeadless() || (main != null && main.getModPlayIsolationPolicy().isolatesConfigWriteback())) {
 			return;
 		}
 		final PlayerConfig player = main.resource.getPlayerConfig();
@@ -612,6 +612,9 @@ public abstract class AbstractJudgeManager {
 	 * Call when the song ends; the once-per-song auto adjust moves the notes display timing here.
 	 */
 	public final void finishTimingAutoAdjust() {
+		if (main != null && main.getModPlayIsolationPolicy().isolatesConfigWriteback()) {
+			return;
+		}
 		if (timingAdjuster != null) {
 			timingAdjuster.finish();
 		}

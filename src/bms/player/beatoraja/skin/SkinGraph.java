@@ -1,6 +1,7 @@
 package bms.player.beatoraja.skin;
 
 import bms.player.beatoraja.MainState;
+import bms.player.beatoraja.play.BMSPlayer;
 import bms.player.beatoraja.skin.Skin.SkinObjectRenderer;
 import bms.player.beatoraja.skin.property.FloatProperty;
 import bms.player.beatoraja.skin.property.FloatPropertyFactory;
@@ -23,7 +24,8 @@ public final class SkinGraph extends SkinObject {
 	/**
 	 * グラフ値参照先
 	 */	
-	private final FloatProperty ref;	
+	private final FloatProperty ref;
+	private final int propertyId;
 	/**
 	 * グラフの伸びる向き(1:下, それ以外:右)
 	 */
@@ -37,43 +39,59 @@ public final class SkinGraph extends SkinObject {
 	public SkinGraph(int imageid, int id, int direction) {
 		source = new SkinSourceReference(imageid);
 		ref = FloatPropertyFactory.getRateProperty(id);
+		propertyId = id;
 		this.direction = direction;
 	}
 
 	public SkinGraph(int imageid, int id, int min, int max, int direction) {
 		source = new SkinSourceReference(imageid);
 		ref = new RateProperty(id, min, max);
+		propertyId = id;
 		this.direction = direction;
 	}
 
 	public SkinGraph(TextureRegion[] image, int timer, int cycle, int id, int direction) {
 		source = new SkinSourceImage(image, timer, cycle);
 		ref = FloatPropertyFactory.getRateProperty(id);
+		propertyId = id;
 		this.direction = direction;
 	}
 
 	public SkinGraph(TextureRegion[] image, int timer, int cycle, int id, int min, int max, int direction) {
 		source = new SkinSourceImage(image, timer, cycle);
 		ref = new RateProperty(id, min, max);
+		propertyId = id;
 		this.direction = direction;
 	}
 
 	public SkinGraph(TextureRegion[] image, TimerProperty timer, int cycle, int id, int direction) {
 		source = new SkinSourceImage(image, timer, cycle);
 		ref = FloatPropertyFactory.getRateProperty(id);
+		propertyId = id;
 		this.direction = direction;
 	}
 
 	public SkinGraph(TextureRegion[] image, TimerProperty timer, int cycle, FloatProperty ref, int direction) {
 		source = new SkinSourceImage(image, timer, cycle);
 		this.ref = ref;
+		propertyId = -1;
 		this.direction = direction;
 	}
 
 	public SkinGraph(TextureRegion[] image, TimerProperty timer, int cycle, int id, int min, int max, int direction) {
 		source = new SkinSourceImage(image, timer, cycle);
 		ref = new RateProperty(id, min, max);
+		propertyId = id;
 		this.direction = direction;
+	}
+
+	public int getPropertyId() {
+		return propertyId;
+	}
+
+	public boolean isScoreGraphBar() {
+		return propertyId >= SkinProperty.BARGRAPH_SCORERATE
+				&& propertyId <= SkinProperty.BARGRAPH_TARGETSCORERATE;
 	}
 
 	public boolean validate() {
@@ -86,6 +104,11 @@ public final class SkinGraph extends SkinObject {
 	public void prepare(long time, MainState state) {
 		super.prepare(time, state);
 		if(!draw) {
+			return;
+		}
+		if (isScoreGraphBar() && state instanceof BMSPlayer play
+				&& play.getModPlayIsolationPolicy().suppressesPlaySkinScoreGraph()) {
+			draw = false;
 			return;
 		}
 		if((currentImage = source.getImage(time, state)) == null) {

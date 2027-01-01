@@ -1,4 +1,4 @@
-package bms.player.beatoraja.arena;
+package bms.player.beatoraja.mod.arena;
 
 /**
  * Explicit persistence and upload isolation policy for an Arena play attempt.

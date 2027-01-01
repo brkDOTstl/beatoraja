@@ -96,7 +96,7 @@ public final class BarRenderer {
 				if (r.x <= x && r.x + r.width >= x && r.y <= y && r.y + r.height >= y) {
 					if (button == 0) {
 						select.select(sd);
-					} else {
+					} else if (!select.dispatchModSelectBack()) {
 						manager.close();
 					}
 					return true;
@@ -154,7 +154,9 @@ public final class BarRenderer {
 				Bar sd = manager.currentsongs[index];
 				ba.sd = sd;
 
-				if (sd instanceof TableBar || sd instanceof HashBar || sd instanceof ExecutableBar
+				if (sd instanceof bms.player.beatoraja.mod.ModSelectBarHandler.ModActionBar modBar) {
+					ba.value = modBar.getVisualRole() == bms.player.beatoraja.mod.ModSelectBarHandler.BarVisualRole.GROUP ? 1 : 5;
+				} else if (sd instanceof TableBar || sd instanceof HashBar || sd instanceof ExecutableBar
 						|| sd instanceof TableLookupBar || sd instanceof TableLookupBar.TableEntryFolderBar) {
 					ba.value = 2;
 				} else if (sd instanceof GradeBar) {
@@ -194,11 +196,13 @@ public final class BarRenderer {
 						songstatus = song == null || System.currentTimeMillis() / 1000 > song.getAdddate() + 3600 * 24 ? 2 : 3;
 						//定義されてなければ0:通常か1:新規を用いる
 						if(baro.getText(songstatus) == null) songstatus = songstatus == 3 ? 1 : 0;
-					} else {
+					} else if (ba.sd instanceof FolderBar) {
 						FolderData data = ((FolderBar) ba.sd).getFolderData();
 						songstatus = data == null || System.currentTimeMillis() / 1000 > data.getAdddate() + 3600 * 24 ? 4 : 5;
 						//定義されてなければ0:通常か1:新規を用いる
 						if(baro.getText(songstatus) == null) songstatus = songstatus == 5 ? 1 : 0;
+					} else {
+						songstatus = baro.getText(4) != null ? 4 : 0;
 					}
 				}
 				ba.text = songstatus;
@@ -263,7 +267,14 @@ public final class BarRenderer {
 			if (si.draw) {
 				float orgx = si.region.x;
 				float orgy = si.region.y;
-				si.draw(sprite, time, select, ba.value, ba.x - si.region.x, ba.y - si.region.y - (baro.getPosition() == 1 ? si.region.height : 0));
+				com.badlogic.gdx.graphics.Color tint = null;
+				if (ba.sd instanceof bms.player.beatoraja.mod.ModSelectBarHandler.ModActionBar modBar) {
+					tint = modBar.getExplicitTint();
+					if (tint == null && !si.hasDistinctSource(1, 5)) {
+						tint = modBar.getFallbackTint();
+					}
+				}
+				si.draw(sprite, time, select, ba.value, ba.x - si.region.x, ba.y - si.region.y - (baro.getPosition() == 1 ? si.region.height : 0), tint);
 				si.region.x = orgx;
 				si.region.y = orgy;
 			} else {

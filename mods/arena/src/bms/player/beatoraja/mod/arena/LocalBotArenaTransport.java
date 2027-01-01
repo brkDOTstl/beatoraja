@@ -1,4 +1,4 @@
-package bms.player.beatoraja.arena;
+package bms.player.beatoraja.mod.arena;
 
 import java.util.ArrayList;
 import java.util.HashSet;

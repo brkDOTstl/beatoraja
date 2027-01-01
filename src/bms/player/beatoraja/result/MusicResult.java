@@ -22,6 +22,8 @@ import bms.player.beatoraja.MainController.IRStatus;
 import bms.player.beatoraja.MainState.MainStateType;
 import bms.player.beatoraja.input.BMSPlayerInputProcessor;
 import bms.player.beatoraja.ir.*;
+import bms.player.beatoraja.mod.ModPlayIsolationPolicy;
+import bms.player.beatoraja.mod.ModSingleSongIrGate;
 import bms.player.beatoraja.pattern.KeyModeConvert;
 import bms.player.beatoraja.play.BMSPlayerRule;
 import bms.player.beatoraja.play.GrooveGauge;
@@ -100,6 +102,7 @@ public class MusicResult extends AbstractResult {
 	private final List<IRSendStatus> irSendStatus = new CopyOnWriteArrayList<>();
 	private RankingData localOfflineRanking;
 	private boolean localRankingLoadGate;
+	private ModPlayIsolationPolicy resultIsolationPolicy = ModPlayIsolationPolicy.NONE;
 
 	public MusicResult(MainController main) {
 		super(main, MainStateType.RESULT);
@@ -146,7 +149,12 @@ public class MusicResult extends AbstractResult {
 		return localRankingLoadGate && hasLocalOfflineRanking();
 	}
 
+	public ModPlayIsolationPolicy getModPlayIsolationPolicy() {
+		return resultIsolationPolicy != null ? resultIsolationPolicy : ModPlayIsolationPolicy.NONE;
+	}
+
 	public void create() {
+		resultIsolationPolicy = main != null ? main.getLastPlayIsolationPolicy() : ModPlayIsolationPolicy.NONE;
 		prepareScoreDisplay();
 		final var effectiveRule = resource.getPrimaryScoringSelection().effective();
 		for(int i = 0;i < REPLAY_SIZE;i++) {
@@ -163,7 +171,8 @@ public class MusicResult extends AbstractResult {
 		updateScoreDatabase();
 		// リプレイの自動保存。BATTLE は自己ベストと比べる条件が意味を持たず、通常のリプレイを上書きしうるので自動保存しない
 		// 自己ベストを読めなかったときも、良いリプレイを上書きしうるので自動保存しない
-		if (resource.getScoreData() != null && resource.getPlayMode().mode == BMSPlayerMode.Mode.PLAY && !isBattleResult()
+		if (!resultIsolationPolicy.isolatesReplayPersistence()
+				&& resource.getScoreData() != null && resource.getPlayMode().mode == BMSPlayerMode.Mode.PLAY && !isBattleResult()
 				&& previousBestKnown && resource.getPlayProvenance().autoReplayEligible()) {
 			for (int i = 0; i < REPLAY_SIZE; i++) {
 				if (ReplayAutoSaveConstraint.get(resource.getPlayerConfig().getAutoSaveReplay()[i]).isQualified(oldscore,
@@ -583,15 +592,71 @@ public class MusicResult extends AbstractResult {
 			rankingOffset = 0;
 		}
 		// TODO スコアハッシュがあり、有効期限が切れていないものを送信する？
-		final boolean canEnqueueIr = resource.getPlayMode().mode == BMSPlayerMode.Mode.PLAY && irScore != null;
+		final boolean canEnqueueIr = resource.getPlayMode().mode == BMSPlayerMode.Mode.PLAY && irScore != null
+				&& (!resultIsolationPolicy.active() || resultIsolationPolicy.allowsEligibleHumanIrUpload());
 		if (ir != null && ir.length > 0 && (canEnqueueIr || !irSendStatus.isEmpty())) {
 			state = STATE_IR_PROCESSING;
 			
 			if (canEnqueueIr) {
-				for (IRStatus irc : ir) {
-					boolean send = shouldSendIRScore(irScore, irc.config.getIrsend());
-					if (send) {
-						irSendStatus.add(new IRSendStatus(irc.connection, resultChart, irScore.score().copy()));
+				if (resultIsolationPolicy.active() && main.getModRuntime() != null) {
+					final ModSingleSongIrGate gate = main.getModRuntime().getSingleSongIrGate();
+					final String modelSha = resource.getBMSModel() != null ? resource.getBMSModel().getSHA256() : "";
+					final String modelMd5 = resource.getBMSModel() != null ? resource.getBMSModel().getMD5() : "";
+					final MainController.ModPlayOutcomeSummary playSummary = main.getLastPlayOutcomeSummary();
+					final boolean attemptSummaryMatches = playSummary != null
+							&& !resultIsolationPolicy.attemptKey().isEmpty()
+							&& resultIsolationPolicy.attemptKey().equals(playSummary.attemptKey());
+					final boolean exitedEarly = !attemptSummaryMatches
+							|| playSummary.outcome() != bms.player.beatoraja.mod.ModLifecycleListener.PlayOutcome.FINISHED
+							|| !playSummary.completed();
+					final boolean judgeSucceeded = attemptSummaryMatches && playSummary.judgeSucceeded();
+					final boolean localHuman = resultIsolationPolicy.localHumanSeated();
+					final String activeAttemptKey = main.getModRuntime().isModEnabled(resultIsolationPolicy.ownerModId())
+							? main.getLastPlayIsolationPolicy().attemptKey()
+							: "";
+					final ModSingleSongIrGate.SubmissionRequest req = new ModSingleSongIrGate.SubmissionRequest(
+							resultIsolationPolicy.ownerModId(),
+							resultIsolationPolicy.attemptKey(),
+							activeAttemptKey,
+							localHuman,
+							!localHuman,
+							false,
+							resource.getPlayMode().mode,
+							exitedEarly,
+							judgeSucceeded,
+							resource.getScoringEligibility(SecondaryScoringRule.BEATORAJA).updateScore(),
+							resource.getPlayProvenance(),
+							resultIsolationPolicy.expectedChartKey(),
+							modelSha,
+							modelMd5,
+							SecondaryScoringRule.BEATORAJA.id(),
+							irScore.score(),
+							irScore.previousBest(),
+							irScore.completed(),
+							resultIsolationPolicy.allowsEligibleHumanIrUpload());
+					for (int i = 0; i < ir.length; i++) {
+						final IRStatus irc = ir[i];
+						final String destId = (irc.config != null && irc.config.getIrname() != null && !irc.config.getIrname().isBlank())
+								? irc.config.getIrname() : ("ir_" + i);
+						final boolean enabled = irc.connection != null && irc.config != null;
+						final ModSingleSongIrGate.DestinationSpec spec = new ModSingleSongIrGate.DestinationSpec(
+								destId, enabled, irc.config != null ? irc.config.getIrsend() : -1);
+						final ModSingleSongIrGate.SubmissionOutcome reserved = gate.reserveForAsyncSend(req, spec);
+						if (reserved.status() == ModSingleSongIrGate.UploadStatus.PENDING && irc.connection != null) {
+							irSendStatus.add(new IRSendStatus(
+									irc.connection,
+									resultChart,
+									irScore.score().copy(),
+									() -> gate.markAsyncAcknowledged(req, destId),
+									unknown -> gate.markAsyncFailed(req, destId, unknown)));
+						}
+					}
+				} else {
+					for (IRStatus irc : ir) {
+						boolean send = shouldSendIRScore(irScore, irc.config.getIrsend());
+						if (send) {
+							irSendStatus.add(new IRSendStatus(irc.connection, resultChart, irScore.score().copy()));
+						}
 					}
 				}
 			}
@@ -610,12 +675,16 @@ public class MusicResult extends AbstractResult {
 							irsend++;
 							succeed &= irc.send();
 							if (irc.retry < 0 || irc.retry > main.getConfig().getIrSendCount()) {
+								if (irc.retry != -255) {
+									irc.notifyTerminalFailure(irc.retry == -1);
+								}
 								removeIrSendStatus.add(irc);
 							}
 						} catch (Exception | LinkageError e) {
 							Logger.getGlobal().warning("IR送信時の例外:" + e.getMessage());
 							e.printStackTrace();
 							// remove from queue
+							irc.notifyTerminalFailure(false);
 							removeIrSendStatus.add(irc);
 						}
 					}
@@ -809,10 +878,18 @@ public class MusicResult extends AbstractResult {
 					}
 				}
 
+				boolean escPressed = false;
 				if (inputProcessor.isControlKeyPressed(ControlKeys.ENTER)) {
 					ok = true;
 				}
 				if (inputProcessor.isControlKeyPressed(ControlKeys.ESCAPE)) {
+					escPressed = true;
+				}
+				if ((ok || escPressed) && main != null && main.getModRuntime() != null
+						&& main.getModRuntime().dispatchResultInput(this, ok, escPressed)) {
+					return;
+				}
+				if (escPressed) {
 					main.toggleInGameMenu();
 				}
 
@@ -871,6 +948,9 @@ public class MusicResult extends AbstractResult {
 	}
 
 	public void saveReplayData(int index) {
+		if (resultIsolationPolicy.isolatesReplayPersistence()) {
+			return;
+		}
 		if (resource.getPlayMode().mode == BMSPlayerMode.Mode.PLAY && resource.getCourseBMSModels() == null
 				&& resource.getScoreData() != null) {
 			// BATTLE はアシスト扱いだがスコアを残さないので、リプレイだけは保存できる
@@ -889,6 +969,9 @@ public class MusicResult extends AbstractResult {
 	private boolean unplayedCourseMinbpAdded;
 
 	void saveReplayLog() {
+		if (resultIsolationPolicy.isolatesReplayPersistence()) {
+			return;
+		}
 		ScoreData score = resource.getScoreData();
 		if (score == null || resource.getPlayMode() == null || resource.getPlayMode().mode != BMSPlayerMode.Mode.PLAY
 				|| isBattleResult() || !resource.getPlayerConfig().isSaveReplayLog()) {
@@ -923,7 +1006,9 @@ public class MusicResult extends AbstractResult {
 					newscore.getNotes(), newscore.getRuleMaxScore());
 			getPrimaryScoreDataProperty().update(newscore);
 			if (resource.getPlayMode().mode == BMSPlayerMode.Mode.PLAY) {
-				if (!resource.getPlayProvenance().localScoreEligible()) {
+				if (resultIsolationPolicy.isolatesLocalScoreDb()) {
+					Logger.getGlobal().info("Isolated mod play active; local rule score database update skipped");
+				} else if (!resource.getPlayProvenance().localScoreEligible()) {
 					Logger.getGlobal().info("Training mode active; formal score database update skipped");
 				} else {
 					newscore.setTrophy(ScoreTrophies.merge(null, resource.isUpdateScore() ? ScoreTrophies.forAttempt(newscore) : Set.of()));
@@ -1075,7 +1160,9 @@ public class MusicResult extends AbstractResult {
 			newscore = cscore;
 		}
 
-		if (resource.getPlayMode().mode == BMSPlayerMode.Mode.PLAY && isBattleResult()) {
+		if (resultIsolationPolicy.isolatesLocalScoreDb()) {
+			Logger.getGlobal().info("Isolated mod play active; local score database update skipped");
+		} else if (resource.getPlayMode().mode == BMSPlayerMode.Mode.PLAY && isBattleResult()) {
 			// BATTLE は 1P/2P の対戦なので、SP 譜面のスコア(ランプ・プレイ回数を含む)には残さない
 			Logger.getGlobal().info("BATTLE のため、スコア登録はされません");
 		} else if (resource.getPlayMode().mode == BMSPlayerMode.Mode.PLAY
@@ -1152,12 +1239,26 @@ public class MusicResult extends AbstractResult {
 		public final IRConnection ir;
 		public final IRChartData chart;
 		public final ScoreData score;
+		private final Runnable onAck;
+		private final java.util.function.Consumer<Boolean> onFail;
+		private boolean callbackFired;
 		public int retry = 0;
 		
 		public IRSendStatus(IRConnection ir, IRChartData chart, ScoreData score) {
+			this(ir, chart, score, null, null);
+		}
+
+		public IRSendStatus(
+				IRConnection ir,
+				IRChartData chart,
+				ScoreData score,
+				Runnable onAck,
+				java.util.function.Consumer<Boolean> onFail) {
 			this.ir = ir;
 			this.chart = chart;
 			this.score = score;
+			this.onAck = onAck;
+			this.onFail = onFail;
 		}
 		
 		public synchronized boolean send() {
@@ -1167,6 +1268,10 @@ public class MusicResult extends AbstractResult {
             if(send1.isSucceeded()) {
                 Logger.getGlobal().info("IRスコア送信完了 : " + chart.title);
                 retry = -255;
+                if (!callbackFired && onAck != null) {
+                    callbackFired = true;
+                    onAck.run();
+                }
                 return true;
             } else {
                 Logger.getGlobal().warning("IRスコア送信失敗 : " + send1.getMessage());
@@ -1174,7 +1279,13 @@ public class MusicResult extends AbstractResult {
                 if (retry == -1) Logger.getGlobal().warning("IR送信結果が不明なため自動再送を中止します");
                 return false;
             }
+		}
 
+		public synchronized void notifyTerminalFailure(boolean outcomeUnknown) {
+			if (!callbackFired && onFail != null) {
+				callbackFired = true;
+				onFail.accept(outcomeUnknown);
+			}
 		}
 	}
 }

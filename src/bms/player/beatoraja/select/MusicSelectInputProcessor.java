@@ -305,91 +305,114 @@ public final class MusicSelectInputProcessor {
         } else {
             bar.input();
             select.setPanelState(0);
+            final boolean modSelectActive = select.isModSelectBarSessionActive();
 
-            if (current instanceof SelectableBar) {
-                if (property.isPressed(input, PLAY, true) || input.isControlKeyPressed(ControlKeys.RIGHT) || input.isControlKeyPressed(ControlKeys.ENTER)) {
-                    // play
-                    select.selectSong(BMSPlayerMode.PLAY);
+            if (modSelectActive) {
+                if (property.isPressed(input, PLAY, true) || property.isPressed(input, MusicSelectKey.FOLDER_OPEN, true)
+                        || input.isControlKeyPressed(ControlKeys.RIGHT) || input.isControlKeyPressed(ControlKeys.ENTER)) {
+                    select.dispatchModSelectConfirm(current);
                 } else if (property.isPressed(input, PRACTICE, true)) {
-                    // practice mode
-                    select.selectSong(config.isEventMode() ? BMSPlayerMode.PLAY : BMSPlayerMode.PRACTICE);
+                    select.dispatchModSelectSecondary(current, BMSPlayerMode.PRACTICE);
                 } else if (property.isPressed(input, AUTO, true)) {
-                    // auto play
-                    select.selectSong(config.isEventMode() ? BMSPlayerMode.PLAY : BMSPlayerMode.AUTOPLAY);
+                    select.dispatchModSelectSecondary(current, BMSPlayerMode.AUTOPLAY);
                 } else if (property.isPressed(input, MusicSelectKey.REPLAY, true)) {
-                    // replay
-                    select.selectSong(config.isEventMode() ? BMSPlayerMode.PLAY : ((select.getSelectedReplay() >= 0) ? BMSPlayerMode.getReplayMode(select.getSelectedReplay()) : BMSPlayerMode.PLAY));
+                    select.dispatchModSelectSecondary(current, BMSPlayerMode.REPLAY_1);
                 }
-            } else if (current instanceof DirectoryBar dirbar) {
-                if (property.isPressed(input, MusicSelectKey.FOLDER_OPEN, true) || input.isControlKeyPressed(ControlKeys.RIGHT) || input.isControlKeyPressed(ControlKeys.ENTER)) {
-                    // open folder
-                    if (select.getBarManager().updateBar(dirbar)) {
-                        select.play(SoundType.FOLDER_OPEN);
+                if (property.isPressed(input, MusicSelectKey.FOLDER_CLOSE, true) || input.isControlKeyPressed(ControlKeys.LEFT)) {
+                    input.resetKeyChangedTime(1);
+                    select.dispatchModSelectBack();
+                }
+            } else {
+                if (current instanceof SelectableBar) {
+                    if (property.isPressed(input, PLAY, true) || input.isControlKeyPressed(ControlKeys.RIGHT) || input.isControlKeyPressed(ControlKeys.ENTER)) {
+                        // play
+                        select.selectSong(BMSPlayerMode.PLAY);
+                    } else if (property.isPressed(input, PRACTICE, true)) {
+                        // practice mode
+                        select.selectSong(config.isEventMode() ? BMSPlayerMode.PLAY : BMSPlayerMode.PRACTICE);
+                    } else if (property.isPressed(input, AUTO, true)) {
+                        // auto play
+                        select.selectSong(config.isEventMode() ? BMSPlayerMode.PLAY : BMSPlayerMode.AUTOPLAY);
+                    } else if (property.isPressed(input, MusicSelectKey.REPLAY, true)) {
+                        // replay
+                        select.selectSong(config.isEventMode() ? BMSPlayerMode.PLAY : ((select.getSelectedReplay() >= 0) ? BMSPlayerMode.getReplayMode(select.getSelectedReplay()) : BMSPlayerMode.PLAY));
+                    }
+                } else if (current instanceof DirectoryBar dirbar) {
+                    if (property.isPressed(input, MusicSelectKey.FOLDER_OPEN, true) || input.isControlKeyPressed(ControlKeys.RIGHT) || input.isControlKeyPressed(ControlKeys.ENTER)) {
+                        // open folder
+                        if (select.getBarManager().updateBar(dirbar)) {
+                            select.play(SoundType.FOLDER_OPEN);
+                        }
                     }
                 }
-            }
 
-            if (keyboard.consumeShortcut(KeyboardShortcut.RIVAL)) {
-                select.executeEvent(EventType.rival);
-            }
-            if (keyboard.consumeShortcut(KeyboardShortcut.SAME_FOLDER)) {
-                select.execute(MusicSelectCommand.SHOW_SONGS_ON_SAME_FOLDER);
-            }
-            if (keyboard.consumeShortcut(KeyboardShortcut.SHOW_TABLES)) {
-                select.execute(MusicSelectCommand.SHOW_TABLES_CONTAINING_SONG);
-            }
-            if (keyboard.consumeShortcut(KeyboardShortcut.OPEN_DOCUMENT)) {
-                select.executeEvent(EventType.open_document);
-            }
-            // close folder
-            if (property.isPressed(input, MusicSelectKey.FOLDER_CLOSE, true) || input.isControlKeyPressed(ControlKeys.LEFT)) {
-                input.resetKeyChangedTime(1);
-                select.getBarManager().close();
-            }
+                if (keyboard.consumeShortcut(KeyboardShortcut.RIVAL)) {
+                    select.executeEvent(EventType.rival);
+                }
+                if (keyboard.consumeShortcut(KeyboardShortcut.SAME_FOLDER)) {
+                    select.execute(MusicSelectCommand.SHOW_SONGS_ON_SAME_FOLDER);
+                }
+                if (keyboard.consumeShortcut(KeyboardShortcut.SHOW_TABLES)) {
+                    select.execute(MusicSelectCommand.SHOW_TABLES_CONTAINING_SONG);
+                }
+                if (keyboard.consumeShortcut(KeyboardShortcut.OPEN_DOCUMENT)) {
+                    select.executeEvent(EventType.open_document);
+                }
+                // close folder
+                if (property.isPressed(input, MusicSelectKey.FOLDER_CLOSE, true) || input.isControlKeyPressed(ControlKeys.LEFT)) {
+                    input.resetKeyChangedTime(1);
+                    select.getBarManager().close();
+                }
 
-            if (input.isActivated(KeyboardShortcut.AUTOPLAY_FOLDER)) {
-    			if(current instanceof DirectoryBar) {
-    				select.selectSong(BMSPlayerMode.AUTOPLAY);
-    			}
-    		}
-            if (input.isActivated(KeyboardShortcut.OPEN_IR)) {
-                select.executeEvent(EventType.open_ir);
+                if (input.isActivated(KeyboardShortcut.AUTOPLAY_FOLDER)) {
+                    if (current instanceof DirectoryBar) {
+                        select.selectSong(BMSPlayerMode.AUTOPLAY);
+                    }
+                }
+                if (input.isActivated(KeyboardShortcut.OPEN_IR)) {
+                    select.executeEvent(EventType.open_ir);
+                }
+                if (input.isActivated(KeyboardShortcut.ADD_FAVORITE_SONG)) {
+                    select.executeEvent(EventType.favorite_song);
+                }
+                if (input.isActivated(KeyboardShortcut.ADD_FAVORITE_CHART)) {
+                    select.executeEvent(EventType.favorite_chart);
+                }
             }
-            if (input.isActivated(KeyboardShortcut.ADD_FAVORITE_SONG)) {
-                select.executeEvent(EventType.favorite_song);
-    		}
-            if (input.isActivated(KeyboardShortcut.ADD_FAVORITE_CHART)) {
-                select.executeEvent(EventType.favorite_chart);
-    		}
 
         }
 
         // song bar moved
         if (select.getBarManager().getSelected() != current) {
             select.selectedBarMoved();
+            select.notifyModSelectCursorMoved(select.getBarManager().getSelected());
         }
         select.timer.switchTimer(TIMER_SONGBAR_CHANGE, true);
-        // update folder
-		if(input.isActivated(KeyboardShortcut.UPDATE_FOLDER)) {
-            select.executeEvent(EventType.update_folder);
-        }
-        // open explorer with selected song
-		if(input.isActivated(KeyboardShortcut.OPEN_EXPLORER)) {
-            select.executeEvent(EventType.open_with_explorer);
-        }
-        // copy song MD5 hash
-        if(input.isActivated(KeyboardShortcut.COPY_SONG_MD5_HASH)) {
-            select.execute(MusicSelectCommand.COPY_MD5_HASH);
-        }
-        // copy song SHA256 hash
-        if(input.isActivated(KeyboardShortcut.COPY_SONG_SHA256_HASH)) {
-            select.execute(MusicSelectCommand.COPY_SHA256_HASH);
+        if (!select.isModSelectBarSessionActive()) {
+            // update folder
+            if (input.isActivated(KeyboardShortcut.UPDATE_FOLDER)) {
+                select.executeEvent(EventType.update_folder);
+            }
+            // open explorer with selected song
+            if (input.isActivated(KeyboardShortcut.OPEN_EXPLORER)) {
+                select.executeEvent(EventType.open_with_explorer);
+            }
+            // copy song MD5 hash
+            if(input.isActivated(KeyboardShortcut.COPY_SONG_MD5_HASH)) {
+                select.execute(MusicSelectCommand.COPY_MD5_HASH);
+            }
+            // copy song SHA256 hash
+            if(input.isActivated(KeyboardShortcut.COPY_SONG_SHA256_HASH)) {
+                select.execute(MusicSelectCommand.COPY_SHA256_HASH);
+            }
         }
 
         if ((select.getSkin() == null || !select.getSkin().isTextInputActive())
                 && (select.getStage() == null || select.getStage().getKeyboardFocus() == null)
                 && input.consumeMenuEscape()) {
-            select.main.toggleInGameMenu();
+            if (!select.dispatchModSelectEscape()) {
+                select.main.toggleInGameMenu();
+            }
         }
     }
 }

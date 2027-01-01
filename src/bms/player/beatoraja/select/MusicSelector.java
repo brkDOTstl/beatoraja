@@ -855,7 +855,36 @@ public class MusicSelector extends MainState {
 		}
 	}
 	
+	public boolean isModSelectBarSessionActive() {
+		return main != null && main.getModRuntime() != null && main.getModRuntime().isSelectBarSessionActive();
+	}
+
+	boolean dispatchModSelectConfirm(Bar bar) {
+		return isModSelectBarSessionActive() && main.getModRuntime().dispatchSelectConfirm(bar);
+	}
+
+	boolean dispatchModSelectSecondary(Bar bar, BMSPlayerMode mode) {
+		return isModSelectBarSessionActive() && main.getModRuntime().dispatchSelectSecondary(bar, mode);
+	}
+
+	boolean dispatchModSelectBack() {
+		return isModSelectBarSessionActive() && main.getModRuntime().dispatchSelectBack();
+	}
+
+	boolean dispatchModSelectEscape() {
+		return isModSelectBarSessionActive() && main.getModRuntime().dispatchSelectEscape();
+	}
+
+	void notifyModSelectCursorMoved(Bar bar) {
+		if (isModSelectBarSessionActive()) {
+			main.getModRuntime().dispatchSelectSelectionChanged(bar);
+		}
+	}
+
 	public void select(Bar current) {
+		if (dispatchModSelectConfirm(current)) {
+			return;
+		}
 		if (current instanceof DirectoryBar dirbar) {
 			if (manager.updateBar(dirbar)) {
 				play(FOLDER_OPEN);
@@ -1397,6 +1426,16 @@ public class MusicSelector extends MainState {
 	}
 
 	public void selectSong(BMSPlayerMode mode) {
+		if (isModSelectBarSessionActive()) {
+			final Bar current = manager != null ? manager.getSelected() : null;
+			if (mode == BMSPlayerMode.PLAY) {
+				if (dispatchModSelectConfirm(current)) {
+					return;
+				}
+			} else if (dispatchModSelectSecondary(current, mode)) {
+				return;
+			}
+		}
 		play = mode;
 		if (mode != null && preview != null) preview.selectionChanged(null);
 	}

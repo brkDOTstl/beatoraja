@@ -104,11 +104,13 @@ public class MusicDecide extends MainState {
         if(nowtime >getSkin().getInput()){
         	timer.switchTimer(TIMER_STARTINPUT, true);
         }
+		final boolean heldByMod = main != null && main.getModRuntime() != null
+				&& main.getModRuntime().shouldHoldDecideScreen(this, nowtime);
 		if (timer.isTimerOn(TIMER_FADEOUT)) {
 			if (timer.getNowTime(TIMER_FADEOUT) > getSkin().getFadeout()) {
 				main.changeState(cancel ? MainStateType.MUSICSELECT : MainStateType.PLAY);
 			}
-		} else {
+		} else if (!heldByMod) {
 			if (nowtime > getSkin().getScene()) {
 				timer.setTimerOn(TIMER_FADEOUT);
 			}
@@ -118,10 +120,18 @@ public class MusicDecide extends MainState {
 	public void input() {
 		if (!timer.isTimerOn(TIMER_FADEOUT) && timer.isTimerOn(TIMER_STARTINPUT)) {
 			BMSPlayerInputProcessor input = main.getInputProcessor();
-			if (input.getKeyState(0) || input.getKeyState(2) || input.getKeyState(4) || input.getKeyState(6) || input.isControlKeyPressed(ControlKeys.ENTER)) {
+			final boolean confirmPressed = input.getKeyState(0) || input.getKeyState(2)
+					|| input.getKeyState(4) || input.getKeyState(6) || input.isControlKeyPressed(ControlKeys.ENTER);
+			final boolean cancelPressed = input.isControlKeyPressed(ControlKeys.ESCAPE)
+					|| (input.startPressed() && input.isSelectPressed());
+			if ((confirmPressed || cancelPressed) && main != null && main.getModRuntime() != null
+					&& main.getModRuntime().dispatchDecideInput(this, confirmPressed, cancelPressed)) {
+				return;
+			}
+			if (confirmPressed) {
 				timer.setTimerOn(TIMER_FADEOUT);
 			}
-			if (input.isControlKeyPressed(ControlKeys.ESCAPE) || (input.startPressed() && input.isSelectPressed())) {
+			if (cancelPressed) {
 				cancel = true;
 				timer.setTimerOn(TIMER_FADEOUT);
 			}

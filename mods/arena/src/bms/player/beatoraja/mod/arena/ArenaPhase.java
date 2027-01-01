@@ -1,4 +1,4 @@
-package bms.player.beatoraja.arena;
+package bms.player.beatoraja.mod.arena;
 
 /**
  * Authoritative Arena session lifecycle phases shared between local matches and Rice IR online rooms.

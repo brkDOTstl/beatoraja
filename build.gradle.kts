@@ -244,9 +244,47 @@ val enhancedReleaseTools = sourceSets.create("enhancedReleaseTools") {
     java.setSrcDirs(listOf("gradle/enhanced-release"))
     resources.setSrcDirs(emptyList<String>())
 }
+// Standalone external Mod artifacts: never bundled into core beatoraja.jar or distributions.
+val arenaMod = sourceSets.create("arenaMod") {
+    java.setSrcDirs(listOf("mods/arena/src"))
+    resources.setSrcDirs(listOf("mods/arena/resources"))
+    compileClasspath += sourceSets.main.get().output + configurations.compileClasspath.get()
+    runtimeClasspath += output + compileClasspath
+}
+val arenaModTest = sourceSets.create("arenaModTest") {
+    java.setSrcDirs(listOf("mods/arena/test"))
+    resources.setSrcDirs(emptyList<String>())
+    compileClasspath += sourceSets.main.get().output + arenaMod.output + configurations.testCompileClasspath.get()
+    runtimeClasspath += output + sourceSets.main.get().output + configurations.testRuntimeClasspath.get()
+}
 dependencies {
     testImplementation(fatJarTools.output)
     testImplementation(enhancedReleaseTools.output)
+}
+val arenaModJar by tasks.registering(Jar::class) {
+    group = "build"
+    description = "Build standalone drop-in Arena Mod JAR (never merged into core beatoraja.jar)."
+    archiveFileName.set("beatoraja-arena-mod.jar")
+    destinationDirectory.set(layout.buildDirectory.dir("mods"))
+    from(arenaMod.output)
+    duplicatesStrategy = DuplicatesStrategy.FAIL
+    manifest.attributes(
+        "Implementation-Title" to "beatoraja-arena-mod",
+        "Implementation-Version" to "1.0.0"
+    )
+}
+val arenaModRegressionTest by tasks.registering(JavaExec::class) {
+    group = "verification"
+    description = "Verify standalone beatoraja-arena-mod.jar via real ModJarLoader, T1062/T1069/T1075/T1079 & transports."
+    dependsOn(tasks.jar, arenaModJar, tasks.named(arenaModTest.classesTaskName))
+    classpath = arenaModTest.runtimeClasspath + arenaMod.output
+    mainClass.set("bms.player.beatoraja.mod.arena.ArenaModTest")
+    workingDir(projectDir)
+    enableAssertions = true
+    maxHeapSize = "1g"
+    systemProperty("java.awt.headless", "true")
+    systemProperty("beatoraja.core.jar", tasks.jar.get().archiveFile.get().asFile.absolutePath)
+    systemProperty("beatoraja.arenaMod.jar", arenaModJar.get().archiveFile.get().asFile.absolutePath)
 }
 val prepareFatJarContent by tasks.registering(JavaExec::class) {
     group = "build"
@@ -571,7 +609,7 @@ val regressionClasses = listOf(
     "bms.player.beatoraja.menu.Phase7IBetaPolishTest",
     "bms.player.beatoraja.menu.Phase7JOfflineRivalAndFloatingTest",
     "bms.player.beatoraja.menu.Phase7KKeyConfigArenaTest",
-    "bms.player.beatoraja.arena.Phase7IArenaCoreTest"
+    "bms.player.beatoraja.mod.HostModRuntimeSpiTest"
 )
 val regressionTasks = regressionClasses.map { className ->
     tasks.register<JavaExec>("regression${className.substringAfterLast('.')}") {

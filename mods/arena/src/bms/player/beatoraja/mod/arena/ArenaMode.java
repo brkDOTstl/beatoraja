@@ -1,4 +1,4 @@
-package bms.player.beatoraja.arena;
+package bms.player.beatoraja.mod.arena;
 
 /**
  * Supported Arena match rulesets matching the Rice IR {@code ArenaRoomDO} wire contract.

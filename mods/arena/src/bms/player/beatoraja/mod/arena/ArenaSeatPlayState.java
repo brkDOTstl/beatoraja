@@ -1,4 +1,4 @@
-package bms.player.beatoraja.arena;
+package bms.player.beatoraja.mod.arena;
 
 import java.util.Locale;
 
@@ -16,6 +16,14 @@ public enum ArenaSeatPlayState {
 	FORFEITED,
 	LOAD_FAILED,
 	DISCONNECTED;
+
+	/**
+	 * Terminal per-stage states that cannot be overwritten back to {@link #PLAYING} by late
+	 * progress packets; only an authoritative stage transition or rematch resets them.
+	 */
+	public boolean isTerminalForStage() {
+		return this == FINISHED || this == FORFEITED || this == LOAD_FAILED;
+	}
 
 	public static ArenaSeatPlayState fromWireName(String raw) {
 		if (raw == null || raw.isBlank()) {

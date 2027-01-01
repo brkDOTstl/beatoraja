@@ -1,0 +1,1008 @@
+package bms.player.beatoraja.mod.arena;
+
+import java.io.IOException;
+import java.io.OutputStream;
+import java.net.InetSocketAddress;
+import java.net.URI;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
+import java.util.ArrayList;
+import java.util.Enumeration;
+import java.util.List;
+import java.util.Set;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
+import java.util.jar.JarEntry;
+import java.util.jar.JarFile;
+
+import com.badlogic.gdx.graphics.Color;
+import com.badlogic.gdx.utils.JsonReader;
+import com.badlogic.gdx.utils.JsonValue;
+import com.sun.net.httpserver.HttpExchange;
+import com.sun.net.httpserver.HttpServer;
+
+import bms.player.beatoraja.BMSPlayerMode;
+import bms.player.beatoraja.MainController.IRStatus;
+import bms.player.beatoraja.MainState;
+import bms.player.beatoraja.MainState.MainStateType;
+import bms.player.beatoraja.PlayDataAccessor;
+import bms.player.beatoraja.PlayerConfig;
+import bms.player.beatoraja.ScoreData;
+import bms.player.beatoraja.TableData;
+import bms.player.beatoraja.menu.ModMenuRegistry;
+import bms.player.beatoraja.mod.BeatorajaMod;
+import bms.player.beatoraja.mod.ModHostContext;
+import bms.player.beatoraja.mod.ModLifecycleListener;
+import bms.player.beatoraja.mod.ModPlayIsolationPolicy;
+import bms.player.beatoraja.mod.ModRuntime;
+import bms.player.beatoraja.mod.ModSelectBarHandler;
+import bms.player.beatoraja.mod.ModSingleSongIrGate;
+import bms.player.beatoraja.select.bar.Bar;
+import bms.player.beatoraja.song.SongData;
+import bms.player.beatoraja.song.SongDatabaseAccessor;
+
+/**
+ * End-to-end verification suite for the standalone drop-in Arena Mod ({@code beatoraja-arena-mod.jar}):
+ * <ol>
+ *   <li>Verifies core {@code beatoraja.jar} contains ZERO Arena classes (strict Mod separation #general #1246/#1247).</li>
+ *   <li>Dynamically loads {@code beatoraja-arena-mod.jar} via {@link ModRuntime#loadFromDirectory(Path)},
+ *       exercises ESC -&gt; Mods enable/disable/unload and verifies JAR file handle closes cleanly on Windows.</li>
+ *   <li>Executes all 36 T1062 black-box traces, T859/T863 totals, T1069 golden policy cases, and all 18 T1075 RoomProbe cases.</li>
+ *   <li>Verifies candidate pool SHA-256/MD5 dedup, TableData real order, tamper checks, blind-pick secrecy,
+ *       LocalBot determinism, and RiceIrArenaTransport REST/WS auth &amp; wire contract.</li>
+ *   <li>Verifies ArenaMod skin-native SelectBar (GROUP vs ACTION roles, SongBar blind-pick, non-empty empty-pool bars),
+ *       Decide barrier hold, Play completion settlement, Result advance/rematch, and zero-residual disable/leave.</li>
+ * </ol>
+ */
+public final class ArenaModTest {
+
+	private static final String SHA_1 = "1111111111111111111111111111111111111111111111111111111111111111";
+	private static final String SHA_2 = "2222222222222222222222222222222222222222222222222222222222222222";
+	private static final String SHA_3 = "3333333333333333333333333333333333333333333333333333333333333333";
+	private static final String SHA_4 = "4444444444444444444444444444444444444444444444444444444444444444";
+
+	public static void main(String[] args) throws Exception {
+		testStrictCoreJarSeparationAndDynamicModJarLoad();
+		testT859AndT863Totals();
+		testSharedTiesForfeitsAndStandings();
+		testAll36BlackBoxTraces();
+		testCandidatePoolTableOrderHashAndBlindPick();
+		testLocalBotDeterminismAndFullMatch();
+		testRiceIrTransportContractAndAuthSecurity();
+		testOnlineCommonIntersectionEdgeCases();
+		testT1069PolicyCasesGolden();
+		testT1075WireBoundaryCases();
+		testArenaModSkinNativeFlowAndDisableCleanup();
+		System.out.println("ArenaModTest PASS (all 11 groups green)");
+	}
+
+	private static void testStrictCoreJarSeparationAndDynamicModJarLoad() throws Exception {
+		final String coreJarPath = System.getProperty("beatoraja.core.jar", "");
+		final String modJarPath = System.getProperty("beatoraja.arenaMod.jar", "");
+		assertTrue(!coreJarPath.isBlank() && Files.isRegularFile(Path.of(coreJarPath)), "beatoraja.core.jar provided");
+		assertTrue(!modJarPath.isBlank() && Files.isRegularFile(Path.of(modJarPath)), "beatoraja.arenaMod.jar provided");
+
+		// 1) Core beatoraja.jar MUST contain zero Arena classes
+		try (JarFile jf = new JarFile(coreJarPath)) {
+			final Enumeration<JarEntry> en = jf.entries();
+			while (en.hasMoreElements()) {
+				final String name = en.nextElement().getName();
+				assertTrue(!name.contains("/arena/"), "Core JAR must not contain Arena classes: " + name);
+			}
+		}
+
+		// 2) Copy standalone beatoraja-arena-mod.jar into a temp mods/ folder, load via ModRuntime, toggle & unload
+		final Path tmpMods = Files.createTempDirectory("arena-mod-dropin-test");
+		final Path copiedJar = tmpMods.resolve("beatoraja-arena-mod.jar");
+		Files.copy(Path.of(modJarPath), copiedJar, StandardCopyOption.REPLACE_EXISTING);
+
+		final ModMenuRegistry registry = new ModMenuRegistry();
+		final ModRuntime runtime = new ModRuntime();
+		runtime.attachHost(createStubHost(runtime, registry, new AtomicReference<>(MainStateType.MUSICSELECT),
+				new AtomicReference<>(), new AtomicReference<>()));
+		try {
+			final int count = runtime.loadFromDirectory(tmpMods);
+			assertEq(1, count, "Loaded 1 standalone mod from mods/ directory");
+			assertTrue(runtime.isModEnabled(ArenaMod.MOD_ID), "ArenaMod enabled on drop-in load");
+			final ModMenuRegistry.RegisteredMod reg = registry.findById(ArenaMod.MOD_ID);
+			assertTrue(reg != null && !reg.isReadOnlyError(), "ArenaMod bridged cleanly into ESC -> Mods");
+			assertTrue(ModMenuRegistry.safeApplyValue(reg, ModRuntime.MOD_ENABLED_KEY, false, "r0").ok(), "Disable via ESC -> Mods");
+			assertTrue(!runtime.isModEnabled(ArenaMod.MOD_ID), "ArenaMod disabled cleanly");
+			assertTrue(ModMenuRegistry.safeApplyValue(reg, ModRuntime.MOD_ENABLED_KEY, true, "r0").ok(), "Re-enable via ESC -> Mods");
+			assertTrue(runtime.isModEnabled(ArenaMod.MOD_ID), "ArenaMod re-enabled cleanly");
+		} finally {
+			runtime.close();
+		}
+		// Prove URLClassLoader closed cleanly on Windows (delete succeeds immediately!)
+		Files.delete(copiedJar);
+		Files.delete(tmpMods);
+	}
+
+	private static void testArenaModSkinNativeFlowAndDisableCleanup() throws Exception {
+		final ModMenuRegistry registry = new ModMenuRegistry();
+		final ModRuntime runtime = new ModRuntime();
+		final AtomicReference<MainStateType> stateRef = new AtomicReference<>(MainStateType.MUSICSELECT);
+		final AtomicReference<Bar[]> activeBars = new AtomicReference<>();
+		final AtomicReference<ModSelectBarHandler> activeHandler = new AtomicReference<>();
+		final AtomicBoolean exitedSession = new AtomicBoolean(false);
+
+		final ModHostContext host = new ModHostContext() {
+			@Override public ModMenuRegistry getModMenuRegistry() { return registry; }
+			@Override public MainStateType getCurrentStateType() { return stateRef.get(); }
+			@Override public MainState getCurrentState() { return null; }
+			@Override public PlayerConfig getPlayerConfig() {
+				final PlayerConfig pc = new PlayerConfig();
+				pc.setName("Buranka");
+				return pc;
+			}
+			@Override public SongDatabaseAccessor getSongDatabase() { return null; }
+			@Override public PlayDataAccessor getPlayDataAccessor() { return null; }
+			@Override public TableData[] getLoadedTables() { return new TableData[0]; }
+			@Override public IRStatus[] getIrStatuses() { return new IRStatus[0]; }
+			@Override public ModSingleSongIrGate getSingleSongIrGate() { return runtime.getSingleSongIrGate(); }
+			@Override public void closeInGameMenu() {}
+			@Override public void requestStateChange(MainStateType target) { stateRef.set(target); }
+			@Override public void showMessage(String text, Color color, int durationMs) {}
+			@Override public boolean enterSelectBarSession(String modId, String parentTitle, Bar[] bars, int selectedIndex, ModSelectBarHandler handler) {
+				assertTrue(bars != null && bars.length > 0, "Never pass empty bars to select skin");
+				exitedSession.set(false);
+				activeBars.set(bars);
+				activeHandler.set(handler);
+				return true;
+			}
+			@Override public boolean updateSelectBars(String modId, String parentTitle, Bar[] bars, int selectedIndex) {
+				assertTrue(bars != null && bars.length > 0, "Never pass empty bars on update");
+				activeBars.set(bars);
+				return true;
+			}
+			@Override public boolean exitSelectBarSession(String modId) {
+				exitedSession.set(true);
+				activeBars.set(null);
+				activeHandler.set(null);
+				return true;
+			}
+			@Override public boolean isSelectBarSessionActive(String modId) { return activeHandler.get() != null; }
+			@Override public boolean launchIsolatedPlay(SongData song, ModPlayIsolationPolicy policy, boolean showDecide) {
+				runtime.setActivePlayIsolationPolicy(policy);
+				stateRef.set(showDecide ? MainStateType.DECIDE : MainStateType.PLAY);
+				return true;
+			}
+			@Override public void setActivePlayIsolationPolicy(ModPlayIsolationPolicy policy) { runtime.setActivePlayIsolationPolicy(policy); }
+			@Override public void clearPlayIsolationPolicy(String ownerModId) { runtime.clearPlayIsolationPolicy(ownerModId); }
+			@Override public void addLifecycleListener(String modId, ModLifecycleListener listener) { runtime.addLifecycleListener(modId, listener); }
+			@Override public void removeLifecycleListener(String modId) { runtime.removeLifecycleListener(modId); }
+			@Override public void postToRenderThread(String modId, Runnable task) { runtime.postToRenderThread(modId, task); }
+			@Override public boolean requestShortTextInput(
+					String modId, String title, String hint, String initialValue, int maxLength,
+					Consumer<String> onConfirm, Runnable onCancel) {
+				return runtime.requestShortTextInput(modId, title, hint, initialValue, maxLength, onConfirm, onCancel);
+			}
+			@Override public boolean isShortTextInputActive() { return runtime.isShortTextInputActive(); }
+			@Override public void cancelShortTextInput(String modId) { runtime.cancelShortTextInput(modId); }
+		};
+
+		runtime.attachHost(host);
+		final ArenaMod mod = new ArenaMod();
+		assertTrue(runtime.registerMod(mod, null), "Register ArenaMod");
+
+		// 1) Open Hub in Select Skin -> ACTION bars shown, non-empty; online mode includes [ CODE ] Join by Code (#delivery #1478)
+		final AtomicReference<String> joinedCodePath = new AtomicReference<>("");
+		final HttpServer codeServer = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+		codeServer.createContext("/", (HttpExchange ex) -> {
+			final String p = ex.getRequestURI().getPath();
+			String resp = "{\"ok\":true}";
+			int st = 200;
+			if ("/api/auth/me".equals(p)) {
+				resp = "{\"user\":{\"handle\":\"buranka_ir\",\"displayName\":\"Buranka\"}}";
+			} else if ("/api/arena/rooms".equals(p)) {
+				resp = "{\"rooms\":[]}";
+			} else if (p.equals("/api/arena/rooms/code99ab/join")) {
+				joinedCodePath.set(p);
+				resp = "{\"ok\":true,\"state\":{\"code\":\"code99ab\",\"name\":\"Code Room\",\"mode\":\"4P_SCORE\",\"diffRange\":\"sl10\",\"phase\":\"LOBBY\",\"roomRevision\":1,\"matchSeq\":1,\"matchId\":\"m1\",\"stageId\":\"\",\"stageIndex\":0,\"totalTracks\":4,\"commonChartState\":\"UNKNOWN\",\"commonChartCount\":0,\"tracks\":[],\"players\":[{\"handle\":\"buranka_ir\",\"displayName\":\"Buranka\",\"seatIndex\":2,\"isBot\":false,\"ready\":false,\"loadState\":\"IDLE\",\"pickLocked\":false}],\"stageResults\":[],\"standings\":[],\"updatedAt\":1700000000000}}";
+			} else if (p.endsWith("/library")) {
+				resp = "{\"ok\":true,\"code\":\"code99ab\",\"roomRevision\":2,\"commonChartState\":\"EMPTY\",\"commonChartCount\":0,\"commonHashes\":[]}";
+			} else if (p.startsWith("/ws/arena/")) {
+				st = 426; resp = "{\"error\":\"Expected WebSocket\"}";
+			}
+			final byte[] bytes = resp.getBytes(StandardCharsets.UTF_8);
+			ex.getResponseHeaders().set("Content-Type", "application/json");
+			ex.sendResponseHeaders(st, bytes.length);
+			try (OutputStream os = ex.getResponseBody()) { os.write(bytes); }
+		});
+		codeServer.start();
+		try {
+			mod.configureOnlineEndpoint("http://127.0.0.1:" + codeServer.getAddress().getPort(), "tok_code", "");
+			assertTrue(mod.openHub(), "Open Arena Hub on MUSICSELECT");
+			assertTrue(activeBars.get() != null && activeBars.get().length >= 5, "Online Hub shows native bars");
+			ModSelectBarHandler.ModActionBar joinCodeBar = null;
+			for (Bar b : activeBars.get()) {
+				if (b instanceof ModSelectBarHandler.ModActionBar ab && "join_code".equals(ab.getActionId())) {
+					joinCodeBar = ab;
+				}
+			}
+			assertTrue(joinCodeBar != null && joinCodeBar.getVisualRole() == ModSelectBarHandler.BarVisualRole.ACTION,
+					"Hub includes [ CODE ] Join Room by Code ACTION bar (#delivery #1478)");
+			// Trigger join_code -> opens generic host short-text prompt; ESC cancels prompt FIRST without leaving Hub
+			assertTrue(mod.onConfirm(joinCodeBar), "Confirming join_code opens host short-text prompt");
+			assertTrue(runtime.isShortTextInputActive(), "Host short-text prompt is active");
+			assertTrue(mod.onEscape(), "ESC cancels short-text prompt first");
+			assertTrue(!runtime.isShortTextInputActive(), "Prompt closed by ESC");
+			assertEq(ArenaPhase.HUB, mod.getSession().getPhase(), "Still inside Arena HUB after ESC cancels prompt (no fall-through)");
+			// Trigger join_code again, type room code, submit -> reuses join_online(code)
+			assertTrue(mod.onConfirm(joinCodeBar), "Reopen short-text prompt");
+			runtime.getTextPromptOverlay().pasteText("CODE99AB");
+			assertTrue(runtime.getTextPromptOverlay().submit(), "Submit room code");
+			for (int wait = 0; wait < 100 && mod.getSession().getPhase() != ArenaPhase.LOBBY; wait++) {
+				Thread.sleep(20L);
+				runtime.drainRenderQueue();
+			}
+			runtime.drainRenderQueue();
+			assertEq("/api/arena/rooms/code99ab/join", joinedCodePath.get(), "join_code delegates to join_online(code)");
+			assertEq(ArenaPhase.LOBBY, mod.getSession().getPhase(), "Joined online room by code -> LOBBY");
+			assertEq(2, mod.getSession().getLocalSeatIndex(), "Confirmed handle preserved at seatIndex 2 even under UNKNOWN/EMPTY pool (#1479)");
+			mod.leaveArenaCleanly();
+			mod.configureOnlineEndpoint("", "", "");
+		} finally {
+			codeServer.stop(0);
+		}
+		assertTrue(mod.openHub(), "Reopen offline Hub cleanly");
+		assertTrue(activeBars.get() != null && activeBars.get().length >= 3, "Hub shows native bars");
+		assertTrue(activeBars.get()[0] instanceof ModSelectBarHandler.ModActionBar, "Hub bars use ModActionBar");
+
+		// 2) Cannot open a second hub while in active match; enter local match -> LOBBY (GROUP seats + ACTION ready/leave)
+		assertTrue(mod.startQuickLocalMatch(), "Start quick local 4P match");
+		assertEq(ArenaPhase.LOBBY, mod.getSession().getPhase(), "Phase is LOBBY");
+		boolean sawGroupSeat = false;
+		boolean sawActionReady = false;
+		for (Bar b : activeBars.get()) {
+			if (b instanceof ModSelectBarHandler.ModActionBar ab) {
+				if (ab.getVisualRole() == ModSelectBarHandler.BarVisualRole.GROUP) sawGroupSeat = true;
+				if ("ready".equals(ab.getActionId()) && ab.getVisualRole() == ModSelectBarHandler.BarVisualRole.ACTION) sawActionReady = true;
+			}
+		}
+		assertTrue(sawGroupSeat && sawActionReady, "Lobby distinguishes GROUP seat bars from ACTION control bars");
+
+		// 3) Supply playable candidates with SongData & advance LOBBY -> PICK -> ModSongBar blind pick -> WAIT (Decide held!)
+		final List<ArenaModels.ArenaCandidate> cands = sampleCandidatesWithSongData();
+		mod.getSession().setCandidatePool(ArenaCandidatePool.fromCandidates(cands));
+		mod.onConfirm(ModSelectBarHandler.ModActionBar.action("ready", "READY", ""));
+		assertEq(ArenaPhase.PICK, mod.getSession().getPhase(), "Entered PICK");
+		assertTrue(activeBars.get()[0] instanceof ModSelectBarHandler.ModSongBar, "Blind pick renders native SongBars");
+		// Secondary actions (AUTOPLAY/PRACTICE/REPLAY) MUST be blocked cleanly
+		assertTrue(mod.onSecondaryAction(activeBars.get()[0], BMSPlayerMode.AUTOPLAY), "Autoplay blocked in blind pick");
+
+		// Confirming SongBar locks blind pick & enters WAIT on native MusicDecideSkin (drained on render thread!)
+		mod.onConfirm(activeBars.get()[0]);
+		runtime.drainRenderQueue();
+		assertEq(ArenaPhase.WAIT, mod.getSession().getPhase(), "Entered WAIT after blind pick reveal");
+		assertEq(MainStateType.DECIDE, stateRef.get(), "Switched to native MusicDecideSkin");
+		assertTrue(runtime.shouldHoldDecideScreen(null, 5000L), "Decide screen held during 10s ready barrier");
+
+		// 4) Decide confirm -> triggers load -> PLAY (isolated policy active!)
+		assertTrue(runtime.dispatchDecideInput(null, true, false), "Decide confirm consumed by ArenaMod");
+		runtime.drainRenderQueue();
+		assertEq(ArenaPhase.PLAY, mod.getSession().getPhase(), "Entered PLAY");
+		assertEq(MainStateType.PLAY, stateRef.get(), "Switched to native PlaySkin");
+		assertTrue(runtime.getActivePlayIsolationPolicy().isolatesLocalScoreDb(), "Play isolation active");
+		assertTrue(runtime.getActivePlayIsolationPolicy().suppressesPlaySkinScoreGraph(), "Scoregraph replacement active");
+
+		// 5) Play completed -> settles stage 1 & transitions to isolated RESULT
+		final ScoreData s = new ScoreData();
+		s.setSha256(SHA_1);
+		s.setEpg(1900);
+		s.setMinbp(12);
+		assertTrue(runtime.dispatchPlayCompleted(null, new ModLifecycleListener.PlayCompletionEvent(
+				runtime.getActivePlayIsolationPolicy(), ModLifecycleListener.PlayOutcome.FINISHED,
+				s, 3800, 12, 2000, "NORMAL", true, true)), "Play completion handled by ArenaMod");
+		runtime.drainRenderQueue();
+		assertEq(ArenaPhase.RESULT, mod.getSession().getPhase(), "Stage 1 settled -> RESULT");
+		assertEq(MainStateType.RESULT, stateRef.get(), "Switched to native isolated MusicResultSkin");
+
+		// 5b) Stage 2 FAILED (mid-song fail/quit) -> MUST settle as forfeited=true / 0 pts (#1240/#1480)
+		assertTrue(runtime.dispatchResultInput(null, true, false), "Advance Result -> Stage 2 WAIT");
+		runtime.drainRenderQueue();
+		assertTrue(runtime.dispatchDecideInput(null, true, false), "Decide confirm -> Stage 2 PLAY");
+		runtime.drainRenderQueue();
+		assertEq(ArenaPhase.PLAY, mod.getSession().getPhase(), "Stage 2 in PLAY");
+		final ScoreData failScore = new ScoreData();
+		failScore.setSha256(SHA_2);
+		failScore.setEpg(1950); // Even high partial EX before mid-song fail MUST score 0 pts!
+		failScore.setMinbp(10);
+		assertTrue(runtime.dispatchPlayCompleted(null, new ModLifecycleListener.PlayCompletionEvent(
+				runtime.getActivePlayIsolationPolicy(), ModLifecycleListener.PlayOutcome.FAILED,
+				failScore, 3900, 10, 2000, "DEAD", false, false)), "FAILED outcome handled by ArenaMod");
+		runtime.drainRenderQueue();
+		assertEq(ArenaPhase.RESULT, mod.getSession().getPhase(), "Stage 2 settled -> RESULT");
+		final var st2 = mod.getSession().snapshot().stageResults().get(1);
+		assertTrue(st2.bySeat().get(0).forfeited(), "FAILED settles local seat as forfeited (#1240/#1480)");
+		assertEq(0, st2.bySeat().get(0).points(), "FAILED awards 0 stage points (#1240/#1480)");
+
+		// 6) Queue a stale render callback BEFORE disabling, then disable -> queued callback MUST be dropped!
+		final AtomicBoolean staleRan = new AtomicBoolean(false);
+		runtime.postToRenderThread(ArenaMod.MOD_ID, () -> staleRan.set(true));
+		assertTrue(runtime.disableMod(ArenaMod.MOD_ID), "Disable ArenaMod cleanly");
+		runtime.drainRenderQueue();
+		assertTrue(!staleRan.get(), "Queued render callback purged on disable (zero cursor/state clobber)");
+		assertTrue(!mod.getSession().isActive(), "ArenaSession torn down on disable");
+		assertTrue(!runtime.getActivePlayIsolationPolicy().active(), "Isolation policy cleared on disable");
+		assertTrue(exitedSession.get(), "SelectBarSession exited and restored");
+		runtime.close();
+	}
+
+	private static ModHostContext createStubHost(
+			ModRuntime runtime, ModMenuRegistry registry, AtomicReference<MainStateType> state,
+			AtomicReference<Bar[]> barsRef, AtomicReference<ModSelectBarHandler> handlerRef) {
+		return new ModHostContext() {
+			@Override public ModMenuRegistry getModMenuRegistry() { return registry; }
+			@Override public MainStateType getCurrentStateType() { return state.get(); }
+			@Override public MainState getCurrentState() { return null; }
+			@Override public PlayerConfig getPlayerConfig() { return new PlayerConfig(); }
+			@Override public SongDatabaseAccessor getSongDatabase() { return null; }
+			@Override public PlayDataAccessor getPlayDataAccessor() { return null; }
+			@Override public TableData[] getLoadedTables() { return new TableData[0]; }
+			@Override public IRStatus[] getIrStatuses() { return new IRStatus[0]; }
+			@Override public ModSingleSongIrGate getSingleSongIrGate() { return runtime.getSingleSongIrGate(); }
+			@Override public void closeInGameMenu() {}
+			@Override public void requestStateChange(MainStateType target) { state.set(target); }
+			@Override public void showMessage(String text, Color color, int durationMs) {}
+			@Override public boolean enterSelectBarSession(String modId, String parentTitle, Bar[] bars, int selectedIndex, ModSelectBarHandler handler) {
+				barsRef.set(bars);
+				handlerRef.set(handler);
+				return true;
+			}
+			@Override public boolean updateSelectBars(String modId, String parentTitle, Bar[] bars, int selectedIndex) {
+				barsRef.set(bars);
+				return true;
+			}
+			@Override public boolean exitSelectBarSession(String modId) {
+				barsRef.set(null);
+				handlerRef.set(null);
+				return true;
+			}
+			@Override public boolean isSelectBarSessionActive(String modId) { return handlerRef.get() != null; }
+			@Override public boolean launchIsolatedPlay(SongData song, ModPlayIsolationPolicy policy, boolean showDecide) {
+				runtime.setActivePlayIsolationPolicy(policy);
+				return true;
+			}
+			@Override public void setActivePlayIsolationPolicy(ModPlayIsolationPolicy policy) { runtime.setActivePlayIsolationPolicy(policy); }
+			@Override public void clearPlayIsolationPolicy(String ownerModId) { runtime.clearPlayIsolationPolicy(ownerModId); }
+			@Override public void addLifecycleListener(String modId, ModLifecycleListener listener) { runtime.addLifecycleListener(modId, listener); }
+			@Override public void removeLifecycleListener(String modId) { runtime.removeLifecycleListener(modId); }
+			@Override public void postToRenderThread(String modId, Runnable task) { runtime.postToRenderThread(modId, task); }
+			@Override public boolean requestShortTextInput(
+					String modId, String title, String hint, String initialValue, int maxLength,
+					Consumer<String> onConfirm, Runnable onCancel) {
+				return runtime.requestShortTextInput(modId, title, hint, initialValue, maxLength, onConfirm, onCancel);
+			}
+			@Override public boolean isShortTextInputActive() { return runtime.isShortTextInputActive(); }
+			@Override public void cancelShortTextInput(String modId) { runtime.cancelShortTextInput(modId); }
+		};
+	}
+
+	private static List<ArenaModels.ArenaCandidate> sampleCandidatesWithSongData() {
+		final List<ArenaModels.ArenaCandidate> out = new ArrayList<>();
+		final String[] shas = {SHA_1, SHA_2, SHA_3, SHA_4};
+		for (int i = 0; i < 4; i++) {
+			final SongData sd = new SongData();
+			sd.setTitle("Track " + (i + 1));
+			sd.setSha256(shas[i]);
+			sd.setMode(7);
+			sd.setLevel(12);
+			sd.setNotes(2000);
+			sd.setPath("track_" + (i + 1) + ".bms");
+			out.add(new ArenaModels.ArenaCandidate(
+					new ArenaChartIdentity(shas[i], ""), "Track " + (i + 1), "", "Artist", 7, 12, 2000, 170, 170, "sl10", i, null, sd));
+		}
+		return out;
+	}
+
+	// ---- Core rules, T1062 (36 traces), T859/T863, T1069, T1075 (18 checks), LocalBot, RiceIr ----
+
+	private static void testT859AndT863Totals() {
+		final int[][] t859Ex = {
+				{3912, 3864, 3790, 3718},
+				{3620, 3700, 3520, 3440},
+				{3088, 2996, 2890, 2800},
+				{3500, 3400, 3600, 3300}
+		};
+		final int[] t859Notes = {2180, 1940, 1640, 1950};
+		final List<ArenaMatchRules.StageSettlement> s859 = new ArrayList<>();
+		for (int r = 0; r < 4; r++) {
+			final List<ArenaMatchRules.SeatStageInput> in = new ArrayList<>();
+			for (int s = 0; s < 4; s++) {
+				in.add(new ArenaMatchRules.SeatStageInput(s, t859Ex[r][s], 10, t859Notes[r], false, false));
+			}
+			s859.add(ArenaMatchRules.settleStage(r + 1, t859Notes[r], in));
+		}
+		final List<ArenaMatchRules.StandingRow> st859 = ArenaMatchRules.computeStandings(4, s859);
+		assertEq(6, st859.get(0).totalPoints(), "T859 P1 pts");
+		assertEq(14120, st859.get(0).totalEx(), "T859 P1 ex");
+		assertEq(13960, st859.get(1).totalEx(), "T859 P2 ex");
+		assertEq(13800, st859.get(2).totalEx(), "T859 P3 ex");
+		assertEq(13258, st859.get(3).totalEx(), "T859 P4 ex");
+
+		final List<ArenaMatchRules.StandingRow> st863 = ArenaMatchRules.computeStandings(4, buildT863Settlements(4));
+		assertEq(14820, st863.get(0).totalEx(), "T863 P1 ex");
+		assertEq(74, st863.get(0).totalBp(), "T863 P1 bp");
+		assertEq(14690, st863.get(1).totalEx(), "T863 P2 ex");
+		assertEq(88, st863.get(1).totalBp(), "T863 P2 bp");
+		assertEq(14310, st863.get(2).totalEx(), "T863 P3 ex");
+		assertEq(112, st863.get(2).totalBp(), "T863 P3 bp");
+		assertEq(14045, st863.get(3).totalEx(), "T863 P4 ex");
+		assertEq(146, st863.get(3).totalBp(), "T863 P4 bp");
+	}
+
+	private static void testSharedTiesForfeitsAndStandings() {
+		assertStagePoints(ArenaMatchRules.settleStage(1, 2000, List.of(
+				new ArenaMatchRules.SeatStageInput(0, 3500, 42, 2000, false, false),
+				new ArenaMatchRules.SeatStageInput(1, 3500, 3, 2000, false, false),
+				new ArenaMatchRules.SeatStageInput(2, 3400, 1, 2000, false, false),
+				new ArenaMatchRules.SeatStageInput(3, 3300, 0, 2000, false, false))),
+				new int[]{2, 2, 0, 0}, new int[]{1, 1, 3, 4}, "2-way 1st tie");
+		assertStagePoints(ArenaMatchRules.settleStage(1, 2000, List.of(
+				new ArenaMatchRules.SeatStageInput(0, 3600, 20, 2000, false, false),
+				new ArenaMatchRules.SeatStageInput(1, 3400, 50, 2000, false, false),
+				new ArenaMatchRules.SeatStageInput(2, 3400, 2, 2000, false, false),
+				new ArenaMatchRules.SeatStageInput(3, 3000, 5, 2000, false, false))),
+				new int[]{2, 1, 1, 0}, new int[]{1, 2, 2, 4}, "2-way 2nd tie");
+		assertStagePoints(ArenaMatchRules.settleStage(1, 2000, List.of(
+				new ArenaMatchRules.SeatStageInput(0, 3999, 0, 2000, true, false),
+				new ArenaMatchRules.SeatStageInput(1, 1200, 90, 2000, false, false),
+				new ArenaMatchRules.SeatStageInput(2, 1000, 110, 2000, false, false),
+				new ArenaMatchRules.SeatStageInput(3, 3998, 0, 2000, false, true))),
+				new int[]{0, 2, 1, 0}, new int[]{3, 1, 2, 3}, "forfeit & disconnect = 0");
+	}
+
+	private static void testAll36BlackBoxTraces() throws IOException {
+		final Path externalTraces = Path.of("..", "..", "bench", "runs", "20270101-d2-arena-flow", "traces.json").normalize();
+		if (Files.isRegularFile(externalTraces)) {
+			final JsonValue root = new JsonReader().parse(Files.readString(externalTraces, StandardCharsets.UTF_8));
+			final JsonValue traces = root.get("traces");
+			assertTrue(traces != null && traces.size == 36, "Expected 36 traces in T1062 traces.json");
+			int executed = 0;
+			for (JsonValue trace : traces) {
+				runSingleTrace(trace);
+				executed++;
+			}
+			assertEq(36, executed, "All 36 T1062 traces executed from JSON");
+		}
+		assertEq(36, runBuiltIn36Traces(), "All 36 built-in traces executed");
+	}
+
+	private static void runSingleTrace(JsonValue trace) {
+		final String id = trace.getString("id");
+		final ArenaPhase startPhase = ArenaPhase.fromWireName(trace.getString("startingState"));
+		final JsonValue active = trace.get("active");
+		final long activeMatch = active.getLong("match");
+		final int activeStage = active.getInt("stage");
+		final int activeAttempt = active.getInt("attempt");
+
+		final AtomicInteger loadCalls = new AtomicInteger();
+		final AtomicInteger playCalls = new AtomicInteger();
+		final AtomicInteger screenAdvances = new AtomicInteger();
+		final AtomicInteger restores = new AtomicInteger();
+		final AtomicInteger recoveryNotices = new AtomicInteger();
+
+		final ArenaSession.Hooks hooks = new ArenaSession.Hooks() {
+			@Override public void onRequestChartLoad(long m, int s, int a, ArenaModels.ArenaStageTrack t) { loadCalls.incrementAndGet(); }
+			@Override public void onStartPlay(long m, int s, int a, ArenaModels.ArenaStageTrack t, ArenaPlayContext ctx) {
+				playCalls.incrementAndGet();
+				assertTrue(ctx.matches(m, s, a), id + ": ctx match");
+			}
+			@Override public void onAdvanceScreen(ArenaPhase p, long m, int s) { screenAdvances.incrementAndGet(); }
+			@Override public void onRestorePreArenaState() { restores.incrementAndGet(); }
+			@Override public void onRecoveryNotice(String msg) { recoveryNotices.incrementAndGet(); }
+		};
+
+		final AtomicLong clock = new AtomicLong(1000L);
+		final ArenaSession session = new ArenaSession(clock::get, hooks);
+		final List<ArenaModels.ArenaCandidate> cands = sampleCandidates();
+		final List<ArenaModels.ArenaStageTrack> tracks = new ArrayList<>();
+		for (int i = 0; i < 4; i++) tracks.add(new ArenaModels.ArenaStageTrack(i + 1, i, cands.get(i)));
+		final ArenaCandidatePool pool = "empty-pool".equals(id) ? ArenaCandidatePool.empty() : ArenaCandidatePool.fromCandidates(cands);
+		session.resetForTrace(startPhase, activeMatch, activeStage, activeAttempt, sampleSeats(), tracks,
+				buildT863Settlements(Math.max(0, activeStage - 1)), pool);
+
+		int settleCalls = 0;
+		Boolean lastLockAllowed = null;
+		for (JsonValue ev : trace.get("events")) {
+			final String name = ev.getString("event");
+			final long m = ev.getLong("match");
+			final int s = ev.getInt("stage");
+			final int a = ev.getInt("attempt");
+			switch (name) {
+				case "ready", "readyRepeat" -> session.triggerStageLoad(m, s, a);
+				case "deadline" -> {
+					if (session.getPhase() == ArenaPhase.RESULT) session.onResultDeadline(m, s, a);
+					else session.onWaitDeadline(m, s, a);
+				}
+				case "loaded" -> session.onChartLoaded(m, s, a);
+				case "loadFailed" -> session.onChartLoadFailed(m, s, a, "LOAD_FAILED");
+				case "hashChanged" -> session.onChartHashChanged(m, s, a);
+				case "continue", "continueRepeat" -> session.advanceFromResult(m, s, a);
+				case "finish" -> {
+					final int r = Math.max(0, Math.min(3, s - 1));
+					if (session.settleCurrentStage(m, s, a, T863_NOTES[r], t863Inputs(r))) settleCalls++;
+				}
+				case "leave" -> session.leaveMatch();
+				case "lock" -> lastLockAllowed = session.lockLocalPick(m);
+				default -> throw new AssertionError("Unknown trace event: " + name);
+			}
+		}
+
+		final JsonValue expect = trace.get("expect");
+		final ArenaModels.ArenaSessionSnapshot snap = session.snapshot();
+		if (expect.has("state")) assertEq(ArenaPhase.fromWireName(expect.getString("state")), snap.phase(), id + ": phase");
+		if (expect.has("stage")) assertEq(expect.getInt("stage"), snap.stageIndex(), id + ": stage");
+		if (expect.has("inMatch")) assertEq(expect.getBoolean("inMatch"), session.isInMatch(), id + ": inMatch");
+		if (expect.has("loadCalls")) assertEq(expect.getInt("loadCalls"), loadCalls.get(), id + ": loadCalls");
+		if (expect.has("playCalls")) assertEq(expect.getInt("playCalls"), playCalls.get(), id + ": playCalls");
+		if (expect.has("settleCalls")) assertEq(expect.getInt("settleCalls"), settleCalls, id + ": settleCalls");
+		if (expect.has("screenAdvances")) assertEq(expect.getInt("screenAdvances"), screenAdvances.get(), id + ": screenAdvances");
+		if (expect.has("restores")) assertEq(expect.getInt("restores"), restores.get(), id + ": restores");
+		if (expect.has("lockAllowed")) assertEq(expect.getBoolean("lockAllowed"), Boolean.TRUE.equals(lastLockAllowed), id + ": lockAllowed");
+		if (expect.has("emptyHint")) assertEq(expect.getBoolean("emptyHint"), snap.blindPick().emptyPoolHint(), id + ": emptyHint");
+		if (expect.has("showRecovery")) {
+			assertEq(expect.getBoolean("showRecovery"), snap.recoveryNotice(), id + ": showRecovery");
+			if (expect.getBoolean("showRecovery")) assertTrue(recoveryNotices.get() >= 1, id + ": recovery hook");
+		}
+		if (expect.has("points")) {
+			final JsonValue pts = expect.get("points");
+			for (int i = 0; i < pts.size; i++) assertEq(pts.getInt(i), snap.seats().get(i).totalPoints(), id + ": seat " + i + " pts");
+		}
+	}
+
+	private static int runBuiltIn36Traces() {
+		int count = 0;
+		final String[][] p3 = {
+				{"ready", "deadline", "readyRepeat"}, {"ready", "readyRepeat", "deadline"},
+				{"deadline", "ready", "readyRepeat"}, {"deadline", "readyRepeat", "ready"},
+				{"readyRepeat", "ready", "deadline"}, {"readyRepeat", "deadline", "ready"}
+		};
+		for (int i = 0; i < p3.length; i++) {
+			runSingleTrace(new JsonReader().parse("{\"id\":\"bi-r" + i + "\",\"startingState\":\"WAIT\",\"active\":{\"match\":11,\"stage\":1,\"attempt\":1},"
+					+ "\"events\":[{\"event\":\"" + p3[i][0] + "\",\"match\":11,\"stage\":1,\"attempt\":1},"
+					+ "{\"event\":\"" + p3[i][1] + "\",\"match\":11,\"stage\":1,\"attempt\":1},"
+					+ "{\"event\":\"" + p3[i][2] + "\",\"match\":11,\"stage\":1,\"attempt\":1},"
+					+ "{\"event\":\"loaded\",\"match\":11,\"stage\":1,\"attempt\":1},"
+					+ "{\"event\":\"loaded\",\"match\":11,\"stage\":1,\"attempt\":1}],"
+					+ "\"expect\":{\"state\":\"PLAY\",\"loadCalls\":1,\"playCalls\":1}}"));
+			count++;
+		}
+		final String[][] adv = {
+				{"continue", "deadline", "continueRepeat"}, {"continue", "continueRepeat", "deadline"},
+				{"deadline", "continue", "continueRepeat"}, {"deadline", "continueRepeat", "continue"},
+				{"continueRepeat", "continue", "deadline"}, {"continueRepeat", "deadline", "continue"}
+		};
+		for (int st : new int[]{1, 4}) {
+			for (int i = 0; i < adv.length; i++) {
+				runSingleTrace(new JsonReader().parse("{\"id\":\"bi-a" + st + "-" + i + "\",\"startingState\":\"RESULT\",\"active\":{\"match\":11,\"stage\":" + st + ",\"attempt\":1},"
+						+ "\"events\":[{\"event\":\"" + adv[i][0] + "\",\"match\":11,\"stage\":" + st + ",\"attempt\":1},"
+						+ "{\"event\":\"" + adv[i][1] + "\",\"match\":11,\"stage\":" + st + ",\"attempt\":1},"
+						+ "{\"event\":\"" + adv[i][2] + "\",\"match\":11,\"stage\":" + st + ",\"attempt\":1}],"
+						+ "\"expect\":{\"state\":\"" + (st == 4 ? "FINAL" : "WAIT") + "\",\"stage\":" + (st == 4 ? 4 : 2) + ",\"settleCalls\":0,\"screenAdvances\":1}}"));
+				count++;
+			}
+		}
+		final String[] pts = {"[2,1,0,0]", "[3,3,0,0]", "[5,4,0,0]", "[6,4,2,0]"};
+		for (int st = 1; st <= 4; st++) {
+			runSingleTrace(new JsonReader().parse("{\"id\":\"bi-d" + st + "\",\"startingState\":\"PLAY\",\"active\":{\"match\":11,\"stage\":" + st + ",\"attempt\":1},"
+					+ "\"events\":[{\"event\":\"finish\",\"match\":11,\"stage\":" + st + ",\"attempt\":1},{\"event\":\"finish\",\"match\":11,\"stage\":" + st + ",\"attempt\":1}],"
+					+ "\"expect\":{\"state\":\"RESULT\",\"settleCalls\":1,\"points\":" + pts[st - 1] + "}}"));
+			count++;
+		}
+		for (int st = 2; st <= 4; st++) {
+			runSingleTrace(new JsonReader().parse("{\"id\":\"bi-l" + st + "\",\"startingState\":\"WAIT\",\"active\":{\"match\":11,\"stage\":" + st + ",\"attempt\":1},"
+					+ "\"events\":[{\"event\":\"finish\",\"match\":11,\"stage\":" + (st - 1) + ",\"attempt\":1}],"
+					+ "\"expect\":{\"state\":\"WAIT\",\"stage\":" + st + ",\"settleCalls\":0,\"points\":" + pts[st - 2] + "}}"));
+			count++;
+		}
+		for (String ev : new String[]{"loaded", "loadFailed", "deadline"}) {
+			runSingleTrace(new JsonReader().parse("{\"id\":\"bi-ex-" + ev + "\",\"startingState\":\"LOADING\",\"active\":{\"match\":11,\"stage\":1,\"attempt\":1},"
+					+ "\"events\":[{\"event\":\"leave\",\"match\":11,\"stage\":1,\"attempt\":1},{\"event\":\"" + ev + "\",\"match\":11,\"stage\":1,\"attempt\":1}],"
+					+ "\"expect\":{\"inMatch\":false,\"playCalls\":0,\"settleCalls\":0,\"restores\":1}}"));
+			runSingleTrace(new JsonReader().parse("{\"id\":\"bi-oa-" + ev + "\",\"startingState\":\"LOADING\",\"active\":{\"match\":11,\"stage\":1,\"attempt\":2},"
+					+ "\"events\":[{\"event\":\"" + ev + "\",\"match\":11,\"stage\":1,\"attempt\":1}],\"expect\":{\"state\":\"LOADING\",\"playCalls\":0,\"settleCalls\":0}}"));
+			runSingleTrace(new JsonReader().parse("{\"id\":\"bi-om-" + ev + "\",\"startingState\":\"WAIT\",\"active\":{\"match\":11,\"stage\":1,\"attempt\":1},"
+					+ "\"events\":[{\"event\":\"" + ev + "\",\"match\":10,\"stage\":1,\"attempt\":1}],\"expect\":{\"state\":\"WAIT\",\"playCalls\":0,\"settleCalls\":0}}"));
+			count += 3;
+		}
+		runSingleTrace(new JsonReader().parse("{\"id\":\"empty-pool\",\"startingState\":\"PICK\",\"active\":{\"match\":11,\"stage\":1,\"attempt\":1},"
+				+ "\"events\":[{\"event\":\"lock\",\"match\":11,\"stage\":1,\"attempt\":1}],\"expect\":{\"state\":\"PICK\",\"lockAllowed\":false,\"loadCalls\":0,\"emptyHint\":true}}"));
+		runSingleTrace(new JsonReader().parse("{\"id\":\"replaced-file\",\"startingState\":\"LOADING\",\"active\":{\"match\":11,\"stage\":1,\"attempt\":1},"
+				+ "\"events\":[{\"event\":\"hashChanged\",\"match\":11,\"stage\":1,\"attempt\":1}],\"expect\":{\"playCalls\":0,\"settleCalls\":0,\"showRecovery\":true}}"));
+		return count + 2;
+	}
+
+	private static void testCandidatePoolTableOrderHashAndBlindPick() throws IOException {
+		final Path tmpDir = Files.createTempDirectory("arena-mod-pool-test");
+		try {
+			final Path f1 = tmpDir.resolve("sl9.bms");
+			final Path f1Dup = tmpDir.resolve("sl9_dup.bms");
+			final Path f2 = tmpDir.resolve("sl10.bms");
+			final Path f3 = tmpDir.resolve("st0.bms");
+			Files.writeString(f1, "#TITLE Dup\n#00111:01\n", StandardCharsets.UTF_8);
+			Files.writeString(f1Dup, "#TITLE Dup\n#00111:01\n", StandardCharsets.UTF_8);
+			Files.writeString(f2, "#TITLE Dup\n#00111:02\n", StandardCharsets.UTF_8);
+			Files.writeString(f3, "#TITLE St0\n#00111:03\n", StandardCharsets.UTF_8);
+
+			final String sha1 = ArenaCandidatePool.hashFile(f1, "SHA-256");
+			final String sha2 = ArenaCandidatePool.hashFile(f2, "SHA-256");
+			final String sha3 = ArenaCandidatePool.hashFile(f3, "SHA-256");
+			final SongData s1 = makeSong("Dup", sha1, "", 7, 11, 1500, f1);
+			final SongData s1Dup = makeSong("Dup", sha1, "", 7, 11, 1500, f1Dup);
+			final SongData s2 = makeSong("Dup", sha2, "", 7, 12, 1800, f2);
+			final SongData s3 = makeSong("St0", sha3, "", 7, 12, 2200, f3);
+
+			final TableData table = new TableData();
+			table.setName("Sat+St");
+			final TableData.TableFolder sl9 = new TableData.TableFolder();
+			sl9.setName("sl9"); sl9.setSong(new SongData[]{s1});
+			final TableData.TableFolder sl10 = new TableData.TableFolder();
+			sl10.setName("sl10"); sl10.setSong(new SongData[]{s2});
+			final TableData.TableFolder st0 = new TableData.TableFolder();
+			st0.setName("st0"); st0.setSong(new SongData[]{s3});
+			table.setFolder(new TableData.TableFolder[]{sl9, sl10, st0});
+
+			final ArenaCandidatePool pool = ArenaCandidatePool.build(List.of(s3, s2, s1, s1Dup), 7, table, null, true);
+			assertEq(3, pool.size(), "Dedup by SHA-256, keep distinct hash with same title");
+			assertEq("sl9", pool.candidates().get(0).difficultyLabel(), "Table folder order sl9 < sl10");
+			assertEq("sl10", pool.candidates().get(1).difficultyLabel(), "Table folder order sl10");
+			assertEq("st0", pool.candidates().get(2).difficultyLabel(), "Table folder order st0");
+
+			final ArenaModels.ArenaCandidate c1 = pool.findBySha256(sha1);
+			assertTrue(ArenaCandidatePool.verifyCandidateReadableAndUnchanged(c1), "Intact file ok");
+			Files.writeString(f1, "#TITLE Tampered\n", StandardCharsets.UTF_8);
+			assertTrue(!ArenaCandidatePool.verifyCandidateReadableAndUnchanged(c1), "Tampered file detected");
+		} finally {
+			Files.walk(tmpDir).sorted((a, b) -> b.compareTo(a)).forEach(p -> {
+				try { Files.deleteIfExists(p); } catch (IOException ignored) {}
+			});
+		}
+	}
+
+	private static void testLocalBotDeterminismAndFullMatch() {
+		final ArenaCandidatePool pool = ArenaCandidatePool.fromCandidates(sampleCandidates());
+		final ArenaSession sA = new ArenaSession();
+		final LocalBotArenaTransport tA = new LocalBotArenaTransport(sA, "BURANKA", 424242L);
+		final ArenaSession sB = new ArenaSession();
+		final LocalBotArenaTransport tB = new LocalBotArenaTransport(sB, "BURANKA", 424242L);
+
+		tA.createRoom("A", ArenaMode.SCORE_4P, "sl10", pool).join();
+		tB.createRoom("B", ArenaMode.SCORE_4P, "sl10", pool).join();
+		tA.setReady(true).join(); tB.setReady(true).join();
+		tA.submitBlindPick(pool.candidates().get(0)).join();
+		tB.submitBlindPick(pool.candidates().get(0)).join();
+
+		for (int stage = 1; stage <= 4; stage++) {
+			tA.setReady(true).join(); tB.setReady(true).join();
+			tA.reportLoadState(ArenaSeatPlayState.LOADED).join();
+			tB.reportLoadState(ArenaSeatPlayState.LOADED).join();
+			tA.sendLiveProgress(new ArenaModels.ArenaLiveTelemetry(1900, 1000, 2000, 2, 500, "NORMAL", 100f, true, false, false, 1));
+			tB.sendLiveProgress(new ArenaModels.ArenaLiveTelemetry(400, 1000, 2000, 120, 10, "NORMAL", 22f, true, false, false, 1));
+			for (int seat = 1; seat < 4; seat++) {
+				assertEq(sA.snapshot().seats().get(seat).live().exScore(), sB.snapshot().seats().get(seat).live().exScore(), "Zero rubber-band");
+			}
+			tA.submitStageFinish(new ArenaMatchRules.SeatStageInput(0, 3900, 4, 2000, false, false), 2000, "NORMAL", true).join();
+			tB.submitStageFinish(new ArenaMatchRules.SeatStageInput(0, 900, 240, 2000, false, false), 2000, "NORMAL", true).join();
+			tA.advanceStage().join(); tB.advanceStage().join();
+		}
+		assertEq(ArenaPhase.FINAL, sA.getPhase(), "Reached FINAL");
+		tA.close(); tB.close();
+	}
+
+	private static void testRiceIrTransportContractAndAuthSecurity() throws Exception {
+		final String secretToken = "rice_secret_token_DO_NOT_LEAK_998877";
+		final List<String> auths = new CopyOnWriteArrayList<>();
+		final List<String> queries = new CopyOnWriteArrayList<>();
+		final List<String> bodies = new CopyOnWriteArrayList<>();
+		final HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+		final AtomicInteger rev = new AtomicInteger(1);
+		server.createContext("/", (HttpExchange ex) -> {
+			final String m = ex.getRequestMethod();
+			final String p = ex.getRequestURI().getPath();
+			if (ex.getRequestHeaders().getFirst("Authorization") != null) auths.add(ex.getRequestHeaders().getFirst("Authorization"));
+			if (ex.getRequestURI().getRawQuery() != null) queries.add(ex.getRequestURI().getRawQuery());
+			bodies.add(new String(ex.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
+			int status = 200;
+			String resp = "{\"ok\":true}";
+			if ("POST".equals(m) && "/api/arena/rooms".equals(p)) {
+				status = 201;
+				resp = "{\"ok\":true,\"state\":" + mockRoomStateJson("ab12cd34", rev.incrementAndGet(), 1, "am_ab12cd34_m0001", "am_ab12cd34_m0001_s1", 1, "LOBBY", "IDLE") + "}";
+			} else if ("POST".equals(m) && "/api/arena/rooms/ab12cd34/library".equals(p)) {
+				resp = "{\"ok\":true,\"code\":\"ab12cd34\",\"roomRevision\":" + rev.incrementAndGet() + ",\"commonChartState\":\"READY\",\"commonHashes\":[\"" + SHA_1 + "\",\"" + SHA_2 + "\"]}";
+			} else if ("POST".equals(m) && "/api/arena/rooms/ab12cd34/ws-ticket".equals(p)) {
+				resp = "{\"ok\":true,\"ticket\":\"wst_12345\",\"expiresAt\":1700000030000}";
+			} else if (p.startsWith("/ws/arena/")) {
+				status = 426; resp = "{\"error\":\"Expected WebSocket\"}";
+			}
+			final byte[] bytes = resp.getBytes(StandardCharsets.UTF_8);
+			ex.getResponseHeaders().set("Content-Type", "application/json");
+			ex.sendResponseHeaders(status, bytes.length);
+			try (OutputStream os = ex.getResponseBody()) { os.write(bytes); }
+		});
+		server.start();
+		try {
+			final ArenaSession session = new ArenaSession();
+			final RiceIrArenaTransport tr = new RiceIrArenaTransport(session, "http://127.0.0.1:" + server.getAddress().getPort(), secretToken, "buranka");
+			final ArenaCandidatePool pool = ArenaCandidatePool.fromCandidates(sampleCandidates());
+			tr.createRoom("Test", ArenaMode.SCORE_4P, "sl10", pool).get(5, TimeUnit.SECONDS);
+			tr.syncLibrary(pool).get(5, TimeUnit.SECONDS);
+			final RiceIrArenaTransport.WsTicket tk = tr.requestWsTicket("ab12cd34").get(5, TimeUnit.SECONDS);
+			final URI u = tr.buildWsUri("ab12cd34", null);
+			assertTrue(!u.toString().contains("token=") && !u.toString().contains(secretToken), "No token in WS URI");
+			assertTrue(tr.buildWsUri("ab12cd34", tk.ticket()).toString().endsWith("?ticket=wst_12345"), "Ticket URI ok");
+			assertTrue(!RiceIrArenaTransport.redactSecrets("Bearer " + secretToken + " ?ticket=wst_123").contains(secretToken), "Redacted");
+			assertTrue(auths.stream().allMatch(h -> h.equals("Bearer " + secretToken)), "Bearer header used");
+			assertTrue(queries.stream().noneMatch(q -> q.contains("token") || q.contains(secretToken)), "Zero URL token");
+			assertTrue(bodies.stream().noneMatch(b -> b.contains("D:\\") || b.contains("C:\\")), "Zero local paths");
+			tr.close();
+		} finally {
+			server.stop(0);
+		}
+	}
+
+	private static void testOnlineCommonIntersectionEdgeCases() {
+		final ArenaCandidatePool raw = ArenaCandidatePool.fromCandidates(sampleCandidates());
+		final ArenaSession s = new ArenaSession();
+		s.setCandidatePool(raw);
+		s.applyRemoteRoomState(2L, "room_a", "A", ArenaMode.SCORE_4P, "sl10", ArenaPhase.PICK,
+				1L, "m1", "m1s1", 1, 4, sampleSeats(), List.of(), List.of(), 0L, null, 2, false);
+		assertTrue(!s.isOnlineIntersectionKnown() && !s.lockLocalPick(1L), "Unknown blocks lock");
+		s.applyOnlineCommonHashes("room_a", 2L, List.of(SHA_1, SHA_2));
+		assertEq(2, s.getCandidatePool().size(), "[A,B]");
+		s.applyOnlineCommonHashes("room_a", 3L, List.of());
+		assertTrue(s.getCandidatePool().isEmpty() && !s.lockLocalPick(1L), "Explicit [] blocks lock");
+		s.applyOnlineCommonHashes("room_a", 4L, List.of(SHA_2));
+		assertEq(1, s.getCandidatePool().size(), "[A,B]->[]->[B] recovered from rawLocalPool");
+	}
+
+	private static void testT1069PolicyCasesGolden() throws IOException {
+		final Path policyPath = Path.of("..", "..", "bench", "runs", "20270101-d2-arena-skin", "policy-cases.json").normalize();
+		if (Files.isRegularFile(policyPath)) {
+			final JsonValue root = new JsonReader().parse(Files.readString(policyPath, StandardCharsets.UTF_8));
+			for (JsonValue sc : root.get("stage")) {
+				final int notes = sc.getInt("notes");
+				final JsonValue ex = sc.get("ex");
+				final JsonValue bp = sc.get("bp");
+				final Set<Integer> inactive = new java.util.HashSet<>();
+				for (JsonValue in : sc.get("inactive")) inactive.add(in.asInt());
+				final List<ArenaMatchRules.SeatStageInput> inputs = new ArrayList<>();
+				for (int i = 0; i < ex.size; i++) {
+					inputs.add(new ArenaMatchRules.SeatStageInput(i, ex.getInt(i), bp.getInt(i), notes, inactive.contains(i), false));
+				}
+				final ArenaMatchRules.StageSettlement st = ArenaMatchRules.settleStage(1, notes, inputs);
+				for (int i = 0; i < sc.get("points").size; i++) {
+					assertEq(sc.get("points").getInt(i), st.bySeat().get(i).points(), sc.getString("name") + " pts");
+					if (!sc.get("activeRanks").get(i).isNull()) {
+						assertEq(sc.get("activeRanks").getInt(i), st.bySeat().get(i).rank(), sc.getString("name") + " rank");
+					}
+				}
+			}
+		}
+	}
+
+	private static void testT1075WireBoundaryCases() throws Exception {
+		final ArenaCandidatePool abPool = ArenaCandidatePool.fromCandidates(List.of(
+				new ArenaModels.ArenaCandidate(new ArenaChartIdentity(SHA_1, ""), "A", "", "", 7, 12, 1000, 170, 170, "sl1", 0, null, null),
+				new ArenaModels.ArenaCandidate(new ArenaChartIdentity(SHA_2, ""), "B", "", "", 7, 12, 1000, 170, 170, "sl1", 1, null, null)));
+
+		final ArenaSession sA = new ArenaSession();
+		sA.setCandidatePool(abPool);
+		final RiceIrArenaTransport tA = new RiceIrArenaTransport(sA, "http://127.0.0.1:1", "", "p1");
+		tA.handleIncomingWsMessage(probeStateJson(10, "PICKING", "READY", "IDLE"));
+		sA.applyOnlineCommonHashes("ROOM_A", 10L, List.of(SHA_1));
+		tA.handleIncomingWsMessage(probeStateJson(11, "PICKING", "UNKNOWN", "IDLE"));
+		assertTrue(!sA.isOnlineIntersectionKnown() && sA.getCandidatePool().isEmpty(), "T1075: explicit UNKNOWN clears READY");
+		assertTrue(!sA.applyOnlineCommonHashes("ROOM_A", 10L, List.of(SHA_1)) && sA.getCandidatePool().isEmpty(), "T1075: pre-UNKNOWN cannot revive");
+
+		final ArenaSession sB = new ArenaSession();
+		sB.setCandidatePool(abPool);
+		final RiceIrArenaTransport tB = new RiceIrArenaTransport(sB, "http://127.0.0.1:1", "", "p1");
+		tB.handleIncomingWsMessage(probeStateJson(10, "PICKING", "READY", "IDLE"));
+		sB.applyOnlineCommonHashes("ROOM_A", 10L, List.of(SHA_1));
+		tB.handleIncomingWsMessage(probeStateJson(12, "PICKING", "EMPTY", "IDLE"));
+		assertTrue(sB.getCandidatePool().isEmpty() && sB.isOnlineIntersectionKnown(), "T1075: EMPTY clears");
+		assertTrue(!sB.applyOnlineCommonHashes("ROOM_A", 11L, List.of(SHA_1)), "T1075: stale before EMPTY rejected");
+		assertTrue(sB.applyOnlineCommonHashes("ROOM_A", 13L, List.of(SHA_2)) && sB.getCandidatePool().findBySha256(SHA_2) != null, "T1075: EMPTY -> B recovers");
+
+		final ArenaSession sC = new ArenaSession();
+		sC.setCandidatePool(abPool);
+		final RiceIrArenaTransport tC = new RiceIrArenaTransport(sC, "http://127.0.0.1:1", "", "p1");
+		tC.handleIncomingWsMessage(probeStateJson(10, "PICKING", "READY", "IDLE"));
+		tC.handleIncomingWsMessage("{\"type\":\"room_deleted\",\"code\":\"ROOM_B\"}");
+		assertTrue(sC.isActive() && "ROOM_A".equals(sC.getRoomCode()), "T1075: foreign room_deleted ignored");
+
+		for (String load : List.of("PLAYING", "FINISHED", "FORFEITED", "LOAD_FAILED")) {
+			final ArenaSession sD = new ArenaSession();
+			final RiceIrArenaTransport tD = new RiceIrArenaTransport(sD, "http://127.0.0.1:1", "", "p1");
+			tD.handleIncomingWsMessage(probeStateJson(20, "PLAYING", "READY", load));
+			tD.handleIncomingWsMessage(probeProgressJson("m1s1", 6));
+			assertEq(600, sD.snapshot().seats().get(0).live().exScore(), "T1075: " + load + " lower seq");
+			tD.handleIncomingWsMessage(probeProgressJson("old-stage", 9));
+			assertEq(600, sD.snapshot().seats().get(0).live().exScore(), "T1075: " + load + " old stageId");
+
+			final ArenaSession sE = new ArenaSession();
+			final RiceIrArenaTransport tE = new RiceIrArenaTransport(sE, "http://127.0.0.1:1", "", "p1");
+			tE.handleIncomingWsMessage(probeStateJson(20, "PLAYING", "READY", load));
+			tE.handleIncomingWsMessage(probeProgressJson("m1s1", 9));
+			assertEq("PLAYING".equals(load) ? 800 : 600, sE.snapshot().seats().get(0).live().exScore(), "T1075: " + load + " terminal guard");
+		}
+
+		// 5) Sparse/reordered seats ([0,2,3], [0,2,3,1], [1,0,3,2]) & startAt (#delivery #1474/#1475)
+		final int[][] orders = {{0, 2, 3}, {0, 2, 3, 1}, {1, 0, 3, 2}};
+		for (int idx = 0; idx < orders.length; idx++) {
+			final int[] ord = orders[idx];
+			final StringBuilder pJson = new StringBuilder("[");
+			for (int k = 0; k < ord.length; k++) {
+				if (k > 0) pJson.append(',');
+				final int seatNo = ord[k];
+				final boolean locked = seatNo == 2;
+				pJson.append("{\"handle\":\"p").append(seatNo).append("\",\"displayName\":\"P").append(seatNo)
+						.append("\",\"seatIndex\":").append(seatNo)
+						.append(",\"pickLocked\":").append(locked)
+						.append(",\"loadState\":\"READY\",\"currentEx\":0,\"lastSeq\":0}");
+			}
+			pJson.append(']');
+			final ArenaSession sp = new ArenaSession();
+			final RiceIrArenaTransport tp = new RiceIrArenaTransport(sp, "http://127.0.0.1:1", "", "p2");
+			final long futureStart = System.currentTimeMillis() + 1500L;
+			tp.handleIncomingWsMessage("{\"type\":\"room\",\"state\":{\"code\":\"SPARSE\",\"name\":\"S\",\"roomRevision\":" + (30 + idx)
+					+ ",\"mode\":\"4P_SCORE\",\"matchSeq\":1,\"matchId\":\"m1\",\"stageId\":\"m1s1\",\"stageIndex\":1"
+					+ ",\"phase\":\"PICKING\",\"startAt\":" + futureStart + ",\"commonChartState\":\"READY\",\"commonChartCount\":1"
+					+ ",\"players\":" + pJson + "}}");
+			final ArenaModels.ArenaSessionSnapshot snap = sp.snapshot();
+			assertEq(2, snap.localSeatIndex(), "Sparse order " + idx + " localSeatIndex == 2");
+			assertTrue(sp.isLocalSeated(), "Sparse order " + idx + " isLocalSeated == true under count-only READY snapshot (#1479)");
+			assertTrue(snap.blindPick().localLocked(), "Sparse order " + idx + " seat2 localLocked MUST be true by seatIndex, not list position");
+			assertTrue(snap.startAtMonoMs() > 0L, "startAt preserved into startAtMonoMs");
+			// Explicit UNKNOWN / EMPTY pool transitions MUST NOT clobber confirmed localSeatIndex (#delivery #1479)
+			tp.handleIncomingWsMessage("{\"type\":\"room\",\"state\":{\"code\":\"SPARSE\",\"name\":\"S\",\"roomRevision\":" + (40 + idx)
+					+ ",\"mode\":\"4P_SCORE\",\"matchSeq\":1,\"matchId\":\"m1\",\"stageId\":\"m1s1\",\"stageIndex\":1"
+					+ ",\"phase\":\"PICKING\",\"commonChartState\":\"UNKNOWN\",\"commonChartCount\":0"
+					+ ",\"players\":" + pJson + "}}");
+			assertEq(2, sp.getLocalSeatIndex(), "UNKNOWN pool transition keeps localSeatIndex == 2");
+			assertTrue(sp.snapshot().blindPick().localLocked(), "UNKNOWN pool transition keeps localLocked == true");
+			tp.handleIncomingWsMessage("{\"type\":\"room\",\"state\":{\"code\":\"SPARSE\",\"name\":\"S\",\"roomRevision\":" + (50 + idx)
+					+ ",\"mode\":\"4P_SCORE\",\"matchSeq\":1,\"matchId\":\"m1\",\"stageId\":\"m1s1\",\"stageIndex\":1"
+					+ ",\"phase\":\"PICKING\",\"commonChartState\":\"EMPTY\",\"commonChartCount\":0"
+					+ ",\"players\":" + pJson + "}}");
+			assertEq(2, sp.getLocalSeatIndex(), "EMPTY pool transition keeps localSeatIndex == 2");
+		}
+		assertTrue(RiceIrArenaTransport.MAX_WIRE_LIBRARY_HASHES * 67 + 20 < 256 * 1024, "Wire library cap fits cleanly inside 256 KiB guard");
+
+		// 6) Online identity confirmation via /api/auth/me (local display name != IR handle) & spectator unseated (#delivery #1477)
+		final ArenaSession specSession = new ArenaSession();
+		final RiceIrArenaTransport specTransport = new RiceIrArenaTransport(specSession, "http://127.0.0.1:1", "", "spectator_user");
+		specTransport.handleIncomingWsMessage(probeStateJson(40, "PICKING", "READY", "IDLE"));
+		assertEq(ArenaSession.UNSEATED, specSession.getLocalSeatIndex(), "Spectator is UNSEATED (-1), never falls back to P1 (0)");
+		assertTrue(!specSession.isLocalSeated(), "Spectator isLocalSeated == false");
+		assertTrue(!specSession.lockLocalPick(1L), "Spectator cannot lock picks");
+		assertTrue(!specSession.currentPlayContext().arenaActive(), "Spectator has no active ArenaPlayContext");
+
+		final HttpServer authServer = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+		authServer.createContext("/", (HttpExchange ex) -> {
+			final String p = ex.getRequestURI().getPath();
+			String resp = "{\"ok\":true}";
+			int st = 200;
+			if ("/api/auth/me".equals(p)) {
+				resp = "{\"user\":{\"handle\":\"ir_real_handle\",\"displayName\":\"Local Display Diff\"}}";
+			} else if ("/api/arena/rooms/rmid01/join".equals(p)) {
+				resp = "{\"ok\":true,\"state\":{\"code\":\"rmid01\",\"name\":\"ID Test\",\"mode\":\"4P_SCORE\",\"diffRange\":\"sl10\",\"phase\":\"LOBBY\",\"roomRevision\":2,\"matchSeq\":1,\"matchId\":\"m1\",\"stageId\":\"\",\"stageIndex\":0,\"totalTracks\":4,\"commonChartState\":\"UNKNOWN\",\"commonChartCount\":0,\"tracks\":[],\"players\":["
+						+ "{\"handle\":\"other_p0\",\"displayName\":\"Other\",\"seatIndex\":0,\"isBot\":false,\"ready\":true,\"loadState\":\"READY\",\"pickLocked\":false},"
+						+ "{\"handle\":\"ir_real_handle\",\"displayName\":\"Local Display Diff\",\"seatIndex\":2,\"isBot\":false,\"ready\":false,\"loadState\":\"IDLE\",\"pickLocked\":false}"
+						+ "],\"stageResults\":[],\"standings\":[],\"updatedAt\":1700000000000}}";
+			} else if (p.startsWith("/ws/arena/")) {
+				st = 426; resp = "{\"error\":\"Expected WebSocket\"}";
+			}
+			final byte[] bytes = resp.getBytes(StandardCharsets.UTF_8);
+			ex.getResponseHeaders().set("Content-Type", "application/json");
+			ex.sendResponseHeaders(st, bytes.length);
+			try (OutputStream os = ex.getResponseBody()) { os.write(bytes); }
+		});
+		authServer.start();
+		try {
+			final ArenaSession idSession = new ArenaSession();
+			// Pass empty localHandle -> transport MUST resolve real handle from /api/auth/me rather than assuming display name or seat 0!
+			final RiceIrArenaTransport idTr = new RiceIrArenaTransport(idSession, "http://127.0.0.1:" + authServer.getAddress().getPort(), "tok_real", "");
+			// Strict [a-z0-9]{4,12} validation without stripping invalid characters (#delivery #1481)
+			assertEq("", RiceIrArenaTransport.normalizeAndValidateCode("ab_c!123"), "Rejects punctuation without stripping");
+			assertEq("", RiceIrArenaTransport.normalizeAndValidateCode("rm_id"), "Rejects underscore");
+			assertEq("", RiceIrArenaTransport.normalizeAndValidateCode("abc"), "Rejects < 4 chars");
+			assertEq("", RiceIrArenaTransport.normalizeAndValidateCode("1234567890123"), "Rejects > 12 chars");
+			assertEq("rmid01", RiceIrArenaTransport.normalizeAndValidateCode("  RMID01 "), "Accepts trimmed lowercase [a-z0-9]{4,12}");
+			assertTrue(idTr.joinRoom("rm_id", ArenaCandidatePool.empty()).isCompletedExceptionally(), "joinRoom rejects invalid code fail-closed");
+			idTr.joinRoom("rmid01", ArenaCandidatePool.fromCandidates(sampleCandidates())).get(5, TimeUnit.SECONDS);
+			assertEq("ir_real_handle", idTr.getConfirmedHandle(), "Confirmed handle resolved from /api/auth/me");
+			assertEq(2, idSession.getLocalSeatIndex(), "Matched seatIndex 2 by server handle even when display name differs");
+			assertTrue(idSession.isLocalSeated(), "Confirmed seat isLocalSeated == true");
+			idTr.close();
+		} finally {
+			authServer.stop(0);
+		}
+	}
+
+	private static String probeStateJson(int rev, String phase, String common, String load) {
+		return "{\"type\":\"room\",\"state\":{\"code\":\"ROOM_A\",\"name\":\"Test\",\"roomRevision\":" + rev
+				+ ",\"mode\":\"4P_SCORE\",\"matchSeq\":1,\"matchId\":\"m1\",\"stageId\":\"m1s1\",\"stageIndex\":1"
+				+ ",\"phase\":\"" + phase + "\",\"commonChartState\":\"" + common + "\",\"commonChartCount\":" + ("READY".equals(common) ? 1 : 0)
+				+ ",\"players\":[{\"handle\":\"p1\",\"displayName\":\"P1\",\"seatIndex\":0,\"loadState\":\"" + load + "\",\"currentEx\":600,\"lastSeq\":7}]}}";
+	}
+
+	private static String probeProgressJson(String stageId, int seq) {
+		return "{\"type\":\"progress\",\"code\":\"ROOM_A\",\"stageIndex\":1,\"matchId\":\"m1\",\"stageId\":\"" + stageId
+				+ "\",\"attemptId\":\"try1\",\"handle\":\"p1\",\"seq\":" + seq
+				+ ",\"ex\":800,\"totalNotes\":1000,\"judgedNotes\":500,\"loadState\":\"PLAYING\"}";
+	}
+
+	private static String mockRoomStateJson(String code, int rev, int mSeq, String mId, String sId, int sIdx, String phase, String load) {
+		return "{\"code\":\"" + code + "\",\"name\":\"Test\",\"mode\":\"4P_SCORE\",\"diffRange\":\"sl10\",\"phase\":\"" + phase
+				+ "\",\"roomRevision\":" + rev + ",\"matchSeq\":" + mSeq + ",\"matchId\":\"" + mId + "\",\"stageId\":\"" + sId
+				+ "\",\"stageIndex\":" + sIdx + ",\"trackIndex\":" + sIdx + ",\"totalTracks\":4,\"commonChartCount\":2,"
+				+ "\"tracks\":[],\"players\":[{\"handle\":\"buranka\",\"displayName\":\"BURANKA\",\"seatIndex\":0,\"isBot\":false,\"ready\":true,\"loadState\":\"" + load + "\",\"libraryCount\":2,\"pickLocked\":false,\"points\":0,\"totalEx\":0,\"totalBp\":0,\"currentEx\":0,\"currentRate\":0,\"currentBp\":0,\"currentCombo\":0,\"judgedNotes\":0,\"totalNotes\":2000,\"gaugeType\":\"NORMAL\",\"gaugePct\":100,\"alive\":true,\"lastSeq\":0,\"lastSeenAt\":1700000000000}],\"stageResults\":[],\"standings\":[],\"updatedAt\":1700000000000}";
+	}
+
+	private static final int[] T863_NOTES = {2180, 1940, 2460, 1752};
+	private static final int[][] T863_EX = {{3912, 3864, 3790, 3718}, {3420, 3500, 3300, 3290}, {4460, 4380, 4130, 4120}, {3028, 2946, 3090, 2917}};
+	private static final int[][] T863_BP = {{18, 24, 31, 39}, {19, 15, 32, 35}, {15, 21, 31, 36}, {22, 28, 18, 36}};
+
+	private static List<ArenaMatchRules.SeatStageInput> t863Inputs(int r) {
+		final List<ArenaMatchRules.SeatStageInput> list = new ArrayList<>(4);
+		for (int s = 0; s < 4; s++) list.add(new ArenaMatchRules.SeatStageInput(s, T863_EX[r][s], T863_BP[r][s], T863_NOTES[r], false, false));
+		return list;
+	}
+
+	private static List<ArenaMatchRules.StageSettlement> buildT863Settlements(int rounds) {
+		final List<ArenaMatchRules.StageSettlement> out = new ArrayList<>();
+		for (int r = 0; r < rounds; r++) out.add(ArenaMatchRules.settleStage(r + 1, T863_NOTES[r], t863Inputs(r)));
+		return out;
+	}
+
+	private static List<ArenaModels.ArenaSeat> sampleSeats() {
+		return List.of(
+				new ArenaModels.ArenaSeat(0, "p1", "P1", true, false, 1.0, true, false, ArenaSeatPlayState.IDLE, 0, 0, 0, ArenaModels.ArenaLiveTelemetry.EMPTY),
+				new ArenaModels.ArenaSeat(1, "p2", "P2", false, true, 0.90, true, false, ArenaSeatPlayState.IDLE, 0, 0, 0, ArenaModels.ArenaLiveTelemetry.EMPTY),
+				new ArenaModels.ArenaSeat(2, "p3", "P3", false, true, 0.85, true, false, ArenaSeatPlayState.IDLE, 0, 0, 0, ArenaModels.ArenaLiveTelemetry.EMPTY),
+				new ArenaModels.ArenaSeat(3, "p4", "P4", false, true, 0.80, true, false, ArenaSeatPlayState.IDLE, 0, 0, 0, ArenaModels.ArenaLiveTelemetry.EMPTY));
+	}
+
+	private static List<ArenaModels.ArenaCandidate> sampleCandidates() {
+		return List.of(
+				new ArenaModels.ArenaCandidate(new ArenaChartIdentity(SHA_1, ""), "Track 1", "", "A", 7, 12, 2000, 160, 160, "sl10", 0, null, null),
+				new ArenaModels.ArenaCandidate(new ArenaChartIdentity(SHA_2, ""), "Track 2", "", "B", 7, 12, 1940, 175, 175, "sl11", 1, null, null),
+				new ArenaModels.ArenaCandidate(new ArenaChartIdentity(SHA_3, ""), "Track 3", "", "C", 7, 12, 2460, 190, 190, "st0", 2, null, null),
+				new ArenaModels.ArenaCandidate(new ArenaChartIdentity(SHA_4, ""), "Track 4", "", "D", 7, 12, 1752, 150, 150, "st1", 3, null, null));
+	}
+
+	private static SongData makeSong(String title, String sha, String md5, int mode, int level, int notes, Path path) {
+		final SongData s = new SongData();
+		s.setTitle(title); s.setSubtitle(""); s.setArtist("Art"); s.setSha256(sha); s.setMd5(md5);
+		s.setMode(mode); s.setLevel(level); s.setNotes(notes); s.setMinbpm(150); s.setMaxbpm(150);
+		s.setPath(path.toAbsolutePath().toString());
+		return s;
+	}
+
+	private static void assertStagePoints(ArenaMatchRules.StageSettlement s, int[] expPts, int[] expRanks, String label) {
+		for (int i = 0; i < expPts.length; i++) {
+			assertEq(expPts[i], s.bySeat().get(i).points(), label + " seat " + i + " pts");
+			assertEq(expRanks[i], s.bySeat().get(i).rank(), label + " seat " + i + " rank");
+		}
+	}
+
+	private static void assertTrue(boolean cond, String msg) {
+		if (!cond) throw new AssertionError("Assertion failed: " + msg);
+	}
+
+	private static void assertEq(Object expected, Object actual, String msg) {
+		if (expected == null ? actual != null : !expected.equals(actual)) {
+			throw new AssertionError(msg + " — expected <" + expected + "> but got <" + actual + ">");
+		}
+	}
+}

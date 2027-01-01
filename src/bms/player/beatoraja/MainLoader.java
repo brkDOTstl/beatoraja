@@ -130,7 +130,7 @@ public class MainLoader extends Application {
 			bmsinfo.update(config);
 			Scene scene = new Scene(stackPane, stackPane.getPrefWidth(), stackPane.getPrefHeight());
 			primaryStage.setScene(scene);
-			primaryStage.setTitle(MainController.getVersion() + " configuration");
+			primaryStage.setTitle(MainController.getDisplayVersion() + " configuration");
 			primaryStage.setOnCloseRequest((event) -> {
 				if (!bmsinfo.requestExit()) {
 					event.consume();

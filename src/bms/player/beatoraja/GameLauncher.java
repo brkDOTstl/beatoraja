@@ -365,7 +365,7 @@ public final class GameLauncher {
 		cfg.setIdleFPS(Math.max(1, config.getMaxFramePerSecond()));
 		cfg.setPauseWhenMinimized(false);
 		cfg.setHdpiMode(HdpiMode.Logical);
-		cfg.setTitle(MainController.getVersion());
+		cfg.setTitle(MainController.getDisplayVersion());
 		AudioConfig audio = config.getAudioConfig();
 		int buffer = audio.getDriver() == DriverType.AudioDevice
 				? Math.max(audio.getDeviceBufferSize() * 4, 4096) : audio.getDeviceBufferSize();

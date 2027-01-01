@@ -30,7 +30,7 @@ public class IRConnectionManager {
     public static IRConnection getIRConnection(String name) { return getIsolatedIRConnection(name); }
 
     public static IRConnection getIsolatedIRConnection(String name) {
-        return hasIRConnection(name) ? new IsolatedIRConnection(name) : null;
+        return hasIRConnection(name) ? new IsolatedIRConnection(name, supportsMultiRulePlayData(name)) : null;
     }
 
     public static void close(IRConnection connection) {
@@ -64,6 +64,15 @@ public class IRConnectionManager {
             if (metadata.name.equals(name)) return metadata.home;
         }
         return null;
+    }
+
+    public static boolean supportsMultiRulePlayData(String name) {
+        if (IRWorkerDiscovery.isWorker()) return IRWorkerDiscovery.supportsMultiRulePlayData(name);
+        if (name == null) return false;
+        for (IRWorkerProtocol.Metadata metadata : metadata()) {
+            if (name.equals(metadata.name)) return metadata.supportsMultiRulePlayData;
+        }
+        return false;
     }
 
     private static synchronized IRWorkerProtocol.Metadata[] metadata() {

@@ -86,7 +86,10 @@ import bms.player.beatoraja.download.SongDownloadService;
  */
 public final class MainController {
 
-	private static final String VERSION = "beatoraja 0.9.0";
+	private static final String CLIENT_NAME = "beatoraja-e";
+	private static final String VERSION_NUMBER = "0.9.0";
+	private static final String VERSION = "beatoraja " + VERSION_NUMBER;
+	private static final String DISPLAY_VERSION = CLIENT_NAME + " " + VERSION_NUMBER;
 
 	public static final boolean debug = false;
 	public static final int debugTextXpos = 10;
@@ -2423,6 +2426,14 @@ public final class MainController {
 				updating.stop();
 			}
 		}
+	}
+
+	public static String getClientName() {
+		return CLIENT_NAME;
+	}
+
+	public static String getDisplayVersion() {
+		return DISPLAY_VERSION;
 	}
 
 	public static String getVersion() {

@@ -544,8 +544,41 @@ public class MusicResult extends AbstractResult {
 		}
 	}
 
+	record RuleIRScoreSelection(SecondaryScoringRule rule, IRScoreSelection selection) {}
+
+	private static boolean safeSupportsMultiRule(IRConnection connection) {
+		if (connection == null) {
+			return false;
+		}
+		try {
+			return connection.supportsMultiRulePlayData();
+		} catch (Throwable ignored) {
+			return false;
+		}
+	}
+
+	private static boolean isCompletedSelection(boolean baseCompleted, FloatArray[] gauges, int gauge) {
+		FloatArray history = gauges != null && gauge >= 0 && gauge < gauges.length ? gauges[gauge] : null;
+		return baseCompleted && history != null && history.size > 0 && history.peek() > 0;
+	}
+
+	private static boolean matchesRule(SecondaryScoringRule rule, ScoreData score) {
+		if (rule == null || score == null) {
+			return false;
+		}
+		return switch (rule) {
+			case LR2 -> score.getRule() == BMSPlayerRule.LunaticRave2;
+			case BEATORAJA -> score.getRule() != BMSPlayerRule.LunaticRave2;
+		};
+	}
+
 	boolean shouldSendIRScore(IRScoreSelection score, int policy) {
-		return score != null && resource.getScoringEligibility(SecondaryScoringRule.BEATORAJA).updateScore()
+		return shouldSendIRScoreForRule(SecondaryScoringRule.BEATORAJA, score, policy);
+	}
+
+	boolean shouldSendIRScoreForRule(SecondaryScoringRule rule, IRScoreSelection score, int policy) {
+		return rule != null && score != null
+				&& resource.getScoringEligibility(rule).updateScore()
 				&& resource.getPlayProvenance().irUploadEligible()
 				&& (resource.getCourseBMSModels() == null || resource.isCourseIrUploadEligible())
 				&& score.shouldSend(policy);
@@ -555,7 +588,9 @@ public class MusicResult extends AbstractResult {
 		ScoreData score = getNewScore();
 		ScoreData previous = oldscore;
 		FloatArray[] gauges = resource.getGauge();
-		int gauge = resource.getGrooveGauge().getType();
+		int gauge = resource.getGrooveGauge() != null
+				? resource.getGrooveGauge().getType()
+				: (score != null ? score.getGauge() : -1);
 		boolean completed = true;
 		if (!resource.getPrimaryScoringSelection().isStandard()) {
 			var standard = resource.getAlternateResultScores().stream()
@@ -571,15 +606,75 @@ public class MusicResult extends AbstractResult {
 			completed = standard.completed();
 		}
 		if (score == null || isBattleResult()) return null;
-		FloatArray history = gauges != null && gauge >= 0 && gauge < gauges.length ? gauges[gauge] : null;
 		return new IRScoreSelection(score, previous != null ? previous : new ScoreData(),
-				completed && history != null && history.size > 0 && history.peek() > 0);
+				isCompletedSelection(completed, gauges, gauge));
+	}
+
+	/**
+	 * Collects up to one real, chart-verified score per scoring rule for opt-in multi-rule IR connections.
+	 * Never fabricates or infers one rule's score from another.
+	 */
+	List<RuleIRScoreSelection> selectMultiRuleIRScores() {
+		if (resource == null || isBattleResult()) {
+			return List.of();
+		}
+		final BMSModel model = resource.getBMSModel();
+		final String modelSha = model != null ? model.getSHA256() : null;
+		if (modelSha == null || modelSha.isEmpty()) {
+			return List.of();
+		}
+
+		final Map<SecondaryScoringRule, IRScoreSelection> selected = new LinkedHashMap<>();
+
+		final ScoreData primaryScore = getNewScore();
+		final SecondaryScoringRule primaryRule = resource.getPrimaryScoringSelection().effective();
+		if (primaryScore != null
+				&& primaryRule != null
+				&& Objects.equals(primaryScore.getSha256(), modelSha)
+				&& matchesRule(primaryRule, primaryScore)) {
+			final ScoreData previous = oldscore != null ? oldscore : new ScoreData();
+			final FloatArray[] gauges = resource.getGauge();
+			final int gauge = resource.getGrooveGauge() != null
+					? resource.getGrooveGauge().getType() : primaryScore.getGauge();
+			selected.put(primaryRule, new IRScoreSelection(
+					primaryScore, previous, isCompletedSelection(true, gauges, gauge)));
+		}
+
+		for (var candidate : resource.getAlternateResultScores()) {
+			if (candidate == null || candidate.score() == null) {
+				continue;
+			}
+			final SecondaryScoringRule rule = SecondaryScoringRule.byId(candidate.ruleId());
+			if (rule == null || selected.containsKey(rule)) {
+				continue;
+			}
+			final ScoreData score = candidate.score();
+			if (!Objects.equals(score.getSha256(), modelSha) || !matchesRule(rule, score)) {
+				continue;
+			}
+			final ScoreData previous = candidate.previousBest() != null ? candidate.previousBest() : new ScoreData();
+			final FloatArray[] gauges = candidate.gaugeHistory() != null ? candidate.gaugeHistory().values() : null;
+			final int gauge = candidate.gaugeHistory() != null && candidate.gaugeHistory().gauge() != null
+					? candidate.gaugeHistory().gauge().getType() : score.getGauge();
+			selected.put(rule, new IRScoreSelection(
+					score, previous, isCompletedSelection(candidate.completed(), gauges, gauge)));
+		}
+
+		if (selected.isEmpty()) {
+			return List.of();
+		}
+		final List<RuleIRScoreSelection> results = new ArrayList<>(selected.size());
+		for (var entry : selected.entrySet()) {
+			results.add(new RuleIRScoreSelection(entry.getKey(), entry.getValue()));
+		}
+		return List.copyOf(results);
 	}
 	
 	public void prepare() {
 		state = STATE_OFFLINE;
 		final ScoreData newscore = getNewScore();
 		final IRScoreSelection irScore = selectIRScore();
+		final List<RuleIRScoreSelection> multiRuleScores = selectMultiRuleIRScores();
 
 		final IRStatus[] ir = main.getIRStatus();
 		if ((ir == null || ir.length == 0) && hasLocalOfflineRanking()) {
@@ -593,7 +688,10 @@ public class MusicResult extends AbstractResult {
 		}
 		// TODO スコアハッシュがあり、有効期限が切れていないものを送信する？
 		final ModPlayIsolationPolicy activeIso = getModPlayIsolationPolicy();
-		final boolean canEnqueueIr = resource.getPlayMode().mode == BMSPlayerMode.Mode.PLAY && irScore != null
+		final boolean playModeEligible = resource.getPlayMode() != null
+				&& resource.getPlayMode().mode == BMSPlayerMode.Mode.PLAY;
+		final boolean canEnqueueIr = playModeEligible
+				&& (irScore != null || !multiRuleScores.isEmpty())
 				&& (!activeIso.active() || activeIso.allowsEligibleHumanIrUpload());
 		if (ir != null && ir.length > 0 && (canEnqueueIr || !irSendStatus.isEmpty())) {
 			state = STATE_IR_PROCESSING;
@@ -615,47 +713,66 @@ public class MusicResult extends AbstractResult {
 					final String activeAttemptKey = main.getModRuntime().isModEnabled(activeIso.ownerModId())
 							? main.getLastPlayIsolationPolicy().attemptKey()
 							: "";
-					final ModSingleSongIrGate.SubmissionRequest req = new ModSingleSongIrGate.SubmissionRequest(
-							activeIso.ownerModId(),
-							activeIso.attemptKey(),
-							activeAttemptKey,
-							localHuman,
-							!localHuman,
-							false,
-							resource.getPlayMode().mode,
-							exitedEarly,
-							judgeSucceeded,
-							resource.getScoringEligibility(SecondaryScoringRule.BEATORAJA).updateScore(),
-							resource.getPlayProvenance(),
-							activeIso.expectedChartKey(),
-							modelSha,
-							modelMd5,
-							SecondaryScoringRule.BEATORAJA.id(),
-							irScore.score(),
-							irScore.previousBest(),
-							irScore.completed(),
-							activeIso.allowsEligibleHumanIrUpload());
+					final boolean courseIrEligible = resource.getCourseBMSModels() == null || resource.isCourseIrUploadEligible();
 					for (int i = 0; i < ir.length; i++) {
 						final IRStatus irc = ir[i];
+						if (irc == null) {
+							continue;
+						}
 						final String destId = (irc.config != null && irc.config.getIrname() != null && !irc.config.getIrname().isBlank())
 								? irc.config.getIrname() : ("ir_" + i);
 						final boolean enabled = irc.connection != null && irc.config != null;
 						final ModSingleSongIrGate.DestinationSpec spec = new ModSingleSongIrGate.DestinationSpec(
 								destId, enabled, irc.config != null ? irc.config.getIrsend() : -1);
-						final ModSingleSongIrGate.SubmissionOutcome reserved = gate.reserveForAsyncSend(req, spec);
-						if (reserved.status() == ModSingleSongIrGate.UploadStatus.PENDING && irc.connection != null) {
-							irSendStatus.add(new IRSendStatus(
-									irc.connection,
-									resultChart,
-									irScore.score().copy(),
-									() -> gate.markAsyncAcknowledged(req, destId),
-									unknown -> gate.markAsyncFailed(req, destId, unknown)));
+						final List<RuleIRScoreSelection> targets = safeSupportsMultiRule(irc.connection)
+								? multiRuleScores
+								: (irScore != null
+										? List.of(new RuleIRScoreSelection(SecondaryScoringRule.BEATORAJA, irScore))
+										: List.of());
+						for (RuleIRScoreSelection entry : targets) {
+							final ModSingleSongIrGate.SubmissionRequest req = new ModSingleSongIrGate.SubmissionRequest(
+									activeIso.ownerModId(),
+									activeIso.attemptKey(),
+									activeAttemptKey,
+									localHuman,
+									!localHuman,
+									false,
+									resource.getPlayMode().mode,
+									exitedEarly,
+									judgeSucceeded,
+									courseIrEligible && resource.getScoringEligibility(entry.rule()).updateScore(),
+									resource.getPlayProvenance(),
+									activeIso.expectedChartKey(),
+									modelSha,
+									modelMd5,
+									entry.rule().id(),
+									entry.selection().score(),
+									entry.selection().previousBest(),
+									entry.selection().completed(),
+									activeIso.allowsEligibleHumanIrUpload());
+							final ModSingleSongIrGate.SubmissionOutcome reserved = gate.reserveForAsyncSend(req, spec);
+							if (reserved.status() == ModSingleSongIrGate.UploadStatus.PENDING && irc.connection != null) {
+								irSendStatus.add(new IRSendStatus(
+										irc.connection,
+										resultChart,
+										entry.selection().score().copy(),
+										() -> gate.markAsyncAcknowledged(req, destId),
+										unknown -> gate.markAsyncFailed(req, destId, unknown)));
+							}
 						}
 					}
 				} else {
 					for (IRStatus irc : ir) {
-						boolean send = shouldSendIRScore(irScore, irc.config.getIrsend());
-						if (send) {
+						if (irc == null || irc.connection == null || irc.config == null) {
+							continue;
+						}
+						if (safeSupportsMultiRule(irc.connection)) {
+							for (RuleIRScoreSelection entry : multiRuleScores) {
+								if (shouldSendIRScoreForRule(entry.rule(), entry.selection(), irc.config.getIrsend())) {
+									irSendStatus.add(new IRSendStatus(irc.connection, resultChart, entry.selection().score().copy()));
+								}
+							}
+						} else if (shouldSendIRScore(irScore, irc.config.getIrsend())) {
 							irSendStatus.add(new IRSendStatus(irc.connection, resultChart, irScore.score().copy()));
 						}
 					}
@@ -698,8 +815,11 @@ public class MusicResult extends AbstractResult {
 							try {
 								IRResponse<bms.player.beatoraja.ir.IRScoreData[]> response = primaryIr.connection.getPlayData(null, resultChart);
 								if (response != null && response.isSucceeded()) {
-									ranking.updateScore(primaryIr.player, main.getRivalDataAccessor(), response.getData(),
-											irScore.score().getExscore() > irScore.previousBest().getExscore() ? irScore.score() : irScore.previousBest());
+									final ScoreData rankingLocalScore = irScore != null
+											? (irScore.score().getExscore() > irScore.previousBest().getExscore()
+													? irScore.score() : irScore.previousBest())
+											: null;
+									ranking.updateScore(primaryIr.player, main.getRivalDataAccessor(), response.getData(), rankingLocalScore);
 									rankingOffset = ranking.getRank() > 10 ? ranking.getRank() - 5 : 0;
 									Logger.getGlobal().info("IRからのスコア取得成功 : " + response.getMessage());
 								} else {

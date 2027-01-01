@@ -637,7 +637,8 @@ val regressionClasses = listOf(
     "bms.player.beatoraja.menu.Phase7JOfflineRivalAndFloatingTest",
     "bms.player.beatoraja.menu.Phase7KKeyConfigArenaTest",
     "bms.player.beatoraja.mod.HostModRuntimeSpiTest",
-    "bms.player.beatoraja.mod.HostModPlayIsolationIntegrationTest"
+    "bms.player.beatoraja.mod.HostModPlayIsolationIntegrationTest",
+    "bms.player.beatoraja.ir.DualRuleIrAndClientNameTest"
 )
 val regressionTasks = regressionClasses.map { className ->
     tasks.register<JavaExec>("regression${className.substringAfterLast('.')}") {

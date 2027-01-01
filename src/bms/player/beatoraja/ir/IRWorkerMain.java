@@ -40,6 +40,7 @@ public final class IRWorkerMain {
 					Metadata metadata = new Metadata();
 					metadata.name = name;
 					metadata.home = IRWorkerDiscovery.getHomeURL(name);
+					metadata.supportsMultiRulePlayData = IRWorkerDiscovery.supportsMultiRulePlayData(name);
 					return metadata;
 				}).toArray(Metadata[]::new);
 				writer.write(json.toJson(discovery));

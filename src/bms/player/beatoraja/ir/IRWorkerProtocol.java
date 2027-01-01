@@ -37,10 +37,11 @@ final class IRWorkerProtocol {
 	private IRWorkerProtocol() {
 	}
 
-	/** Only strings cross the discovery boundary; no plugin Class or instance enters the parent JVM. */
+	/** Only metadata primitives cross the discovery boundary; no plugin Class or instance enters the parent JVM. */
 	static class Metadata {
 		public String name;
 		public String home;
+		public boolean supportsMultiRulePlayData;
 	}
 
 	static class Discovery {

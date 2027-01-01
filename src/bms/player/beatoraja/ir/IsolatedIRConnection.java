@@ -27,6 +27,7 @@ import com.badlogic.gdx.utils.JsonWriter.OutputType;
 public class IsolatedIRConnection implements IRConnection, AutoCloseable {
 
 	private final String irName;
+	private final boolean supportsMultiRulePlayData;
 	private final Json json = createJson();
 	private final long timeoutMillis;
 	private final WorkerFactory workerFactory;
@@ -38,13 +39,27 @@ public class IsolatedIRConnection implements IRConnection, AutoCloseable {
 	private int generation;
 
 	public IsolatedIRConnection(String irName) {
-		this(irName, 30_000, () -> IRProcessSupport.startWorker(irName));
+		this(irName, IRConnectionManager.supportsMultiRulePlayData(irName));
+	}
+
+	IsolatedIRConnection(String irName, boolean supportsMultiRulePlayData) {
+		this(irName, 30_000, () -> IRProcessSupport.startWorker(irName), supportsMultiRulePlayData);
 	}
 
 	IsolatedIRConnection(String irName, long timeoutMillis, WorkerFactory workerFactory) {
+		this(irName, timeoutMillis, workerFactory, false);
+	}
+
+	IsolatedIRConnection(String irName, long timeoutMillis, WorkerFactory workerFactory, boolean supportsMultiRulePlayData) {
 		this.irName = irName;
 		this.timeoutMillis = Math.max(1, timeoutMillis);
 		this.workerFactory = workerFactory;
+		this.supportsMultiRulePlayData = supportsMultiRulePlayData;
+	}
+
+	@Override
+	public boolean supportsMultiRulePlayData() {
+		return supportsMultiRulePlayData;
 	}
 
 	@FunctionalInterface

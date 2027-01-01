@@ -208,4 +208,36 @@ final class IRWorkerDiscovery {
 		return irClass != null ? getStaticString(irClass, "HOME") : null;
 	}
 
+	/**
+	 * Discovers whether an IR plugin explicitly opts into multi-rule single-song uploads.
+	 * Legacy plugins that inherit the default {@link IRConnection#supportsMultiRulePlayData()}
+	 * are never instantiated during metadata discovery.
+	 */
+	public static boolean supportsMultiRulePlayData(String name) {
+		Class<IRConnection> irClass = getIRConnectionClass(name);
+		return irClass != null && supportsMultiRulePlayData(irClass);
+	}
+
+	static boolean supportsMultiRulePlayData(Class<? extends IRConnection> irClass) {
+		if (irClass == null) {
+			return false;
+		}
+		try {
+			Method method = irClass.getMethod("supportsMultiRulePlayData");
+			if (method.getDeclaringClass() == IRConnection.class
+					|| Modifier.isStatic(method.getModifiers())
+					|| method.getReturnType() != boolean.class) {
+				return false;
+			}
+			IRConnection instance = irClass.getDeclaredConstructor().newInstance();
+			try {
+				return instance.supportsMultiRulePlayData();
+			} finally {
+				IRConnectionManager.close(instance);
+			}
+		} catch (Throwable ignored) {
+			return false;
+		}
+	}
+
 }

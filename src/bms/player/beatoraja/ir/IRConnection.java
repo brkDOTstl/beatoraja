@@ -150,4 +150,17 @@ public interface IRConnection {
 		return new SimpleIRResponse<>(false, "Not supported", new String[0]);
 	}
 
+	/**
+	 * Returns whether this IR connection explicitly supports receiving independent
+	 * single-song play data submissions for multiple scoring rules (for example,
+	 * both beatoraja and LunaticRave2) from the same play.
+	 * <p>
+	 * Legacy IR plugins inherit {@code false}, preserving single-rule standard
+	 * beatoraja uploads without requiring recompilation.
+	 * </p>
+	 */
+	public default boolean supportsMultiRulePlayData() {
+		return false;
+	}
+
 }

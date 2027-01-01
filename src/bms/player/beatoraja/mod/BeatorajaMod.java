@@ -42,6 +42,18 @@ public interface BeatorajaMod {
 		return null;
 	}
 
+	/**
+	 * Optional case-insensitive substrings identifying legacy {@code -javaagent} JARs that conflict
+	 * with this native SPI mod (e.g. {@code List.of("songrequest")}).
+	 * <p>
+	 * When a matching {@code -javaagent} is already attached to the JVM and {@link #id()} is NOT listed
+	 * in {@code -Dbeatoraja.mod.native}, {@link ModRuntime} declines to enable this mod fail-closed
+	 * and records a diagnostic message instead of allowing dual activation.
+	 */
+	default List<String> conflictingJavaAgentTokens() {
+		return List.of();
+	}
+
 	/** Invoked once after the mod JAR is discovered and instantiated. */
 	default void onLoad(ModHostContext host) {
 	}
@@ -54,7 +66,15 @@ public interface BeatorajaMod {
 	default void onDisable() {
 	}
 
-	/** Invoked on host shutdown or explicit mod unload (must close all resources/sockets). */
+	/**
+	 * Invoked at most once during host shutdown ({@code MainController.dispose()} / {@code ModRuntime.close()})
+	 * after {@link #onDisable()} (if enabled) and immediately before {@link #onUnload()}.
+	 * Not called on runtime disable toggles or explicit single-mod unloads.
+	 */
+	default void onDispose() {
+	}
+
+	/** Invoked at most once on host shutdown (after {@link #onDispose()}) or explicit mod unload. */
 	default void onUnload() {
 	}
 }

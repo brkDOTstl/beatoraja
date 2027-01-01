@@ -112,7 +112,12 @@ public final class MainController {
 			boolean completed) {
 	}
 
+	private static final java.util.concurrent.atomic.AtomicLong PLAY_ATTEMPT_SEQ = new java.util.concurrent.atomic.AtomicLong(0L);
 	private final ModRuntime modRuntime = new ModRuntime();
+	private volatile long currentPlayAttemptId = 0L;
+	private volatile Thread renderThread;
+	private volatile boolean pendingModSongDbUpdate;
+	private volatile boolean pendingModTablesReload;
 	private volatile ModPlayIsolationPolicy lastPlayIsolationPolicy = ModPlayIsolationPolicy.NONE;
 	private volatile ModPlayOutcomeSummary lastPlayOutcomeSummary;
 	private PlaySkin cachedMetricsPlaySkin;
@@ -520,7 +525,18 @@ public final class MainController {
 		return modRuntime;
 	}
 
+	public long beginNewPlayAttempt() {
+		final long next = PLAY_ATTEMPT_SEQ.incrementAndGet();
+		currentPlayAttemptId = next;
+		return next;
+	}
+
+	public long getCurrentPlayAttemptId() {
+		return currentPlayAttemptId;
+	}
+
 	public ModPlayIsolationPolicy resolvePlayIsolationPolicy() {
+		beginNewPlayAttempt();
 		final ModPlayIsolationPolicy policy = modRuntime != null
 				? modRuntime.getActivePlayIsolationPolicy()
 				: ModPlayIsolationPolicy.NONE;
@@ -1180,6 +1196,8 @@ public final class MainController {
 		inGameMenuController = getInGameMenuController();
 		hotkeyMenuController = getHotkeyMenuController();
 		modRuntime.attachHost(createModHostContext());
+		modRuntime.attachSelector(selector);
+		renderThread = Thread.currentThread();
 		modRuntime.setTextPromptVisibilityListener(() -> {
 			if (input != null) {
 				input.setOverlayInput(modRuntime.isShortTextInputActive());
@@ -1631,14 +1649,31 @@ public final class MainController {
                 }
             }
 
+			renderThread = Thread.currentThread();
 			if (updateTable != null && !updateTable.isAlive()) {
 				updateTable = null;
 				barsOutdated = true;
+				pendingModTablesReload = true;
 			}
 			// 選曲バーの作り直しは時間がかかるので、選曲画面に戻るまで待つ。 / Rebuilding the bars is slow; not during play.
 			if (barsOutdated && current == selector) {
 				barsOutdated = false;
 				selector.getBarManager().updateBar();
+				if (pendingModTablesReload) {
+					pendingModTablesReload = false;
+					if (modRuntime != null) {
+						modRuntime.dispatchTablesReloaded(selector.getBarManager().getTableDataList());
+					}
+				}
+			}
+			if (pendingModSongDbUpdate && !disposing) {
+				pendingModSongDbUpdate = false;
+				if (modRuntime != null) {
+					modRuntime.dispatchSongDatabaseUpdated();
+				}
+			}
+			if (current == selector && modRuntime != null && !selector.isAnyModSelectModeActive()) {
+				modRuntime.flushPendingRootFolderChanges(selector, true);
 			}
 			updateSongMessage();
 			updateResourceMessage();
@@ -2312,6 +2347,7 @@ public final class MainController {
 	/** 更新スレッドから呼ばれる */
 	private void songUpdateFinished(SongUpdateTask task, boolean completed) {
 		barsOutdated = true;
+		pendingModSongDbUpdate = true;
 		if (completed && !disposing && !dbShutdown.isDisposing()) {
 			startResourceBackfill();
 		}
@@ -2695,6 +2731,166 @@ public final class MainController {
 			@Override
 			public void cancelShortTextInput(String modId) {
 				modRuntime.cancelShortTextInput(modId);
+			}
+
+			@Override
+			public String getModApiVersion() {
+				return bms.player.beatoraja.mod.ModApiVersion.CURRENT;
+			}
+
+			@Override
+			public java.util.Set<String> getHostCapabilities() {
+				return bms.player.beatoraja.mod.ModApiVersion.HOST_CAPABILITIES;
+			}
+
+			@Override
+			public bms.player.beatoraja.mod.ModHostInfo getHostInfo() {
+				final String[] rootsArr = config != null ? config.getBmsroot() : null;
+				final java.util.List<String> roots = rootsArr != null
+						? java.util.Arrays.stream(rootsArr).filter(java.util.Objects::nonNull).toList()
+						: java.util.List.of();
+				return new bms.player.beatoraja.mod.ModHostInfo(
+						bms.player.beatoraja.mod.ModApiVersion.CURRENT,
+						bms.player.beatoraja.mod.ModApiVersion.HOST_CAPABILITIES,
+						"beatoraja-e",
+						config != null ? config.getPlayername() : "",
+						config != null ? config.getSongpath() : "",
+						config != null ? config.getTablepath() : "",
+						config != null ? config.getSkinpath() : "",
+						roots,
+						ModJarLoader.resolveModsDirectory());
+			}
+
+			@Override
+			public boolean isModEnabled(String modId) {
+				return modRuntime.isModEnabled(modId);
+			}
+
+			@Override
+			public long getModEnableGeneration(String modId) {
+				return modRuntime.getModEnableGeneration(modId);
+			}
+
+			@Override
+			public void postToRenderThread(String modId, long expectedGeneration, Runnable task) {
+				modRuntime.postToRenderThread(modId, expectedGeneration, task);
+			}
+
+			@Override
+			public boolean putRootSongFolder(String modId, String folderKey, String title, java.util.List<SongData> orderedSongs) {
+				if (modId == null || modId.isBlank() || folderKey == null || folderKey.isBlank()
+						|| !modRuntime.isModEnabled(modId)) {
+					return false;
+				}
+				final java.util.List<SongData> snapshot = orderedSongs == null ? java.util.List.of() : java.util.List.copyOf(orderedSongs);
+				final Thread rt = renderThread;
+				if (rt != null && Thread.currentThread() != rt) {
+					final long gen = modRuntime.getModEnableGeneration(modId);
+					if (gen <= 0L) {
+						return false;
+					}
+					modRuntime.postToRenderThread(modId, gen, () -> modRuntime.putRootSongFolder(
+							modId, folderKey, selector, current == selector, title, snapshot));
+					return true;
+				}
+				return modRuntime.putRootSongFolder(modId, folderKey, selector, current == selector, title, snapshot);
+			}
+
+			@Override
+			public boolean putRootDirectoryBar(String modId, String folderKey, bms.player.beatoraja.select.bar.Bar bar) {
+				if (modId == null || modId.isBlank() || folderKey == null || folderKey.isBlank()
+						|| !modRuntime.isModEnabled(modId)) {
+					return false;
+				}
+				final Thread rt = renderThread;
+				if (rt != null && Thread.currentThread() != rt) {
+					final long gen = modRuntime.getModEnableGeneration(modId);
+					if (gen <= 0L) {
+						return false;
+					}
+					modRuntime.postToRenderThread(modId, gen, () -> modRuntime.putRootDirectoryBar(
+							modId, folderKey, selector, current == selector, bar));
+					return true;
+				}
+				return modRuntime.putRootDirectoryBar(modId, folderKey, selector, current == selector, bar);
+			}
+
+			@Override
+			public boolean removeRootDirectoryBar(String modId, String folderKey) {
+				if (modId == null || modId.isBlank() || folderKey == null || folderKey.isBlank()) {
+					return false;
+				}
+				final Thread rt = renderThread;
+				if (rt != null && Thread.currentThread() != rt) {
+					final long gen = modRuntime.getModEnableGeneration(modId);
+					if (gen <= 0L) {
+						return false;
+					}
+					modRuntime.postToRenderThread(modId, gen, () -> modRuntime.removeRootDirectoryBar(
+							modId, folderKey, selector, current == selector));
+					return true;
+				}
+				return modRuntime.removeRootDirectoryBar(modId, folderKey, selector, current == selector);
+			}
+
+			@Override
+			public int clearRootDirectoryBars(String modId) {
+				if (modId == null || modId.isBlank()) {
+					return 0;
+				}
+				final Thread rt = renderThread;
+				if (rt != null && Thread.currentThread() != rt) {
+					final long gen = modRuntime.getModEnableGeneration(modId);
+					if (gen <= 0L) {
+						return 0;
+					}
+					modRuntime.postToRenderThread(modId, gen, () -> modRuntime.clearRootDirectoryBars(
+							modId, selector, current == selector));
+					return 1;
+				}
+				return modRuntime.clearRootDirectoryBars(modId, selector, current == selector);
+			}
+
+			@Override
+			public java.util.List<SongData> findSongsByHashes(java.util.List<String> hashes) {
+				return ModRuntime.findSongsByHashes(MainController.this.getSongDatabase(), hashes);
+			}
+
+			@Override
+			public bms.player.beatoraja.select.bar.Bar getSelectedBar() {
+				return selector != null ? selector.getSelectedBar() : null;
+			}
+
+			@Override
+			public SongData getSelectedSong() {
+				final bms.player.beatoraja.select.bar.Bar selected = selector != null ? selector.getSelectedBar() : null;
+				return selected instanceof bms.player.beatoraja.select.bar.SongBar sb ? sb.getSongData() : null;
+			}
+
+			@Override
+			public SongData getActivePlaySong() {
+				return resource != null ? resource.getSongdata() : null;
+			}
+
+			@Override
+			public Path getModDataDirectory(String modId) {
+				return ModRuntime.resolveModDataDirectory(ModJarLoader.resolveModsDirectory(), modId);
+			}
+
+			@Override
+			public java.util.List<String> getJvmJavaAgentJarNames() {
+				return modRuntime.getConfiguredJvmJavaAgentJarNames();
+			}
+
+			@Override
+			public boolean hasJvmJavaAgentMatching(String token) {
+				return modRuntime.hasConfiguredJvmJavaAgentMatching(token);
+			}
+
+			@Override
+			public java.util.Set<String> getNativeOverrideModIds() {
+				return bms.player.beatoraja.mod.ModApiVersion.parseNativeOverrideModIds(
+						System.getProperty(bms.player.beatoraja.mod.ModApiVersion.NATIVE_MODS_PROPERTY));
 			}
 		};
 	}

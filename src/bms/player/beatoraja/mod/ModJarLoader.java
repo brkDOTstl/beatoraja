@@ -13,6 +13,8 @@ import java.util.List;
 import java.util.Locale;
 import java.util.ServiceConfigurationError;
 import java.util.ServiceLoader;
+import java.util.jar.JarFile;
+import java.util.jar.Manifest;
 import java.util.logging.Logger;
 
 /**
@@ -119,6 +121,16 @@ public final class ModJarLoader {
 		}
 		URLClassLoader loader = null;
 		try {
+			final ModApiVersion.CompatibilityResult compat;
+			try (JarFile jf = new JarFile(jarPath.toFile())) {
+				final Manifest manifest = jf.getManifest();
+				compat = ModApiVersion.checkManifestCompatibility(
+						manifest != null ? manifest.getMainAttributes() : null);
+			}
+			if (!compat.compatible()) {
+				LOG.warning("Rejected incompatible mod JAR " + jarPath.getFileName() + ": " + compat.reason());
+				return new LoadedJar(jarPath, null, List.of(), compat.reason());
+			}
 			final URL url = jarPath.toUri().toURL();
 			loader = new URLClassLoader(new URL[]{url}, BeatorajaMod.class.getClassLoader());
 			final ServiceLoader<BeatorajaMod> services = ServiceLoader.load(BeatorajaMod.class, loader);

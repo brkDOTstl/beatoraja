@@ -113,6 +113,8 @@ public class BMSPlayer extends MainState {
     private boolean sessionCleared;
     private LaneRenderer battleLaneRenderer;
     private final ModPlayIsolationPolicy playIsolationPolicy;
+    private final long playAttemptId;
+    private boolean modStartNotified;
     private boolean modCompletionNotified;
     private long lastModTelemetryNs;
 
@@ -161,6 +163,7 @@ public class BMSPlayer extends MainState {
 		playtime = model.getLastTime() + TIME_MARGIN;
 		playRule = BMSPlayerRule.getBMSPlayerRule(model.getMode());
 		playIsolationPolicy = ModPlayIsolationPolicy.NONE;
+		playAttemptId = 0L;
 	}
 
 	public ModPlayIsolationPolicy getModPlayIsolationPolicy() {
@@ -268,6 +271,7 @@ public class BMSPlayer extends MainState {
 	public BMSPlayer(MainController main, PlayerResource resource) {
 		super(main, MainStateType.PLAY);
 		this.playIsolationPolicy = main != null ? main.resolvePlayIsolationPolicy() : ModPlayIsolationPolicy.NONE;
+		this.playAttemptId = main != null ? main.getCurrentPlayAttemptId() : 0L;
 		this.model = resource.getBMSModel();
 		BMSPlayerMode autoplay = resource.getPlayMode();
 		final PlayerConfig config = resource.getPlayerConfig();
@@ -1286,6 +1290,42 @@ public class BMSPlayer extends MainState {
 				getScoreDataProperty().updateLiveRivalScore(0);
 			}
 		}
+		notifyModPlayStartedOnce();
+	}
+
+	private void notifyModPlayStartedOnce() {
+		if (modStartNotified || main == null || main.getModRuntime() == null || !main.getModRuntime().hasEnabledMods()) {
+			return;
+		}
+		modStartNotified = true;
+		final ModPlayIsolationPolicy activeIso = getModPlayIsolationPolicy();
+		final bms.player.beatoraja.song.SongData song = resource != null ? resource.getSongdata() : null;
+		final String sha256 = (song != null && song.getSha256() != null && !song.getSha256().isEmpty())
+				? song.getSha256() : (model != null && model.getSHA256() != null ? model.getSHA256() : "");
+		final String md5 = (song != null && song.getMd5() != null && !song.getMd5().isEmpty())
+				? song.getMd5() : (model != null && model.getMD5() != null ? model.getMD5() : "");
+		final String fullTitle = song != null && song.getFullTitle() != null
+				? song.getFullTitle() : (model != null && model.getFullTitle() != null ? model.getFullTitle() : "");
+		final String fullArtist = song != null && song.getFullArtist() != null
+				? song.getFullArtist() : (model != null && model.getFullArtist() != null ? model.getFullArtist() : "");
+		final BMSPlayerMode.Mode mode = resource != null && resource.getPlayMode() != null
+				? resource.getPlayMode().mode : null;
+		final String ruleId = resource != null && resource.getPrimaryScoringSelection() != null
+				&& resource.getPrimaryScoringSelection().effective() != null
+				? resource.getPrimaryScoringSelection().effective().id() : "";
+		final boolean isCourse = resource != null && resource.getCourseBMSModels() != null;
+		main.getModRuntime().dispatchPlayStarted(this, new ModLifecycleListener.PlayStartEvent(
+				playAttemptId,
+				sha256,
+				md5,
+				fullTitle,
+				fullArtist,
+				mode,
+				ruleId,
+				isCourse,
+				activeIso.active(),
+				activeIso.ownerModId(),
+				battle2P != null));
 	}
 
 	@Override

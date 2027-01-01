@@ -1,5 +1,8 @@
 package bms.player.beatoraja.mod;
 
+import java.nio.file.Path;
+import java.util.List;
+import java.util.Set;
 import java.util.function.Consumer;
 
 import com.badlogic.gdx.graphics.Color;
@@ -130,5 +133,131 @@ public interface ModHostContext {
 	}
 
 	default void cancelShortTextInput(String modId) {
+	}
+
+	// ---- Mod API 1.1 additive default extensions (100% backward-compatible with 1.0 mods) ----
+
+	/** Returns the host's declared Mod API version string (e.g. {@code "1.1"}). */
+	default String getModApiVersion() {
+		return ModApiVersion.CURRENT;
+	}
+
+	/** Returns the immutable set of capability tokens supported by this host runtime. */
+	default Set<String> getHostCapabilities() {
+		return ModApiVersion.HOST_CAPABILITIES;
+	}
+
+	/**
+	 * Returns an immutable read-only snapshot of host version, capabilities, and filesystem paths
+	 * without exposing mutable host {@code Config} objects.
+	 */
+	default ModHostInfo getHostInfo() {
+		return null;
+	}
+
+	/** Returns {@code true} if {@code modId} is currently registered and enabled in the host runtime. */
+	default boolean isModEnabled(String modId) {
+		return false;
+	}
+
+	/**
+	 * Returns the monotonic enable generation for {@code modId} (0 when not enabled).
+	 * Mods running asynchronous background queries should capture this generation before starting work
+	 * and pass it to {@link #postToRenderThread(String, long, Runnable)} so stale callbacks from before
+	 * a disable -&gt; enable cycle are automatically dropped.
+	 */
+	default long getModEnableGeneration(String modId) {
+		return 0L;
+	}
+
+	/**
+	 * Generation-fenced variant of {@link #postToRenderThread(String, Runnable)}: the task is dropped
+	 * automatically if {@code modId} was disabled, unloaded, or re-enabled under a newer generation.
+	 */
+	default void postToRenderThread(String modId, long expectedGeneration, Runnable task) {
+		if (expectedGeneration > 0L && getModEnableGeneration(modId) == expectedGeneration) {
+			postToRenderThread(modId, task);
+		}
+	}
+
+	/**
+	 * Creates or updates a non-sortable dynamic root song folder owned by {@code (modId, folderKey)}
+	 * inside normal {@code MusicSelector} root browsing without stealing exclusive mod sessions.
+	 * Preserves exact {@code orderedSongs} order AND duplicate entries (e.g. {@code [A, B, A]}).
+	 * Passing {@code null} or an empty list removes the folder cleanly.
+	 */
+	default boolean putRootSongFolder(String modId, String folderKey, String title, List<SongData> orderedSongs) {
+		return false;
+	}
+
+	/**
+	 * Registers or replaces an arbitrary root folder {@link Bar} owned by {@code (modId, folderKey)}.
+	 * Passing {@code null} for {@code bar} removes the entry cleanly.
+	 */
+	default boolean putRootDirectoryBar(String modId, String folderKey, Bar bar) {
+		return false;
+	}
+
+	/** Removes the root folder owned by {@code (modId, folderKey)}, cleanly evicting dead stack entries. */
+	default boolean removeRootDirectoryBar(String modId, String folderKey) {
+		return false;
+	}
+
+	/** Removes all root folders owned by {@code modId} and returns the number removed. */
+	default int clearRootDirectoryBars(String modId) {
+		return 0;
+	}
+
+	/**
+	 * Performs a single batched read-only lookup for {@code hashes} (SHA-256 or MD5, case-insensitive)
+	 * and returns resolved {@link SongData} entries in the exact input order, preserving duplicates.
+	 */
+	default List<SongData> findSongsByHashes(List<String> hashes) {
+		return List.of();
+	}
+
+	/** Returns the currently focused {@link Bar} in {@code MusicSelector}, or {@code null}. Render-thread read-only. */
+	default Bar getSelectedBar() {
+		return null;
+	}
+
+	/** Returns the currently focused {@link SongData} in {@code MusicSelector}, or {@code null}. Render-thread read-only. */
+	default SongData getSelectedSong() {
+		return null;
+	}
+
+	/** Returns the {@link SongData} of the active play/decide/result resource, or {@code null}. */
+	default SongData getActivePlaySong() {
+		return null;
+	}
+
+	/**
+	 * Resolves a sandboxed per-mod data directory inside {@code mods/config/<normalized-id>},
+	 * rejecting path traversal, Windows case-alias collisions, reserved device names, and symlink escapes.
+	 * Returns {@code null} if {@code modId} is invalid or outside the sandbox.
+	 */
+	default Path getModDataDirectory(String modId) {
+		return null;
+	}
+
+	/**
+	 * Returns an immutable list of sanitized JAR filenames (basename only, with directory path and
+	 * {@code =options} stripped) for all {@code -javaagent:...} arguments passed to the current JVM.
+	 */
+	default List<String> getJvmJavaAgentJarNames() {
+		return ModRuntime.readJvmJavaAgentJarNames();
+	}
+
+	/**
+	 * Returns {@code true} if any JVM {@code -javaagent:...} JAR filename (basename only, excluding
+	 * directory paths and {@code =options}) contains {@code token} (case-insensitive).
+	 */
+	default boolean hasJvmJavaAgentMatching(String token) {
+		return ModRuntime.hasJvmJavaAgentMatching(token);
+	}
+
+	/** Returns the set of mod IDs explicitly designated as native-preferred via {@code -Dbeatoraja.mod.native}. */
+	default Set<String> getNativeOverrideModIds() {
+		return ModApiVersion.parseNativeOverrideModIds(System.getProperty(ModApiVersion.NATIVE_MODS_PROPERTY));
 	}
 }

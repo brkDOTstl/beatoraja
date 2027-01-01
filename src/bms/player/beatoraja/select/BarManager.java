@@ -78,8 +78,8 @@ public final class BarManager {
 	// jsonで定義したrandom bar (folder)
 	private List<RandomFolder> randomFolderList;
 
-	// システム側で挿入されるルートフォルダ
-	private final ObjectMap<String, Bar> appendFolders = new ObjectMap<String, Bar>();
+	// システム側で挿入されるルートフォルダ (OrderedMap extends ObjectMap for deterministic order + reflection compat)
+	private final com.badlogic.gdx.utils.OrderedMap<String, Bar> appendFolders = new com.badlogic.gdx.utils.OrderedMap<String, Bar>();
 	/**
 	 * 検索結果バー一覧
 	 */
@@ -707,7 +707,18 @@ public final class BarManager {
 			l.addAll(new FolderBar(select, null, "e2977170").getChildren());
 			l.add(courses);
 			l.addAll(favorites);
-			appendFolders.entries().forEach(e -> l.add(e.value));
+			final List<Bar> appendedSnapshot;
+			synchronized (this) {
+				appendedSnapshot = new ArrayList<>(appendFolders.size);
+				for (Bar value : appendFolders.values()) {
+					if (value != null) {
+						appendedSnapshot.add(value);
+					}
+				}
+			}
+			for (Bar appended : appendedSnapshot) {
+				l.add(appended);
+			}
 			l.addAll(tables);
 			l.addAll(commands);
 			l.addAll(search);
@@ -865,7 +876,9 @@ public final class BarManager {
 
 			Array<Bar> bars = new Array<Bar>();
 			boolean scoreFilteredRandom = false;
-			if (activeModFilter == null && select.main.getPlayerConfig().isRandomSelect()) {
+			if (activeModFilter == null
+					&& !(bar instanceof bms.player.beatoraja.mod.ModOrderedSongFolderBar)
+					&& select.main.getPlayerConfig().isRandomSelect()) {
 				try {
 					SongData[] baseTargets = Stream.of(newcurrentsongs)
 							.filter(songBar -> songBar instanceof SongBar sb && sb.getSongData() != null && sb.getSongData().getPath() != null)
@@ -1161,7 +1174,8 @@ public final class BarManager {
 				|| !initialLoader.isNonPixmapPhaseCompleted()) {
 			return false;
 		}
-		if (dir.size > 0 && dir.last() instanceof CommandBar) {
+		if (dir.size > 0 && (dir.last() instanceof CommandBar
+				|| dir.last() instanceof bms.player.beatoraja.mod.ModOrderedSongFolderBar)) {
 			return false;
 		}
 
@@ -1585,8 +1599,80 @@ public final class BarManager {
 	}
 
 	synchronized public void setAppendDirectoryBar(String key, Bar bar) {
-	    this.appendFolders.put(key, bar);
+		if (key == null) {
+			return;
+		}
+		if (bar == null) {
+			this.appendFolders.remove(key);
+		} else {
+			this.appendFolders.put(key, bar);
+		}
 		structureDirty = true;
+	}
+
+	synchronized public Bar removeAppendDirectoryBar(String key) {
+		if (key == null) {
+			return null;
+		}
+		final Bar removed = this.appendFolders.remove(key);
+		if (removed != null) {
+			structureDirty = true;
+		}
+		return removed;
+	}
+
+	synchronized public Bar getAppendDirectoryBar(String key) {
+		return key == null ? null : this.appendFolders.get(key);
+	}
+
+	public boolean isAtRootDirectory() {
+		return dir.size == 0;
+	}
+
+	public boolean isViewingDirectory(DirectoryBar target) {
+		return target != null && dir.size > 0 && dir.last() == target;
+	}
+
+	public boolean isInDirectorySubtree(DirectoryBar target) {
+		return target != null && dir.indexOf(target, true) != -1;
+	}
+
+	/**
+	 * Removes every stale reference to a deleted dynamic directory bar from {@code dir} and {@code sourcebars}.
+	 * Returns {@code true} if the currently open directory stack contained {@code removedBar} and was truncated.
+	 */
+	public boolean evictRemovedDirectoryBar(Bar removedBar) {
+		if (removedBar == null) {
+			return false;
+		}
+		boolean evictedFromActiveDir = false;
+		if (removedBar instanceof DirectoryBar removedDir) {
+			final int idx = dir.indexOf(removedDir, true);
+			if (idx != -1) {
+				evictedFromActiveDir = true;
+				while (dir.size > idx) {
+					dir.removeLast();
+					if (sourcebars.size > dir.size) {
+						sourcebars.removeLast();
+					}
+				}
+				while (sourcebars.size > dir.size) {
+					sourcebars.removeLast();
+				}
+				structureDirty = true;
+			}
+		}
+		final int sourceCount = sourcebars.size;
+		for (int i = 0; i < sourceCount; i++) {
+			final Bar entry = sourcebars.removeFirst();
+			if (entry == removedBar) {
+				sourcebars.addLast(null);
+				structureDirty = true;
+			} else {
+				sourcebars.addLast(entry);
+			}
+		}
+		return evictedFromActiveDir;
 	}
 
 	public static final class CommandFolder {

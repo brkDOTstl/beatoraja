@@ -169,7 +169,7 @@ public final class BarRenderer {
 					ba.value = ((SongBar) sd).existsSong() ? 0 : 4;
 				} else if (sd instanceof SearchWordBar) {
 					ba.value = 6;
-				} else if (sd instanceof CommandBar || sd instanceof ContainerBar) {
+				} else if (sd instanceof CommandBar || sd instanceof ContainerBar || sd instanceof DirectoryBar) {
 					ba.value = 5;
 				} else {
 					ba.value = -1;

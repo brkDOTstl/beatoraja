@@ -1,12 +1,22 @@
 package bms.player.beatoraja.mod;
 
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.util.Comparator;
 import java.util.Enumeration;
+import java.util.List;
+import java.util.jar.Attributes;
 import java.util.jar.JarEntry;
 import java.util.jar.JarFile;
+import java.util.jar.JarOutputStream;
+import java.util.jar.Manifest;
+
+import javax.tools.JavaCompiler;
+import javax.tools.ToolProvider;
 
 import com.badlogic.gdx.graphics.Color;
 
@@ -53,8 +63,18 @@ public final class HostModDropInJarTest {
 		}
 		assertTrue(!parentHasArena, "Parent JVM classpath MUST NOT contain ArenaMod (proving true child URLClassLoader drop-in)");
 
-		// 2) Core JAR audit: 0 Arena classes, 0 Arena SPI providers, 0 empty arena/ entries
+		// 2) Core JAR audit: 0 Arena classes, 0 Arena SPI providers, 0 empty arena/ entries,
+		//    AND exact Phase B MANIFEST.MF Beatoraja-Mod-Api-Version / Beatoraja-Mod-Capabilities match!
 		try (JarFile jf = new JarFile(coreJar)) {
+			final Manifest manifest = jf.getManifest();
+			assertTrue(manifest != null, "Core JAR must contain MANIFEST.MF");
+			final Attributes mainAttrs = manifest.getMainAttributes();
+			assertEq(ModApiVersion.CURRENT,
+					mainAttrs.getValue(ModApiVersion.MANIFEST_API_VERSION_HEADER),
+					"Core JAR Beatoraja-Mod-Api-Version must match ModApiVersion.CURRENT");
+			assertEq(ModApiVersion.hostCapabilitiesHeader(),
+					mainAttrs.getValue(ModApiVersion.MANIFEST_CAPABILITIES_HEADER),
+					"Core JAR Beatoraja-Mod-Capabilities must match ModApiVersion.hostCapabilitiesHeader()");
 			final Enumeration<JarEntry> entries = jf.entries();
 			while (entries.hasMoreElements()) {
 				final String name = entries.nextElement().getName();
@@ -112,6 +132,11 @@ public final class HostModDropInJarTest {
 			assertTrue(!cleanRuntime.hasEnabledMods(), "No enabled mods on clean restart");
 			assertTrue(cleanReg.findById("beatoraja.arena") == null, "Zero Arena entries when uninstalled");
 			cleanRuntime.close();
+
+			// 4) Phase B Manifest fail-closed compatibility matrix with real compiled external JARs:
+			//    valid 1.0 & 1.1 load; explicit blank / malformed / 2.0 / 0.9 / 1.2 / 1.10 rejected
+			//    BEFORE ServiceLoader instantiation (zero static init, zero Windows lock, good neighbor still loads).
+			verifyExternalManifestCompatibilityJars(tmpDir);
 		} finally {
 			try (var walk = Files.walk(tmpDir)) {
 				walk.sorted(Comparator.reverseOrder()).forEach(p -> {
@@ -119,7 +144,105 @@ public final class HostModDropInJarTest {
 				});
 			}
 		}
-		System.out.println("HostModDropInJarTest PASS (strict child URLClassLoader drop-in, 0 parent Arena, Windows unlock OK)");
+		System.out.println("HostModDropInJarTest PASS (strict child URLClassLoader drop-in, Manifest 1.1 fail-closed, 0 parent Arena, Windows unlock OK)");
+	}
+
+	private static void verifyExternalManifestCompatibilityJars(Path tmpRoot) throws Exception {
+		final JavaCompiler compiler = ToolProvider.getSystemJavaCompiler();
+		assertTrue(compiler != null, "JDK javac compiler required for external JAR compatibility test");
+
+		final Path workDir = Files.createTempDirectory(tmpRoot, "manifest-compat-");
+		final Path modsDir = Files.createDirectory(workDir.resolve("mods"));
+		final Path markerDir = Files.createDirectory(workDir.resolve("markers"));
+
+		// Build 2 compatible JARs (1.0 and 1.1) and 6 incompatible JARs (blank, malformed, 0.9, 2.0, 1.2, 1.10)
+		buildProbeModJar(compiler, workDir, modsDir.resolve("01-good-1_0.jar"), "ext.good10", "Good10Mod", "1.0", markerDir.resolve("good10.flag"));
+		buildProbeModJar(compiler, workDir, modsDir.resolve("02-good-1_1.jar"), "ext.good11", "Good11Mod", "1.1", markerDir.resolve("good11.flag"));
+		final Path badBlank = buildProbeModJar(compiler, workDir, modsDir.resolve("03-bad-blank.jar"), "ext.badblank", "BadBlankMod", "   ", markerDir.resolve("badblank.flag"));
+		final Path badMalformed = buildProbeModJar(compiler, workDir, modsDir.resolve("04-bad-malformed.jar"), "ext.badmal", "BadMalMod", "1.1.0", markerDir.resolve("badmal.flag"));
+		final Path badMajorOld = buildProbeModJar(compiler, workDir, modsDir.resolve("05-bad-0_9.jar"), "ext.bad09", "Bad09Mod", "0.9", markerDir.resolve("bad09.flag"));
+		final Path badMajorNew = buildProbeModJar(compiler, workDir, modsDir.resolve("06-bad-2_0.jar"), "ext.bad20", "Bad20Mod", "2.0", markerDir.resolve("bad20.flag"));
+		final Path badMinor12 = buildProbeModJar(compiler, workDir, modsDir.resolve("07-bad-1_2.jar"), "ext.bad12", "Bad12Mod", "1.2", markerDir.resolve("bad12.flag"));
+		final Path badMinor110 = buildProbeModJar(compiler, workDir, modsDir.resolve("08-bad-1_10.jar"), "ext.bad110", "Bad110Mod", "1.10", markerDir.resolve("bad110.flag"));
+
+		final ModMenuRegistry registry = new ModMenuRegistry();
+		final ModRuntime runtime = new ModRuntime();
+		runtime.attachHost(createHost(runtime, registry));
+
+		final int registered = runtime.loadFromDirectory(modsDir);
+		assertEq(2, registered, "Exactly the 2 compatible JARs (1.0 & 1.1) load despite 6 incompatible siblings");
+		assertTrue(runtime.isModEnabled("ext.good10"), "1.0 mod enabled");
+		assertTrue(runtime.isModEnabled("ext.good11"), "1.1 mod enabled");
+		assertTrue(Files.exists(markerDir.resolve("good10.flag")), "1.0 mod class loaded & initialized");
+		assertTrue(Files.exists(markerDir.resolve("good11.flag")), "1.1 mod class loaded & initialized");
+
+		// Prove ZERO static initializer ran for any rejected JAR
+		for (String badFlag : List.of("badblank.flag", "badmal.flag", "bad09.flag", "bad20.flag", "bad12.flag", "bad110.flag")) {
+			assertTrue(!Files.exists(markerDir.resolve(badFlag)), "Rejected JAR must NEVER run static init: " + badFlag);
+		}
+		// Prove read-only diagnostic error entries exist for rejected JARs
+		for (Path badJar : List.of(badBlank, badMalformed, badMajorOld, badMajorNew, badMinor12, badMinor110)) {
+			final String errId = "broken:" + badJar.getFileName();
+			final var errEntry = registry.findById(errId);
+			assertTrue(errEntry != null && errEntry.isReadOnlyError(), "Rejected JAR recorded fail-closed: " + errId);
+			// Prove ZERO Windows file lock even WHILE runtime is still open!
+			final Path moved = badJar.resolveSibling(badJar.getFileName() + ".unlocked");
+			Files.move(badJar, moved, StandardCopyOption.REPLACE_EXISTING);
+			Files.delete(moved);
+		}
+		runtime.close();
+	}
+
+	private static Path buildProbeModJar(
+			JavaCompiler compiler,
+			Path workDir,
+			Path targetJar,
+			String modId,
+			String className,
+			String manifestApiVersion,
+			Path initMarkerFile) throws Exception {
+		final Path srcDir = Files.createTempDirectory(workDir, "src-" + className + "-");
+		final Path classesDir = Files.createTempDirectory(workDir, "cls-" + className + "-");
+		final String pkg = "ext.probe." + className.toLowerCase(java.util.Locale.ROOT);
+		final Path pkgDir = Files.createDirectories(srcDir.resolve(pkg.replace('.', '/')));
+		final String escapedMarker = initMarkerFile.toAbsolutePath().toString().replace("\\", "\\\\");
+		final String src = "package " + pkg + ";\n"
+				+ "import java.nio.file.*;\n"
+				+ "import bms.player.beatoraja.mod.*;\n"
+				+ "public final class " + className + " implements BeatorajaMod {\n"
+				+ "  static {\n"
+				+ "    try { Files.writeString(Path.of(\"" + escapedMarker + "\"), \"init\"); } catch (Exception ignored) {}\n"
+				+ "  }\n"
+				+ "  @Override public String id() { return \"" + modId + "\"; }\n"
+				+ "  @Override public String name() { return \"" + className + "\"; }\n"
+				+ "  @Override public String version() { return \"1.0.0\"; }\n"
+				+ "}\n";
+		final Path javaFile = pkgDir.resolve(className + ".java");
+		Files.writeString(javaFile, src, StandardCharsets.UTF_8);
+
+		final ByteArrayOutputStream errBuf = new ByteArrayOutputStream();
+		final int rc = compiler.run(null, null, errBuf,
+				"-cp", System.getProperty("java.class.path"),
+				"-d", classesDir.toString(),
+				javaFile.toString());
+		assertEq(0, rc, "Compile probe mod " + className + " failed: " + errBuf.toString(StandardCharsets.UTF_8));
+
+		final Manifest mf = new Manifest();
+		mf.getMainAttributes().put(Attributes.Name.MANIFEST_VERSION, "1.0");
+		if (manifestApiVersion != null) {
+			mf.getMainAttributes().putValue(ModApiVersion.MANIFEST_API_VERSION_HEADER, manifestApiVersion);
+		}
+		try (JarOutputStream jos = new JarOutputStream(Files.newOutputStream(targetJar), mf)) {
+			final String entryPath = pkg.replace('.', '/') + "/" + className + ".class";
+			jos.putNextEntry(new JarEntry(entryPath));
+			jos.write(Files.readAllBytes(classesDir.resolve(entryPath)));
+			jos.closeEntry();
+
+			jos.putNextEntry(new JarEntry("META-INF/services/" + BeatorajaMod.class.getName()));
+			jos.write((pkg + "." + className + "\n").getBytes(StandardCharsets.UTF_8));
+			jos.closeEntry();
+		}
+		return targetJar;
 	}
 
 	private static ModHostContext createHost(ModRuntime runtime, ModMenuRegistry registry) {

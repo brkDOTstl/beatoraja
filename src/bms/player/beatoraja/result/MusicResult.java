@@ -103,6 +103,7 @@ public class MusicResult extends AbstractResult {
 	private RankingData localOfflineRanking;
 	private boolean localRankingLoadGate;
 	private ModPlayIsolationPolicy resultIsolationPolicy = ModPlayIsolationPolicy.NONE;
+	private boolean lastScoreSaved;
 
 	public MusicResult(MainController main) {
 		super(main, MainStateType.RESULT);
@@ -169,6 +170,7 @@ public class MusicResult extends AbstractResult {
 
 		saveReplayLog();
 		updateScoreDatabase();
+		notifyModResultSnapshotOnce();
 		// リプレイの自動保存。BATTLE は自己ベストと比べる条件が意味を持たず、通常のリプレイを上書きしうるので自動保存しない
 		// 自己ベストを読めなかったときも、良いリプレイを上書きしうるので自動保存しない
 		if (!getModPlayIsolationPolicy().isolatesReplayPersistence()
@@ -1109,6 +1111,7 @@ public class MusicResult extends AbstractResult {
 
 	private void updateScoreDatabase() {
 		unplayedCourseMinbpAdded = false;
+		lastScoreSaved = false;
 		resetResultScore();
 		ScoreData newscore = resource.getScoreData();
 		if (newscore == null) {
@@ -1166,6 +1169,7 @@ public class MusicResult extends AbstractResult {
 						}
 					}
 					if (!saved) noticeScoreNotSaved();
+					lastScoreSaved = saved;
 				}
 			}
 			return;
@@ -1299,11 +1303,83 @@ public class MusicResult extends AbstractResult {
 			} else if (!main.getPlayDataAccessor().tryWriteScoreData(resource.getScoreData(), resource.getBMSModel(),
 					resource.getPlayerConfig().getLnmode(), resource.isUpdateScore())) {
 				noticeScoreNotSaved();
+			} else {
+				lastScoreSaved = true;
 			}
 		} else if (resource.getPlayMode().mode != BMSPlayerMode.Mode.PLAY) {
 			Logger.getGlobal().info("プレイモードが" + resource.getPlayMode().mode.name() + "のため、スコア登録はされません");
 		}
 
+	}
+
+	private void notifyModResultSnapshotOnce() {
+		if (main == null || main.getModRuntime() == null || resource == null) {
+			return;
+		}
+		final long playId = main.getCurrentPlayAttemptId();
+		if (playId <= 0L) {
+			return;
+		}
+		final ModPlayIsolationPolicy activeIso = getModPlayIsolationPolicy();
+		final ScoreData primaryNew = getNewScore();
+		final ScoreData primaryOld = getOldScore();
+		final boolean hasScore = primaryNew != null;
+		final boolean hasOldScore = previousBestKnown && hasRealScoreRecord(primaryOld);
+		final SongData song = resource.getSongdata();
+		final BMSModel model = resource.getBMSModel();
+		final String sha256 = (song != null && song.getSha256() != null && !song.getSha256().isEmpty())
+				? song.getSha256() : (model != null && model.getSHA256() != null ? model.getSHA256() : "");
+		final String md5 = (song != null && song.getMd5() != null && !song.getMd5().isEmpty())
+				? song.getMd5() : (model != null && model.getMD5() != null ? model.getMD5() : "");
+		final String title = song != null && song.getTitle() != null
+				? song.getTitle() : (model != null && model.getTitle() != null ? model.getTitle() : "");
+		final String subtitle = song != null && song.getSubtitle() != null
+				? song.getSubtitle() : (model != null && model.getSubTitle() != null ? model.getSubTitle() : "");
+		final String artist = song != null && song.getArtist() != null
+				? song.getArtist() : (model != null && model.getArtist() != null ? model.getArtist() : "");
+		final String subartist = song != null && song.getSubartist() != null
+				? song.getSubartist() : (model != null && model.getSubArtist() != null ? model.getSubArtist() : "");
+		final String fullTitle = song != null && song.getFullTitle() != null
+				? song.getFullTitle() : (model != null && model.getFullTitle() != null ? model.getFullTitle() : title);
+		final String fullArtist = song != null && song.getFullArtist() != null
+				? song.getFullArtist() : (model != null && model.getFullArtist() != null ? model.getFullArtist() : artist);
+		final String ruleId = resource.getPrimaryScoringSelection() != null
+				&& resource.getPrimaryScoringSelection().effective() != null
+				? resource.getPrimaryScoringSelection().effective().id() : "";
+		final BMSPlayerMode.Mode playMode = resource.getPlayMode() != null ? resource.getPlayMode().mode : null;
+		final int notes = hasScore && primaryNew.getNotes() > 0
+				? primaryNew.getNotes()
+				: (model != null ? model.getTotalNotes() : 0);
+		final bms.player.beatoraja.mod.ModLifecycleListener.ResultSnapshotEvent event =
+				new bms.player.beatoraja.mod.ModLifecycleListener.ResultSnapshotEvent(
+						playId,
+						sha256,
+						md5,
+						fullTitle,
+						fullArtist,
+						title,
+						subtitle,
+						artist,
+						subartist,
+						hasScore,
+						hasOldScore,
+						previousBestKnown,
+						hasScore ? primaryNew.getClear() : 0,
+						hasOldScore ? primaryOld.getClear() : 0,
+						hasScore ? primaryNew.getMinbp() : -1,
+						hasOldScore ? primaryOld.getMinbp() : -1,
+						hasScore ? primaryNew.getExscore() : 0,
+						hasOldScore ? primaryOld.getExscore() : 0,
+						notes,
+						hasScore ? primaryNew.getCombo() : 0,
+						ruleId,
+						playMode,
+						resource.getCourseBMSModels() != null,
+						activeIso.active(),
+						activeIso.ownerModId(),
+						isBattleResult(),
+						lastScoreSaved);
+		main.getModRuntime().dispatchResultSnapshot(this, event);
 	}
 
 	public int getJudgeCount(int judge, boolean fast) {

@@ -231,8 +231,15 @@ tasks.named<JavaExec>("run") {
         systemProperty("beatoraja.memoryDiagnostics.settleMillis", it)
     }
 }
+val modApiVersion = "1.1"
+val modApiCapabilities = "anti-double-activation,isolated-play,lifecycle-events-v2,mod-api:1.1,result-snapshot-v1,root-song-folders,select-bar-session,select-filter-session,short-text-input,single-song-ir-gate"
+
 tasks.named<Jar>("jar") {
-    manifest.attributes("Main-Class" to application.mainClass.get())
+    manifest.attributes(
+        "Main-Class" to application.mainClass.get(),
+        "Beatoraja-Mod-Api-Version" to modApiVersion,
+        "Beatoraja-Mod-Capabilities" to modApiCapabilities
+    )
 }
 
 // Separate build tooling: neither ordinary distributions nor fatJar require test/.
@@ -341,7 +348,11 @@ val fatJar by tasks.registering(Jar::class) {
     from(prepareFatJarContent)
     from("LICENSE") { into("META-INF/beatoraja") }
     duplicatesStrategy = DuplicatesStrategy.FAIL
-    manifest.attributes("Main-Class" to application.mainClass.get())
+    manifest.attributes(
+        "Main-Class" to application.mainClass.get(),
+        "Beatoraja-Mod-Api-Version" to modApiVersion,
+        "Beatoraja-Mod-Capabilities" to modApiCapabilities
+    )
 }
 
 // The existing regression tests are standalone Java programs, not JUnit tests.
@@ -638,6 +649,7 @@ val regressionClasses = listOf(
     "bms.player.beatoraja.menu.Phase7JOfflineRivalAndFloatingTest",
     "bms.player.beatoraja.menu.Phase7KKeyConfigArenaTest",
     "bms.player.beatoraja.mod.HostModRuntimeSpiTest",
+    "bms.player.beatoraja.mod.HostModPhaseBSpiTest",
     "bms.player.beatoraja.mod.HostModPlayIsolationIntegrationTest",
     "bms.player.beatoraja.ir.DualRuleIrAndClientNameTest",
     "bms.player.beatoraja.CorePerfGcAndJfrTest",

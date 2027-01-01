@@ -1445,6 +1445,10 @@ public class MusicSelector extends MainState {
 		showNoteGraph = false;
 
 		final Bar current = manager.getSelected();
+		if (main != null && main.getModRuntime() != null && main.getModRuntime().hasEnabledMods()) {
+			main.getModRuntime().dispatchSelectBarChanged(
+					current, current instanceof SongBar sb ? sb.getSongData() : null);
+		}
 		if(main.getPrimaryIRStatus() != null) {
 			if(current instanceof SongBar && ((SongBar) current).existsSong()) {
 				currentir = main.getRankingDataCache().get(((SongBar) current).getSongData(), config.getLnmode());

@@ -279,12 +279,20 @@ public final class InGameMenuOverlay implements Disposable {
 		skinSettingsPanel = new SkinSettingsPanel(controller.getSkinSettingsController(), theme, () -> {
 			controller.handleBackAction();
 			rebuildIfNeeded(true);
-		}, controller::closeMenu);
+		}, this::closeSkinSettingsPanelAndMenu);
 		skinSettingsPanel.setNumericEditStateListener(this::onNumericEditStateChanged);
 		skinSettingsPanel.setScaleCallbacks(this::onSkinPanelLiveScale, this::onSkinPanelScaleCommitted);
 		Actor panel = skinSettingsPanel.getRootActor();
 		panel.setVisible(false);
 		stage.addActor(panel);
+	}
+
+	private void closeSkinSettingsPanelAndMenu() {
+		if (skinSettingsPanel != null) {
+			skinSettingsPanel.onPanelClosed();
+			skinSettingsPanel.getRootActor().setVisible(false);
+		}
+		controller.closeMenu();
 	}
 
 	private void applyActiveTheme(boolean light) {
@@ -295,8 +303,7 @@ public final class InGameMenuOverlay implements Disposable {
 		this.theme = next;
 		this.dim = theme.dimDrawable;
 		this.divider = theme.hairlineBg;
-		this.activeStrip = theme.round(5, theme.mode == MenuTheme.PaletteMode.LIGHT
-				? Color.valueOf("0862C222") : Color.valueOf("38BDF82A"));
+		this.activeStrip = theme.round(5, theme.cAccentSoft);
 		this.transparent = theme.transparentDrawable;
 		this.leaveRow = theme.leaveRow;
 		this.focusedRow = theme.focusRow;
@@ -658,6 +665,11 @@ public final class InGameMenuOverlay implements Disposable {
 		}
 		final InGameMenuState menuState = main.getInGameMenuState();
 		if (menuState == null || !menuState.isOpen()) {
+			final Actor skinActor = skinSettingsPanel.getRootActor();
+			if (skinActor != null && skinActor.isVisible()) {
+				skinSettingsPanel.onPanelClosed();
+				skinActor.setVisible(false);
+			}
 			return;
 		}
 		final int w = Gdx.graphics.getWidth();
@@ -845,6 +857,11 @@ public final class InGameMenuOverlay implements Disposable {
 	private void rebuildIfNeeded(boolean force) {
 		final InGameMenuState menuState = main.getInGameMenuState();
 		if (menuState == null || !menuState.isOpen()) {
+			final Actor skinActor = skinSettingsPanel.getRootActor();
+			if (skinActor != null && skinActor.isVisible()) {
+				skinSettingsPanel.onPanelClosed();
+				skinActor.setVisible(false);
+			}
 			return;
 		}
 		final MenuI18n.UiLanguage uiLanguage = controller.getEffectiveUiLanguage();
@@ -978,6 +995,7 @@ public final class InGameMenuOverlay implements Disposable {
 
 		final Actor skinActor = skinSettingsPanel.getRootActor();
 		if (key.draggable()) {
+			final boolean enteringDraggable = skinActor == null || !skinActor.isVisible();
 			MenuWidgets.cancelAllNumericEdits();
 			onNumericEditStateChanged(false);
 			MenuWidgets.resetSliderDrags();
@@ -995,16 +1013,22 @@ public final class InGameMenuOverlay implements Disposable {
 			lastKeyConfigOnlineMask = -1;
 			lastWarningSnapshot = null;
 			focusedScrollTarget = null;
-			skinSettingsPanel.rebuild();
-			skinSettingsPanel.clampToViewport(stage.getWidth(), stage.getHeight());
 			if (skinActor != null) {
 				skinActor.setVisible(true);
 				skinActor.toFront();
 			}
+			if (enteringDraggable) {
+				skinSettingsPanel.onPanelOpened();
+			}
+			skinSettingsPanel.rebuild();
+			skinSettingsPanel.clampToViewport(stage.getWidth(), stage.getHeight());
 			return;
 		}
 
-		if (skinActor != null) {
+		if (skinActor != null && skinActor.isVisible()) {
+			skinSettingsPanel.onPanelClosed();
+			skinActor.setVisible(false);
+		} else if (skinActor != null) {
 			skinActor.setVisible(false);
 		}
 		rebuildDualColumnShell(key, savedScrollY, focusChanged);
@@ -1179,36 +1203,40 @@ public final class InGameMenuOverlay implements Disposable {
 		final Table sidebar = new Table();
 		sidebar.setBackground(theme.sidebarBg);
 		sidebar.top().left();
-		sidebar.pad(compact ? 7f : 12f, compact ? 6f : 10f, compact ? 7f : 10f, compact ? 6f : 10f);
-		final float innerW = sidebarW - (compact ? 12f : 20f);
+		final float padY = shortScreen ? 6f : (compact ? 7f : 12f);
+		final float padX = compact ? 6f : 10f;
+		sidebar.pad(padY, padX, padY, padX);
+		final float innerW = sidebarW - padX * 2f;
 
 		// 1. Top Brand & Track Identity Card
 		final Table brandCard = new Table();
 		brandCard.setBackground(theme.subCardBg);
-		brandCard.pad(compact ? 6f : 9f, compact ? 7f : 10f, compact ? 6f : 9f, compact ? 7f : 10f);
+		final float bPadY = shortScreen ? 4f : (compact ? 6f : 9f);
+		final float bPadX = compact ? 7f : 10f;
+		brandCard.pad(bPadY, bPadX, bPadY, bPadX);
 		brandCard.left();
 
 		final Table kickerRow = new Table();
 		kickerRow.left();
 		final String brandKicker = compact
-				? "SCHALE"
-				: (theme.mode == MenuTheme.PaletteMode.LIGHT ? "SCHALE // ESC" : "SCHALE // NIGHT");
+				? "RICE // ESC"
+				: (theme.mode == MenuTheme.PaletteMode.LIGHT ? "RICE // PAPER" : "RICE // DARK");
 		kickerRow.add(truncate(brandKicker, theme.kicker)).growX().minWidth(0f).left();
 		final Image brandDot = new Image(theme.circle);
-		brandDot.setColor(theme.cYellowDot);
+		brandDot.setColor(theme.cTeal);
 		brandDot.setTouchable(Touchable.disabled);
-		kickerRow.add(brandDot).size(compact ? 6f : 8f).padLeft(4f).right();
+		kickerRow.add(brandDot).size(compact ? 5f : 6f).padLeft(4f).right();
 		brandCard.add(kickerRow).growX().minWidth(0f).row();
 
 		final Label trackLbl = truncate("beatoraja-e", theme.normal);
 		trackLbl.setAlignment(Align.left);
-		brandCard.add(trackLbl).growX().minWidth(0f).left().padTop(compact ? 2f : 4f).row();
+		brandCard.add(trackLbl).growX().minWidth(0f).left().padTop(shortScreen ? 1f : (compact ? 2f : 4f)).row();
 
 		final Label metaLbl = truncate("", theme.faint);
 		metaLbl.setAlignment(Align.left);
-		brandCard.add(metaLbl).growX().minWidth(0f).left().padTop(2f).row();
+		brandCard.add(metaLbl).growX().minWidth(0f).left().padTop(shortScreen ? 1f : 2f).row();
 
-		sidebar.add(brandCard).width(innerW).padBottom(shortScreen ? 6f : 10f).row();
+		sidebar.add(brandCard).width(innerW).padBottom(shortScreen ? 4f : 10f).row();
 
 		inPlaceUpdaters.add(() -> {
 			trackLbl.setText(resolveCurrentTrackTitle());
@@ -1223,14 +1251,15 @@ public final class InGameMenuOverlay implements Disposable {
 
 		final Image hDivTop = new Image(divider);
 		hDivTop.setTouchable(Touchable.disabled);
-		sidebar.add(hDivTop).width(innerW).height(1f).padBottom(shortScreen ? 5f : 8f).row();
+		sidebar.add(hDivTop).width(innerW).height(1f).padBottom(shortScreen ? 4f : 8f).row();
 
-		// 2. Scrollable Category Nav List (skewed active pill + right status dot, no left strip)
+		// 2. Scrollable Category Nav List (inverted monochrome active pill, compact density on short screens)
 		final Table navList = new Table();
 		navList.top().left();
-		final float btnH = shortScreen ? 29f : 34f;
+		final float btnH = shortScreen ? 24f : 34f;
+		final boolean compactNav = compact || shortScreen;
 
-		addSidebarNavItem(navList, innerW, btnH, compact,
+		addSidebarNavItem(navList, innerW, btnH, compactNav, shortScreen,
 				MenuI18n.t("ui.nav.overview"), "NAV_ROOT", Symbol.HOME, true,
 				InGameMenuController.View.ROOT, null,
 				() -> controller.openView(InGameMenuController.View.ROOT), -1);
@@ -1254,7 +1283,7 @@ public final class InGameMenuOverlay implements Disposable {
 				default -> a.label();
 			};
 			final int rootActionIdx = i;
-			addSidebarNavItem(navList, innerW, btnH, compact,
+			addSidebarNavItem(navList, innerW, btnH, compactNav, shortScreen,
 					label, a.id().name(), symbolForRootAction(a.id()), a.enabled(),
 					viewForRootAction(a.id()), a.id(),
 					() -> controller.executeRootAction(a.id()),
@@ -1296,26 +1325,30 @@ public final class InGameMenuOverlay implements Disposable {
 		if (resumeAct != null) {
 			final InGameMenuController.RootAction ra = resumeAct;
 			final int rIdx = resumeIdx;
-			final TextButton resumeBtn = button(ra.label(), theme.primary, () -> controller.executeRootAction(ra.id()), compact);
+			final TextButton resumeBtn = button(ra.label(), theme.action, () -> controller.executeRootAction(ra.id()), compact);
 			resumeBtn.setName(ra.id().name());
 			resumeBtn.setDisabled(!ra.enabled());
 			final Label rLbl = resumeBtn.getLabel();
 			rLbl.setAlignment(Align.left);
 			rLbl.setEllipsis(true);
-			final Image rIcon = theme.icon(Symbol.PLAY, theme.cOnAccent);
+			final Image rIcon = theme.icon(Symbol.PLAY, theme.cText);
+			final Label escHintLbl = !compact ? new Label("ESC", theme.secondary) : null;
 			resumeBtn.clearChildren();
 			resumeBtn.pad(0f, compact ? 8f : 11f, 0f, compact ? 7f : 9f);
 			resumeBtn.add(rIcon).size(compact ? 14f : 15f).spaceRight(compact ? 5f : 7f);
 			resumeBtn.add(rLbl).growX().minWidth(0f).left();
-			if (!compact) {
-				resumeBtn.add(new Label("ESC", theme.onAccentSmall)).padLeft(4f).right();
+			if (escHintLbl != null) {
+				resumeBtn.add(escHintLbl).padLeft(4f).right();
 			}
-			sessionBox.add(resumeBtn).width(innerW).height(shortScreen ? 30f : 34f).row();
+			sessionBox.add(resumeBtn).width(innerW).height(shortScreen ? 27f : 34f).row();
 			inPlaceUpdaters.add(() -> {
 				final boolean foc = controller.getCurrentView() == InGameMenuController.View.ROOT
 						&& controller.getFocusedIndex() == rIdx;
-				resumeBtn.setStyle(theme.primary);
-				rIcon.setColor(theme.cOnAccent);
+				resumeBtn.setStyle(foc ? theme.focusAction : theme.action);
+				rIcon.setColor(theme.cText);
+				if (escHintLbl != null) {
+					escHintLbl.setStyle(foc ? theme.accent : theme.secondary);
+				}
 				if (foc) {
 					focusedScrollTarget = resumeBtn;
 				}
@@ -1324,7 +1357,7 @@ public final class InGameMenuOverlay implements Disposable {
 
 		if (!secondaryActs.isEmpty()) {
 			final Table subRow = new Table();
-			final float subH = shortScreen ? 26f : 28f;
+			final float subH = shortScreen ? 24f : 28f;
 			if (secondaryActs.size() >= 2) {
 				for (int j = 0; j < 2; j++) {
 					final InGameMenuController.RootAction sa = secondaryActs.get(j);
@@ -1351,13 +1384,6 @@ public final class InGameMenuOverlay implements Disposable {
 				final int sIdx = secondaryIndices.get(0);
 				final boolean isLeave = sa.id() == InGameMenuController.RootActionId.QUIT_GAME
 						|| sa.id() == InGameMenuController.RootActionId.ABORT_PLAY;
-				if (!compact) {
-					final TextButton quickBtn = button(MenuI18n.t("ui.nav.presets"), theme.quiet,
-							() -> controller.openView(InGameMenuController.View.PRESETS), true);
-					quickBtn.getLabel().setEllipsis(true);
-					quickBtn.pad(0f, 6f, 0f, 6f);
-					subRow.add(quickBtn).uniformX().growX().minWidth(0f).height(subH).spaceRight(6f);
-				}
 				final TextButton sBtn = button(sa.label(), isLeave ? theme.danger : theme.quiet,
 						() -> controller.executeRootAction(sa.id()), true);
 				sBtn.setName(sa.id().name());
@@ -1404,7 +1430,7 @@ public final class InGameMenuOverlay implements Disposable {
 	}
 
 	private void addSidebarNavItem(
-			Table navList, float width, float height, boolean compact,
+			Table navList, float width, float height, boolean compact, boolean shortScreen,
 			String label, String actorName, Symbol symbol, boolean enabled,
 			InGameMenuController.View mappedView, InGameMenuController.RootActionId actionId,
 			Runnable onClick, int rootActionIdx) {
@@ -1429,7 +1455,7 @@ public final class InGameMenuOverlay implements Disposable {
 		btn.add(text).growX().minWidth(0f).left();
 		btn.add(rightDot).size(compact ? 5f : 6f).padLeft(compact ? 2f : 4f);
 
-		navList.add(btn).width(width).height(height).spaceBottom(compact ? 2f : 3f).row();
+		navList.add(btn).width(width).height(height).spaceBottom(shortScreen ? 1f : (compact ? 2f : 3f)).row();
 
 		inPlaceUpdaters.add(() -> {
 			final InGameMenuController.View curView = controller.getCurrentView();
@@ -1448,8 +1474,8 @@ public final class InGameMenuOverlay implements Disposable {
 			} else if (isActive) {
 				btn.setStyle(activeStyle);
 				icon.setColor(theme.cOnAccent);
-				rightDot.setVisible(true);
-				rightDot.setColor(theme.mode == MenuTheme.PaletteMode.LIGHT ? theme.cYellowDot : theme.cOnAccent);
+				rightDot.setVisible(hasAmber);
+				rightDot.setColor(theme.cGold);
 			} else {
 				btn.setStyle(idleStyle);
 				icon.setColor(enabled ? theme.cSoft : theme.cMuted);
@@ -1531,16 +1557,26 @@ public final class InGameMenuOverlay implements Disposable {
 		copy.left();
 
 		final boolean narrowPlayHeader = !compact && width < 880f && key.view() == InGameMenuController.View.PLAY_SETTINGS;
+		final boolean compactEyebrowMeta = !compact && width < 880f
+				&& (key.view() == InGameMenuController.View.ROOT
+						|| key.view() == InGameMenuController.View.RANDOM_TRAINER
+						|| key.view() == InGameMenuController.View.PLAY_SETTINGS
+						|| key.view() == InGameMenuController.View.SYSTEM_SETTINGS);
 		final Table eyebrow = new Table();
 		eyebrow.left();
 		if (!compact) {
-			final Table kickerPill = theme.solidBadge(headerKicker(key), theme.kicker, theme.tagKicker);
-			eyebrow.add(kickerPill).left().spaceRight(narrowPlayHeader ? 6f : 8f);
+			final String kickerText = (compactEyebrowMeta && key.view() == InGameMenuController.View.SYSTEM_SETTINGS)
+					? "SYSTEM" : headerKicker(key);
+			final Table kickerPill = theme.solidBadge(kickerText, theme.kicker, theme.tagKicker);
+			eyebrow.add(kickerPill).left().spaceRight(narrowPlayHeader || compactEyebrowMeta ? 6f : 8f);
 		}
 		final Label subLbl = truncate("", theme.faint);
-		eyebrow.add(subLbl).left().minWidth(0f)
-				.maxWidth(compact ? 115f : (narrowPlayHeader ? 120f : 220f))
-				.spaceRight(narrowPlayHeader ? 6f : 8f);
+		final Cell<Label> subLblCell = eyebrow.add(subLbl).left().minWidth(0f)
+				.maxWidth(compact ? 115f : (compactEyebrowMeta ? 0f : 220f))
+				.spaceRight(compactEyebrowMeta ? 0f : 8f);
+		if (compactEyebrowMeta) {
+			subLbl.setVisible(false);
+		}
 
 		statusCapsule = new Table();
 		statusCapsule.setBackground(theme.capsuleOk);
@@ -1548,7 +1584,7 @@ public final class InGameMenuOverlay implements Disposable {
 		statusCapsule.setTouchable(Touchable.disabled);
 		statusCapsuleLabel = truncate("", theme.teal);
 		statusCapsule.add(statusCapsuleLabel).minWidth(0f)
-				.maxWidth(compact ? 140f : (narrowPlayHeader ? 96f : 310f));
+				.maxWidth(compact ? 140f : (narrowPlayHeader ? 120f : 310f));
 		eyebrow.add(statusCapsule).left().minWidth(0f);
 		hideIdleStatusCapsule = narrowPlayHeader;
 
@@ -1562,15 +1598,15 @@ public final class InGameMenuOverlay implements Disposable {
 		copy.add(titleLbl).growX().minWidth(0f).left().padTop(shortScreen ? 1f : 3f).row();
 		h.add(copy).growX().minWidth(0f).padRight(8f);
 
-		// Right controls: Mode pill bar (ROOT/RANDOM_TRAINER wide), Play quick-jump pills (PLAY_SETTINGS wide), or System 4-Tab pill bar
+		// Right controls: Mode pill bar (ROOT/RANDOM_TRAINER wide), Play quick-jump pills (PLAY_SETTINGS wideSplit), or System 4-Tab pill bar (wideSplit)
 		if (wideSplit && (key.view() == InGameMenuController.View.ROOT
 				|| key.view() == InGameMenuController.View.RANDOM_TRAINER)) {
 			final Table modeBar = buildHeaderModePillBar(key);
 			h.add(modeBar).height(32f).spaceRight(8f);
-		} else if (!compact && key.view() == InGameMenuController.View.PLAY_SETTINGS) {
+		} else if (wideSplit && key.view() == InGameMenuController.View.PLAY_SETTINGS) {
 			final Table playJumpBar = buildPlayQuickJumpBar(false);
 			h.add(playJumpBar).height(32f).spaceRight(8f);
-		} else if (!compact && key.view() == InGameMenuController.View.SYSTEM_SETTINGS
+		} else if (wideSplit && key.view() == InGameMenuController.View.SYSTEM_SETTINGS
 				&& controller.getSystemSettingsController() != null) {
 			final SystemSettingsController sys = controller.getSystemSettingsController();
 			final List<MenuWidgets.SegmentedBar.Option<SystemSettingsController.Tab>> tabOpts = new ArrayList<>();
@@ -1579,13 +1615,9 @@ public final class InGameMenuOverlay implements Disposable {
 			}
 			final MenuWidgets.SegmentedBar<SystemSettingsController.Tab> tabBar = new MenuWidgets.SegmentedBar<>(
 					theme, tabOpts, sys.getActiveTab(), 26f,
-					tab -> controller.selectSystemSettingsTab(tab), true, !wideSplit);
+					tab -> controller.selectSystemSettingsTab(tab), true, false);
 			tabBar.setBackground(theme.pillBarBg);
-			if (wideSplit) {
-				h.add(tabBar).height(32f).spaceRight(8f);
-			} else {
-				h.add(tabBar).width(272f).height(32f).spaceRight(8f);
-			}
+			h.add(tabBar).height(32f).spaceRight(8f);
 			inPlaceUpdaters.add(() -> tabBar.setSelected(sys.getActiveTab()));
 		} else if (!compact && key.view() == InGameMenuController.View.KEY_CONFIG
 				&& controller.getKeyConfigMenuController() != null) {
@@ -1652,8 +1684,18 @@ public final class InGameMenuOverlay implements Disposable {
 					info = modeLabel(m) + " " + MenuI18n.t("ui.header.pendingSys");
 				}
 			}
-			subLbl.setText(info);
-			subLbl.setStyle(highlight ? theme.hint : theme.faint);
+			if (compactEyebrowMeta) {
+				final boolean showSub = highlight;
+				subLbl.setVisible(showSub);
+				subLbl.setText(showSub ? info : "");
+				subLblCell.maxWidth(showSub ? 140f : 0f).spaceRight(showSub ? 6f : 0f);
+				subLbl.setStyle(theme.hint);
+				eyebrow.invalidateHierarchy();
+			} else {
+				subLbl.setVisible(true);
+				subLbl.setText(info);
+				subLbl.setStyle(highlight ? theme.hint : theme.faint);
+			}
 		});
 		return h;
 	}
@@ -1995,7 +2037,8 @@ public final class InGameMenuOverlay implements Disposable {
 		judgeQuickBtn.getLabel().setEllipsis(true);
 		judgeQuickBtn.getLabelCell().minWidth(0f);
 
-		final TextButton speedQuickBtn = button(MenuI18n.t("ui.root.quickSpeed"), theme.primarySmall,
+		final TextButton speedQuickBtn = button(MenuI18n.t("ui.root.quickSpeed"),
+				controller.isRootQuickSpeedOpen() ? theme.primarySmall : theme.quiet,
 				controller::toggleRootQuickSpeed, true);
 		speedQuickBtn.setName("ROOT_BTN_QUICK_SPEED");
 		speedQuickBtn.getLabel().setEllipsis(true);
@@ -2073,81 +2116,50 @@ public final class InGameMenuOverlay implements Disposable {
 			content.add(qsCard).growX().row();
 		}
 
-		// 2. Flat 2x2 T831 Clickable Summary Cards (no nested boxed KPI sub-cards)
+		// 2. Editorial 2x2 Numbered Module Grid (single-column when compact or contentW < 640px; 4-row KV when < 780px!)
+		final boolean singleColGrid = compact || contentW < 640f;
+		final boolean tightTwoCol = !singleColGrid && contentW < 780f;
 		final Table grid = new Table();
 
 		final DashboardCard cardPlay = buildDashboardCard(
-				MenuI18n.t("ui.root.card.play"), Symbol.SPEED, "21", compact,
+				"01", MenuI18n.t("ui.root.card.play"), Symbol.SPEED, "21", compact, tightTwoCol,
 				MenuI18n.t("ui.root.kv.hispeed"), MenuI18n.t("ui.root.kv.greenFix"),
 				MenuI18n.t("ui.root.kv.coverLift"), MenuI18n.t("ui.root.kv.hiddenOffset"),
 				() -> controller.openView(InGameMenuController.View.PLAY_SETTINGS));
 
 		final DashboardCard cardTrainer = buildDashboardCard(
-				MenuI18n.t("ui.root.card.trainer"), Symbol.RANDOM,
-				modeLabel(activeDisplayMode(InGameMenuController.View.ROOT)), compact,
+				"02", MenuI18n.t("ui.root.card.trainer"), Symbol.RANDOM,
+				modeLabel(activeDisplayMode(InGameMenuController.View.ROOT)), compact, tightTwoCol,
 				"1P", MenuI18n.t("ui.root.kv.speed"),
 				"2P", MenuI18n.t("ui.root.kv.judge"),
 				() -> controller.openView(InGameMenuController.View.RANDOM_TRAINER));
 
 		final DashboardCard cardSystem = buildDashboardCard(
-				MenuI18n.t("ui.root.card.system"), Symbol.SYSTEM, "SYSTEM", compact,
+				"03", MenuI18n.t("ui.root.card.system"), Symbol.SYSTEM, "SYSTEM", compact, tightTwoCol,
 				MenuI18n.t("ui.root.kv.display"), MenuI18n.t("ui.root.kv.resolution"),
 				MenuI18n.t("ui.root.kv.keyBgm"), MenuI18n.t("ui.root.kv.fpsSync"),
 				() -> controller.openView(InGameMenuController.View.SYSTEM_SETTINGS));
 
 		final DashboardCard cardProfile = buildDashboardCard(
-				MenuI18n.t("ui.root.card.profile"), Symbol.USER, "PROFILE", compact,
+				"04", MenuI18n.t("ui.root.card.profile"), Symbol.USER, "PROFILE", compact, tightTwoCol,
 				MenuI18n.t("ui.root.kv.player"), MenuI18n.t("ui.root.kv.presets"),
 				MenuI18n.t("ui.root.kv.skin"), MenuI18n.t("ui.root.kv.mods"),
 				() -> controller.openView(InGameMenuController.View.PLAYER_PROFILE));
 
-		if (compact) {
+		if (singleColGrid) {
 			grid.add(cardPlay.root).growX().minWidth(0f).padBottom(7f).row();
 			grid.add(cardTrainer.root).growX().minWidth(0f).padBottom(7f).row();
 			grid.add(cardSystem.root).growX().minWidth(0f).padBottom(7f).row();
 			grid.add(cardProfile.root).growX().minWidth(0f).row();
 		} else {
 			final float gap = 12f;
-			final float cardMinH = (!controller.isRootQuickSpeedOpen() && !shortScreen) ? 168f : 124f;
+			final float cardMinH = (!controller.isRootQuickSpeedOpen() && !shortScreen) ? 196f : 128f;
 			grid.add(cardPlay.root).uniformX().growX().fill().minWidth(0f).minHeight(cardMinH).spaceRight(gap).padBottom(gap);
 			grid.add(cardTrainer.root).uniformX().growX().fill().minWidth(0f).minHeight(cardMinH).padBottom(gap).row();
 			grid.add(cardSystem.root).uniformX().growX().fill().minWidth(0f).minHeight(cardMinH).spaceRight(gap);
 			grid.add(cardProfile.root).uniformX().growX().fill().minWidth(0f).minHeight(cardMinH).row();
 		}
-		content.add(grid).growX().padTop(compact ? 0f : 3f).padBottom(compact ? 0f : 3f).row();
-
-		// 3. Bottom Quick-Access Pill Bar (no duplicated sidebar actor names)
-		final Table quickCard = new Table();
-		quickCard.setBackground(theme.cardBg);
-		quickCard.pad(compact ? 7f : 9f, compact ? 9f : 12f, compact ? 7f : 9f, compact ? 9f : 12f);
-		quickCard.left();
-		final List<InGameMenuController.RootAction> quickTargets = new ArrayList<>();
-		for (InGameMenuController.RootAction a : controller.getRootActions()) {
-			if (a.id() == InGameMenuController.RootActionId.SKIN_SETTINGS
-					|| a.id() == InGameMenuController.RootActionId.HOTKEY_SETTINGS
-					|| a.id() == InGameMenuController.RootActionId.PRESETS
-					|| a.id() == InGameMenuController.RootActionId.LIBRARY
-					|| a.id() == InGameMenuController.RootActionId.MODS) {
-				quickTargets.add(a);
-			}
-		}
-		for (int i = 0; i < quickTargets.size(); i++) {
-			final InGameMenuController.RootAction qa = quickTargets.get(i);
-			final String qLabel = switch (qa.id()) {
-				case SKIN_SETTINGS -> MenuI18n.t("ui.nav.skinSettings");
-				case HOTKEY_SETTINGS -> MenuI18n.t("ui.nav.hotkeySettings");
-				case PRESETS -> MenuI18n.t("ui.nav.presets");
-				case LIBRARY -> MenuI18n.t("ui.nav.library");
-				case MODS -> MenuI18n.t("ui.nav.mods");
-				default -> qa.label();
-			};
-			final TextButton qb = button(qLabel, theme.quiet, () -> controller.executeRootAction(qa.id()), true);
-			qb.setDisabled(!qa.enabled());
-			qb.getLabel().setEllipsis(true);
-			quickCard.add(qb).uniformX().growX().minWidth(0f).height(shortScreen ? 28f : 30f)
-					.spaceRight(i + 1 < quickTargets.size() ? 6f : 0f);
-		}
-		content.add(quickCard).growX().row();
+		content.add(grid).growX().padTop(compact ? 0f : 4f).padBottom(compact ? 0f : 2f).row();
 
 		inPlaceUpdaters.add(() -> {
 			final List<InGameMenuController.SettingRow> playRows = controller.getSettingRows();
@@ -2254,7 +2266,7 @@ public final class InGameMenuOverlay implements Disposable {
 	}
 
 	private DashboardCard buildDashboardCard(
-			String title, Symbol symbol, String badgeText, boolean compact,
+			String indexNum, String title, Symbol symbol, String badgeText, boolean compact, boolean tightTwoCol,
 			String k1, String k2, String k3, String k4, Runnable onOpen) {
 		final Table card = new Table();
 		card.setBackground(theme.cardBg);
@@ -2270,24 +2282,43 @@ public final class InGameMenuOverlay implements Disposable {
 
 		final Table head = new Table();
 		head.left();
-		head.add(theme.icon(symbol, theme.cAccent)).size(15f).spaceRight(7f);
+		if (!compact) {
+			head.add(new Label(indexNum, theme.faint)).left().spaceRight(6f);
+		}
+		head.add(theme.icon(symbol, theme.cSoft)).size(15f).spaceRight(7f);
 		head.add(truncate(title, theme.emphasis)).left().minWidth(0f).spaceRight(6f);
 		final Table badge = theme.solidBadge(badgeText, theme.secondary, theme.tagNeutral);
 		final Label badgeLbl = (Label) badge.getChildren().first();
-		head.add(badge).left().spaceRight(6f);
+		if (!tightTwoCol) {
+			head.add(badge).left().spaceRight(6f);
+		}
 		head.add().expandX();
-		head.add(new Label(MenuI18n.t("ui.root.cardOpen"), theme.accent)).right();
+		if (!tightTwoCol) {
+			head.add(new Label(MenuI18n.t("ui.root.cardOpen"), theme.secondary)).right();
+		}
 		card.add(head).growX().minWidth(0f).padBottom(compact ? 6f : 8f).row();
 		addHairline(card);
 
 		final Table kvGrid = new Table();
 		kvGrid.top().left();
-		final Label v1 = addFlatKvCell(kvGrid, k1, compact, true);
-		final Label v2 = addFlatKvCell(kvGrid, k2, compact, false);
-		kvGrid.row();
-		final Label v3 = addFlatKvCell(kvGrid, k3, compact, true);
-		final Label v4 = addFlatKvCell(kvGrid, k4, compact, false);
-		card.add(kvGrid).growX().minWidth(0f).padTop(compact ? 6f : 10f).row();
+		final Label v1, v2, v3, v4;
+		if (tightTwoCol) {
+			// Single-column 4-row KV list inside narrower 2-col cards (e.g. 1024x768) so values NEVER truncate!
+			v1 = addFlatKvCell(kvGrid, k1, true, false);
+			kvGrid.row();
+			v2 = addFlatKvCell(kvGrid, k2, true, false);
+			kvGrid.row();
+			v3 = addFlatKvCell(kvGrid, k3, true, false);
+			kvGrid.row();
+			v4 = addFlatKvCell(kvGrid, k4, true, false);
+		} else {
+			v1 = addFlatKvCell(kvGrid, k1, compact, true);
+			v2 = addFlatKvCell(kvGrid, k2, compact, false);
+			kvGrid.row();
+			v3 = addFlatKvCell(kvGrid, k3, compact, true);
+			v4 = addFlatKvCell(kvGrid, k4, compact, false);
+		}
+		card.add(kvGrid).growX().minWidth(0f).padTop(compact ? 8f : (tightTwoCol ? 10f : 14f)).row();
 		return new DashboardCard(card, badgeLbl, v1, v2, v3, v4);
 	}
 
@@ -2581,8 +2612,8 @@ public final class InGameMenuOverlay implements Disposable {
 		controls.setBackground(theme.cardBg);
 		controls.pad(7f, tightCard ? 9f : 12f, 7f, tightCard ? 9f : 12f);
 
-		if (compact) {
-			controls.add(buildPlayQuickJumpBar(true)).growX().height(30f).padBottom(6f).row();
+		if (!wideSplit) {
+			controls.add(buildPlayQuickJumpBar(compact)).growX().height(30f).padBottom(6f).row();
 		}
 
 		final Label modeLbl = new Label(modeLabel(controller.getActiveMode()), theme.emphasis);
@@ -2600,7 +2631,7 @@ public final class InGameMenuOverlay implements Disposable {
 		undoAllBtn.getLabel().setEllipsis(true);
 		undoAllBtn.getLabelCell().minWidth(0f);
 
-		if (!compact) {
+		if (wideSplit || contentW >= 680f) {
 			final float gapSm = tightCard ? 3f : 5f;
 			final float gapMd = tightCard ? 6f : 10f;
 			final float navBtnW = tightCard ? 22f : 26f;
@@ -4421,15 +4452,15 @@ public final class InGameMenuOverlay implements Disposable {
 			content.add(new Label(MenuI18n.t("sys.ui.notReady"), theme.faint)).row();
 			return;
 		}
-		// In compact (< 760px) render tab bar inside body; in wide it lives in the Header!
-		if (compact) {
+		// Below wideSplit (< 960px, e.g. 640x480 & 854x480) render full-width tab bar inside body so header title never truncates!
+		if (!wideSplit) {
 			final List<MenuWidgets.SegmentedBar.Option<SystemSettingsController.Tab>> tabOpts = new ArrayList<>();
 			for (SystemSettingsController.Tab t : SystemSettingsController.Tab.values()) {
 				tabOpts.add(new MenuWidgets.SegmentedBar.Option<>(t, t.label(), "SYSTEM_TAB_" + t.name()));
 			}
 			final MenuWidgets.SegmentedBar<SystemSettingsController.Tab> tabBar = new MenuWidgets.SegmentedBar<>(
 					theme, tabOpts, sys.getActiveTab(), 27f,
-					tab -> controller.selectSystemSettingsTab(tab), true);
+					tab -> controller.selectSystemSettingsTab(tab), true, false);
 			content.add(tabBar).row();
 			inPlaceUpdaters.add(() -> tabBar.setSelected(sys.getActiveTab()));
 		}
@@ -4672,7 +4703,7 @@ public final class InGameMenuOverlay implements Disposable {
 
 		final Label nameLbl = truncate(MenuI18n.t("sys.menuLanguage"), theme.normal);
 		final Label autoTagLbl = new Label("", theme.accent);
-		final Label hintLbl = truncate(MenuI18n.t("sys.menuLanguageHint"), theme.faint);
+		final Label hintLbl = truncate(MenuI18n.t("sys.menuLanguageHint"), theme.secondary);
 
 		// 4-way UI Language SegmentedBar: AUTO | ZH | JA | EN (non-skewed inside card, ZERO CJK literals!)
 		final MenuWidgets.SegmentedBar<String> langBar = new MenuWidgets.SegmentedBar<>(
@@ -4766,11 +4797,11 @@ public final class InGameMenuOverlay implements Disposable {
 		final boolean twoColWide = twoColCard && !compact;
 		final Label hintLbl;
 		if (twoColWide) {
-			hintLbl = new Label("", theme.faint);
+			hintLbl = new Label("", theme.secondary);
 			hintLbl.setWrap(true);
 			hintLbl.setAlignment(Align.left);
 		} else {
-			hintLbl = truncate("", theme.faint);
+			hintLbl = truncate("", theme.secondary);
 		}
 
 		final Table ctrlHolder = new Table();
@@ -6085,7 +6116,7 @@ public final class InGameMenuOverlay implements Disposable {
 			final float hubX = dx + (size - hubD) * 0.5f;
 			final float hubY = dy + (size - hubD) * 0.5f;
 			final Color hubFill = theme.mode == MenuTheme.PaletteMode.LIGHT
-					? Color.WHITE : Color.valueOf("152030");
+					? Color.WHITE : Color.valueOf("18191D");
 			batch.setColor(hubFill.r, hubFill.g, hubFill.b, alpha);
 			theme.circle.draw(batch, hubX, hubY, hubD, hubD);
 

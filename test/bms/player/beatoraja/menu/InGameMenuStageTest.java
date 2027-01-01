@@ -274,24 +274,32 @@ public final class InGameMenuStageTest extends ApplicationAdapter {
 
 			clickByName("SKIN_SETTINGS");
 			check(state.isDraggablePanelActive(), "missing floating skin panel");
+			check(overlay.skinSettingsPanel().isDockedDrawer() && overlay.skinSettingsPanel().isDrawerExpanded(),
+					"Wave1 SKIN_SETTINGS opens expanded right-edge docked drawer");
 			captureScreenshot("en-dark-10-skin-settings-floating.png");
-			// Phase 7I: SkinSettings clickable scrollable dropdown popover + ESC closes dropdown FIRST
-			clickByName("SKIN_SELECT_DROPDOWN");
-			check(overlay.skinSettingsPanel().isDropdownOpen() && findVisibleByName("SKIN_DROPDOWN_POPOVER") != null,
-					"7I SKIN_SELECT_DROPDOWN opens SKIN_DROPDOWN_POPOVER");
-			check(overlay.consumeTransientEscape(), "7I ESC closes dropdown popover first");
-			check(!overlay.skinSettingsPanel().isDropdownOpen() && state.isDraggablePanelActive(),
-					"7I ESC closed only dropdown while keeping SkinSettingsPanel open");
+			verifyZeroCyanFramebuffer("EN_DARK:SKIN_DRAWER_EXPANDED");
+			checkWave1SkinDrawerHoverPinRetractAndZeroJump(state, skins);
+			// Detach from right-edge drawer by dragging title bar LEFT; verify detach & panel move!
 			float oldX = skins.getPanelX(), oldY = skins.getPanelY();
 			Vector2 from = stage.stageToScreenCoordinates(new Vector2(oldX + 72, oldY + skins.getPanelHeight() - 24));
 			check(stage.touchDown((int)from.x, (int)from.y, 0, 0), "title not draggable");
-			stage.touchDragged((int)from.x + 76, (int)from.y + 22, 0);
-			stage.touchUp((int)from.x + 76, (int)from.y + 22, 0, 0);
-			check(skins.getPanelX() > oldX && skins.getPanelY() < oldY, "panel did not move");
-			// Phase 7J: Compact 280x220 zero child overflow + SKIN_RESET_LAYOUT restoration
+			stage.touchDragged((int)from.x - 76, (int)from.y + 12, 0);
+			stage.touchUp((int)from.x - 76, (int)from.y + 12, 0, 0);
+			check(skins.getPanelX() < oldX && !skins.isDockedDrawer(), "panel did not detach and move left");
+			// Phase 7J: Compact 280x220 zero child overflow + SKIN_RESET_LAYOUT snaps back to right-edge docked drawer
 			checkPhase7JFloatingCompactAndReset(skins);
 			clickByName("SKIN_BACK");
 			check(controller.getCurrentView() == InGameMenuController.View.ROOT && state.isOpen(), "bad return");
+			// Wave 1 edit-mode-only guard: right-edge hover MUST NOT activate once SKIN_SETTINGS is closed!
+			check(findVisibleByName("SKIN_DRAWER_HANDLE") == null,
+					"Wave1 SKIN_DRAWER_HANDLE must be absent after leaving SKIN_SETTINGS");
+			Vector2 edgeOut = stage.stageToScreenCoordinates(new Vector2(stage.getWidth() - 4f, stage.getHeight() * 0.5f));
+			stage.mouseMoved((int) edgeOut.x, (int) edgeOut.y);
+			overlay.skinSettingsPanel().actDrawer(0.50f);
+			check(!overlay.skinSettingsPanel().getRootActor().isVisible()
+					&& findVisibleByName("SKIN_DRAWER_HANDLE") == null,
+					"Wave1 right-edge hover must stay strictly inactive outside SKIN_SETTINGS");
+			verifyZeroCyanFramebuffer("EN_DARK:ROOT_AFTER_SKIN");
 			// Phase 7J: ESC shell 4-outer-corner zero bleed in Dark & Light themes
 			checkPhase7JEscOuterCornersZeroBleed();
 			state.close();
@@ -1700,11 +1708,13 @@ public final class InGameMenuStageTest extends ApplicationAdapter {
 		checkNoClippedButtonsOrMissingGlyphs("ZH_LIGHT:MODS_DETAIL");
 		captureScreenshot("zh-light-17-mods-detail.png");
 
-		// 11 Skin Floating + Dropdown Popover (ZH Light)
+		// 11 Skin Drawer + Dropdown Popover + Collapsed Handle (ZH Light Paper Ink C)
 		clickByName("NAV_ROOT");
+		verifyZeroCyanFramebuffer("ZH_LIGHT:ROOT");
 		clickByName("SKIN_SETTINGS");
-		check(state.isDraggablePanelActive(), "zh-light floating skin panel active");
+		check(state.isDraggablePanelActive(), "zh-light skin drawer active");
 		checkNoClippedButtonsOrMissingGlyphs("ZH_LIGHT:SKIN_FLOATING");
+		verifyZeroCyanFramebuffer("ZH_LIGHT:SKIN_DRAWER_EXPANDED");
 		captureScreenshot("zh-light-11-skin-floating.png");
 		if (findVisibleByName("SKIN_OPT_DROPDOWN_0") != null) {
 			clickByName("SKIN_OPT_DROPDOWN_0");
@@ -1719,6 +1729,14 @@ public final class InGameMenuStageTest extends ApplicationAdapter {
 			captureScreenshot("zh-light-11b-skin-dropdown.png");
 			overlay.consumeTransientEscape();
 		}
+		overlay.skinSettingsPanel().collapseDrawer();
+		overlay.skinSettingsPanel().actDrawer(0.30f);
+		overlay.draw();
+		verifyZeroCyanFramebuffer("ZH_LIGHT:SKIN_DRAWER_COLLAPSED");
+		captureScreenshot("zh-light-11c-skin-drawer-collapsed.png");
+		overlay.skinSettingsPanel().expandDrawer();
+		overlay.skinSettingsPanel().actDrawer(0.30f);
+		overlay.draw();
 		clickByName("SKIN_BACK");
 
 		// Switch to ZH Dark (Dusk F)
@@ -1797,12 +1815,22 @@ public final class InGameMenuStageTest extends ApplicationAdapter {
 		checkNoClippedButtonsOrMissingGlyphs("ZH_DARK:SYSTEM_DISPLAY");
 		captureScreenshot("zh-dark-07-system-display.png");
 
-		// 11 Skin Floating (Dark)
+		// 11 Skin Drawer Expanded & Collapsed (ZH Dark Monochrome A)
 		clickByName("NAV_ROOT");
+		verifyZeroCyanFramebuffer("ZH_DARK:ROOT");
 		clickByName("SKIN_SETTINGS");
-		check(state.isDraggablePanelActive(), "zh-dark floating skin panel active");
+		check(state.isDraggablePanelActive(), "zh-dark skin drawer active");
 		checkNoClippedButtonsOrMissingGlyphs("ZH_DARK:SKIN_FLOATING");
+		verifyZeroCyanFramebuffer("ZH_DARK:SKIN_DRAWER_EXPANDED");
 		captureScreenshot("zh-dark-11-skin-floating.png");
+		overlay.skinSettingsPanel().collapseDrawer();
+		overlay.skinSettingsPanel().actDrawer(0.30f);
+		overlay.draw();
+		verifyZeroCyanFramebuffer("ZH_DARK:SKIN_DRAWER_COLLAPSED");
+		captureScreenshot("zh-dark-11b-skin-drawer-collapsed.png");
+		overlay.skinSettingsPanel().expandDrawer();
+		overlay.skinSettingsPanel().actDrawer(0.30f);
+		overlay.draw();
 		clickByName("SKIN_BACK");
 		check(controller.getCurrentView() == InGameMenuController.View.ROOT, "returned to ROOT after ZH Dark showcase");
 	}
@@ -2899,10 +2927,223 @@ public final class InGameMenuStageTest extends ApplicationAdapter {
 		clickByName("SKIN_RESET_LAYOUT");
 		check(Math.abs(skins.getPanelScale() - 1.0f) < 0.001f, "7J SKIN_RESET_LAYOUT restores scale=1.0");
 		check(!skins.hasUserPosition() && !skins.hasUserSize(), "7J SKIN_RESET_LAYOUT clears user pos/size");
-		check(Math.abs(skins.getPanelX() - 24f) < 0.5f, "7J SKIN_RESET_LAYOUT restores default X=24, got " + skins.getPanelX());
-		float expectedY = Math.min(60f, Math.max(0f, stage.getHeight() - skins.getPanelHeight()));
-		check(Math.abs(skins.getPanelY() - expectedY) < 0.5f,
-				"7J SKIN_RESET_LAYOUT restores default Y=" + expectedY + ", got " + skins.getPanelY());
+		check(skins.isDockedDrawer(), "Wave1 SKIN_RESET_LAYOUT re-docks right-edge drawer");
+		float expectedW = SkinSettingsController.defaultDrawerWidth(stage.getWidth());
+		float expectedX = SkinSettingsController.defaultDrawerX(stage.getWidth(), expectedW);
+		check(Math.abs(skins.getPanelX() - expectedX) < 1.0f,
+				"Wave1 SKIN_RESET_LAYOUT restores right-edge docked X=" + expectedX + ", got " + skins.getPanelX());
+		check(Math.abs(skins.getPanelY()) < 1.0f,
+				"Wave1 SKIN_RESET_LAYOUT restores docked Y=0, got " + skins.getPanelY());
+	}
+
+	private void checkWave1SkinDrawerHoverPinRetractAndZeroJump(
+			InGameMenuState state, SkinSettingsController skins) {
+		final SkinSettingsPanel panel = overlay.skinSettingsPanel();
+		final float vpW = stage.getWidth();
+		final float vpH = stage.getHeight();
+		final float camX0 = stage.getCamera().position.x;
+		final float camY0 = stage.getCamera().position.y;
+		final float worldW0 = stage.getViewport().getWorldWidth();
+		final float worldH0 = stage.getViewport().getWorldHeight();
+
+		// 1. Dropdown trigger uses geometric vector chevron icon (ZERO Unicode \u25BE/\u25BC tofu chars!)
+		Actor skinDropActor = findVisibleByName("SKIN_SELECT_DROPDOWN");
+		check(skinDropActor instanceof TextButton, "Wave1 SKIN_SELECT_DROPDOWN must be visible");
+		TextButton skinDropBtn = (TextButton) skinDropActor;
+		String dropLabelText = skinDropBtn.getLabel().getText().toString();
+		check(!dropLabelText.contains("\u25BE") && !dropLabelText.contains("\u25BC"),
+				"Wave1 dropdown trigger must not use Unicode caret glyphs: " + dropLabelText);
+		boolean hasVectorIcon = false;
+		for (Actor c : skinDropBtn.getChildren()) {
+			if (c instanceof com.badlogic.gdx.scenes.scene2d.ui.Image) {
+				hasVectorIcon = true;
+				break;
+			}
+		}
+		check(hasVectorIcon, "Wave1 dropdown trigger must render a procedural geometric chevron Image");
+
+		// 2. Dropdown open blocks auto-retract + ESC closes dropdown FIRST while keeping drawer open
+		clickByName("SKIN_SELECT_DROPDOWN");
+		check(panel.isDropdownOpen() && findVisibleByName("SKIN_DROPDOWN_POPOVER") != null,
+				"7I SKIN_SELECT_DROPDOWN opens SKIN_DROPDOWN_POPOVER");
+		Vector2 inDrawerScr = stage.stageToScreenCoordinates(new Vector2(vpW - 100f, vpH * 0.5f));
+		stage.mouseMoved((int) inDrawerScr.x, (int) inDrawerScr.y);
+		panel.actDrawer(0.05f);
+		Vector2 playfieldScr = stage.stageToScreenCoordinates(new Vector2(60f, vpH * 0.5f));
+		stage.mouseMoved((int) playfieldScr.x, (int) playfieldScr.y);
+		panel.actDrawer(0.50f);
+		check(panel.isDrawerExpanded(), "Wave1 open dropdown popover must block auto-retract");
+		check(overlay.consumeTransientEscape(), "7I ESC closes dropdown popover first");
+		check(!panel.isDropdownOpen() && state.isDraggablePanelActive() && panel.isDrawerExpanded(),
+				"7I ESC closed only dropdown while keeping SkinSettingsPanel open");
+
+		// 3. Create an unconfirmed draft edit -> hover out 320ms retracts while PRESERVING draft & 0px jump!
+		boolean createdDraft = skins.stepOffset(0, SkinSettingsController.AXIS_X, 5);
+		if (!createdDraft && skins.getAvailableSkins().size() > 1) {
+			createdDraft = skins.stepSkin(1);
+		}
+		panel.rebuild();
+		overlay.draw();
+		if (createdDraft) {
+			check(skins.hasPendingChanges(), "Wave1 draft edit marks controller.hasPendingChanges()");
+		}
+		stage.mouseMoved((int) inDrawerScr.x, (int) inDrawerScr.y);
+		panel.actDrawer(0.05f);
+		stage.mouseMoved((int) playfieldScr.x, (int) playfieldScr.y);
+		panel.actDrawer(0.15f);
+		check(panel.isDrawerExpanded(), "Wave1 drawer must stay expanded during <320ms leave grace");
+		panel.actDrawer(0.25f);
+		panel.actDrawer(0.25f);
+		overlay.draw();
+		check(!panel.isDrawerExpanded() && panel.getDrawerSlideProgress() <= 0.001f,
+				"Wave1 drawer auto-retracted after 320ms leave grace");
+		check(panel.getRootActor().getX() >= vpW - 1f, "Wave1 retracted drawer slid cleanly off right edge");
+		Actor handle = findVisibleByName("SKIN_DRAWER_HANDLE");
+		check(handle != null && handle.getX() >= vpW - SkinSettingsPanel.HANDLE_WIDTH - 2f,
+				"Wave1 SKIN_DRAWER_HANDLE visible at right edge when collapsed");
+		if (createdDraft) {
+			check(skins.hasPendingChanges(), "Wave1 auto-retract MUST preserve unconfirmed drafts");
+		}
+		check(Math.abs(stage.getCamera().position.x - camX0) < 0.01f
+				&& Math.abs(stage.getCamera().position.y - camY0) < 0.01f
+				&& Math.abs(stage.getViewport().getWorldWidth() - worldW0) < 0.01f
+				&& Math.abs(stage.getViewport().getWorldHeight() - worldH0) < 0.01f,
+				"Wave1 drawer retract caused 0.0px camera/viewport displacement");
+		verifyZeroCyanFramebuffer("EN_DARK:SKIN_DRAWER_COLLAPSED");
+		captureScreenshot("en-dark-10b-skin-drawer-collapsed.png");
+
+		// 4. Hover right-edge hotzone for 105ms -> smoothly expands drawer with draft still intact & 0px jump!
+		Vector2 rightEdgeScr = stage.stageToScreenCoordinates(new Vector2(vpW - 8f, vpH * 0.5f));
+		stage.mouseMoved((int) rightEdgeScr.x, (int) rightEdgeScr.y);
+		panel.actDrawer(0.05f);
+		check(!panel.isDrawerExpanded(), "Wave1 drawer waits 105ms hover dwell before expanding");
+		panel.actDrawer(0.08f);
+		panel.actDrawer(0.25f);
+		overlay.draw();
+		check(panel.isDrawerExpanded() && panel.getDrawerSlideProgress() >= 0.999f,
+				"Wave1 right-edge hover expanded drawer cleanly");
+		if (createdDraft) {
+			check(skins.hasPendingChanges(), "Wave1 draft still intact after hover re-expand");
+		}
+		check(Math.abs(stage.getCamera().position.x - camX0) < 0.01f
+				&& Math.abs(stage.getCamera().position.y - camY0) < 0.01f,
+				"Wave1 drawer expand caused 0.0px camera displacement");
+
+		// 5. NumericInput editing blocks auto-retract even when pointer leaves drawer!
+		Actor offsetInput = findVisibleByName("SKIN_OFFSET_0_0");
+		if (offsetInput instanceof MenuWidgets.NumericInput ni) {
+			ni.enterEdit();
+			check(MenuWidgets.isAnyNumericEditing(), "Wave1 NumericInput entered edit mode");
+			stage.mouseMoved((int) playfieldScr.x, (int) playfieldScr.y);
+			panel.actDrawer(0.50f);
+			check(panel.isDrawerExpanded(), "Wave1 active NumericInput editing must block auto-retract");
+			ni.cancelEdit();
+			check(!MenuWidgets.isAnyNumericEditing(), "Wave1 NumericInput edit cancelled cleanly");
+		}
+
+		// 6. Pin button blocks auto-retract even when pointer leaves drawer!
+		clickByName("SKIN_DRAWER_PIN");
+		check(panel.isDrawerPinned(), "Wave1 SKIN_DRAWER_PIN toggled pinned=true");
+		stage.mouseMoved((int) playfieldScr.x, (int) playfieldScr.y);
+		panel.actDrawer(0.60f);
+		check(panel.isDrawerExpanded(), "Wave1 pinned drawer must NEVER auto-retract");
+		clickByName("SKIN_DRAWER_PIN");
+		check(!panel.isDrawerPinned(), "Wave1 SKIN_DRAWER_PIN toggled pinned=false");
+
+		// 6B. Holding a drawer button OR dragging ScrollPane outside drawer blocks auto-retract for 650ms+;
+		// only after release does the 320ms grace timer start!
+		stage.mouseMoved((int) inDrawerScr.x, (int) inDrawerScr.y);
+		panel.actDrawer(0.05f);
+		Actor backBtn = findVisibleByName("SKIN_BACK");
+		check(backBtn instanceof com.badlogic.gdx.scenes.scene2d.ui.Button, "Wave1 SKIN_BACK button visible");
+		Vector2 backBtnScr = backBtn.localToScreenCoordinates(new Vector2(backBtn.getWidth() * 0.5f, backBtn.getHeight() * 0.5f));
+		check(stage.touchDown((int) backBtnScr.x, (int) backBtnScr.y, 0, 0), "Wave1 SKIN_BACK touchDown");
+		stage.touchDragged((int) playfieldScr.x, (int) playfieldScr.y, 0);
+		stage.mouseMoved((int) playfieldScr.x, (int) playfieldScr.y);
+		panel.actDrawer(0.65f);
+		check(panel.isDrawerExpanded(), "Wave1 pressed button dragged outside drawer must block auto-retract (650ms)");
+		stage.touchUp((int) playfieldScr.x, (int) playfieldScr.y, 0, 0);
+		// Simulate ScrollPane dragging state directly (vKnob drag outside drawer for 650ms)
+		ScrollPane drawerScroll = null;
+		for (Actor a : visible()) {
+			if (a instanceof ScrollPane sp && a.isDescendantOf(panel.getRootActor())) {
+				drawerScroll = sp;
+				break;
+			}
+		}
+		check(drawerScroll != null, "Wave1 SkinSettingsPanel ScrollPane must be present");
+		try {
+			var draggingPtrF = ScrollPane.class.getDeclaredField("draggingPointer");
+			draggingPtrF.setAccessible(true);
+			draggingPtrF.setInt(drawerScroll, 0);
+			try {
+				check(drawerScroll.isDragging(), "Wave1 ScrollPane.isDragging() active during vKnob drag");
+				stage.mouseMoved((int) playfieldScr.x, (int) playfieldScr.y);
+				panel.actDrawer(0.65f);
+				check(panel.isDrawerExpanded(), "Wave1 active ScrollPane vKnob drag outside drawer must block auto-retract (650ms)");
+			} finally {
+				draggingPtrF.setInt(drawerScroll, -1);
+			}
+		} catch (ReflectiveOperationException e) {
+			throw new AssertionError("Cannot access ScrollPane.draggingPointer", e);
+		}
+		// After drag ends while pointer stays outside: must stay open during <320ms grace, then retract!
+		panel.actDrawer(0.15f);
+		check(panel.isDrawerExpanded(), "Wave1 post-scroll-release waits full 320ms grace before retracting");
+		panel.actDrawer(0.25f);
+		panel.actDrawer(0.25f);
+		check(!panel.isDrawerExpanded(), "Wave1 retracts cleanly 320ms after scroll drag release");
+		// Re-expand cleanly via clicking SKIN_DRAWER_HANDLE
+		overlay.draw();
+		clickByName("SKIN_DRAWER_HANDLE");
+		panel.actDrawer(0.25f);
+		overlay.draw();
+		check(panel.isDrawerExpanded(), "Wave1 clicking SKIN_DRAWER_HANDLE expands drawer cleanly");
+
+		// 7. Revert draft cleanly before drag/compact checks
+		if (createdDraft) {
+			clickByName("SKIN_REVERT");
+			check(!skins.hasPendingChanges(), "Wave1 SKIN_REVERT cleared pending draft cleanly");
+		}
+		// Ensure drawer stays expanded & centered pointer inside before drag test
+		stage.mouseMoved((int) inDrawerScr.x, (int) inDrawerScr.y);
+		panel.actDrawer(0.05f);
+		overlay.draw();
+	}
+
+	private void verifyZeroCyanFramebuffer(String context) {
+		Gdx.gl.glClearColor(0.067f, 0.071f, 0.078f, 1f);
+		Gdx.gl.glClear(GL20.GL_COLOR_BUFFER_BIT);
+		overlay.draw();
+		int bbW = Gdx.graphics.getBackBufferWidth();
+		int bbH = Gdx.graphics.getBackBufferHeight();
+		if (bbW <= 0 || bbH <= 0) {
+			return;
+		}
+		Pixmap frame = Pixmap.createFromFrameBuffer(0, 0, bbW, bbH);
+		try {
+			int cyanCount = 0;
+			int firstX = -1, firstY = -1, firstR = 0, firstG = 0, firstB = 0;
+			for (int y = 0; y < bbH; y += 2) {
+				for (int x = 0; x < bbW; x += 2) {
+					int rgba = frame.getPixel(x, y);
+					int r = (rgba >>> 24) & 0xFF;
+					int g = (rgba >>> 16) & 0xFF;
+					int b = (rgba >>> 8) & 0xFF;
+					if (b > 120 && (b - r) > 35 && b >= g - 25) {
+						if (cyanCount == 0) {
+							firstX = x; firstY = y; firstR = r; firstG = g; firstB = b;
+						}
+						cyanCount++;
+					}
+				}
+			}
+			check(cyanCount == 0, context + " leaked " + cyanCount
+					+ " cyan/sky-blue pixels! First at (" + firstX + "," + firstY
+					+ ") rgb=(" + firstR + "," + firstG + "," + firstB + ")");
+		} finally {
+			frame.dispose();
+		}
 	}
 
 	private void checkPhase7JEscOuterCornersZeroBleed() {

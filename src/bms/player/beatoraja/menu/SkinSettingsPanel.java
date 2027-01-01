@@ -28,10 +28,13 @@ import com.badlogic.gdx.scenes.scene2d.utils.TextureRegionDrawable;
 import com.badlogic.gdx.utils.Align;
 
 /**
- * Floating, draggable LibGDX Scene2D panel for Skin Settings (Stitch E Crisp Day / F Schale Dusk).
+ * Right-edge hover-to-expand, auto-retracting, pinnable (and optionally detachable free-floating)
+ * LibGDX Scene2D drawer for Skin Settings (Rice IR Obsidian Monochrome / Paper Ink).
  *
- * <p>Never fills the parent stage and draws no full-screen dimmer so the playfield or screen
- * remains fully visible while adjusting offsets or switching skins.
+ * <p>Never fills the parent stage, draws no full-screen dimmer, and shifts only its own drawer X
+ * coordinate (0px playfield or viewport displacement) so the playfield remains completely visible
+ * and stable while adjusting live offsets or switching skins. Edge hover activates strictly while
+ * Skin Settings mode is visible.
  */
 public final class SkinSettingsPanel {
 
@@ -39,6 +42,14 @@ public final class SkinSettingsPanel {
 			"skin.ui.axis.0", "skin.ui.axis.1", "skin.ui.axis.2",
 			"skin.ui.axis.3", "skin.ui.axis.4", "skin.ui.axis.5"
 	};
+
+	static final float HOVER_EXPAND_DELAY_SECONDS = 0.105f;
+	static final float HOVER_RETRACT_DELAY_SECONDS = 0.320f;
+	static final float DRAWER_ANIM_SECONDS = 0.180f;
+	static final float EDGE_HOTZONE_WIDTH = 30f;
+	static final float HANDLE_WIDTH = 30f;
+	static final float HANDLE_HEIGHT = 128f;
+	private static final float DRAG_DETACH_THRESHOLD_PX = 3f;
 
 	private static final float DROPDOWN_FADE_SECONDS = 0.10f;
 	private static final float DROPDOWN_MARGIN = 8f;
@@ -64,13 +75,43 @@ public final class SkinSettingsPanel {
 	private Consumer<Float> liveScaleListener;
 	private Runnable scaleCommittedListener;
 	private boolean cornerScalingActive;
+	private boolean edgeResizingActive;
+	private boolean headerDraggingActive;
 	private TextButton activeCloseButton;
 	private TextButton activeResetLayoutButton;
+	private TextButton activePinButton;
+	private TextButton activeCollapseButton;
+
+	// Right-edge hover/retract/pin drawer state (active ONLY while root.isVisible() && isDockedDrawer())
+	private boolean drawerExpanded = true;
+	private boolean drawerPinned;
+	private float drawerSlideT = 1f;
+	private float hoverExpandTimer;
+	private float hoverRetractTimer;
+	private boolean pointerKnown;
+	private boolean pointerHasEnteredDrawerSinceOpen;
+	private float lastPointerStageX = -1f;
+	private float lastPointerStageY = -1f;
+	private int lastRawGdxX = Integer.MIN_VALUE;
+	private int lastRawGdxY = Integer.MIN_VALUE;
+	private boolean retractAfterApply;
+	private boolean drawerSteppedExternally;
+	private Table drawerHandle;
+	private Image drawerHandleDirtyDot;
+	private boolean drawerHandleHovered;
+	private Stage pointerListenerStage;
+	private InputListener stagePointerListener;
+
 	private final Table root = new Table() {
 		@Override
 		public void act(float delta) {
 			super.act(delta);
 			actDropdownFade(delta);
+			if (drawerSteppedExternally) {
+				drawerSteppedExternally = false;
+			} else {
+				stepDrawer(delta);
+			}
 			if (transitionSteppedExternally) {
 				transitionSteppedExternally = false;
 			} else {
@@ -81,9 +122,17 @@ public final class SkinSettingsPanel {
 		@Override
 		public void draw(Batch batch, float parentAlpha) {
 			super.draw(batch, parentAlpha);
-			if (theme != null && theme.resizeCornerGrip != null) {
-				final float alpha = 0.72f * parentAlpha * getColor().a;
-				batch.setColor(theme.cMuted.r, theme.cMuted.g, theme.cMuted.b, alpha);
+			if (theme == null) {
+				return;
+			}
+			final float alpha = parentAlpha * getColor().a;
+			if (isDockedDrawer()) {
+				// Crisp 1px left architectural hairline separating drawer from unobstructed playfield
+				batch.setColor(theme.cRule.r, theme.cRule.g, theme.cRule.b, alpha);
+				theme.solid.draw(batch, getX(), getY(), 1f, getHeight());
+				batch.setColor(Color.WHITE);
+			} else if (theme.resizeCornerGrip != null) {
+				batch.setColor(theme.cMuted.r, theme.cMuted.g, theme.cMuted.b, 0.72f * alpha);
 				theme.resizeCornerGrip.draw(batch, getX() + getWidth() - 14f, getY() + 4f, 10f, 10f);
 				batch.setColor(Color.WHITE);
 			}
@@ -91,11 +140,19 @@ public final class SkinSettingsPanel {
 
 		@Override
 		public void setVisible(boolean visible) {
+			final boolean wasVisible = isVisible();
 			super.setVisible(visible);
 			if (!visible) {
 				cornerScalingActive = false;
+				edgeResizingActive = false;
+				headerDraggingActive = false;
+				retractAfterApply = false;
 				closeDropdown();
 				cancelTransition();
+				detachDrawerOverlay();
+			} else if (!wasVisible) {
+				attachDrawerOverlay();
+				syncDrawerPositionImmediate();
 			}
 		}
 
@@ -103,10 +160,18 @@ public final class SkinSettingsPanel {
 		protected void setStage(Stage stage) {
 			if (stage == null) {
 				cornerScalingActive = false;
+				edgeResizingActive = false;
+				headerDraggingActive = false;
+				retractAfterApply = false;
 				closeDropdown();
 				cancelTransition();
+				detachDrawerOverlay();
 			}
 			super.setStage(stage);
+			if (stage != null && isVisible()) {
+				attachDrawerOverlay();
+				syncDrawerPositionImmediate();
+			}
 		}
 	};
 	private final Table contentFrame = new Table();
@@ -143,7 +208,7 @@ public final class SkinSettingsPanel {
 		this.onBack = onBack != null ? onBack : () -> {};
 		this.onClose = onClose != null ? onClose : () -> {};
 		root.setTouchable(Touchable.enabled);
-		root.setBackground(theme.cardBg);
+		updateRootSurfaceBackground();
 		contentFrame.top().left().pad(12f, 14f, 12f, 14f);
 		root.add(contentFrame).grow();
 		root.setSize(controller.getPanelWidth(), controller.getPanelHeight());
@@ -196,13 +261,17 @@ public final class SkinSettingsPanel {
 
 			@Override
 			public boolean isProtectedTarget(Actor target) {
-				return isDescendant(target, activeCloseButton) || isDescendant(target, activeResetLayoutButton);
+				return isDescendant(target, activeCloseButton)
+						|| isDescendant(target, activeResetLayoutButton)
+						|| isDescendant(target, activePinButton)
+						|| isDescendant(target, activeCollapseButton);
 			}
 
 			@Override
 			public void onGestureStart(FloatingPanelLayout.Handle handle) {
 				closeDropdown();
 				MenuWidgets.cancelAllNumericEdits();
+				edgeResizingActive = true;
 				if (handle.isCorner()) {
 					cornerScalingActive = true;
 				}
@@ -212,6 +281,8 @@ public final class SkinSettingsPanel {
 			@Override
 			public void onEdgeResized(float newX, float newY, float newW, float newH, float worldW, float worldH) {
 				controller.setUserPanelBounds(newX, newY, newW, newH, worldW, worldH);
+				updateRootSurfaceBackground();
+				detachDrawerHandleOnly();
 				root.setBounds(controller.getPanelX(), controller.getPanelY(),
 						controller.getPanelWidth(), controller.getPanelHeight());
 				root.invalidateHierarchy();
@@ -223,6 +294,8 @@ public final class SkinSettingsPanel {
 					float newX, float newY, float newWorldW, float newWorldH) {
 				controller.setPanelScale(newUserScale);
 				controller.setPanelPosition(newX, newY, newWorldW, newWorldH);
+				updateRootSurfaceBackground();
+				detachDrawerHandleOnly();
 				lastViewportWidth = newWorldW;
 				lastViewportHeight = newWorldH;
 				if (liveScaleListener != null) {
@@ -237,6 +310,7 @@ public final class SkinSettingsPanel {
 			@Override
 			public void onGestureEnd(FloatingPanelLayout.Handle handle, boolean scaleChanged) {
 				cornerScalingActive = false;
+				edgeResizingActive = false;
 				controller.commitPanelLayout();
 				if (handle.isCorner() && scaleChanged) {
 					if (scaleCommittedListener != null) {
@@ -264,6 +338,458 @@ public final class SkinSettingsPanel {
 
 	public Actor getRootActor() {
 		return root;
+	}
+
+	public boolean isDockedDrawer() {
+		return controller.isDockedDrawer();
+	}
+
+	public boolean isDrawerExpanded() {
+		return !isDockedDrawer() || drawerExpanded;
+	}
+
+	public boolean isDrawerPinned() {
+		return drawerPinned;
+	}
+
+	public void setDrawerPinned(boolean pinned) {
+		this.drawerPinned = pinned;
+		if (pinned) {
+			drawerExpanded = true;
+			hoverRetractTimer = 0f;
+			hoverExpandTimer = 0f;
+			retractAfterApply = false;
+			syncDrawerPositionImmediate();
+		}
+		if (root.isVisible() && contentFrame.getChildren().size > 0) {
+			rebuild();
+		}
+	}
+
+	public void expandDrawer() {
+		drawerExpanded = true;
+		pointerHasEnteredDrawerSinceOpen = true;
+		hoverExpandTimer = 0f;
+		hoverRetractTimer = 0f;
+		retractAfterApply = false;
+		root.setTouchable(Touchable.enabled);
+		if (drawerHandle != null) {
+			drawerHandle.setVisible(false);
+		}
+	}
+
+	public void collapseDrawer() {
+		if (!isDockedDrawer() || drawerPinned) {
+			return;
+		}
+		closeDropdown();
+		MenuWidgets.cancelAllNumericEdits();
+		drawerExpanded = false;
+		hoverExpandTimer = 0f;
+		hoverRetractTimer = 0f;
+	}
+
+	public float getDrawerSlideProgress() {
+		return isDockedDrawer() ? drawerSlideT : 1f;
+	}
+
+	public void onPanelOpened() {
+		drawerExpanded = true;
+		drawerSlideT = 1f;
+		hoverExpandTimer = 0f;
+		hoverRetractTimer = 0f;
+		pointerKnown = false;
+		pointerHasEnteredDrawerSinceOpen = false;
+		lastRawGdxX = Gdx.input != null ? Gdx.input.getX() : Integer.MIN_VALUE;
+		lastRawGdxY = Gdx.input != null ? Gdx.input.getY() : Integer.MIN_VALUE;
+		retractAfterApply = false;
+		attachDrawerOverlay();
+		syncDrawerPositionImmediate();
+	}
+
+	public void onPanelClosed() {
+		closeDropdown();
+		cancelTransition();
+		retractAfterApply = false;
+		detachDrawerOverlay();
+	}
+
+	public void actDrawer(float delta) {
+		drawerSteppedExternally = true;
+		stepDrawer(delta);
+	}
+
+	Actor getDrawerHandleActorForTest() {
+		return drawerHandle;
+	}
+
+	private boolean canAutoRetract() {
+		if (!isDockedDrawer() || drawerPinned) {
+			return false;
+		}
+		if (isDropdownOpen() || isTransitionActive()) {
+			return false;
+		}
+		if (MenuWidgets.isAnySliderDragging() || MenuWidgets.isAnyNumericEditing()) {
+			return false;
+		}
+		if (activeScrollPane != null && (activeScrollPane.isDragging() || activeScrollPane.isPanning())) {
+			return false;
+		}
+		if (headerDraggingActive || edgeResizingActive || cornerScalingActive) {
+			return false;
+		}
+		if (isAnyButtonPressed(root)) {
+			return false;
+		}
+		return true;
+	}
+
+	private static boolean isAnyButtonPressed(Actor actor) {
+		if (actor == null || !actor.isVisible()) {
+			return false;
+		}
+		if (actor instanceof com.badlogic.gdx.scenes.scene2d.ui.Button b
+				&& b.getClickListener().getPressedPointer() != -1) {
+			return true;
+		}
+		if (actor instanceof Group group) {
+			final var children = group.getChildren();
+			for (int i = 0; i < children.size; i++) {
+				if (isAnyButtonPressed(children.get(i))) {
+					return true;
+				}
+			}
+		}
+		return false;
+	}
+
+	private boolean isPointInsideDrawerOrPopover(float stageX, float stageY) {
+		final float rx = root.getX();
+		final float ry = root.getY();
+		final float rw = root.getWidth();
+		final float rh = root.getHeight();
+		if (stageX >= rx - 4f && stageX <= rx + rw + 4f && stageY >= ry - 2f && stageY <= ry + rh + 2f) {
+			return true;
+		}
+		if (dropdownPopover != null) {
+			final float px = dropdownPopover.getX();
+			final float py = dropdownPopover.getY();
+			final float pw = dropdownPopover.getWidth();
+			final float ph = dropdownPopover.getHeight();
+			if (stageX >= px - 4f && stageX <= px + pw + 4f && stageY >= py - 4f && stageY <= py + ph + 4f) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	private void attachDrawerOverlay() {
+		final Stage stage = root.getStage();
+		if (stage == null || !root.isVisible()) {
+			return;
+		}
+		if (pointerListenerStage != stage) {
+			detachStagePointerListener();
+			pointerListenerStage = stage;
+			lastRawGdxX = Gdx.input != null ? Gdx.input.getX() : Integer.MIN_VALUE;
+			lastRawGdxY = Gdx.input != null ? Gdx.input.getY() : Integer.MIN_VALUE;
+			stagePointerListener = new InputListener() {
+				@Override
+				public boolean mouseMoved(InputEvent event, float x, float y) {
+					recordPointerPosition(event.getStageX(), event.getStageY());
+					return false;
+				}
+
+				@Override
+				public boolean touchDown(InputEvent event, float x, float y, int pointer, int button) {
+					final float sx = event.getStageX();
+					final float sy = event.getStageY();
+					recordPointerPosition(sx, sy);
+					final Actor target = event.getTarget();
+					if (drawerHandle != null && isDescendant(target, drawerHandle)) {
+						return false;
+					}
+					if (drawerExpanded && isDockedDrawer() && canAutoRetract()
+							&& !isPointInsideDrawerOrPopover(sx, sy)) {
+						collapseDrawer();
+					}
+					return false;
+				}
+
+				@Override
+				public void touchDragged(InputEvent event, float x, float y, int pointer) {
+					recordPointerPosition(event.getStageX(), event.getStageY());
+				}
+
+				@Override
+				public void touchUp(InputEvent event, float x, float y, int pointer, int button) {
+					recordPointerPosition(event.getStageX(), event.getStageY());
+				}
+			};
+			stage.addCaptureListener(stagePointerListener);
+		}
+		if (isDockedDrawer()) {
+			ensureDrawerHandleAttached(stage);
+		} else {
+			detachDrawerHandleOnly();
+		}
+	}
+
+	private void recordPointerPosition(float stageX, float stageY) {
+		if (!Float.isFinite(stageX) || !Float.isFinite(stageY)) {
+			return;
+		}
+		lastPointerStageX = stageX;
+		lastPointerStageY = stageY;
+		pointerKnown = true;
+		if (drawerExpanded && isDockedDrawer() && isPointInsideDrawerOrPopover(stageX, stageY)) {
+			pointerHasEnteredDrawerSinceOpen = true;
+		}
+	}
+
+	private void detachStagePointerListener() {
+		if (pointerListenerStage != null && stagePointerListener != null) {
+			pointerListenerStage.removeCaptureListener(stagePointerListener);
+		}
+		pointerListenerStage = null;
+		stagePointerListener = null;
+	}
+
+	private void detachDrawerHandleOnly() {
+		if (drawerHandle != null) {
+			drawerHandle.remove();
+			drawerHandle = null;
+		}
+		drawerHandleDirtyDot = null;
+		drawerHandleHovered = false;
+	}
+
+	private void detachDrawerOverlay() {
+		detachStagePointerListener();
+		detachDrawerHandleOnly();
+		hoverExpandTimer = 0f;
+		hoverRetractTimer = 0f;
+		pointerKnown = false;
+		pointerHasEnteredDrawerSinceOpen = false;
+	}
+
+	private void ensureDrawerHandleAttached(Stage stage) {
+		if (stage == null || !root.isVisible() || !isDockedDrawer()) {
+			detachDrawerHandleOnly();
+			return;
+		}
+		if (drawerHandle == null) {
+			drawerHandle = buildDrawerHandle();
+		}
+		if (drawerHandle.getStage() != stage) {
+			stage.addActor(drawerHandle);
+		}
+		layoutDrawerHandle();
+		refreshDrawerHandleState();
+	}
+
+	private Table buildDrawerHandle() {
+		final Table handle = new Table() {
+			@Override
+			public void draw(Batch batch, float parentAlpha) {
+				super.draw(batch, parentAlpha);
+				if (theme != null) {
+					final float alpha = parentAlpha * getColor().a;
+					batch.setColor(theme.cBtnBorder.r, theme.cBtnBorder.g, theme.cBtnBorder.b, alpha);
+					theme.solid.draw(batch, getX(), getY(), 1f, getHeight());
+					theme.solid.draw(batch, getX(), getY(), getWidth(), 1f);
+					theme.solid.draw(batch, getX(), getY() + getHeight() - 1f, getWidth(), 1f);
+					batch.setColor(Color.WHITE);
+				}
+			}
+		};
+		handle.setName("SKIN_DRAWER_HANDLE");
+		handle.setTouchable(Touchable.enabled);
+		handle.center().pad(8f, 3f, 8f, 3f);
+
+		drawerHandleDirtyDot = new Image(theme.circle);
+		drawerHandleDirtyDot.setTouchable(Touchable.disabled);
+		handle.add(drawerHandleDirtyDot).size(6f, 6f).padBottom(6f).row();
+
+		final Image expandIcon = theme.icon(Symbol.DRAWER_EXPAND, theme.cText);
+		handle.add(expandIcon).size(14f, 14f).padBottom(6f).row();
+
+		final String tag = MenuI18n.t("skin.ui.handleTag");
+		final Label.LabelStyle tagStyle = new Label.LabelStyle(theme.smallBold, theme.cSoft);
+		final int maxChars = Math.min(tag.length(), 4);
+		for (int i = 0; i < maxChars; i++) {
+			final Label ch = new Label(String.valueOf(tag.charAt(i)), tagStyle);
+			ch.setAlignment(Align.center);
+			ch.setTouchable(Touchable.disabled);
+			handle.add(ch).center().padBottom(i + 1 < maxChars ? 1f : 0f).row();
+		}
+
+		handle.addListener(new InputListener() {
+			@Override
+			public void enter(InputEvent event, float x, float y, int pointer, Actor fromActor) {
+				if (pointer == -1) {
+					drawerHandleHovered = true;
+					refreshDrawerHandleState();
+				}
+			}
+
+			@Override
+			public void exit(InputEvent event, float x, float y, int pointer, Actor toActor) {
+				if (pointer == -1) {
+					drawerHandleHovered = false;
+					refreshDrawerHandleState();
+				}
+			}
+
+			@Override
+			public boolean touchDown(InputEvent event, float x, float y, int pointer, int button) {
+				expandDrawer();
+				root.toFront();
+				event.stop();
+				return true;
+			}
+		});
+		return handle;
+	}
+
+	private void layoutDrawerHandle() {
+		if (drawerHandle == null) {
+			return;
+		}
+		final float vpW = resolveViewportWidth();
+		final float vpH = resolveViewportHeight();
+		final float h = Math.max(72f, Math.min(HANDLE_HEIGHT, vpH - 16f));
+		final float x = Math.round(vpW - HANDLE_WIDTH);
+		final float y = Math.round((vpH - h) * 0.5f);
+		drawerHandle.setBounds(x, y, HANDLE_WIDTH, h);
+	}
+
+	private void refreshDrawerHandleState() {
+		if (drawerHandle == null || theme == null) {
+			return;
+		}
+		final Color bg = drawerHandleHovered ? theme.cHover : theme.cSidebar;
+		drawerHandle.setBackground(theme.solid.tint(bg));
+		if (drawerHandleDirtyDot != null) {
+			final Color dotColor = controller.hasPendingChanges() ? theme.cDanger : theme.cTeal;
+			drawerHandleDirtyDot.setColor(dotColor);
+		}
+		drawerHandle.setVisible(root.isVisible() && isDockedDrawer() && !drawerExpanded && drawerSlideT < 0.25f);
+	}
+
+	private void updateRootSurfaceBackground() {
+		if (theme == null) {
+			return;
+		}
+		root.setBackground(isDockedDrawer() ? theme.solid.tint(theme.cSidebar) : theme.cardBg);
+	}
+
+	private void syncDrawerPositionImmediate() {
+		if (!isDockedDrawer()) {
+			drawerSlideT = 1f;
+			root.setPosition(Math.round(controller.getPanelX()), Math.round(controller.getPanelY()));
+			root.setTouchable(Touchable.enabled);
+			detachDrawerHandleOnly();
+			return;
+		}
+		final float vpW = resolveViewportWidth();
+		final float anchoredX = controller.getPanelX();
+		final float hiddenX = vpW + 4f;
+		final float t = Math.max(0f, Math.min(1f, drawerSlideT));
+		final float eased = drawerExpanded
+				? (1f - (1f - t) * (1f - t) * (1f - t))
+				: (t * t * (3f - 2f * t));
+		final float visualX = hiddenX + (anchoredX - hiddenX) * eased;
+		root.setPosition(Math.round(visualX), Math.round(controller.getPanelY()));
+		root.setTouchable(t > 0.15f ? Touchable.enabled : Touchable.disabled);
+		if (drawerHandle != null) {
+			layoutDrawerHandle();
+			refreshDrawerHandleState();
+		}
+	}
+
+	private void stepDrawer(float delta) {
+		final Stage stage = root.getStage();
+		if (!root.isVisible() || stage == null) {
+			detachDrawerOverlay();
+			return;
+		}
+		if (!isDockedDrawer()) {
+			drawerExpanded = true;
+			drawerSlideT = 1f;
+			hoverExpandTimer = 0f;
+			hoverRetractTimer = 0f;
+			detachDrawerHandleOnly();
+			root.setTouchable(Touchable.enabled);
+			return;
+		}
+		attachDrawerOverlay();
+
+		// Only poll hardware Gdx.input when the real OS cursor actually moved so synthetic Stage.mouseMoved() tests stay exact.
+		if (Gdx.input != null) {
+			final int rawX = Gdx.input.getX();
+			final int rawY = Gdx.input.getY();
+			if (lastRawGdxX == Integer.MIN_VALUE) {
+				lastRawGdxX = rawX;
+				lastRawGdxY = rawY;
+			} else if (rawX != lastRawGdxX || rawY != lastRawGdxY) {
+				lastRawGdxX = rawX;
+				lastRawGdxY = rawY;
+				final Vector2 stagePos = stage.screenToStageCoordinates(new Vector2(rawX, rawY));
+				recordPointerPosition(stagePos.x, stagePos.y);
+			}
+		}
+
+		final float safeDt = Float.isFinite(delta) ? Math.max(0f, delta) : 0f;
+		final float vpW = resolveViewportWidth();
+		final float vpH = resolveViewportHeight();
+		final boolean inDrawer = pointerKnown && isPointInsideDrawerOrPopover(lastPointerStageX, lastPointerStageY);
+		final boolean inEdgeZone = pointerKnown
+				&& lastPointerStageX >= vpW - EDGE_HOTZONE_WIDTH
+				&& lastPointerStageX <= vpW + 4f
+				&& lastPointerStageY >= 0f
+				&& lastPointerStageY <= vpH;
+
+		if (drawerExpanded) {
+			hoverExpandTimer = 0f;
+			if (inDrawer) {
+				pointerHasEnteredDrawerSinceOpen = true;
+				hoverRetractTimer = 0f;
+			} else if (pointerHasEnteredDrawerSinceOpen && canAutoRetract()) {
+				hoverRetractTimer += safeDt;
+				if (hoverRetractTimer >= HOVER_RETRACT_DELAY_SECONDS) {
+					drawerExpanded = false;
+					hoverRetractTimer = 0f;
+				}
+			} else {
+				hoverRetractTimer = 0f;
+			}
+		} else {
+			hoverRetractTimer = 0f;
+			if (inEdgeZone) {
+				hoverExpandTimer += safeDt;
+				if (hoverExpandTimer >= HOVER_EXPAND_DELAY_SECONDS) {
+					drawerExpanded = true;
+					pointerHasEnteredDrawerSinceOpen = true;
+					hoverExpandTimer = 0f;
+				}
+			} else {
+				hoverExpandTimer = 0f;
+			}
+		}
+
+		final float targetT = drawerExpanded ? 1f : 0f;
+		if (Math.abs(drawerSlideT - targetT) > 0.0001f) {
+			final float step = safeDt / DRAWER_ANIM_SECONDS;
+			if (drawerExpanded) {
+				drawerSlideT = Math.min(1f, drawerSlideT + step);
+			} else {
+				drawerSlideT = Math.max(0f, drawerSlideT - step);
+			}
+		}
+		drawerHandleHovered = !drawerExpanded && inEdgeZone;
+		syncDrawerPositionImmediate();
 	}
 
 	public boolean isDropdownOpen() {
@@ -314,10 +840,19 @@ public final class SkinSettingsPanel {
 
 	public void requestAnimatedApply() {
 		closeDropdown();
+		retractAfterApply = isDockedDrawer() && !drawerPinned;
 		final Stage stage = root.getStage();
 		if (stage == null) {
 			controller.applyLive();
 			rebuild();
+			if (retractAfterApply && !controller.isStatusError()) {
+				retractAfterApply = false;
+				collapseDrawer();
+				drawerSlideT = 0f;
+				syncDrawerPositionImmediate();
+			} else {
+				retractAfterApply = false;
+			}
 			return;
 		}
 		if (transitionPhase == TransitionPhase.FADING_OUT || transitionPhase == TransitionPhase.SWAPPING) {
@@ -368,8 +903,9 @@ public final class SkinSettingsPanel {
 		this.theme = nextTheme;
 		this.smallTextStyle = new Label.LabelStyle(theme.small, theme.cText);
 		closeDropdown();
+		detachDrawerHandleOnly();
 		root.setTouchable(Touchable.enabled);
-		root.setBackground(theme.cardBg);
+		updateRootSurfaceBackground();
 		if (transitionCurtain != null) {
 			refreshTransitionCurtainVisual();
 		}
@@ -400,8 +936,9 @@ public final class SkinSettingsPanel {
 				lastViewportHeight,
 				SkinSettingsController.DEFAULT_PANEL_WIDTH,
 				preferredHeight);
+		updateRootSurfaceBackground();
 		root.setSize(controller.getPanelWidth(), controller.getPanelHeight());
-		root.setPosition(controller.getPanelX(), controller.getPanelY());
+		syncDrawerPositionImmediate();
 	}
 
 	public void rebuild() {
@@ -413,15 +950,22 @@ public final class SkinSettingsPanel {
 		MenuWidgets.cancelAllNumericEdits();
 		this.smallTextStyle = new Label.LabelStyle(theme.small, theme.cText);
 		final float savedScrollY = activeScrollPane != null ? activeScrollPane.getScrollY() : 0f;
+		final boolean docked = isDockedDrawer();
+		final float vpWNow = resolveViewportWidth();
+		final float vpHNow = resolveViewportHeight();
+		if (docked) {
+			controller.applyViewportLayout(vpWNow, vpHNow,
+					SkinSettingsController.DEFAULT_PANEL_WIDTH, vpHNow);
+		}
 		final boolean narrow = controller.getPanelWidth() < 340f;
 		final boolean shortPanel = controller.getPanelHeight() < 260f;
-		root.setTouchable(Touchable.enabled);
-		root.setBackground(theme.cardBg);
+		root.setTouchable(drawerSlideT > 0.15f || !docked ? Touchable.enabled : Touchable.disabled);
+		updateRootSurfaceBackground();
 		contentFrame.clearChildren();
 		contentFrame.pad(shortPanel ? 8f : 12f, narrow ? 10f : 14f, shortPanel ? 8f : 12f, narrow ? 10f : 14f);
 		contentFrame.defaults().growX().spaceBottom(shortPanel ? 4f : 8f);
 
-		// 1. Draggable Stitch E/F header (eyebrow pills + title + rounded close)
+		// 1. Header (eyebrow pills + title + Pin / Hide / Reset / Close)
 		final Table titleBar = new Table();
 		titleBar.pad(0f, 0f, shortPanel ? 4f : 8f, 0f);
 		titleBar.setTouchable(Touchable.enabled);
@@ -433,26 +977,54 @@ public final class SkinSettingsPanel {
 		final Table eyebrow = new Table();
 		eyebrow.left();
 		if (!narrow) {
-			eyebrow.add(tagPill("FLOATING", theme.tagKicker, theme.kicker)).spaceRight(6f);
+			eyebrow.add(tagPill(
+					MenuI18n.t(docked ? "skin.ui.drawerTag" : "skin.ui.floatingTag"),
+					theme.tagKicker, theme.kicker)).spaceRight(6f);
 		}
 		if (controller.isSwitchingToDifferentSkin()) {
 			eyebrow.add(statusCapsule(theme.capsuleWarn, theme.cGold,
 					MenuI18n.t("skin.ui.pendingSkin"), theme.hint)).spaceRight(6f);
+		} else if (controller.hasPendingChanges()) {
+			eyebrow.add(statusCapsule(theme.capsuleWarn, theme.cGold,
+					MenuI18n.t("skin.ui.unsavedDraft"), theme.hint)).spaceRight(6f);
 		} else {
 			eyebrow.add(statusCapsule(theme.capsuleOk, theme.cTeal,
 					MenuI18n.t("ui.play.timing.immediate"), theme.teal)).spaceRight(6f);
 		}
-		final Label screenInfo = truncate(controller.getScreenLabel() + " · " + controller.getSideLabel(), theme.faint);
+		final String sideMeta = narrow
+				? controller.getSideLabel()
+				: (controller.getScreenLabel() + " · " + controller.getSideLabel());
+		final Label screenInfo = truncate(sideMeta, theme.faint);
 		eyebrow.add(screenInfo).minWidth(0f).growX().left();
 		headerLeft.add(eyebrow).left().growX().spaceBottom(shortPanel ? 2f : 4f).row();
 
 		final Table titleRow = new Table();
 		titleRow.left();
-		titleRow.add(theme.icon(Symbol.GRIP, theme.cMuted)).size(16f).spaceRight(6f);
-		titleRow.add(truncate(MenuI18n.t("skin.ui.title"), theme.title)).minWidth(0f).growX().left();
+		titleRow.add(theme.icon(Symbol.GRIP, theme.cMuted)).size(narrow ? 14f : 16f).spaceRight(narrow ? 5f : 6f);
+		titleRow.add(truncate(MenuI18n.t("skin.ui.title"), narrow ? theme.emphasis : theme.title))
+				.minWidth(0f).growX().left();
 		headerLeft.add(titleRow).left().growX();
 
-		final TextButton resetLayoutBtn = button(MenuI18n.t("floating.ui.resetLayout"), theme.quiet, () -> {
+		final TextButton pinBtn = iconActionButton(
+				Symbol.PIN,
+				drawerPinned ? theme.primarySmall : theme.miniIconBtn,
+				drawerPinned ? theme.cOnAccent : theme.cSoft,
+				() -> setDrawerPinned(!drawerPinned));
+		pinBtn.setName("SKIN_DRAWER_PIN");
+
+		final TextButton collapseBtn = iconActionButton(
+				Symbol.DRAWER_COLLAPSE,
+				theme.miniIconBtn,
+				theme.cSoft,
+				() -> {
+					if (drawerPinned) {
+						drawerPinned = false;
+					}
+					collapseDrawer();
+				});
+		collapseBtn.setName("SKIN_DRAWER_COLLAPSE");
+
+		final Runnable resetLayoutAction = () -> {
 			closeDropdown();
 			final int logicalW = Gdx.graphics != null && Gdx.graphics.getWidth() > 0
 					? Gdx.graphics.getWidth()
@@ -464,6 +1036,11 @@ public final class SkinSettingsPanel {
 			final float resetWorldW = logicalW / baseScale;
 			final float resetWorldH = logicalH / baseScale;
 			controller.resetPanelLayout(resetWorldW, resetWorldH);
+			drawerExpanded = true;
+			drawerSlideT = 1f;
+			drawerPinned = false;
+			hoverExpandTimer = 0f;
+			hoverRetractTimer = 0f;
 			lastViewportWidth = resetWorldW;
 			lastViewportHeight = resetWorldH;
 			if (liveScaleListener != null) {
@@ -473,36 +1050,66 @@ public final class SkinSettingsPanel {
 				scaleCommittedListener.run();
 			}
 			rebuild(false);
-		});
+		};
+		final boolean iconResetBtn = narrow && docked;
+		final TextButton resetLayoutBtn = iconResetBtn
+				? iconActionButton(Symbol.RESET, theme.miniIconBtn, theme.cSoft, resetLayoutAction)
+				: button(MenuI18n.t("floating.ui.resetLayout"), theme.quiet, resetLayoutAction);
 		resetLayoutBtn.setName("SKIN_RESET_LAYOUT");
-		resetLayoutBtn.pad(2f, narrow ? 6f : 8f, 2f, narrow ? 6f : 8f);
-		final TextButton closeButton = button("×", theme.miniIconBtn, () -> {
+		if (!iconResetBtn) {
+			resetLayoutBtn.pad(2f, narrow ? 5f : 8f, 2f, narrow ? 5f : 8f);
+		}
+
+		final TextButton closeButton = iconActionButton(Symbol.CLOSE, theme.miniIconBtn, theme.cSoft, () -> {
 			closeDropdown();
 			cancelTransition();
 			onClose.run();
 		});
+		closeButton.setName("SKIN_CLOSE");
+
+		activePinButton = docked ? pinBtn : null;
+		activeCollapseButton = docked ? collapseBtn : null;
 		activeResetLayoutButton = resetLayoutBtn;
 		activeCloseButton = closeButton;
+
 		titleBar.add(headerLeft).growX().minWidth(0f).left().spaceRight(6f);
-		titleBar.add(resetLayoutBtn).height(26f).top().right().spaceRight(4f);
+		if (docked) {
+			titleBar.add(pinBtn).size(26f, 26f).top().right().spaceRight(4f);
+			titleBar.add(collapseBtn).size(26f, 26f).top().right().spaceRight(4f);
+		}
+		if (iconResetBtn) {
+			titleBar.add(resetLayoutBtn).size(26f, 26f).top().right().spaceRight(4f);
+		} else {
+			titleBar.add(resetLayoutBtn).height(26f).top().right().spaceRight(4f);
+		}
 		titleBar.add(closeButton).size(26f, 26f).top().right();
 
 		titleBar.addListener(new InputListener() {
+			private float startStageX;
+			private float startStageY;
 			private float lastStageX;
 			private float lastStageY;
 			private boolean dragging;
+			private boolean movedPastThreshold;
 
 			@Override
 			public boolean touchDown(InputEvent event, float x, float y, int pointer, int button) {
 				final Actor target = event.getTarget();
-				if (isDescendant(target, closeButton) || isDescendant(target, resetLayoutBtn)) {
+				if (isDescendant(target, closeButton)
+						|| isDescendant(target, resetLayoutBtn)
+						|| isDescendant(target, activePinButton)
+						|| isDescendant(target, activeCollapseButton)) {
 					dragging = false;
 					return false;
 				}
 				closeDropdown();
-				lastStageX = event.getStageX();
-				lastStageY = event.getStageY();
+				startStageX = event.getStageX();
+				startStageY = event.getStageY();
+				lastStageX = startStageX;
+				lastStageY = startStageY;
 				dragging = true;
+				movedPastThreshold = !isDockedDrawer();
+				headerDraggingActive = true;
 				root.toFront();
 				event.stop();
 				return true;
@@ -515,6 +1122,24 @@ public final class SkinSettingsPanel {
 				}
 				final float stageX = event.getStageX();
 				final float stageY = event.getStageY();
+				if (!movedPastThreshold) {
+					if (Math.hypot(stageX - startStageX, stageY - startStageY) < DRAG_DETACH_THRESHOLD_PX) {
+						return;
+					}
+					movedPastThreshold = true;
+					final float dx = stageX - startStageX;
+					final float dy = stageY - startStageY;
+					lastStageX = stageX;
+					lastStageY = stageY;
+					final float vpW = resolveViewportWidth();
+					final float vpH = resolveViewportHeight();
+					controller.dragBy(dx, dy, vpW, vpH);
+					updateRootSurfaceBackground();
+					detachDrawerHandleOnly();
+					root.setPosition(controller.getPanelX(), controller.getPanelY());
+					event.stop();
+					return;
+				}
 				final float dx = stageX - lastStageX;
 				final float dy = stageY - lastStageY;
 				lastStageX = stageX;
@@ -530,7 +1155,10 @@ public final class SkinSettingsPanel {
 			public void touchUp(InputEvent event, float x, float y, int pointer, int button) {
 				if (dragging) {
 					dragging = false;
-					controller.commitPanelLayout();
+					headerDraggingActive = false;
+					if (movedPastThreshold) {
+						controller.commitPanelLayout();
+					}
 					event.stop();
 				}
 			}
@@ -600,6 +1228,7 @@ public final class SkinSettingsPanel {
 			controller.cancel();
 			rebuild();
 		});
+		revertBtn.setName("SKIN_REVERT");
 		final TextButton backBtn = button(MenuI18n.t("skin.ui.back"), theme.quiet, () -> {
 			closeDropdown();
 			cancelTransition();
@@ -632,23 +1261,26 @@ public final class SkinSettingsPanel {
 
 		contentFrame.add(footer).growX().spaceBottom(0f);
 
-		// Short skins and the switch preview do not need a full-height empty panel unless user resized explicitly.
+		// Short skins and the switch preview do not need a full-height empty panel in detached mode;
+		// docked right-edge drawers fill full viewport height cleanly.
 		final float availableWidth = Math.max(220f, controller.getPanelWidth() - 36f);
 		body.setWidth(availableWidth);
 		body.validate();
 		footer.setWidth(availableWidth);
 		footer.validate();
-		preferredHeight = Math.min(SkinSettingsController.DEFAULT_PANEL_HEIGHT,
-				Math.max(268f, 64f + titleBar.getPrefHeight() + footer.getPrefHeight() + body.getPrefHeight()));
-		final float oldTop = controller.getPanelY() + controller.getPanelHeight();
 		final float vpW = resolveViewportWidth();
 		final float vpH = resolveViewportHeight();
+		preferredHeight = docked
+				? SkinSettingsController.defaultDrawerHeight(vpH)
+				: Math.min(SkinSettingsController.DEFAULT_PANEL_HEIGHT,
+						Math.max(268f, 64f + titleBar.getPrefHeight() + footer.getPrefHeight() + body.getPrefHeight()));
+		final float oldTop = controller.getPanelY() + controller.getPanelHeight();
 		clampToViewport(vpW, vpH);
-		if (preserveTop && !controller.hasUserSize()) {
+		if (preserveTop && !docked && !controller.hasUserSize()) {
 			controller.adjustPositionWithoutUserPin(0f, oldTop - controller.getPanelY() - controller.getPanelHeight(), vpW, vpH);
 		}
 		root.setSize(controller.getPanelWidth(), controller.getPanelHeight());
-		root.setPosition(controller.getPanelX(), controller.getPanelY());
+		syncDrawerPositionImmediate();
 		root.validate();
 		if (savedScrollY > 0f) {
 			scroll.layout();
@@ -657,6 +1289,9 @@ public final class SkinSettingsPanel {
 		}
 		final Stage stage = root.getStage();
 		if (stage != null) {
+			if (root.isVisible()) {
+				attachDrawerOverlay();
+			}
 			stage.setScrollFocus(scroll);
 		}
 	}
@@ -884,12 +1519,16 @@ public final class SkinSettingsPanel {
 			IntConsumer onSelect) {
 		final String safeText = (currentText != null && !currentText.isEmpty()) ? currentText : "-";
 		final TextButton.TextButtonStyle baseStyle = highlighted ? theme.focusAction : theme.quiet;
-		final TextButton trigger = new TextButton(safeText + dropdownCaret(), baseStyle);
+		final TextButton trigger = new TextButton(safeText, baseStyle);
 		trigger.setName(triggerName);
-		trigger.pad(2f, 8f, 2f, 8f);
-		trigger.getLabel().setAlignment(Align.center);
-		trigger.getLabel().setEllipsis(true);
-		trigger.getLabelCell().minWidth(0f).growX();
+		final Label lbl = trigger.getLabel();
+		lbl.setAlignment(Align.left);
+		lbl.setEllipsis(true);
+		final Image chevron = theme.icon(Symbol.CHEVRON_DOWN, highlighted ? theme.cText : theme.cSoft);
+		trigger.clearChildren();
+		trigger.pad(2f, 8f, 2f, 6f);
+		trigger.add(lbl).growX().minWidth(0f).left().spaceRight(4f);
+		trigger.add(chevron).size(12f, 12f).right();
 		trigger.addListener(new ChangeListener() {
 			@Override
 			public void changed(ChangeEvent event, Actor actor) {
@@ -1046,27 +1685,6 @@ public final class SkinSettingsPanel {
 		dropdownPopover.getColor().a = 0.05f + 0.95f * eased;
 	}
 
-	private String dropdownCaret() {
-		if (theme != null && theme.small != null) {
-			final BitmapFont.BitmapFontData data = theme.small.getData();
-			if (hasGlyph(data, '\u25BE')) {
-				return " \u25BE";
-			}
-			if (hasGlyph(data, '\u25BC')) {
-				return " \u25BC";
-			}
-		}
-		return " v";
-	}
-
-	private static boolean hasGlyph(BitmapFont.BitmapFontData data, char ch) {
-		if (data == null) {
-			return false;
-		}
-		final BitmapFont.Glyph g = data.getGlyph(ch);
-		return g != null && g != data.missingGlyph && g.id == ch;
-	}
-
 	// ---- Smooth 3-Stage Skin-Switch Curtain Transition -----------------------------------------
 
 	private void stepTransition(float delta) {
@@ -1087,7 +1705,10 @@ public final class SkinSettingsPanel {
 			}
 			case SWAPPING -> {
 				// One full curtain frame at max alpha has rendered; apply latest coalesced selection ONCE.
-				controller.applyLive();
+				final boolean appliedOk = controller.applyLive();
+				if (!appliedOk || controller.isStatusError()) {
+					retractAfterApply = false;
+				}
 				rebuild();
 				if (transitionPhase != TransitionPhase.SWAPPING || root.getStage() == null || !root.isVisible()) {
 					cancelTransition();
@@ -1106,7 +1727,12 @@ public final class SkinSettingsPanel {
 				final float eased = 1f - (1f - t) * (1f - t);
 				applyCurtainAlpha(TRANSITION_MAX_ALPHA * (1f - eased));
 				if (transitionElapsed >= TRANSITION_FADE_IN_SECONDS) {
+					final boolean shouldRetract = retractAfterApply;
+					retractAfterApply = false;
 					cancelTransition();
+					if (shouldRetract && isDockedDrawer() && !drawerPinned) {
+						collapseDrawer();
+					}
 				}
 			}
 			default -> {
@@ -1142,8 +1768,8 @@ public final class SkinSettingsPanel {
 			return;
 		}
 		final Color veilColor = theme.mode == PaletteMode.LIGHT
-				? Color.valueOf("E6EEF8")
-				: Color.valueOf("0B1522");
+				? Color.valueOf("F6F4EF")
+				: Color.valueOf("111214");
 		transitionCurtain.setBackground(theme.solid.tint(veilColor));
 		final boolean pillVisible = transitionLoadingPill == null || transitionLoadingPill.isVisible();
 		transitionCurtain.clearChildren();
@@ -1220,6 +1846,23 @@ public final class SkinSettingsPanel {
 			return Gdx.graphics.getHeight();
 		}
 		return lastViewportHeight;
+	}
+
+	private TextButton iconActionButton(
+			Symbol symbol, TextButton.TextButtonStyle style, Color iconTint, Runnable action) {
+		final TextButton btn = new TextButton("", style);
+		btn.clearChildren();
+		btn.center().pad(0f);
+		btn.add(theme.icon(symbol, iconTint)).size(14f, 14f);
+		btn.addListener(new ChangeListener() {
+			@Override
+			public void changed(ChangeEvent event, Actor actor) {
+				if (!btn.isDisabled() && action != null) {
+					action.run();
+				}
+			}
+		});
+		return btn;
 	}
 
 	private static TextButton button(String text, TextButton.TextButtonStyle style, Runnable action) {

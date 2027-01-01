@@ -54,8 +54,10 @@ public final class SkinSettingsController {
 	public static final int OFFSET_MIN = -9999;
 	public static final int OFFSET_MAX = 9999;
 
-	public static final float DEFAULT_PANEL_WIDTH = 430f;
+	public static final float DEFAULT_PANEL_WIDTH = 384f;
 	public static final float DEFAULT_PANEL_HEIGHT = 540f;
+	public static final float MIN_DRAWER_WIDTH = 320f;
+	public static final float MAX_DRAWER_WIDTH = 392f;
 
 	public record ApplyTimingReport(long loadMs, long replaceMs, long persistMs, long totalMs) {
 	}
@@ -267,7 +269,29 @@ public final class SkinSettingsController {
 	private ApplyTimingReport lastApplyTiming;
 
 	private static final float DEFAULT_PANEL_X = 24f;
-	private static final float DEFAULT_PANEL_Y = 60f;
+	private static final float DEFAULT_PANEL_Y = 0f;
+
+	public static float defaultDrawerWidth(float viewportWidth) {
+		final float vpW = (Float.isFinite(viewportWidth) && viewportWidth > 0f) ? viewportWidth : 1280f;
+		final float ideal = Math.round(vpW * 0.30f);
+		final float maxAllowed = Math.max(FloatingPanelLayout.MIN_PANEL_WIDTH, vpW - 16f);
+		return Math.min(maxAllowed, Math.max(MIN_DRAWER_WIDTH, Math.min(MAX_DRAWER_WIDTH, ideal)));
+	}
+
+	public static float defaultDrawerHeight(float viewportHeight) {
+		final float vpH = (Float.isFinite(viewportHeight) && viewportHeight > 0f) ? viewportHeight : 720f;
+		return Math.max(FloatingPanelLayout.MIN_PANEL_HEIGHT, vpH);
+	}
+
+	public static float defaultDrawerX(float viewportWidth, float panelWidth) {
+		final float vpW = (Float.isFinite(viewportWidth) && viewportWidth > 0f) ? viewportWidth : 1280f;
+		return Math.max(0f, vpW - panelWidth);
+	}
+
+	public boolean isDockedDrawer() {
+		loadLayoutFromProfileIfNeeded();
+		return !hasUserPosition && !hasUserSize;
+	}
 
 	private float panelX = DEFAULT_PANEL_X;
 	private float panelY = DEFAULT_PANEL_Y;
@@ -764,17 +788,26 @@ public final class SkinSettingsController {
 	}
 
 	/**
-	 * Applies persisted or default geometry clamped to the current viewport WITHOUT overwriting
-	 * stored preferred coordinates across temporary window shrinks ({@code 3840 -> 640 -> 3840}).
+	 * Applies persisted or default right-edge drawer geometry clamped to the current viewport
+	 * WITHOUT overwriting stored preferred coordinates across temporary window shrinks
+	 * ({@code 3840 -> 640 -> 3840}).
 	 */
 	public void applyViewportLayout(float viewportWidth, float viewportHeight,
 			float defaultWidth, float defaultHeight) {
 		loadLayoutFromProfileIfNeeded();
-		final float targetW = hasUserSize ? preferredPanelWidth : defaultWidth;
+		if (!hasUserPosition && !hasUserSize) {
+			panelWidth = defaultDrawerWidth(viewportWidth);
+			panelHeight = defaultDrawerHeight(viewportHeight);
+			panelX = defaultDrawerX(viewportWidth, panelWidth);
+			panelY = 0f;
+			clampToViewport(viewportWidth, viewportHeight);
+			return;
+		}
+		final float targetW = hasUserSize ? preferredPanelWidth : defaultDrawerWidth(viewportWidth);
 		final float targetH = hasUserSize ? preferredPanelHeight : defaultHeight;
 		panelWidth = FloatingPanelLayout.clampWidth(targetW, viewportWidth);
 		panelHeight = FloatingPanelLayout.clampHeight(targetH, viewportHeight);
-		panelX = hasUserPosition ? preferredPanelX : DEFAULT_PANEL_X;
+		panelX = hasUserPosition ? preferredPanelX : defaultDrawerX(viewportWidth, panelWidth);
 		panelY = hasUserPosition ? preferredPanelY : DEFAULT_PANEL_Y;
 		clampToViewport(viewportWidth, viewportHeight);
 	}
@@ -798,18 +831,21 @@ public final class SkinSettingsController {
 	}
 
 	public void resetPanelLayout(float viewportWidth, float viewportHeight) {
-		panelX = DEFAULT_PANEL_X;
-		panelY = DEFAULT_PANEL_Y;
-		panelWidth = DEFAULT_PANEL_WIDTH;
-		panelHeight = DEFAULT_PANEL_HEIGHT;
+		final float drawerW = defaultDrawerWidth(viewportWidth);
+		final float drawerH = defaultDrawerHeight(viewportHeight);
+		final float drawerX = defaultDrawerX(viewportWidth, drawerW);
+		panelX = drawerX;
+		panelY = 0f;
+		panelWidth = drawerW;
+		panelHeight = drawerH;
 		panelScale = FloatingPanelLayout.DEFAULT_USER_SCALE;
-		preferredPanelX = DEFAULT_PANEL_X;
-		preferredPanelY = DEFAULT_PANEL_Y;
-		preferredPanelWidth = DEFAULT_PANEL_WIDTH;
-		preferredPanelHeight = DEFAULT_PANEL_HEIGHT;
+		preferredPanelX = drawerX;
+		preferredPanelY = 0f;
+		preferredPanelWidth = drawerW;
+		preferredPanelHeight = drawerH;
 		hasUserPosition = false;
 		hasUserSize = false;
-		applyViewportLayout(viewportWidth, viewportHeight, DEFAULT_PANEL_WIDTH, DEFAULT_PANEL_HEIGHT);
+		applyViewportLayout(viewportWidth, viewportHeight, drawerW, drawerH);
 		final PlayerConfig profile = playerSupplier.get();
 		if (profile != null) {
 			loadedLayoutProfile = profile;

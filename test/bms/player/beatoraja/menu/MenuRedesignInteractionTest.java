@@ -977,9 +977,14 @@ public final class MenuRedesignInteractionTest {
 			checkEq(enKeys, jaKeys, "EN and JA resource bundles must have 100% key parity");
 			checkEq(enKeys, zhKeys, "EN and ZH resource bundles must have 100% key parity");
 			checkEq(enKeys, MenuI18n.keys(MenuI18n.UiLanguage.ZH), "MenuI18n.keys(ZH) matches ZH bundle");
-			check(enKeys.size() == 1046, "expected 1046 i18n keys in all 3 bundles, got " + enKeys.size());
+			check(enKeys.size() == 1053, "expected 1053 i18n keys in all 3 bundles, got " + enKeys.size());
 			check(enKeys.contains("floating.ui.resetLayout") && enKeys.contains("floating.status.layoutReset"),
 					"Phase 7J floating layout reset i18n keys must exist in EN/ZH/JA");
+			check(enKeys.contains("skin.ui.drawerTag") && enKeys.contains("skin.ui.floatingTag")
+					&& enKeys.contains("skin.ui.unsavedDraft") && enKeys.contains("skin.ui.pin")
+					&& enKeys.contains("skin.ui.pinned") && enKeys.contains("skin.ui.collapse")
+					&& enKeys.contains("skin.ui.handleTag"),
+					"Wave 1 right-edge skin drawer i18n keys must exist in EN/ZH/JA");
 			check(enKeys.contains("kc6.title") && enKeys.contains("kc6.list.target")
 					&& enKeys.contains("kc6.action.assign") && enKeys.contains("kc6.footer.shortcuts"),
 					"Phase 7K kc6.* i18n keys must exist in EN/ZH/JA");
@@ -1548,15 +1553,19 @@ public final class MenuRedesignInteractionTest {
 			InGameMenuState state = fx.menuState;
 			set(fx.main, MainController.class, "current", fx.selector);
 
-			// 13A. MenuTheme.Symbol exact ordinals 24..29 (total 30)
+			// 13A. MenuTheme.Symbol exact ordinals 24..33 (total 34 incl. Wave 1 geometric drawer/chevron icons)
 			MenuTheme.Symbol[] syms = MenuTheme.Symbol.values();
-			checkEq(30, syms.length, "MenuTheme.Symbol must have exactly 30 icons (0..29)");
+			checkEq(34, syms.length, "MenuTheme.Symbol must have exactly 34 icons (0..33)");
 			checkEq(24, MenuTheme.Symbol.SPEED.ordinal(), "Symbol.SPEED ordinal == 24");
 			checkEq(25, MenuTheme.Symbol.COVER_TOP.ordinal(), "Symbol.COVER_TOP ordinal == 25");
 			checkEq(26, MenuTheme.Symbol.COVER_LIFT.ordinal(), "Symbol.COVER_LIFT ordinal == 26");
 			checkEq(27, MenuTheme.Symbol.COVER_HIDDEN.ordinal(), "Symbol.COVER_HIDDEN ordinal == 27");
 			checkEq(28, MenuTheme.Symbol.JUDGE_TIMING.ordinal(), "Symbol.JUDGE_TIMING ordinal == 28");
 			checkEq(29, MenuTheme.Symbol.OVERRIDE_LAYER.ordinal(), "Symbol.OVERRIDE_LAYER ordinal == 29");
+			checkEq(30, MenuTheme.Symbol.CHEVRON_DOWN.ordinal(), "Symbol.CHEVRON_DOWN ordinal == 30");
+			checkEq(31, MenuTheme.Symbol.PIN.ordinal(), "Symbol.PIN ordinal == 31");
+			checkEq(32, MenuTheme.Symbol.DRAWER_COLLAPSE.ordinal(), "Symbol.DRAWER_COLLAPSE ordinal == 32");
+			checkEq(33, MenuTheme.Symbol.DRAWER_EXPAND.ordinal(), "Symbol.DRAWER_EXPAND ordinal == 33");
 
 			// 13B. PlaySettingsPage switching, openPlaySettingsPage, and UP/DOWN auto-sync across all 21 rows
 			state.openModal(false);

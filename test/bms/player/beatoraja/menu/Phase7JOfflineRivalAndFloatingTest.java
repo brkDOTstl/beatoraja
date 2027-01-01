@@ -265,12 +265,16 @@ public final class Phase7JOfflineRivalAndFloatingTest {
 			checkFloatEq(520f, hk2.getPanelWidth(), 0.01f, "hotkey W restored on 3840 return");
 			checkFloatEq(490f, hk2.getPanelHeight(), 0.01f, "hotkey H restored on 3840 return");
 
-			// 2C. resetPanelLayout restores scale=1.0, clears user flags, restores exact defaults
+			// 2C. resetPanelLayout restores scale=1.0, clears user flags, restores right-edge docked drawer defaults
 			skin2.resetPanelLayout(1600f, 900f);
 			checkFloatEq(1.0f, skin2.getPanelScale(), 0.0001f, "skin reset scale == 1.0");
 			check(!skin2.hasUserPosition() && !skin2.hasUserSize(), "skin reset clears user pos/size flags");
-			checkFloatEq(24f, skin2.getPanelX(), 0.01f, "skin reset X == 24");
-			checkFloatEq(60f, skin2.getPanelY(), 0.01f, "skin reset Y == 60");
+			check(skin2.isDockedDrawer(), "skin reset restores right-edge docked drawer mode");
+			float expectedSkinW = SkinSettingsController.defaultDrawerWidth(1600f);
+			checkFloatEq(expectedSkinW, skin2.getPanelWidth(), 0.01f, "skin reset W == defaultDrawerWidth");
+			checkFloatEq(900f, skin2.getPanelHeight(), 0.01f, "skin reset H == viewportHeight");
+			checkFloatEq(1600f - expectedSkinW, skin2.getPanelX(), 0.01f, "skin reset X == right-edge docked X");
+			checkFloatEq(0f, skin2.getPanelY(), 0.01f, "skin reset Y == 0");
 			check(!reloaded.getSkinPanelLayout().isHasPosition() && !reloaded.getSkinPanelLayout().isHasSize(),
 					"skin reset clears persisted prefs");
 

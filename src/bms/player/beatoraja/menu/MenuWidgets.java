@@ -289,10 +289,12 @@ final class MenuWidgets {
 			} else if (theme.mode == MenuTheme.PaletteMode.LIGHT) {
 				batch.setColor(1f, 1f, 1f, alpha);
 			} else {
-				// Dark (Schale Dusk): #94A3B8 when OFF -> #0B1522 when ON
-				final float kr = (0x94 + (0x0B - 0x94) * knobT) / 255f;
-				final float kg = (0xA3 + (0x15 - 0xA3) * knobT) / 255f;
-				final float kb = (0xB8 + (0x22 - 0xB8) * knobT) / 255f;
+				// Dark Monochrome A: #A09E97 (cSoft) when OFF -> #121316 (cOnAccent) when ON
+				final Color offC = theme.cSoft;
+				final Color onC = theme.cOnAccent;
+				final float kr = offC.r + (onC.r - offC.r) * knobT;
+				final float kg = offC.g + (onC.g - offC.g) * knobT;
+				final float kb = offC.b + (onC.b - offC.b) * knobT;
 				batch.setColor(kr, kg, kb, alpha);
 			}
 			theme.circle.draw(batch, knobX, knobY, knob, knob);
@@ -1308,12 +1310,13 @@ final class MenuWidgets {
 					batch.setColor(m.r, m.g, m.b, alpha * 0.72f);
 					theme.circle.draw(batch, knobCx - KNOB_SIZE * 0.5f, cy - KNOB_SIZE * 0.5f, KNOB_SIZE, KNOB_SIZE);
 				} else {
-					// Stitch E/F thumb: crisp 2px accent border ring around pure white core
+					// Monochrome precision thumb: crisp 2px accent border ring around inverted core
 					final float innerSz = KNOB_SIZE - 4f;
+					final Color coreCol = theme.cOnAccent;
 					batch.setColor(accentCol.r, accentCol.g, accentCol.b, alpha);
 					theme.circle.draw(batch, knobCx - KNOB_SIZE * 0.5f, cy - KNOB_SIZE * 0.5f,
 							KNOB_SIZE, KNOB_SIZE);
-					batch.setColor(1f, 1f, 1f, alpha);
+					batch.setColor(coreCol.r, coreCol.g, coreCol.b, alpha);
 					theme.circle.draw(batch, knobCx - innerSz * 0.5f, cy - innerSz * 0.5f,
 							innerSz, innerSz);
 				}
@@ -2431,7 +2434,7 @@ final class MenuWidgets {
 			if (mode == Mode.POPN_5K || mode == Mode.POPN_9K) {
 				final int clamped = Math.max(0, Math.min(group, theme.keyPopn.length - 1));
 				final Color fill = popnFillColor(clamped);
-				final Color ink = (clamped == 3 || clamped == 4) ? Color.WHITE : Color.valueOf("141C27");
+				final Color ink = (clamped == 3 || clamped == 4) ? Color.WHITE : Color.valueOf("181816");
 				final Color border = swapSelected ? theme.cGold : (locked ? theme.cKeyLockRim : popnRimColor(clamped));
 				final Drawable padDraw = theme.keycapDrawable(fill, border, locked || swapSelected);
 				final boolean light = theme.mode == MenuTheme.PaletteMode.LIGHT;
@@ -2491,19 +2494,19 @@ final class MenuWidgets {
 		private Drawable popnDisabledPadDrawable(int group, boolean light) {
 			if (light) {
 				return switch (group) {
-					case 0 -> theme.keycapDrawable(Color.valueOf("DCE3EC"), Color.valueOf("C1CCD9"), Color.valueOf("B2BFCF"), false);
-					case 1 -> theme.keycapDrawable(Color.valueOf("CFD7E2"), Color.valueOf("B5C0CE"), Color.valueOf("A4B1C2"), false);
-					case 2 -> theme.keycapDrawable(Color.valueOf("C1CBD8"), Color.valueOf("A6B3C4"), Color.valueOf("95A4B7"), false);
-					case 3 -> theme.keycapDrawable(Color.valueOf("AEB9C8"), Color.valueOf("94A2B5"), Color.valueOf("8393A7"), false);
-					default -> theme.keycapDrawable(Color.valueOf("9FAAB9"), Color.valueOf("8895A7"), Color.valueOf("7D8A9C"), false);
+					case 0 -> theme.keycapDrawable(Color.valueOf("EAE7DF"), Color.valueOf("CFCBC0"), Color.valueOf("C0BBB0"), false);
+					case 1 -> theme.keycapDrawable(Color.valueOf("DFDCD3"), Color.valueOf("C5C0B5"), Color.valueOf("B5B0A4"), false);
+					case 2 -> theme.keycapDrawable(Color.valueOf("D4D0C6"), Color.valueOf("BAB5A9"), Color.valueOf("AAA498"), false);
+					case 3 -> theme.keycapDrawable(Color.valueOf("C6C1B6"), Color.valueOf("ACA79B"), Color.valueOf("9C968A"), false);
+					default -> theme.keycapDrawable(Color.valueOf("B8B3A7"), Color.valueOf("9E998E"), Color.valueOf("8F8A7F"), false);
 				};
 			}
 			return switch (group) {
-				case 0 -> theme.keycapDrawable(Color.valueOf("3A4658"), Color.valueOf("4B586B"), Color.valueOf("2A3444"), false);
-				case 1 -> theme.keycapDrawable(Color.valueOf("333F50"), Color.valueOf("455264"), Color.valueOf("252F3E"), false);
-				case 2 -> theme.keycapDrawable(Color.valueOf("2C3747"), Color.valueOf("3E4B5D"), Color.valueOf("1F2836"), false);
-				case 3 -> theme.keycapDrawable(Color.valueOf("253040"), Color.valueOf("364356"), Color.valueOf("1A222E"), false);
-				default -> theme.keycapDrawable(Color.valueOf("212B39"), Color.valueOf("323F52"), Color.valueOf("161E29"), false);
+				case 0 -> theme.keycapDrawable(Color.valueOf("36383E"), Color.valueOf("484A52"), Color.valueOf("26282D"), false);
+				case 1 -> theme.keycapDrawable(Color.valueOf("303238"), Color.valueOf("42444C"), Color.valueOf("222429"), false);
+				case 2 -> theme.keycapDrawable(Color.valueOf("2A2C32"), Color.valueOf("3C3E46"), Color.valueOf("1E2025"), false);
+				case 3 -> theme.keycapDrawable(Color.valueOf("24262B"), Color.valueOf("363840"), Color.valueOf("191B1F"), false);
+				default -> theme.keycapDrawable(Color.valueOf("1F2126"), Color.valueOf("30323A"), Color.valueOf("15161A"), false);
 			};
 		}
 
@@ -2513,19 +2516,19 @@ final class MenuWidgets {
 
 		private static Color popnFillColor(int group) {
 			return switch (group) {
-				case 0 -> Color.valueOf("F2F6FB");
+				case 0 -> Color.valueOf("F6F4EF");
 				case 1 -> Color.valueOf("FACC15");
-				case 2 -> Color.valueOf("22C55E");
+				case 2 -> Color.valueOf("2D8A56");
 				case 3 -> Color.valueOf("2563EB");
-				default -> Color.valueOf("EF4444");
+				default -> Color.valueOf("E5533D");
 			};
 		}
 
 		private static Color popnRimColor(int group) {
 			return switch (group) {
-				case 0 -> Color.valueOf("B8C7DA");
+				case 0 -> Color.valueOf("C4BFB4");
 				case 1 -> Color.valueOf("CA8A04");
-				case 2 -> Color.valueOf("15803D");
+				case 2 -> Color.valueOf("165332");
 				case 3 -> Color.valueOf("1D4ED8");
 				default -> Color.valueOf("B91C1C");
 			};

@@ -166,12 +166,28 @@ public final class LocalBotArenaTransport implements ArenaSessionTransport {
 			final int n = all.size();
 			rng = mix64(rng + (seat.seatIndex() + 1L) * 0x9E3779B97F4A7C15L);
 			final int start = (int) (Long.remainderUnsigned(rng, n));
+			// Pass 1: pick a distinct, lazily-verified readable chart (checking only chosen slots, not full DB)
+			// and bind an independent playable SongData copy (#delivery #1871/#1872).
 			for (int offset = 0; offset < n; offset++) {
 				final ArenaModels.ArenaCandidate cand = all.get((start + offset) % n);
 				if (!chosenKeys.contains(cand.identity().canonicalKey())) {
-					chosen = cand;
-					chosenKeys.add(cand.identity().canonicalKey());
-					break;
+					final ArenaModels.ArenaCandidate resolved = resolveUsableBotCandidate(cand);
+					if (resolved != null) {
+						chosen = resolved;
+						chosenKeys.add(resolved.identity().canonicalKey());
+						break;
+					}
+				}
+			}
+			// Pass 2: if all distinct candidates were exhausted, reuse any lazily-verified readable chart.
+			if (chosen == null) {
+				for (int offset = 0; offset < n; offset++) {
+					final ArenaModels.ArenaCandidate cand = all.get((start + offset) % n);
+					final ArenaModels.ArenaCandidate resolved = resolveUsableBotCandidate(cand);
+					if (resolved != null) {
+						chosen = resolved;
+						break;
+					}
 				}
 			}
 			if (chosen == null) {
@@ -179,6 +195,21 @@ public final class LocalBotArenaTransport implements ArenaSessionTransport {
 			}
 			session.submitSeatPick(matchId, seat.seatIndex(), chosen);
 		}
+	}
+
+	private static ArenaModels.ArenaCandidate resolveUsableBotCandidate(ArenaModels.ArenaCandidate cand) {
+		if (cand == null || !cand.identity().isValid()) {
+			return null;
+		}
+		// Pure metadata synthetic test candidates carry localPath == null and songData == null.
+		if (cand.localPath() == null && cand.songData() == null) {
+			return cand;
+		}
+		if (cand.songData() == null) {
+			final java.nio.file.Path verified = ArenaCandidatePool.resolveVerifiedPlayablePath(cand);
+			return verified != null ? cand.withResolvedPlayable(verified, null) : null;
+		}
+		return ArenaCandidatePool.resolvePlayableCandidate(cand);
 	}
 
 	@Override

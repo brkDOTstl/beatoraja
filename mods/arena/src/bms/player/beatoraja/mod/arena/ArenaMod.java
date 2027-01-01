@@ -1,12 +1,18 @@
 package bms.player.beatoraja.mod.arena;
 
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
+import java.util.function.LongSupplier;
 
 import com.badlogic.gdx.graphics.Color;
 import com.badlogic.gdx.graphics.g2d.SpriteBatch;
@@ -47,7 +53,7 @@ import bms.player.beatoraja.song.SongDatabaseAccessor;
 public final class ArenaMod implements BeatorajaMod, ModSelectBarHandler, ModLifecycleListener {
 
 	public static final String MOD_ID = "beatoraja.arena";
-	public static final String MOD_VERSION = "1.0.0";
+	public static final String MOD_VERSION = "1.0.1";
 
 	public static final String KEY_MODE = "arena.mode";
 	public static final String KEY_THEME = "arena.theme";
@@ -58,17 +64,28 @@ public final class ArenaMod implements BeatorajaMod, ModSelectBarHandler, ModLif
 	public static final String ACTION_QUICK_LOCAL = "arena.quickLocal";
 	public static final String ACTION_LEAVE = "arena.leave";
 
+	public static final long ESC_BLEED_GUARD_MS = 400L;
+	public static final long LEAVE_CONFIRM_WINDOW_MS = 4_000L;
+
+	private final LongSupplier monoClockMs;
 	private ModHostContext host;
 	private ArenaSession session;
 	private final AtomicReference<ArenaSessionTransport> transportRef = new AtomicReference<>();
 	private final ArenaOverlayRenderer overlay = new ArenaOverlayRenderer();
 	private final ModSelectFilter pickBrowseFilter = new ArenaPickBrowseFilter();
+	private final ConcurrentHashMap<Path, Boolean> browseArchiveCache = new ConcurrentHashMap<>();
+	private final Object poolCacheLock = new Object();
+	private long poolCacheEpoch;
+	private ArenaCandidatePool cachedLocalPool;
+	private volatile ExecutorService poolExecutor;
+	private volatile boolean loadingPool;
+	private volatile String loadingLabel = "";
 
 	private ArenaMode preferredMode = ArenaMode.SCORE_4P;
 	private ArenaOverlayRenderer.Polarity overlayPolarity = ArenaOverlayRenderer.Polarity.DARK_A;
 	private ArenaOverlayRenderer.StripMode selectStripMode = ArenaOverlayRenderer.StripMode.COMPACT_CORNER;
 	private boolean allowSingleSongIr = true;
-	private boolean enabled;
+	private volatile boolean enabled;
 	private String riceIrBaseUrl = "";
 	private String riceIrBearerToken = "";
 	private String riceIrHandle = "";
@@ -81,7 +98,17 @@ public final class ArenaMod implements BeatorajaMod, ModSelectBarHandler, ModLif
 	private volatile int decideLaunchedStage = -1;
 	private volatile int decideLaunchedAttempt = -1;
 	private volatile String lastSingleSongIrSummary = "N/A";
+	private volatile long waitingEnteredMonoMs = Long.MIN_VALUE;
+	private volatile long leaveConfirmArmedUntilMonoMs = 0L;
 	private long lastTelemetrySeq;
+
+	public ArenaMod() {
+		this(() -> System.nanoTime() / 1_000_000L);
+	}
+
+	ArenaMod(LongSupplier monoClockMs) {
+		this.monoClockMs = Objects.requireNonNull(monoClockMs, "monoClockMs");
+	}
 
 	@Override
 	public String id() {
@@ -205,7 +232,7 @@ public final class ArenaMod implements BeatorajaMod, ModSelectBarHandler, ModLif
 	@Override
 	public void onLoad(ModHostContext host) {
 		this.host = Objects.requireNonNull(host, "host");
-		this.session = new ArenaSession(() -> System.nanoTime() / 1_000_000L, new SessionHooks());
+		this.session = new ArenaSession(monoClockMs, new SessionHooks());
 		final String envUrl = System.getProperty("beatoraja.arena.riceIrUrl", "");
 		if (envUrl != null && !envUrl.isBlank()) {
 			this.riceIrBaseUrl = envUrl.trim();
@@ -234,17 +261,68 @@ public final class ArenaMod implements BeatorajaMod, ModSelectBarHandler, ModLif
 	@Override
 	public void onDisable() {
 		this.enabled = false;
+		invalidateLocalPoolCache();
 		leaveArenaCleanly();
 		if (host != null) {
 			host.removeLifecycleListener(MOD_ID);
 		}
+		shutdownPoolExecutor();
 		overlay.close();
+	}
+
+	@Override
+	public void onDispose() {
+		onUnload();
 	}
 
 	@Override
 	public void onUnload() {
 		onDisable();
 		closeTransport();
+	}
+
+	@Override
+	public void onSongDatabaseUpdated() {
+		invalidateLocalPoolCache();
+	}
+
+	@Override
+	public void onTablesReloaded(TableData[] tables) {
+		invalidateLocalPoolCache();
+	}
+
+	private void invalidateLocalPoolCache() {
+		synchronized (poolCacheLock) {
+			this.poolCacheEpoch++;
+			this.cachedLocalPool = null;
+		}
+		this.browseArchiveCache.clear();
+	}
+
+	private synchronized ExecutorService getOrCreatePoolExecutor() {
+		if (poolExecutor == null || poolExecutor.isShutdown()) {
+			poolExecutor = Executors.newSingleThreadExecutor(r -> {
+				final Thread t = new Thread(r, "beatoraja-arena-pool");
+				t.setDaemon(true);
+				return t;
+			});
+		}
+		return poolExecutor;
+	}
+
+	private synchronized void shutdownPoolExecutor() {
+		if (poolExecutor != null) {
+			poolExecutor.shutdownNow();
+			poolExecutor = null;
+		}
+	}
+
+	public boolean isLoadingPool() {
+		return loadingPool;
+	}
+
+	public boolean isLeaveConfirmArmed() {
+		return leaveConfirmArmedUntilMonoMs > 0L && monoClockMs.getAsLong() <= leaveConfirmArmedUntilMonoMs;
 	}
 
 	public ArenaSession getSession() {
@@ -274,14 +352,23 @@ public final class ArenaMod implements BeatorajaMod, ModSelectBarHandler, ModLif
 		}
 		host.closeInGameMenu();
 		transportGeneration.incrementAndGet();
+		loadingPool = false;
+		loadingLabel = "";
+		leaveConfirmArmedUntilMonoMs = 0L;
 		closeTransport();
 		session.enterHub();
 		if (!riceIrBaseUrl.isEmpty()) {
 			refreshOnlineRoomsAsync();
 		}
-		return host.enterSelectBarSession(MOD_ID, "ARENA / HUB", buildHubBars(), 0, this);
+		return enterOrUpdateSelectBars("ARENA / HUB", buildHubBars());
 	}
 
+	/**
+	 * Opens a Local 4P Arena match without blocking the render thread (#general #1422):
+	 * enters a cancellable {@code ARENA / LOADING} bar view immediately, loads the 7K song pool on a
+	 * background worker with {@code requireReadable=false} (zero per-song archive decompression), and
+	 * commits the Lobby strictly if the request generation is still live.
+	 */
 	public boolean startQuickLocalMatch() {
 		if (!enabled || host == null || session == null) {
 			return false;
@@ -290,21 +377,43 @@ public final class ArenaMod implements BeatorajaMod, ModSelectBarHandler, ModLif
 			return false;
 		}
 		host.closeInGameMenu();
-		transportGeneration.incrementAndGet();
+		final long gen = transportGeneration.incrementAndGet();
 		closeTransport();
-		final ArenaCandidatePool pool = buildLocalCandidatePool();
+		leaveConfirmArmedUntilMonoMs = 0L;
+		loadingPool = true;
+		loadingLabel = "Preparing Local 4P Arena (" + preferredMode.wireName() + ")...";
+		session.enterHub();
+		final boolean entered = enterOrUpdateSelectBars("ARENA / LOADING", buildLoadingBars(loadingLabel));
+		if (!entered) {
+			loadingPool = false;
+			loadingLabel = "";
+			return false;
+		}
+		final ArenaMode targetMode = preferredMode;
+		final ArenaPlayPolicy targetPolicy = currentPlayPolicy();
 		final String playerName = resolveDisplayName();
-		final LocalBotArenaTransport local = new LocalBotArenaTransport(
-				session, localHandle, playerName, System.nanoTime(), currentPlayPolicy(), null);
-		this.transportRef.set(local);
-		local.createRoom("LOCAL 4P ARENA", preferredMode, "ALL", pool).join();
-		final boolean entered = host.enterSelectBarSession(
-				MOD_ID, "ARENA / LOBBY", buildLobbyBars(session.snapshot()), 0, this);
-		return entered;
+		loadCandidatePoolAsync(gen, false, pool -> {
+			if (!enabled || transportGeneration.get() != gen || !loadingPool) {
+				return;
+			}
+			loadingPool = false;
+			loadingLabel = "";
+			final LocalBotArenaTransport local = new LocalBotArenaTransport(
+					session, localHandle, playerName, System.nanoTime(), targetPolicy, null);
+			this.transportRef.set(local);
+			local.createRoom("LOCAL 4P ARENA", targetMode, "ALL", pool).join();
+			enterOrUpdateSelectBars("ARENA / LOBBY", buildLobbyBars(session.snapshot()));
+		});
+		return true;
 	}
 
 	public void leaveArenaCleanly() {
 		transportGeneration.incrementAndGet();
+		loadingPool = false;
+		loadingLabel = "";
+		waitingEnteredMonoMs = Long.MIN_VALUE;
+		leaveConfirmArmedUntilMonoMs = 0L;
+		browseArchiveCache.clear();
 		final boolean wasSeatedOnline = session != null && session.isInMatch() && session.isLocalSeated();
 		final ArenaSessionTransport tr = transportRef.getAndSet(null);
 		if (tr instanceof RiceIrArenaTransport online) {
@@ -348,11 +457,18 @@ public final class ArenaMod implements BeatorajaMod, ModSelectBarHandler, ModLif
 				host.showMessage("Chart unavailable in current common pool", Color.ORANGE, 3000);
 				return true;
 			}
+			final ArenaModels.ArenaCandidate resolved = cand.localPath() != null
+					? ArenaCandidatePool.resolvePlayableCandidate(cand)
+					: cand;
+			if (resolved == null) {
+				host.showMessage("Chart file missing or changed on disk; pick rejected", Color.RED, 3500);
+				return true;
+			}
 			final ArenaSessionTransport tr = transportRef.get();
 			if (tr != null) {
-				tr.submitBlindPick(cand);
+				tr.submitBlindPick(resolved);
 			} else {
-				session.selectLocalCandidate(cand);
+				session.selectLocalCandidate(resolved);
 				session.lockLocalPick(session.getMatchId());
 			}
 			refreshSelectBarsForPhase();
@@ -367,6 +483,10 @@ public final class ArenaMod implements BeatorajaMod, ModSelectBarHandler, ModLif
 			host.cancelShortTextInput(MOD_ID);
 			return true;
 		}
+		if (loadingPool) {
+			leaveArenaCleanly();
+			return true;
+		}
 		if (session == null || !session.isActive()) {
 			return false;
 		}
@@ -379,6 +499,9 @@ public final class ArenaMod implements BeatorajaMod, ModSelectBarHandler, ModLif
 			refreshSelectBarsForPhase();
 			return true;
 		}
+		if (session.snapshot().online() && (phase == ArenaPhase.PLAY || phase == ArenaPhase.RESULT)) {
+			return handleOnlineMidMatchLeaveRequest();
+		}
 		leaveArenaCleanly();
 		return true;
 	}
@@ -389,6 +512,14 @@ public final class ArenaMod implements BeatorajaMod, ModSelectBarHandler, ModLif
 			host.cancelShortTextInput(MOD_ID);
 			return true;
 		}
+		if (loadingPool) {
+			leaveArenaCleanly();
+			return true;
+		}
+		if (session != null && session.isActive() && session.snapshot().online()
+				&& (session.getPhase() == ArenaPhase.PLAY || session.getPhase() == ArenaPhase.RESULT)) {
+			return handleOnlineMidMatchLeaveRequest();
+		}
 		return false;
 	}
 
@@ -398,9 +529,11 @@ public final class ArenaMod implements BeatorajaMod, ModSelectBarHandler, ModLif
 			return;
 		}
 		final ArenaModels.ArenaSessionSnapshot snap = session.snapshot();
-		final String hint = snap.statusBanner().isEmpty()
-				? (snap.online() ? "ONLINE" : "LOCAL")
-				: snap.statusBanner();
+		final String hint = loadingPool
+				? ("LOADING: " + loadingLabel)
+				: (snap.statusBanner().isEmpty()
+						? (snap.online() ? "ONLINE" : "LOCAL")
+						: snap.statusBanner());
 		overlay.renderSelectStrip(batch, width, height, snap, overlayPolarity, selectStripMode, hint);
 	}
 
@@ -468,7 +601,7 @@ public final class ArenaMod implements BeatorajaMod, ModSelectBarHandler, ModLif
 							|| decideLaunchedStage != snap.stageIndex()
 							|| decideLaunchedAttempt != snap.attemptId()) {
 						final ArenaModels.ArenaStageTrack track = snap.currentTrack();
-						if (track == null || !isCandidateLocallyReadable(track.candidate())) {
+						if (track == null || ArenaCandidatePool.resolvePlayableSongData(track.candidate()) == null) {
 							tr.reportLoadState(ArenaSeatPlayState.LOAD_FAILED);
 							session.onChartLoadFailed(snap.matchId(), snap.stageIndex(), snap.attemptId(), "CHART_MISSING");
 							return true;
@@ -539,22 +672,41 @@ public final class ArenaMod implements BeatorajaMod, ModSelectBarHandler, ModLif
 		if (snap.phase() != ArenaPhase.PLAY) {
 			return false;
 		}
-		final boolean forfeited = event.outcome() == PlayOutcome.ABORTED
+		// #general #1422: Local Arena allows aborting mid-song directly (long-press ESC / menu abort)
+		// without forcing the player through Result -> next stage. Natural gauge failure still settles.
+		if (!snap.online() && event.outcome() == PlayOutcome.ABORTED) {
+			leaveArenaCleanly();
+			host.showMessage("Local Arena aborted", Color.LIGHT_GRAY, 2500);
+			host.requestStateChange(MainStateType.MUSICSELECT);
+			return true;
+		}
+		final boolean manualAbort = event.outcome() == PlayOutcome.ABORTED;
+		final boolean forfeited = manualAbort
 				|| event.outcome() == PlayOutcome.NO_SCORE
 				|| event.outcome() == PlayOutcome.FAILED;
+		// In Online Arena, long-press ESC kills ONLY this stage (0 EX, DEAD/FORFEITED) while keeping
+		// the player seated in the room to wait for others and continue subsequent stages (#general #1422).
+		final int submittedEx = (snap.online() && manualAbort) ? 0 : event.exScore();
 		final ArenaMatchRules.SeatStageInput localInput = new ArenaMatchRules.SeatStageInput(
 				snap.localSeatIndex(),
-				event.exScore(),
+				submittedEx,
 				event.bp(),
 				Math.max(1, event.totalNotes()),
 				forfeited,
 				false);
 		lastSingleSongIrSummary = (!forfeited && allowSingleSongIr && event.score() != null)
 				? "ELIGIBLE (CHECKED BY IR GATE)"
-				: "SKIPPED (FORFEIT / POLICY)";
+				: (manualAbort
+						? "STAGE FAILED (ABORTED) - WAITING FOR OTHER PLAYERS"
+						: "SKIPPED (FORFEIT / POLICY)");
+		waitingEnteredMonoMs = monoClockMs.getAsLong();
+		leaveConfirmArmedUntilMonoMs = 0L;
+		if (snap.online() && forfeited) {
+			session.markLocalStageForfeited(snap.matchId(), snap.stageIndex(), snap.attemptId());
+		}
 		final ArenaSessionTransport tr = transportRef.get();
 		if (tr != null) {
-			tr.submitStageFinish(localInput, Math.max(1, event.totalNotes()), event.gaugeType(), event.alive());
+			tr.submitStageFinish(localInput, Math.max(1, event.totalNotes()), event.gaugeType(), !forfeited && event.alive());
 		} else {
 			session.settleCurrentStage(snap.matchId(), snap.stageIndex(), snap.attemptId(),
 					Math.max(1, event.totalNotes()), List.of(localInput));
@@ -584,12 +736,17 @@ public final class ArenaMod implements BeatorajaMod, ModSelectBarHandler, ModLif
 		}
 		final ArenaModels.ArenaSessionSnapshot snap = session.snapshot();
 		if (snap.phase() == ArenaPhase.PLAY || snap.phase() == ArenaPhase.RESULT || snap.phase() == ArenaPhase.FINAL) {
-			final long nowMono = System.nanoTime() / 1_000_000L;
+			final long nowMono = monoClockMs.getAsLong();
 			final long remSec = snap.deadlineMonoMs() > 0L
 					? Math.max(0L, (snap.deadlineMonoMs() - nowMono + 999L) / 1000L) : 0L;
-			final String statusLine = snap.phase() == ArenaPhase.PLAY
-					? "WAITING FOR OTHER PLAYERS... (" + lastSingleSongIrSummary + ")"
-					: lastSingleSongIrSummary;
+			final String statusLine;
+			if (isLeaveConfirmArmed()) {
+				statusLine = "PRESS ESC AGAIN TO LEAVE & FORFEIT ENTIRE MATCH (0 PTS ALL STAGES)";
+			} else if (snap.phase() == ArenaPhase.PLAY) {
+				statusLine = "WAITING FOR OTHER PLAYERS... (" + lastSingleSongIrSummary + ")";
+			} else {
+				statusLine = lastSingleSongIrSummary;
+			}
 			overlay.renderResultOverlay(batch, width, height, snap, statusLine, remSec, overlayPolarity);
 		}
 	}
@@ -604,16 +761,25 @@ public final class ArenaMod implements BeatorajaMod, ModSelectBarHandler, ModLif
 			return false;
 		}
 		if (cancelPressed) {
+			if (snap.online() && (snap.phase() == ArenaPhase.PLAY || snap.phase() == ArenaPhase.RESULT)) {
+				return handleOnlineMidMatchLeaveRequest();
+			}
+			final long nowMono = monoClockMs.getAsLong();
+			if (waitingEnteredMonoMs != Long.MIN_VALUE && (nowMono - waitingEnteredMonoMs) < ESC_BLEED_GUARD_MS) {
+				return true;
+			}
 			leaveArenaCleanly();
 			host.requestStateChange(MainStateType.MUSICSELECT);
 			return true;
 		}
 		if (snap.phase() == ArenaPhase.PLAY) {
-			// Local player finished early while others are still PLAYING: consume confirm so Result
+			// Local player finished/died early while others are still PLAYING: consume confirm so Result
 			// never falls through to stock fadeout/retry while awaiting server settlement (#1530).
+			leaveConfirmArmedUntilMonoMs = 0L;
 			return confirmPressed;
 		}
 		if (confirmPressed) {
+			leaveConfirmArmedUntilMonoMs = 0L;
 			final ArenaSessionTransport tr = transportRef.get();
 			if (snap.phase() == ArenaPhase.RESULT) {
 				if (tr != null) {
@@ -635,6 +801,36 @@ public final class ArenaMod implements BeatorajaMod, ModSelectBarHandler, ModLif
 		return false;
 	}
 
+	/**
+	 * Guards against held-ESC bleed-through after mid-song abort and requires a second explicit
+	 * confirmation before abandoning an active Online Arena match (full-match 0-pt forfeit).
+	 */
+	private boolean handleOnlineMidMatchLeaveRequest() {
+		final long nowMono = monoClockMs.getAsLong();
+		if (waitingEnteredMonoMs != Long.MIN_VALUE && (nowMono - waitingEnteredMonoMs) < ESC_BLEED_GUARD_MS) {
+			return true;
+		}
+		if (nowMono > leaveConfirmArmedUntilMonoMs) {
+			leaveConfirmArmedUntilMonoMs = nowMono + LEAVE_CONFIRM_WINDOW_MS;
+			if (host != null) {
+				host.showMessage("Press ESC again to LEAVE Arena (all stages become 0 pts / 0 EX)", Color.ORANGE, 4000);
+			}
+			if (host != null && host.isSelectBarSessionActive(MOD_ID)) {
+				refreshSelectBarsForPhase();
+			}
+			return true;
+		}
+		leaveConfirmArmedUntilMonoMs = 0L;
+		if (session != null && session.isActive() && session.isLocalSeated()) {
+			session.markSeatAbandonedMatch(session.getMatchId(), session.getLocalSeatIndex());
+		}
+		leaveArenaCleanly();
+		if (host != null) {
+			host.requestStateChange(MainStateType.MUSICSELECT);
+		}
+		return true;
+	}
+
 	// ---- Internal Session Hooks & Bar Builders ----
 
 	private final class SessionHooks implements ArenaSession.Hooks {
@@ -652,7 +848,7 @@ public final class ArenaMod implements BeatorajaMod, ModSelectBarHandler, ModLif
 				return;
 			}
 			final ArenaModels.ArenaCandidate cand = track.candidate();
-			if (!isCandidateLocallyReadable(cand)) {
+			if (ArenaCandidatePool.resolvePlayableSongData(cand) == null) {
 				if (tr != null && tr.isOnline()) {
 					tr.reportLoadState(ArenaSeatPlayState.LOAD_FAILED);
 				}
@@ -689,6 +885,15 @@ public final class ArenaMod implements BeatorajaMod, ModSelectBarHandler, ModLif
 						|| session.getMatchId() != matchId || session.getStageIndex() != stageIndex) {
 					return;
 				}
+				final SongData playableSong = ArenaCandidatePool.resolvePlayableSongData(track.candidate());
+				if (playableSong == null) {
+					final ArenaSessionTransport tr = transportRef.get();
+					if (tr != null && tr.isOnline()) {
+						tr.reportLoadState(ArenaSeatPlayState.LOAD_FAILED);
+					}
+					session.onChartLoadFailed(matchId, stageIndex, attemptId, "CHART_UNREADABLE");
+					return;
+				}
 				lastTelemetrySeq = 0L;
 				final boolean seated = session.isLocalSeated();
 				final ModPlayIsolationPolicy policy = ModPlayIsolationPolicy.isolated(
@@ -698,7 +903,7 @@ public final class ArenaMod implements BeatorajaMod, ModSelectBarHandler, ModLif
 						seated,
 						seated && playContext.allowEligibleHumanIrUpload(),
 						true);
-				host.launchIsolatedPlay(track.candidate().songData(), policy, false);
+				host.launchIsolatedPlay(playableSong, policy, false);
 			});
 		}
 
@@ -726,11 +931,16 @@ public final class ArenaMod implements BeatorajaMod, ModSelectBarHandler, ModLif
 						return;
 					}
 					final ArenaModels.ArenaCandidate cand = track.candidate();
-					if (!isCandidateLocallyReadable(cand)) {
+					final SongData playableSong = ArenaCandidatePool.resolvePlayableSongData(cand);
+					if (playableSong == null) {
 						if (tr != null && tr.isOnline()) {
 							tr.reportLoadState(ArenaSeatPlayState.LOAD_FAILED);
 						}
-						session.onChartHashChanged(matchId, stageIndex, session.getAttemptId());
+						if (cand.localPath() != null) {
+							session.onChartHashChanged(matchId, stageIndex, session.getAttemptId());
+						} else {
+							session.onChartLoadFailed(matchId, stageIndex, session.getAttemptId(), "CHART_UNREADABLE");
+						}
 						return;
 					}
 					final ModPlayIsolationPolicy policy = ModPlayIsolationPolicy.isolated(
@@ -740,7 +950,7 @@ public final class ArenaMod implements BeatorajaMod, ModSelectBarHandler, ModLif
 							true,
 							allowSingleSongIr,
 							true);
-					final boolean launched = host.launchIsolatedPlay(cand.songData(), policy, true);
+					final boolean launched = host.launchIsolatedPlay(playableSong, policy, true);
 					if (launched) {
 						decideLaunchedMatchId = matchId;
 						decideLaunchedStage = stageIndex;
@@ -753,6 +963,13 @@ public final class ArenaMod implements BeatorajaMod, ModSelectBarHandler, ModLif
 					}
 				} else if (newPhase == ArenaPhase.LOBBY || newPhase == ArenaPhase.PICK || newPhase == ArenaPhase.HUB) {
 					refreshSelectBarsForPhase();
+				} else if (newPhase == ArenaPhase.RESULT || newPhase == ArenaPhase.FINAL) {
+					leaveConfirmArmedUntilMonoMs = 0L;
+					// If player is waiting inside MusicSelect (e.g. aborted during PRELOAD/READY with null score),
+					// update the Select session immediately to show Stage Result / Final Standings.
+					if (host.isSelectBarSessionActive(MOD_ID) || host.getCurrentStateType() == MainStateType.MUSICSELECT) {
+						refreshSelectBarsForPhase();
+					}
 				}
 			});
 		}
@@ -780,24 +997,6 @@ public final class ArenaMod implements BeatorajaMod, ModSelectBarHandler, ModLif
 		}
 	}
 
-	private static boolean isCandidateLocallyReadable(ArenaModels.ArenaCandidate cand) {
-		if (cand == null || cand.songData() == null) {
-			return false;
-		}
-		if (cand.localPath() != null) {
-			return ArenaCandidatePool.verifyCandidateReadableAndUnchanged(cand);
-		}
-		final String rawPath = cand.songData().getPath();
-		if (rawPath == null || rawPath.isBlank()) {
-			return false;
-		}
-		try {
-			return ArenaCandidatePool.isReadablePath(java.nio.file.Path.of(rawPath));
-		} catch (Exception ignored) {
-			return false;
-		}
-	}
-
 	private void postGuardedOnRenderThread(long expectedGeneration, Runnable action) {
 		if (host == null || action == null) {
 			return;
@@ -811,6 +1010,13 @@ public final class ArenaMod implements BeatorajaMod, ModSelectBarHandler, ModLif
 	}
 
 	private boolean handleActionBarConfirm(String actionId, String payload) {
+		if ("cancel_loading".equals(actionId)) {
+			leaveArenaCleanly();
+			return true;
+		}
+		if ("loading_info".equals(actionId) || "seat_info".equals(actionId) || "wait_info".equals(actionId)) {
+			return true;
+		}
 		if ("local_match".equals(actionId)) {
 			startQuickLocalMatch();
 			return true;
@@ -822,18 +1028,31 @@ public final class ArenaMod implements BeatorajaMod, ModSelectBarHandler, ModLif
 			}
 			final long gen = transportGeneration.incrementAndGet();
 			closeTransport();
-			final ArenaCandidatePool pool = buildLocalCandidatePool();
-			final RiceIrArenaTransport online = new RiceIrArenaTransport(session, riceIrBaseUrl, riceIrBearerToken, riceIrHandle);
-			this.transportRef.set(online);
-			online.createRoom(resolveDisplayName() + " Arena", preferredMode, "ALL", pool)
-					.thenCompose(v -> transportGeneration.get() == gen ? online.syncLibrary(pool) : java.util.concurrent.CompletableFuture.completedFuture(List.of()))
-					.whenComplete((v, err) -> postGuardedOnRenderThread(gen, () -> {
-						if (err != null) {
-							host.showMessage("Arena create failed: " + RiceIrArenaTransport.redactSecrets(String.valueOf(err.getMessage())), Color.RED, 4000);
-						} else {
-							refreshSelectBarsForPhase();
-						}
-					}));
+			leaveConfirmArmedUntilMonoMs = 0L;
+			loadingPool = true;
+			loadingLabel = "Preparing Online Room (" + preferredMode.wireName() + ")...";
+			enterOrUpdateSelectBars("ARENA / LOADING", buildLoadingBars(loadingLabel));
+			final String roomTitle = resolveDisplayName() + " Arena";
+			final ArenaMode targetMode = preferredMode;
+			loadCandidatePoolAsync(gen, false, pool -> {
+				if (!enabled || transportGeneration.get() != gen || !loadingPool) {
+					return;
+				}
+				loadingPool = false;
+				loadingLabel = "";
+				final RiceIrArenaTransport online = new RiceIrArenaTransport(session, riceIrBaseUrl, riceIrBearerToken, riceIrHandle);
+				this.transportRef.set(online);
+				online.createRoom(roomTitle, targetMode, "ALL", pool)
+						.thenCompose(v -> transportGeneration.get() == gen ? online.syncLibrary(pool) : java.util.concurrent.CompletableFuture.completedFuture(List.of()))
+						.whenComplete((v, err) -> postGuardedOnRenderThread(gen, () -> {
+							if (err != null) {
+								host.showMessage("Arena create failed: " + RiceIrArenaTransport.redactSecrets(String.valueOf(err.getMessage())), Color.RED, 4000);
+								refreshSelectBarsForPhase();
+							} else {
+								refreshSelectBarsForPhase();
+							}
+						}));
+			});
 			return true;
 		}
 		if ("join_online".equals(actionId) && !payload.isEmpty()) {
@@ -876,6 +1095,25 @@ public final class ArenaMod implements BeatorajaMod, ModSelectBarHandler, ModLif
 			refreshSelectBarsForPhase();
 			return true;
 		}
+		if ("advance_stage".equals(actionId)) {
+			final ArenaModels.ArenaSessionSnapshot snap = session.snapshot();
+			final ArenaSessionTransport tr = transportRef.get();
+			if (snap.phase() == ArenaPhase.RESULT) {
+				if (tr != null) {
+					tr.advanceStage();
+				} else {
+					session.advanceFromResult(snap.matchId(), snap.stageIndex(), snap.attemptId());
+				}
+			} else if (snap.phase() == ArenaPhase.FINAL) {
+				if (tr != null) {
+					tr.requestRematch();
+				} else {
+					session.rematchSameRoom();
+				}
+				refreshSelectBarsForPhase();
+			}
+			return true;
+		}
 		if ("cycle_mode".equals(actionId)) {
 			final ArenaMode[] modes = ArenaMode.values();
 			preferredMode = modes[(preferredMode.ordinal() + 1) % modes.length];
@@ -886,12 +1124,28 @@ public final class ArenaMod implements BeatorajaMod, ModSelectBarHandler, ModLif
 			final ArenaSessionTransport tr = transportRef.get();
 			if (tr != null) {
 				final long gen = transportGeneration.get();
-				tr.syncLibrary(buildLocalCandidatePool())
-						.whenComplete((v, err) -> postGuardedOnRenderThread(gen, this::refreshSelectBarsForPhase));
+				invalidateLocalPoolCache();
+				host.showMessage("Arena: refreshing song library...", Color.LIGHT_GRAY, 2000);
+				loadCandidatePoolAsync(gen, true, pool -> {
+					if (!enabled || transportGeneration.get() != gen || transportRef.get() != tr) {
+						return;
+					}
+					tr.syncLibrary(pool)
+							.whenComplete((v, err) -> postGuardedOnRenderThread(gen, this::refreshSelectBarsForPhase));
+				});
 			}
 			return true;
 		}
+		if ("leave_forfeit".equals(actionId)) {
+			handleOnlineMidMatchLeaveRequest();
+			return true;
+		}
 		if ("leave".equals(actionId) || "back".equals(actionId)) {
+			if (session != null && session.isActive() && session.snapshot().online()
+					&& (session.getPhase() == ArenaPhase.PLAY || session.getPhase() == ArenaPhase.RESULT)) {
+				handleOnlineMidMatchLeaveRequest();
+				return true;
+			}
 			leaveArenaCleanly();
 			return true;
 		}
@@ -909,18 +1163,29 @@ public final class ArenaMod implements BeatorajaMod, ModSelectBarHandler, ModLif
 		}
 		final long gen = transportGeneration.incrementAndGet();
 		closeTransport();
-		final ArenaCandidatePool pool = buildLocalCandidatePool();
-		final RiceIrArenaTransport online = new RiceIrArenaTransport(session, riceIrBaseUrl, riceIrBearerToken, riceIrHandle);
-		this.transportRef.set(online);
-		online.joinRoom(code, pool)
-				.thenCompose(v -> transportGeneration.get() == gen ? online.syncLibrary(pool) : java.util.concurrent.CompletableFuture.completedFuture(List.of()))
-				.whenComplete((v, err) -> postGuardedOnRenderThread(gen, () -> {
-					if (err != null) {
-						host.showMessage("Arena join failed: " + RiceIrArenaTransport.redactSecrets(String.valueOf(err.getMessage())), Color.RED, 4000);
-					} else {
-						refreshSelectBarsForPhase();
-					}
-				}));
+		leaveConfirmArmedUntilMonoMs = 0L;
+		loadingPool = true;
+		loadingLabel = "Joining Room " + code.toUpperCase(Locale.ROOT) + "...";
+		enterOrUpdateSelectBars("ARENA / LOADING", buildLoadingBars(loadingLabel));
+		loadCandidatePoolAsync(gen, false, pool -> {
+			if (!enabled || transportGeneration.get() != gen || !loadingPool) {
+				return;
+			}
+			loadingPool = false;
+			loadingLabel = "";
+			final RiceIrArenaTransport online = new RiceIrArenaTransport(session, riceIrBaseUrl, riceIrBearerToken, riceIrHandle);
+			this.transportRef.set(online);
+			online.joinRoom(code, pool)
+					.thenCompose(v -> transportGeneration.get() == gen ? online.syncLibrary(pool) : java.util.concurrent.CompletableFuture.completedFuture(List.of()))
+					.whenComplete((v, err) -> postGuardedOnRenderThread(gen, () -> {
+						if (err != null) {
+							host.showMessage("Arena join failed: " + RiceIrArenaTransport.redactSecrets(String.valueOf(err.getMessage())), Color.RED, 4000);
+							refreshSelectBarsForPhase();
+						} else {
+							refreshSelectBarsForPhase();
+						}
+					}));
+		});
 	}
 
 	private void refreshSelectBarsForPhase() {
@@ -931,8 +1196,13 @@ public final class ArenaMod implements BeatorajaMod, ModSelectBarHandler, ModLif
 		if (!inAnyModSelect && host.getCurrentStateType() != MainStateType.MUSICSELECT) {
 			return;
 		}
+		if (loadingPool) {
+			enterOrUpdateSelectBars("ARENA / LOADING", buildLoadingBars(loadingLabel));
+			return;
+		}
 		final ArenaModels.ArenaSessionSnapshot snap = session.snapshot();
 		if (snap.phase() == ArenaPhase.PICK) {
+			browseArchiveCache.clear();
 			// #general #1259: Blind Pick returns to the player's normal directory tree (tables, folders,
 			// all songs) with a temporary host filter hiding ineligible/missing charts.
 			if (host.isSelectFilterSessionActive(MOD_ID)) {
@@ -944,11 +1214,7 @@ public final class ArenaMod implements BeatorajaMod, ModSelectBarHandler, ModLif
 			}
 			// Fallback for minimal test stubs that do not implement BarManager directory browsing.
 			final Bar[] fallbackBars = buildPickBars(snap);
-			if (host.isSelectBarSessionActive(MOD_ID)) {
-				host.updateSelectBars(MOD_ID, "ARENA / BLIND PICK", fallbackBars, 0);
-			} else if (host.getCurrentStateType() == MainStateType.MUSICSELECT) {
-				host.enterSelectBarSession(MOD_ID, "ARENA / BLIND PICK", fallbackBars, 0, this);
-			}
+			enterOrUpdateSelectBars("ARENA / BLIND PICK", fallbackBars);
 			return;
 		}
 		final String title;
@@ -962,15 +1228,39 @@ public final class ArenaMod implements BeatorajaMod, ModSelectBarHandler, ModLif
 				title = "ARENA / ROOM " + snap.roomCode();
 				bars = buildLobbyBars(snap);
 			}
+			case PLAY -> {
+				// Online player aborted/died before a ScoreData existed (e.g. PRELOAD/READY):
+				// stay cleanly inside an Arena Waiting view rather than dropping to raw Music Select.
+				title = "ARENA / STAGE " + Math.max(1, snap.stageIndex()) + " WAITING";
+				bars = buildWaitingBars(snap);
+			}
+			case RESULT -> {
+				title = "ARENA / STAGE " + Math.max(1, snap.stageIndex()) + " RESULT";
+				bars = buildResultSelectBars(snap);
+			}
+			case FINAL -> {
+				title = "ARENA / FINAL STANDINGS";
+				bars = buildFinalSelectBars(snap);
+			}
 			default -> {
 				return;
 			}
 		}
+		enterOrUpdateSelectBars(title, bars);
+	}
+
+	private boolean enterOrUpdateSelectBars(String title, Bar[] bars) {
+		if (host == null) {
+			return false;
+		}
 		if (host.isSelectBarSessionActive(MOD_ID)) {
 			host.updateSelectBars(MOD_ID, title, bars, 0);
-		} else if (host.getCurrentStateType() == MainStateType.MUSICSELECT) {
-			host.enterSelectBarSession(MOD_ID, title, bars, 0, this);
+			return true;
 		}
+		if (host.getCurrentStateType() == MainStateType.MUSICSELECT) {
+			return host.enterSelectBarSession(MOD_ID, title, bars, 0, this);
+		}
+		return false;
 	}
 
 	/**
@@ -996,7 +1286,7 @@ public final class ArenaMod implements BeatorajaMod, ModSelectBarHandler, ModLif
 		@Override
 		public boolean acceptSong(SongData song) {
 			final ArenaModels.ArenaCandidate cand = findEligibleCandidate(song);
-			return cand != null && ArenaCandidatePool.isLocalChartReadable(cand);
+			return cand != null && ArenaCandidatePool.isFastBrowseCandidateReadable(cand, browseArchiveCache);
 		}
 
 		@Override
@@ -1011,8 +1301,12 @@ public final class ArenaMod implements BeatorajaMod, ModSelectBarHandler, ModLif
 				}
 				return true;
 			}
-			// Verify real local/archive readability & hash integrity BEFORE locking/broadcasting (#1493).
-			if (cand.localPath() != null && !ArenaCandidatePool.verifyCandidateReadableAndUnchanged(cand)) {
+			// Verify real local/archive readability & hash integrity BEFORE locking/broadcasting (#1493)
+			// and bind an independent playable SongData copy (#delivery #1871/#1872).
+			final ArenaModels.ArenaCandidate resolved = cand.localPath() != null
+					? ArenaCandidatePool.resolvePlayableCandidate(cand)
+					: cand;
+			if (resolved == null) {
 				if (host != null) {
 					host.showMessage("Chart file missing or changed on disk; pick rejected", Color.RED, 3500);
 				}
@@ -1020,9 +1314,9 @@ public final class ArenaMod implements BeatorajaMod, ModSelectBarHandler, ModLif
 			}
 			final ArenaSessionTransport tr = transportRef.get();
 			if (tr != null) {
-				tr.submitBlindPick(cand);
+				tr.submitBlindPick(resolved);
 			} else {
-				session.selectLocalCandidate(cand);
+				session.selectLocalCandidate(resolved);
 				session.lockLocalPick(session.getMatchId());
 			}
 			return true;
@@ -1082,6 +1376,70 @@ public final class ArenaMod implements BeatorajaMod, ModSelectBarHandler, ModLif
 			return pool.findByKey("md5:" + md5.trim().toLowerCase(Locale.ROOT));
 		}
 		return null;
+	}
+
+	private Bar[] buildLoadingBars(String label) {
+		final String msg = (label == null || label.isBlank()) ? "Loading Arena library..." : label;
+		return new Bar[] {
+				ModActionBar.group("loading_info", "[ LOADING ] " + msg, ""),
+				ModActionBar.action("cancel_loading", "[ CANCEL ] Return to Music Select", "")
+		};
+	}
+
+	private Bar[] buildWaitingBars(ArenaModels.ArenaSessionSnapshot snap) {
+		final List<Bar> bars = new ArrayList<>();
+		bars.add(ModActionBar.group("wait_info",
+				String.format(Locale.ROOT, "[ STAGE %02d/%02d ] STAGE FAILED (DEAD) - Waiting for other players...",
+						Math.max(1, snap.stageIndex()), Math.max(1, snap.totalStages())), ""));
+		for (ArenaModels.ArenaSeat s : snap.seats()) {
+			final String st = s.abandonedMatch()
+					? "LEFT (0 PTS ALL)"
+					: (s.playState() == ArenaSeatPlayState.FORFEITED ? "DEAD / FAILED" : s.playState().name());
+			final int ex = s.live() != null ? s.live().exScore() : 0;
+			bars.add(ModActionBar.group("seat_info",
+					"[ P" + (s.seatIndex() + 1) + " ] " + s.displayName() + " - " + st + " (EX " + ex + ")", ""));
+		}
+		final String leaveLabel = isLeaveConfirmArmed()
+				? "[ CONFIRM LEAVE ] Click/ESC again: Forfeit ENTIRE Match (0 pts / 0 EX all stages)"
+				: "[ LEAVE MATCH ] Quit Arena & Forfeit Entire Match (0 pts all stages)";
+		bars.add(ModActionBar.action("leave_forfeit", leaveLabel, ""));
+		return bars.toArray(new Bar[0]);
+	}
+
+	private Bar[] buildResultSelectBars(ArenaModels.ArenaSessionSnapshot snap) {
+		final List<Bar> bars = new ArrayList<>();
+		final ArenaMatchRules.StageSettlement st = snap.latestStageResult();
+		if (st != null) {
+			for (ArenaMatchRules.SeatStageOutcome o : st.bySeat()) {
+				final ArenaModels.ArenaSeat seat = snap.findSeat(o.seatIndex());
+				final String name = seat != null ? seat.displayName() : ("P" + (o.seatIndex() + 1));
+				final String tag = (seat != null && seat.abandonedMatch()) ? " [LEFT 0]" : (o.forfeited() ? " [DEAD]" : "");
+				bars.add(ModActionBar.group("seat_info",
+						String.format(Locale.ROOT, "[ #%d P%d ] %s  EX:%d  +%d pts%s",
+								o.rank(), o.seatIndex() + 1, name, o.exScore(), o.points(), tag), ""));
+			}
+		}
+		bars.add(ModActionBar.action("advance_stage", "[ NEXT ] Ready for Next Stage", ""));
+		final String leaveLabel = isLeaveConfirmArmed()
+				? "[ CONFIRM LEAVE ] Click/ESC again: Forfeit ENTIRE Match (0 pts all stages)"
+				: "[ LEAVE MATCH ] Quit Arena & Forfeit Entire Match (0 pts all stages)";
+		bars.add(ModActionBar.action("leave_forfeit", leaveLabel, ""));
+		return bars.toArray(new Bar[0]);
+	}
+
+	private Bar[] buildFinalSelectBars(ArenaModels.ArenaSessionSnapshot snap) {
+		final List<Bar> bars = new ArrayList<>();
+		for (ArenaMatchRules.StandingRow r : snap.standings()) {
+			final ArenaModels.ArenaSeat seat = snap.findSeat(r.seatIndex());
+			final String name = seat != null ? seat.displayName() : ("P" + (r.seatIndex() + 1));
+			final String tag = (seat != null && seat.abandonedMatch()) ? " [LEFT 0]" : "";
+			bars.add(ModActionBar.group("seat_info",
+					String.format(Locale.ROOT, "[ #%d P%d ] %s  PTS:%d  EX:%d  BP:%d%s",
+							r.rank(), r.seatIndex() + 1, name, r.totalPoints(), r.totalEx(), r.totalBp(), tag), ""));
+		}
+		bars.add(ModActionBar.action("advance_stage", "[ REMATCH ] Play Another Match", ""));
+		bars.add(ModActionBar.action("leave", "[ LEAVE ] Return to Music Select", ""));
+		return bars.toArray(new Bar[0]);
 	}
 
 	private Bar[] buildHubBars() {
@@ -1155,19 +1513,66 @@ public final class ArenaMod implements BeatorajaMod, ModSelectBarHandler, ModLif
 		return bars.toArray(new Bar[0]);
 	}
 
-	private ArenaCandidatePool buildLocalCandidatePool() {
-		if (host == null) {
+	private void loadCandidatePoolAsync(long expectedGen, boolean forceRefresh, Consumer<ArenaCandidatePool> onReady) {
+		final ModHostContext capturedHost = this.host;
+		final ExecutorService exec = getOrCreatePoolExecutor();
+		exec.execute(() -> {
+			if (!enabled || transportGeneration.get() != expectedGen) {
+				return;
+			}
+			try {
+				final long startEpoch;
+				final ArenaCandidatePool existing;
+				synchronized (poolCacheLock) {
+					startEpoch = this.poolCacheEpoch;
+					existing = forceRefresh ? null : this.cachedLocalPool;
+				}
+				final ArenaCandidatePool pool = existing != null ? existing : buildLocalCandidatePool(capturedHost);
+				if (!enabled || transportGeneration.get() != expectedGen) {
+					return;
+				}
+				if (existing == null) {
+					synchronized (poolCacheLock) {
+						// Only publish to cache if no DB/table invalidation or disable occurred mid-query (#delivery #1865).
+						if (this.poolCacheEpoch == startEpoch && enabled) {
+							this.cachedLocalPool = pool;
+						}
+					}
+				}
+				postGuardedOnRenderThread(expectedGen, () -> onReady.accept(pool));
+			} catch (Throwable t) {
+				postGuardedOnRenderThread(expectedGen, () -> {
+					if (transportGeneration.get() != expectedGen) {
+						return;
+					}
+					loadingPool = false;
+					loadingLabel = "";
+					if (host != null) {
+						host.showMessage("Arena library load failed: " + t.getMessage(), Color.RED, 4000);
+					}
+					refreshSelectBarsForPhase();
+				});
+			}
+		});
+	}
+
+	/**
+	 * Builds the deduplicated 7K candidate index strictly in memory ({@code requireReadable=false}):
+	 * zero per-song filesystem stat or archive stream decompression at room-open time (#general #1422).
+	 */
+	private ArenaCandidatePool buildLocalCandidatePool(ModHostContext targetHost) {
+		if (targetHost == null) {
 			return ArenaCandidatePool.empty();
 		}
-		final SongDatabaseAccessor db = host.getSongDatabase();
+		final SongDatabaseAccessor db = targetHost.getSongDatabase();
 		if (db == null) {
 			return ArenaCandidatePool.empty();
 		}
 		final SongData[] all = db.getSongDatas("mode", "7");
 		final List<SongData> list = all == null ? List.of() : List.of(all);
-		final TableData[] tables = host.getLoadedTables();
+		final TableData[] tables = targetHost.getLoadedTables();
 		final TableData firstTable = (tables != null && tables.length > 0) ? tables[0] : null;
-		return ArenaCandidatePool.build(list, 7, firstTable, null, true);
+		return ArenaCandidatePool.build(list, 7, firstTable, null, false);
 	}
 
 	private void refreshOnlineRoomsAsync() {

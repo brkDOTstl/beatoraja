@@ -112,9 +112,12 @@ public final class ArenaOverlayRenderer implements AutoCloseable {
 		final float y0 = Math.round(Math.max(42f, height * 0.068f));
 
 		final String phaseShort = switch (snap.phase()) {
-			case HUB -> "HUB";
+			case HUB -> (extraHint != null && extraHint.toUpperCase(Locale.ROOT).contains("LOADING")) ? "LOADING" : "HUB";
 			case LOBBY -> "ROOM " + snap.roomCode();
 			case PICK -> "PICK";
+			case PLAY -> "WAITING";
+			case RESULT -> "RESULT";
+			case FINAL -> "FINAL";
 			default -> snap.phase().name();
 		};
 		final String headerText = "ARENA - " + phaseShort;
@@ -325,6 +328,7 @@ public final class ArenaOverlayRenderer implements AutoCloseable {
 		ensureGlResources();
 		final Palette p = palette(polarity);
 		final boolean isFinal = snap.phase() == ArenaPhase.FINAL;
+		final boolean isWaiting = snap.phase() == ArenaPhase.PLAY;
 		final float panelW = Math.min(width - 40f, Math.max(460f, width * 0.56f));
 		final float panelH = Math.min(height - 40f, isFinal ? 330f : 290f);
 		final float x = width - panelW - 20f;
@@ -339,16 +343,50 @@ public final class ArenaOverlayRenderer implements AutoCloseable {
 			final float scale = Math.max(0.85f, Math.min(1.2f, height / 720f));
 			font.getData().setScale(scale);
 			font.setColor(p.fg);
-			final String title = isFinal
-					? "ARENA FINAL STANDINGS  [ENTER: REMATCH / ESC: LEAVE]"
-					: String.format(Locale.ROOT, "ARENA STAGE %02d/%02d RESULT  (%02ds)  [ENTER: NEXT / ESC: LEAVE]",
-							Math.max(1, snap.stageIndex()), Math.max(1, snap.totalStages()), Math.max(0L, remainingSec));
+			final String title;
+			if (isFinal) {
+				title = "ARENA FINAL STANDINGS  [ENTER: REMATCH / ESC: LEAVE]";
+			} else if (isWaiting) {
+				title = String.format(Locale.ROOT,
+						"ARENA STAGE %02d/%02d  WAITING FOR OTHERS  [ESC x2: FORFEIT MATCH]",
+						Math.max(1, snap.stageIndex()), Math.max(1, snap.totalStages()));
+			} else {
+				title = String.format(Locale.ROOT, "ARENA STAGE %02d/%02d RESULT  (%02ds)  [ENTER: NEXT / ESC: LEAVE]",
+						Math.max(1, snap.stageIndex()), Math.max(1, snap.totalStages()), Math.max(0L, remainingSec));
+			}
 			font.draw(batch, title, x + 16f, y + panelH - 16f);
 			fillRect(batch, x + 16f, y + panelH - 38f, panelW - 32f, 1f, p.line);
 
 			float rowY = y + panelH - 60f;
 			final float rowStep = 44f;
-			if (!isFinal && snap.latestStageResult() != null) {
+			if (isWaiting) {
+				for (ArenaModels.ArenaSeat seatObj : snap.seats()) {
+					fillRect(batch, x + 16f, rowY - 18f, 4f, 26f, seatColor(seatObj.seatIndex()));
+					font.setColor(seatObj.abandonedMatch() ? p.muted : p.fg);
+					final ArenaModels.ArenaLiveTelemetry live = seatObj.live();
+					final int ex = live != null ? live.exScore() : 0;
+					final int bp = live != null ? live.bp() : 0;
+					final String stateTag;
+					if (seatObj.abandonedMatch()) {
+						stateTag = "[LEFT - 0 PTS ALL]";
+					} else if (seatObj.playState() == ArenaSeatPlayState.FORFEITED) {
+						stateTag = "[DEAD / FAILED]";
+					} else if (seatObj.playState() == ArenaSeatPlayState.FINISHED) {
+						stateTag = "[FINISHED]";
+					} else if (seatObj.playState() == ArenaSeatPlayState.DISCONNECTED) {
+						stateTag = "[DC]";
+					} else {
+						final Double pct = live != null ? live.chartProgressRatio() : null;
+						stateTag = pct != null
+								? String.format(Locale.ROOT, "[PLAYING %d%%]", Math.round(pct * 100.0))
+								: "[" + seatObj.playState().name() + "]";
+					}
+					final String line = String.format(Locale.ROOT, "P%d %-12s  EX:%5d  BP:%3d  %s",
+							seatObj.seatIndex() + 1, trimName(seatObj.displayName(), 12), ex, bp, stateTag);
+					font.draw(batch, line, x + 28f, rowY);
+					rowY -= rowStep;
+				}
+			} else if (!isFinal && snap.latestStageResult() != null) {
 				final ArenaMatchRules.StageSettlement st = snap.latestStageResult();
 				final List<ArenaMatchRules.SeatStageOutcome> sorted = st.bySeat().stream()
 						.sorted((a, b) -> Integer.compare(a.rank(), b.rank()))
@@ -356,10 +394,11 @@ public final class ArenaOverlayRenderer implements AutoCloseable {
 				for (ArenaMatchRules.SeatStageOutcome o : sorted) {
 					final ArenaModels.ArenaSeat seatObj = snap.findSeat(o.seatIndex());
 					final String name = seatObj != null ? seatObj.displayName() : ("P" + (o.seatIndex() + 1));
+					final boolean abandoned = seatObj != null && seatObj.abandonedMatch();
 					fillRect(batch, x + 16f, rowY - 18f, 4f, 26f, seatColor(o.seatIndex()));
-					font.setColor(p.fg);
-					final String rankStr = (o.forfeited() || o.disconnected()) ? "--" : String.format(Locale.ROOT, "#%d", o.rank());
-					final String statusTag = o.disconnected() ? " [DC]" : (o.forfeited() ? " [QUIT]" : "");
+					font.setColor(abandoned ? p.muted : p.fg);
+					final String rankStr = (abandoned || o.forfeited() || o.disconnected()) ? "--" : String.format(Locale.ROOT, "#%d", o.rank());
+					final String statusTag = abandoned ? " [LEFT 0]" : (o.disconnected() ? " [DC]" : (o.forfeited() ? " [DEAD]" : ""));
 					final String line = String.format(Locale.ROOT, "%s  P%d %-12s  EX:%5d  BP:%3d  +%d pts%s",
 							rankStr, o.seatIndex() + 1, trimName(name, 12), o.exScore(), o.bp(), o.points(), statusTag);
 					font.draw(batch, line, x + 28f, rowY);
@@ -369,11 +408,13 @@ public final class ArenaOverlayRenderer implements AutoCloseable {
 				for (ArenaMatchRules.StandingRow row : snap.standings()) {
 					final ArenaModels.ArenaSeat seatObj = snap.findSeat(row.seatIndex());
 					final String name = seatObj != null ? seatObj.displayName() : ("P" + (row.seatIndex() + 1));
+					final boolean abandoned = seatObj != null && seatObj.abandonedMatch();
 					fillRect(batch, x + 16f, rowY - 18f, 4f, 26f, seatColor(row.seatIndex()));
-					font.setColor(p.fg);
-					final String line = String.format(Locale.ROOT, "#%d  P%d %-12s  PTS:%2d  EX:%6d  BP:%4d",
+					font.setColor(abandoned ? p.muted : p.fg);
+					final String tag = abandoned ? " [LEFT 0]" : "";
+					final String line = String.format(Locale.ROOT, "#%d  P%d %-12s  PTS:%2d  EX:%6d  BP:%4d%s",
 							row.rank(), row.seatIndex() + 1, trimName(name, 12),
-							row.totalPoints(), row.totalEx(), row.totalBp());
+							row.totalPoints(), row.totalEx(), row.totalBp(), tag);
 					font.draw(batch, line, x + 28f, rowY);
 					rowY -= rowStep;
 				}
@@ -383,7 +424,11 @@ public final class ArenaOverlayRenderer implements AutoCloseable {
 			font.setColor(p.muted);
 			final String footer = isFinal
 					? "Tiebreak: Points -> Total EX -> Lowest BP"
-					: "Single-Song IR: " + (singleSongIrStatus == null || singleSongIrStatus.isBlank() ? "N/A" : singleSongIrStatus);
+					: (isWaiting
+							? (singleSongIrStatus == null || singleSongIrStatus.isBlank()
+									? "Waiting for other players to finish this stage..."
+									: singleSongIrStatus)
+							: "Single-Song IR: " + (singleSongIrStatus == null || singleSongIrStatus.isBlank() ? "N/A" : singleSongIrStatus));
 			font.draw(batch, footer, x + 16f, y + 24f);
 		} finally {
 			if (!wasDrawing) batch.end();

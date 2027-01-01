@@ -186,6 +186,18 @@ public final class ArenaMatchRules {
 	 * Computes final standings across settled stages for an explicit (dense or sparse) list of active seat indices.
 	 */
 	public static List<StandingRow> computeStandingsForSeats(List<Integer> rawSeatIndices, List<StageSettlement> stages) {
+		return computeStandingsForSeats(rawSeatIndices, stages, java.util.Set.of());
+	}
+
+	/**
+	 * Computes final standings across settled stages, forcing any {@code abandonedSeatIndices} to
+	 * full-match defeat ({@code 0 pts / 0 EX / 0 BP} ranked strictly below all non-abandoned seats,
+	 * preserving every other seat's earned stage points and EX untouched) (#general #1422).
+	 */
+	public static List<StandingRow> computeStandingsForSeats(
+			List<Integer> rawSeatIndices,
+			List<StageSettlement> stages,
+			java.util.Set<Integer> abandonedSeatIndices) {
 		if (rawSeatIndices == null || rawSeatIndices.isEmpty()) {
 			return List.of();
 		}
@@ -198,6 +210,7 @@ public final class ArenaMatchRules {
 		if (uniqueSeats.isEmpty()) {
 			return List.of();
 		}
+		final java.util.Set<Integer> abandoned = abandonedSeatIndices == null ? java.util.Set.of() : abandonedSeatIndices;
 		final Map<Integer, Integer> sumPoints = new HashMap<>();
 		final Map<Integer, Integer> sumEx = new HashMap<>();
 		final Map<Integer, Integer> sumBp = new HashMap<>();
@@ -211,6 +224,7 @@ public final class ArenaMatchRules {
 			forfeits.put(seat, 0);
 		}
 
+		final int stageCount = stages == null ? 0 : stages.size();
 		if (stages != null) {
 			for (StageSettlement stage : stages) {
 				if (stage == null) {
@@ -219,6 +233,11 @@ public final class ArenaMatchRules {
 				for (SeatStageOutcome out : stage.bySeat()) {
 					final int seat = out.seatIndex();
 					if (!uniqueSeats.contains(seat)) {
+						continue;
+					}
+					if (abandoned.contains(seat)) {
+						played.put(seat, played.get(seat) + 1);
+						forfeits.put(seat, forfeits.get(seat) + 1);
 						continue;
 					}
 					sumPoints.put(seat, sumPoints.get(seat) + out.points());
@@ -231,9 +250,21 @@ public final class ArenaMatchRules {
 				}
 			}
 		}
+		for (Integer seat : abandoned) {
+			if (uniqueSeats.contains(seat)) {
+				sumPoints.put(seat, 0);
+				sumEx.put(seat, 0);
+				sumBp.put(seat, 0);
+				forfeits.put(seat, Math.max(forfeits.get(seat), Math.max(1, stageCount)));
+			}
+		}
 
 		final List<Integer> order = new ArrayList<>(uniqueSeats);
 		order.sort((a, b) -> {
+			final boolean aAb = abandoned.contains(a);
+			final boolean bAb = abandoned.contains(b);
+			if (aAb != bAb) return aAb ? 1 : -1;
+			if (aAb && bAb) return Integer.compare(a, b);
 			int cmp = Integer.compare(sumPoints.get(b), sumPoints.get(a));
 			if (cmp != 0) return cmp;
 			cmp = Integer.compare(sumEx.get(b), sumEx.get(a));
@@ -249,9 +280,11 @@ public final class ArenaMatchRules {
 			final int seat = order.get(idx);
 			if (idx > 0) {
 				final int prev = order.get(idx - 1);
-				final boolean same = sumPoints.get(seat).equals(sumPoints.get(prev))
-						&& sumEx.get(seat).equals(sumEx.get(prev))
-						&& sumBp.get(seat).equals(sumBp.get(prev));
+				final boolean same = (abandoned.contains(seat) && abandoned.contains(prev))
+						|| (!abandoned.contains(seat) && !abandoned.contains(prev)
+								&& sumPoints.get(seat).equals(sumPoints.get(prev))
+								&& sumEx.get(seat).equals(sumEx.get(prev))
+								&& sumBp.get(seat).equals(sumBp.get(prev)));
 				if (!same) {
 					rank = idx + 1;
 				}
@@ -266,6 +299,27 @@ public final class ArenaMatchRules {
 					forfeits.get(seat)));
 		}
 		return List.copyOf(rows);
+	}
+
+	/**
+	 * Rewrites only {@code abandonedSeatIndex}'s outcome in a prior settled stage to 0 pts / 0 EX /
+	 * forfeited while leaving all other seats' locked historical scores, ranks, and points untouched.
+	 */
+	public static StageSettlement zeroSeatOutcomeInSettlement(StageSettlement stage, int abandonedSeatIndex) {
+		if (stage == null) {
+			return null;
+		}
+		final List<SeatStageOutcome> updated = new ArrayList<>(stage.bySeat().size());
+		final int lastRank = Math.max(1, stage.bySeat().size());
+		for (SeatStageOutcome out : stage.bySeat()) {
+			if (out.seatIndex() == abandonedSeatIndex) {
+				updated.add(new SeatStageOutcome(
+						out.seatIndex(), 0, 0, lastRank, 0, true, out.disconnected()));
+			} else {
+				updated.add(out);
+			}
+		}
+		return new StageSettlement(stage.stageIndex(), stage.totalNotes(), List.copyOf(updated));
 	}
 
 	public static int pointsForRank(int rank) {

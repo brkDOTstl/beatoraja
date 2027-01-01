@@ -84,6 +84,7 @@ public final class ArenaSession {
 	private final List<ArenaModels.ArenaStageTrack> revealedTracks = new ArrayList<>();
 	private final List<ArenaMatchRules.StageSettlement> stageResults = new ArrayList<>();
 	private final Set<Integer> settledStages = new HashSet<>();
+	private final Set<Integer> abandonedSeats = new HashSet<>();
 
 	private String statusBanner = "";
 	private boolean recoveryNotice;
@@ -146,6 +147,7 @@ public final class ArenaSession {
 		this.revealedTracks.clear();
 		this.stageResults.clear();
 		this.settledStages.clear();
+		this.abandonedSeats.clear();
 		this.recoveryNotice = false;
 		this.statusBanner = "";
 		this.deadlineMonoMs = 0L;
@@ -194,6 +196,12 @@ public final class ArenaSession {
 		}
 		this.stageResults.clear();
 		this.settledStages.clear();
+		this.abandonedSeats.clear();
+		for (ArenaModels.ArenaSeat s : this.seats) {
+			if (s.abandonedMatch()) {
+				this.abandonedSeats.add(s.seatIndex());
+			}
+		}
 		if (priorSettlements != null) {
 			for (ArenaMatchRules.StageSettlement st : priorSettlements) {
 				this.stageResults.add(st);
@@ -395,7 +403,12 @@ public final class ArenaSession {
 		this.pendingOnlinePlayStart = false;
 		this.stagePlayLaunched = false;
 		for (int i = 0; i < seats.size(); i++) {
-			seats.set(i, seats.get(i).withPlayState(ArenaSeatPlayState.IDLE).withLive(ArenaModels.ArenaLiveTelemetry.EMPTY));
+			final ArenaModels.ArenaSeat s = seats.get(i);
+			if (s.abandonedMatch() || abandonedSeats.contains(s.seatIndex())) {
+				seats.set(i, s.withAbandonedMatch(true).withLive(ArenaModels.ArenaLiveTelemetry.EMPTY));
+			} else {
+				seats.set(i, s.withPlayState(ArenaSeatPlayState.IDLE).withLive(ArenaModels.ArenaLiveTelemetry.EMPTY));
+			}
 		}
 		this.roomRevision++;
 		hooks.onAdvanceScreen(phase, matchId, stageIndex);
@@ -602,6 +615,79 @@ public final class ArenaSession {
 	}
 
 	/**
+	 * Marks ONLY the current stage as forfeited/dead for the local seated player (e.g. mid-song
+	 * long-press ESC in Online Arena), keeping the player in the room to wait for others and
+	 * continue on subsequent stages (#general #1422).
+	 */
+	public synchronized boolean markLocalStageForfeited(long expectedMatchId, int expectedStage, int expectedAttempt) {
+		if (!matchesActive(expectedMatchId, expectedStage, expectedAttempt) || !isLocalSeated()) {
+			return false;
+		}
+		final int pos = findSeatPos(localSeatIndex);
+		if (pos < 0) {
+			return false;
+		}
+		final ArenaModels.ArenaSeat cur = seats.get(pos);
+		final long nextSeq = cur.live() != null ? (cur.live().seq() + 1L) : 1L;
+		final int totalNotes = cur.live() != null ? cur.live().totalNotes() : 0;
+		final ArenaModels.ArenaLiveTelemetry dead = new ArenaModels.ArenaLiveTelemetry(
+				0,
+				cur.live() != null ? cur.live().judgedNotes() : 0,
+				totalNotes,
+				cur.live() != null ? cur.live().bp() : 0,
+				0,
+				"DEAD",
+				0.0f,
+				false,
+				false,
+				true,
+				nextSeq);
+		seats.set(pos, cur.withPlayState(ArenaSeatPlayState.FORFEITED).withLive(dead));
+		this.localStageFailedForAttempt = true;
+		this.pendingOnlinePlayStart = false;
+		this.statusBanner = "STAGE FAILED (DEAD) - WAITING FOR OTHER PLAYERS";
+		this.roomRevision++;
+		return true;
+	}
+
+	/**
+	 * Marks a seat as having voluntarily abandoned the entire match (e.g. leaving while waiting):
+	 * zeros its points and EX across every prior settled stage and overall standings without
+	 * changing other players' locked historical points, and prevents resurrection on future stages
+	 * (#general #1422 / aligned with Rice IR {@code abandonedMatch}).
+	 */
+	public synchronized boolean markSeatAbandonedMatch(long expectedMatchId, int seatIndex) {
+		if (!active || matchId != expectedMatchId || seatIndex < 0) {
+			return false;
+		}
+		final int pos = findSeatPos(seatIndex);
+		if (pos < 0) {
+			return false;
+		}
+		abandonedSeats.add(seatIndex);
+		final ArenaModels.ArenaSeat cur = seats.get(pos);
+		final ArenaModels.ArenaLiveTelemetry dead = new ArenaModels.ArenaLiveTelemetry(
+				0, 0, cur.live() != null ? cur.live().totalNotes() : 0, 0, 0,
+				"DEAD", 0.0f, false, false, true,
+				cur.live() != null ? (cur.live().seq() + 1L) : 1L);
+		seats.set(pos, cur.withAbandonedMatch(true).withLive(dead));
+		for (int i = 0; i < stageResults.size(); i++) {
+			stageResults.set(i, ArenaMatchRules.zeroSeatOutcomeInSettlement(stageResults.get(i), seatIndex));
+		}
+		recomputeSeatTotals();
+		this.roomRevision++;
+		return true;
+	}
+
+	public synchronized boolean isSeatAbandonedMatch(int seatIndex) {
+		if (abandonedSeats.contains(seatIndex)) {
+			return true;
+		}
+		final int pos = findSeatPos(seatIndex);
+		return pos >= 0 && seats.get(pos).abandonedMatch();
+	}
+
+	/**
 	 * Updates live telemetry for a seat during {@link ArenaPhase#PLAY}, rejecting stale revisions/seqs.
 	 */
 	public synchronized boolean updateSeatTelemetry(
@@ -617,7 +703,7 @@ public final class ArenaSession {
 			return false;
 		}
 		final ArenaModels.ArenaSeat current = seats.get(pos);
-		if (current.playState().isTerminalForStage()) {
+		if (current.abandonedMatch() || abandonedSeats.contains(seatIndex) || current.playState().isTerminalForStage()) {
 			return false;
 		}
 		if (current.live() != null && telemetry.seq() > 0 && telemetry.seq() < current.live().seq()) {
@@ -691,7 +777,12 @@ public final class ArenaSession {
 		this.pendingOnlinePlayStart = false;
 		this.stagePlayLaunched = false;
 		for (int i = 0; i < seats.size(); i++) {
-			seats.set(i, seats.get(i).withPlayState(ArenaSeatPlayState.IDLE).withLive(ArenaModels.ArenaLiveTelemetry.EMPTY));
+			final ArenaModels.ArenaSeat s = seats.get(i);
+			if (s.abandonedMatch() || abandonedSeats.contains(s.seatIndex())) {
+				seats.set(i, s.withAbandonedMatch(true).withLive(ArenaModels.ArenaLiveTelemetry.EMPTY));
+			} else {
+				seats.set(i, s.withPlayState(ArenaSeatPlayState.IDLE).withLive(ArenaModels.ArenaLiveTelemetry.EMPTY));
+			}
 		}
 		this.roomRevision++;
 		hooks.onAdvanceScreen(phase, matchId, stageIndex);
@@ -751,10 +842,12 @@ public final class ArenaSession {
 		this.revealedTracks.clear();
 		this.stageResults.clear();
 		this.settledStages.clear();
+		this.abandonedSeats.clear();
 		this.recoveryNotice = false;
 		this.statusBanner = "";
 		for (int i = 0; i < seats.size(); i++) {
 			seats.set(i, seats.get(i)
+					.withAbandonedMatch(false)
 					.withReady(false)
 					.withPickLocked(false)
 					.withPlayState(ArenaSeatPlayState.IDLE)
@@ -947,6 +1040,7 @@ public final class ArenaSession {
 			resetLocalStageFlags();
 			this.stageResults.clear();
 			this.settledStages.clear();
+			this.abandonedSeats.clear();
 			this.revealedTracks.clear();
 			this.sealedPicks.clear();
 			applyActivePickPool(ArenaCandidatePool.empty(), false, -1);
@@ -990,8 +1084,15 @@ public final class ArenaSession {
 		}
 		if (remoteSeats != null) {
 			this.seats.clear();
-			this.seats.addAll(remoteSeats);
-			this.localSeatIndex = findLocalSeatIndex(remoteSeats);
+			for (ArenaModels.ArenaSeat rs : remoteSeats) {
+				if (rs.abandonedMatch() || this.abandonedSeats.contains(rs.seatIndex())) {
+					this.abandonedSeats.add(rs.seatIndex());
+					this.seats.add(rs.withAbandonedMatch(true));
+				} else {
+					this.seats.add(rs);
+				}
+			}
+			this.localSeatIndex = findLocalSeatIndex(this.seats);
 		}
 		if (remoteTracks != null) {
 			this.revealedTracks.clear();
@@ -1104,7 +1205,8 @@ public final class ArenaSession {
 		for (int i = 0; i < seats.size(); i++) {
 			final ArenaModels.ArenaSeat seat = seats.get(i);
 			if (handle.equals(seat.handle())) {
-				if (seat.playState().isTerminalForStage()) {
+				if (seat.abandonedMatch() || abandonedSeats.contains(seat.seatIndex())
+						|| seat.playState().isTerminalForStage()) {
 					return false;
 				}
 				if (seat.live() != null && telemetry.seq() > 0 && telemetry.seq() <= seat.live().seq()) {
@@ -1170,6 +1272,7 @@ public final class ArenaSession {
 		this.revealedTracks.clear();
 		this.stageResults.clear();
 		this.settledStages.clear();
+		this.abandonedSeats.clear();
 		this.seats.clear();
 		this.localSeatIndex = UNSEATED;
 		this.localSelectedCandidate = null;
@@ -1287,7 +1390,7 @@ public final class ArenaSession {
 				List.copyOf(seats),
 				revealed ? List.copyOf(revealedTracks) : List.of(),
 				List.copyOf(stageResults),
-				ArenaMatchRules.computeStandingsForSeats(activeSeatIndices(), stageResults),
+				ArenaMatchRules.computeStandingsForSeats(activeSeatIndices(), stageResults, abandonedSeats),
 				blindPick,
 				statusBanner,
 				recoveryNotice);
@@ -1345,12 +1448,18 @@ public final class ArenaSession {
 	}
 
 	private void recomputeSeatTotals() {
-		final List<ArenaMatchRules.StandingRow> rows = ArenaMatchRules.computeStandingsForSeats(activeSeatIndices(), stageResults);
+		final List<ArenaMatchRules.StandingRow> rows = ArenaMatchRules.computeStandingsForSeats(
+				activeSeatIndices(), stageResults, abandonedSeats);
 		for (ArenaMatchRules.StandingRow row : rows) {
 			final int pos = findSeatPos(row.seatIndex());
 			if (pos >= 0) {
-				seats.set(pos, seats.get(pos).withTotals(
-						row.totalPoints(), row.totalEx(), row.totalBp()));
+				final ArenaModels.ArenaSeat cur = seats.get(pos);
+				if (abandonedSeats.contains(row.seatIndex()) || cur.abandonedMatch()) {
+					seats.set(pos, cur.withAbandonedMatch(true));
+				} else {
+					seats.set(pos, cur.withTotals(
+							row.totalPoints(), row.totalEx(), row.totalBp()));
+				}
 			}
 		}
 	}

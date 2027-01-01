@@ -80,7 +80,9 @@ public final class ArenaModTest {
 		testT1069PolicyCasesGolden();
 		testT1075WireBoundaryCases();
 		testArenaModSkinNativeFlowAndDisableCleanup();
-		System.out.println("ArenaModTest PASS (all 11 groups green)");
+		testAsyncFastOpenCancelAndZeroIoPool();
+		testLocalAbortVsOnlineStageDeathWaitingAndMatchForfeit();
+		System.out.println("ArenaModTest PASS (all 13 groups green)");
 	}
 
 	private static void testStrictCoreJarSeparationAndDynamicModJarLoad() throws Exception {
@@ -301,9 +303,15 @@ public final class ArenaModTest {
 		assertTrue(activeBars.get() != null && activeBars.get().length >= 3, "Hub shows native bars");
 		assertTrue(activeBars.get()[0] instanceof ModSelectBarHandler.ModActionBar, "Hub bars use ModActionBar");
 
-		// 2) Cannot open a second hub while in active match; enter local match -> LOBBY (GROUP seats + ACTION ready/leave)
+		// 2) Cannot open a second hub while in active match; enter local match -> immediate LOADING then async LOBBY
 		assertTrue(mod.startQuickLocalMatch(), "Start quick local 4P match");
-		assertEq(ArenaPhase.LOBBY, mod.getSession().getPhase(), "Phase is LOBBY");
+		for (int wait = 0; wait < 100 && mod.getSession().getPhase() != ArenaPhase.LOBBY; wait++) {
+			runtime.drainRenderQueue();
+			if (mod.getSession().getPhase() == ArenaPhase.LOBBY) break;
+			Thread.sleep(15L);
+		}
+		runtime.drainRenderQueue();
+		assertEq(ArenaPhase.LOBBY, mod.getSession().getPhase(), "Phase is LOBBY after async pool build");
 		boolean sawGroupSeat = false;
 		boolean sawActionReady = false;
 		for (Bar b : activeBars.get()) {
@@ -710,7 +718,17 @@ public final class ArenaModTest {
 			final ArenaModels.ArenaCandidate c1 = pool.findBySha256(sha1);
 			assertTrue(ArenaCandidatePool.verifyCandidateReadableAndUnchanged(c1), "Intact file ok");
 			Files.writeString(f1, "#TITLE Tampered\n", StandardCharsets.UTF_8);
-			assertTrue(!ArenaCandidatePool.verifyCandidateReadableAndUnchanged(c1), "Tampered file detected");
+			assertTrue(ArenaCandidatePool.verifyCandidateReadableAndUnchanged(c1),
+					"Tampered primary falls back to intact duplicate copy (#1871/#1872)");
+			assertEq(f1Dup, ArenaCandidatePool.resolveVerifiedPlayablePath(c1),
+					"Verified playable path switches to intact duplicate copy");
+			Files.writeString(f1Dup, "#TITLE TamperedDup\n", StandardCharsets.UTF_8);
+			assertTrue(!ArenaCandidatePool.verifyCandidateReadableAndUnchanged(c1),
+					"Tampered file detected once no intact copy remains");
+			final ArenaModels.ArenaCandidate c2 = pool.findBySha256(sha2);
+			Files.writeString(f2, "#TITLE TamperedSingle\n", StandardCharsets.UTF_8);
+			assertTrue(!ArenaCandidatePool.verifyCandidateReadableAndUnchanged(c2),
+					"Single-copy tampered file detected");
 
 			// Archive virtual paths (!/ and !-) MUST be admitted by build(..., requireReadable=true) (#delivery #1497)
 			final Path zipFile = tmpDir.resolve("pack.zip");
@@ -1392,6 +1410,646 @@ public final class ArenaModTest {
 			Files.deleteIfExists(chartFile);
 			Files.deleteIfExists(tmpDir);
 		}
+	}
+
+	/**
+	 * #general #1422 / T1239 / #delivery #1846/#1854:
+	 * Verifies async non-blocking room opening (Local, Online Create, Online Join), immediate
+	 * cancellable LOADING bars, zero DB/disk I/O on caller thread, stale-generation fencing on
+	 * cancel/disable, zero archive decompression on {@code requireReadable=false} even with
+	 * {@code getAllPaths()} populated, and lazy bot pick skipping unreadable files.
+	 */
+	private static void testAsyncFastOpenCancelAndZeroIoPool() throws Exception {
+		final Path tmpDir = Files.createTempDirectory("arena-async-pool-");
+		final Path realZip = tmpDir.resolve("pack.zip");
+		final Path missingZip = tmpDir.resolve("missing_pack.zip");
+		final byte[] chartBytes = "#TITLE AsyncZip\n#BPM 160\n".getBytes(StandardCharsets.UTF_8);
+		try (java.util.zip.ZipOutputStream zos = new java.util.zip.ZipOutputStream(Files.newOutputStream(realZip))) {
+			zos.putNextEntry(new java.util.zip.ZipEntry("songs/real.bms"));
+			zos.write(chartBytes);
+			zos.closeEntry();
+		}
+		final Path realZipEntry = bms.player.beatoraja.song.archive.SongArchives.virtualPath(realZip, "songs/real.bms");
+		final Path missingZipEntry = bms.player.beatoraja.song.archive.SongArchives.virtualPath(missingZip, "songs/missing.bms");
+		final String realZipSha = ArenaCandidatePool.hashFile(realZipEntry, "SHA-256");
+
+		try {
+			// 1) ArenaCandidatePool.build(..., requireReadable=false) MUST NOT open archives or stat files,
+			//    even when song.getAllPaths() has multiple entries (#delivery #1854).
+			final List<SongData> syntheticRows = new ArrayList<>(2050);
+			final SongData multiPathSong = makeSong("MultiPathZip", realZipSha, "", 7, 12, 1800, realZipEntry);
+			multiPathSong.setPath(missingZipEntry.toString());
+			multiPathSong.addAnotherPath(realZipEntry.toString());
+			syntheticRows.add(multiPathSong);
+			for (int i = 0; i < 2048; i++) {
+				final String h = String.format("%064x", i + 0x1000);
+				final SongData s = makeSong("ZipChart-" + i, h, "", 7, 10, 1200, missingZipEntry);
+				s.addAnotherPath(missingZipEntry.toString());
+				syntheticRows.add(s);
+			}
+			final long t0 = System.nanoTime();
+			final ArenaCandidatePool fastPool = ArenaCandidatePool.build(syntheticRows, 7, null, null, false);
+			final long buildMs = (System.nanoTime() - t0) / 1_000_000L;
+			assertEq(2049, fastPool.size(), "requireReadable=false keeps all deduplicated 7K rows without disk stat");
+			assertTrue(buildMs < 500L, "Pure in-memory build of 2049 archive entries stays fast (" + buildMs + "ms)");
+			// Multi-path fallback still finds the readable second path on verify!
+			assertTrue(ArenaCandidatePool.verifyCandidateReadableAndUnchanged(fastPool.findBySha256(realZipSha)),
+					"verifyCandidateReadableAndUnchanged resolves readable fallback in getAllPaths()");
+
+			// 2) Fast browse container cache admits existing archive container & rejects missing container without openStream
+			final java.util.Map<Path, Boolean> containerCache = new java.util.HashMap<>();
+			final ArenaModels.ArenaCandidate presentCand = new ArenaModels.ArenaCandidate(
+					new ArenaChartIdentity(realZipSha, ""), "Present", "", "Art", 7, 12, 1800, 150, 150, "Lv.12", 0, realZipEntry, multiPathSong);
+			final ArenaModels.ArenaCandidate absentCand = new ArenaModels.ArenaCandidate(
+					new ArenaChartIdentity(SHA_2, ""), "Absent", "", "Art", 7, 10, 1200, 150, 150, "Lv.10", 1, missingZipEntry, null);
+			assertTrue(ArenaCandidatePool.isFastBrowseCandidateReadable(presentCand, containerCache),
+					"Fast browse accepts existing archive container");
+			assertTrue(!ArenaCandidatePool.isFastBrowseCandidateReadable(absentCand, containerCache),
+					"Fast browse hides missing archive container");
+			assertEq(Boolean.TRUE, containerCache.get(realZip), "Archive container check cached");
+
+			// 3) LocalBotArenaTransport lazy bot pick skips missing local files and chooses readable chart
+			final ArenaSession botSession = new ArenaSession();
+			final ArenaCandidatePool mixedPool = ArenaCandidatePool.fromCandidates(List.of(absentCand, presentCand));
+			final LocalBotArenaTransport botTr = new LocalBotArenaTransport(botSession, "YOU", 42L);
+			botTr.createRoom("LAZY BOT", ArenaMode.SCORE_4P, "ALL", mixedPool).join();
+			botTr.setReady(true).join();
+			botTr.submitBlindPick(presentCand).join();
+			assertEq(ArenaPhase.WAIT, botSession.getPhase(), "Bots finished lazy picking -> WAIT");
+			for (ArenaModels.ArenaStageTrack tr : botSession.snapshot().revealedTracks()) {
+				assertEq(realZipSha, tr.candidate().identity().sha256(),
+						"Every bot skipped unreadable missingZipEntry and picked readable chart");
+			}
+
+			// 4) Real startQuickLocalMatch() with gated slow DB: MUST return immediately with LOADING UI,
+			//    NEVER query DB on caller thread, and cancel cleanly if user backs out before DB returns!
+			final Thread callerThread = Thread.currentThread();
+			final AtomicBoolean dbQueriedOnCaller = new AtomicBoolean(false);
+			final AtomicInteger dbQueries = new AtomicInteger(0);
+			final java.util.concurrent.CountDownLatch dbStarted = new java.util.concurrent.CountDownLatch(1);
+			final java.util.concurrent.CountDownLatch releaseDb = new java.util.concurrent.CountDownLatch(1);
+
+			final SongDatabaseAccessor slowDb = new SongDatabaseAccessor() {
+				@Override public SongData[] getSongDatas(String key, String value) {
+					if (Thread.currentThread() == callerThread) dbQueriedOnCaller.set(true);
+					dbQueries.incrementAndGet();
+					dbStarted.countDown();
+					try { releaseDb.await(5, TimeUnit.SECONDS); } catch (InterruptedException ignored) {}
+					return new SongData[]{multiPathSong};
+				}
+				@Override public SongData[] getSongDatas(String[] hashes) { return SongData.EMPTY; }
+				@Override public SongData[] getSongDatas(String sql, String score, String scorelog, String info) { return SongData.EMPTY; }
+				@Override public SongData[] getSongDatasByText(String text) { return SongData.EMPTY; }
+				@Override public bms.player.beatoraja.song.FolderData[] getFolderDatas(String key, String value) { return new bms.player.beatoraja.song.FolderData[0]; }
+				@Override public void setSongDatas(SongData[] songs) {}
+				@Override public void updateSongDatas(String path, String[] bmsroot, boolean updateAll, bms.player.beatoraja.song.SongInformationAccessor info) {}
+			};
+
+			final ModRuntime runtime = new ModRuntime();
+			final ModMenuRegistry registry = new ModMenuRegistry();
+			final AtomicReference<MainStateType> stateRef = new AtomicReference<>(MainStateType.MUSICSELECT);
+			final AtomicReference<Bar[]> activeBars = new AtomicReference<>();
+			final AtomicReference<String> activeTitle = new AtomicReference<>("");
+			final AtomicBoolean barSessionActive = new AtomicBoolean(false);
+
+			final ModHostContext asyncHost = new ModHostContext() {
+				@Override public MainState getCurrentState() { return null; }
+				@Override public MainStateType getCurrentStateType() { return stateRef.get(); }
+				@Override public SongDatabaseAccessor getSongDatabase() { return slowDb; }
+				@Override public TableData[] getLoadedTables() { return new TableData[0]; }
+				@Override public PlayerConfig getPlayerConfig() { return new PlayerConfig(); }
+				@Override public PlayDataAccessor getPlayDataAccessor() { return null; }
+				@Override public IRStatus[] getIrStatuses() { return new IRStatus[0]; }
+				@Override public ModSingleSongIrGate getSingleSongIrGate() { return runtime.getSingleSongIrGate(); }
+				@Override public ModMenuRegistry getModMenuRegistry() { return registry; }
+				@Override public void showMessage(String message, Color color, int timeMs) {}
+				@Override public void closeInGameMenu() {}
+				@Override public void requestStateChange(MainStateType target) { stateRef.set(target); }
+				@Override public boolean launchIsolatedPlay(SongData song, ModPlayIsolationPolicy policy, boolean viaDecide) { return true; }
+				@Override public void setActivePlayIsolationPolicy(ModPlayIsolationPolicy policy) { runtime.setActivePlayIsolationPolicy(policy); }
+				@Override public void clearPlayIsolationPolicy(String modId) { runtime.clearPlayIsolationPolicy(modId); }
+				@Override public boolean enterSelectBarSession(String modId, String title, Bar[] bars, int selectedIndex, ModSelectBarHandler handler) {
+					barSessionActive.set(true); activeTitle.set(title); activeBars.set(bars); return true;
+				}
+				@Override public boolean updateSelectBars(String modId, String title, Bar[] bars, int selectedIndex) {
+					if (!barSessionActive.get()) return false;
+					activeTitle.set(title); activeBars.set(bars); return true;
+				}
+				@Override public boolean exitSelectBarSession(String modId) {
+					barSessionActive.set(false); activeBars.set(null); return true;
+				}
+				@Override public boolean isSelectBarSessionActive(String modId) { return barSessionActive.get(); }
+				@Override public void addLifecycleListener(String modId, ModLifecycleListener listener) { runtime.addLifecycleListener(modId, listener); }
+				@Override public void removeLifecycleListener(String modId) { runtime.removeLifecycleListener(modId); }
+				@Override public void postToRenderThread(String modId, Runnable task) { runtime.postToRenderThread(modId, task); }
+			};
+
+			final ArenaMod mod = new ArenaMod();
+			runtime.attachHost(asyncHost);
+			runtime.registerMod(mod, null);
+			assertTrue(runtime.enableMod(ArenaMod.MOD_ID), "Enable ArenaMod");
+
+			// Start Local while DB is gated: returns immediately with cancellable LOADING bar!
+			final long callStart = System.nanoTime();
+			assertTrue(mod.startQuickLocalMatch(), "startQuickLocalMatch returns immediately");
+			final long callMs = (System.nanoTime() - callStart) / 1_000_000L;
+			assertTrue(callMs < 200L, "startQuickLocalMatch did not block caller thread (" + callMs + "ms)");
+			assertTrue(!dbQueriedOnCaller.get(), "DB query NEVER runs on caller/render thread");
+			assertTrue(mod.isLoadingPool(), "Mod is in cancellable loadingPool state");
+			assertEq("ARENA / LOADING", activeTitle.get(), "Immediate LOADING UI displayed before DB finishes");
+			assertTrue(dbStarted.await(3, TimeUnit.SECONDS), "Background worker started DB query");
+
+			// Cancel mid-load via onBack() -> release DB -> stale completion MUST be dropped!
+			assertTrue(mod.onBack(), "Cancel mid-load via onBack()");
+			assertTrue(!mod.isLoadingPool() && !mod.getSession().isActive(), "Session cleanly cancelled mid-load");
+			releaseDb.countDown();
+			Thread.sleep(80L);
+			runtime.drainRenderQueue();
+			assertTrue(!mod.getSession().isActive() && !barSessionActive.get(),
+					"Late DB worker result after cancel MUST NOT resurrect Lobby");
+
+			// Now re-open with DB unblocked -> enters LOBBY cleanly on background completion!
+			assertTrue(mod.startQuickLocalMatch(), "Re-open Local Arena cleanly");
+			for (int i = 0; i < 100 && mod.getSession().getPhase() != ArenaPhase.LOBBY; i++) {
+				runtime.drainRenderQueue();
+				if (mod.getSession().getPhase() == ArenaPhase.LOBBY) break;
+				Thread.sleep(15L);
+			}
+			runtime.drainRenderQueue();
+			assertEq(ArenaPhase.LOBBY, mod.getSession().getPhase(), "Async Local Arena entered LOBBY");
+			assertEq(1, mod.getSession().getCandidatePool().size(), "Lobby pool populated from background DB query");
+
+			// Cache invalidation via SPI 1.1 onSongDatabaseUpdated()
+			final int queriesBeforeCache = dbQueries.get();
+			mod.leaveArenaCleanly();
+			assertTrue(mod.startQuickLocalMatch(), "Warm cached re-open");
+			for (int i = 0; i < 100 && mod.getSession().getPhase() != ArenaPhase.LOBBY; i++) {
+				runtime.drainRenderQueue();
+				if (mod.getSession().getPhase() == ArenaPhase.LOBBY) break;
+				Thread.sleep(15L);
+			}
+			runtime.drainRenderQueue();
+			assertEq(queriesBeforeCache, dbQueries.get(), "Warm cache avoids re-querying DB until invalidated");
+			mod.onSongDatabaseUpdated();
+			mod.leaveArenaCleanly();
+			assertTrue(mod.startQuickLocalMatch(), "Post-DB-update re-open re-queries DB");
+			for (int i = 0; i < 100 && mod.getSession().getPhase() != ArenaPhase.LOBBY; i++) {
+				runtime.drainRenderQueue();
+				if (mod.getSession().getPhase() == ArenaPhase.LOBBY) break;
+				Thread.sleep(15L);
+			}
+			runtime.drainRenderQueue();
+			assertTrue(dbQueries.get() > queriesBeforeCache, "onSongDatabaseUpdated invalidated local pool cache");
+
+			// 5) #delivery #1865: Mid-query invalidation (onSongDatabaseUpdated & onTablesReloaded) MUST NOT
+			//    let the stale in-flight 1-row result backfill cachedLocalPool; next open must re-query and see 2 rows!
+			final SongData secondSong = makeSong("SecondChart", SHA_3, "", 7, 11, 1400, realZipEntry);
+			for (boolean useTableReload : new boolean[]{false, true}) {
+				final AtomicInteger midCount = new AtomicInteger(0);
+				final java.util.concurrent.CountDownLatch midEntered = new java.util.concurrent.CountDownLatch(1);
+				final java.util.concurrent.CountDownLatch midRelease = new java.util.concurrent.CountDownLatch(1);
+				final SongDatabaseAccessor midDb = new SongDatabaseAccessor() {
+					@Override public SongData[] getSongDatas(String key, String value) {
+						final int call = midCount.incrementAndGet();
+						if (call == 1) {
+							midEntered.countDown();
+							try { midRelease.await(5, TimeUnit.SECONDS); } catch (InterruptedException ignored) {}
+							return new SongData[]{multiPathSong};
+						}
+						return new SongData[]{multiPathSong, secondSong};
+					}
+					@Override public SongData[] getSongDatas(String[] hashes) { return SongData.EMPTY; }
+					@Override public SongData[] getSongDatas(String sql, String score, String scorelog, String info) { return SongData.EMPTY; }
+					@Override public SongData[] getSongDatasByText(String text) { return SongData.EMPTY; }
+					@Override public bms.player.beatoraja.song.FolderData[] getFolderDatas(String key, String value) { return new bms.player.beatoraja.song.FolderData[0]; }
+					@Override public void setSongDatas(SongData[] songs) {}
+					@Override public void updateSongDatas(String path, String[] bmsroot, boolean updateAll, bms.player.beatoraja.song.SongInformationAccessor info) {}
+				};
+				final ModRuntime midRt = new ModRuntime();
+				final ModMenuRegistry midReg = new ModMenuRegistry();
+				final AtomicBoolean midBarActive = new AtomicBoolean(false);
+				final ModHostContext midHost = new ModHostContext() {
+					@Override public MainState getCurrentState() { return null; }
+					@Override public MainStateType getCurrentStateType() { return MainStateType.MUSICSELECT; }
+					@Override public SongDatabaseAccessor getSongDatabase() { return midDb; }
+					@Override public TableData[] getLoadedTables() { return new TableData[0]; }
+					@Override public PlayerConfig getPlayerConfig() { return new PlayerConfig(); }
+					@Override public PlayDataAccessor getPlayDataAccessor() { return null; }
+					@Override public IRStatus[] getIrStatuses() { return new IRStatus[0]; }
+					@Override public ModSingleSongIrGate getSingleSongIrGate() { return midRt.getSingleSongIrGate(); }
+					@Override public ModMenuRegistry getModMenuRegistry() { return midReg; }
+					@Override public void showMessage(String message, Color color, int timeMs) {}
+					@Override public void closeInGameMenu() {}
+					@Override public void requestStateChange(MainStateType target) {}
+					@Override public boolean launchIsolatedPlay(SongData song, ModPlayIsolationPolicy policy, boolean viaDecide) { return true; }
+					@Override public void setActivePlayIsolationPolicy(ModPlayIsolationPolicy policy) { midRt.setActivePlayIsolationPolicy(policy); }
+					@Override public void clearPlayIsolationPolicy(String modId) { midRt.clearPlayIsolationPolicy(modId); }
+					@Override public boolean enterSelectBarSession(String modId, String title, Bar[] bars, int selectedIndex, ModSelectBarHandler handler) { midBarActive.set(true); return true; }
+					@Override public boolean updateSelectBars(String modId, String title, Bar[] bars, int selectedIndex) { return midBarActive.get(); }
+					@Override public boolean exitSelectBarSession(String modId) { midBarActive.set(false); return true; }
+					@Override public boolean isSelectBarSessionActive(String modId) { return midBarActive.get(); }
+					@Override public void addLifecycleListener(String modId, ModLifecycleListener listener) { midRt.addLifecycleListener(modId, listener); }
+					@Override public void removeLifecycleListener(String modId) { midRt.removeLifecycleListener(modId); }
+					@Override public void postToRenderThread(String modId, Runnable task) { midRt.postToRenderThread(modId, task); }
+				};
+				final ArenaMod midMod = new ArenaMod();
+				midRt.attachHost(midHost);
+				midRt.registerMod(midMod, null);
+				assertTrue(midRt.enableMod(ArenaMod.MOD_ID), "Enable midMod");
+				assertTrue(midMod.startQuickLocalMatch(), "Start mid-query invalidation case");
+				assertTrue(midEntered.await(3, TimeUnit.SECONDS), "First DB query entered");
+				if (useTableReload) {
+					midMod.onTablesReloaded(new TableData[0]);
+				} else {
+					midMod.onSongDatabaseUpdated();
+				}
+				midRelease.countDown();
+				for (int i = 0; i < 100 && midMod.getSession().getPhase() != ArenaPhase.LOBBY; i++) {
+					midRt.drainRenderQueue();
+					if (midMod.getSession().getPhase() == ArenaPhase.LOBBY) break;
+					Thread.sleep(15L);
+				}
+				midRt.drainRenderQueue();
+				assertEq(1, midMod.getSession().getCandidatePool().size(), "In-flight first open completes cleanly with 1 row");
+				midMod.leaveArenaCleanly();
+
+				// Second open MUST re-query DB (count == 2) and see 2 rows because stale result was NOT cached (#1865)!
+				assertTrue(midMod.startQuickLocalMatch(), "Second open after mid-query invalidation");
+				for (int i = 0; i < 100 && midMod.getSession().getPhase() != ArenaPhase.LOBBY; i++) {
+					midRt.drainRenderQueue();
+					if (midMod.getSession().getPhase() == ArenaPhase.LOBBY) break;
+					Thread.sleep(15L);
+				}
+				midRt.drainRenderQueue();
+				assertEq(2, midCount.get(), "Mid-query " + (useTableReload ? "onTablesReloaded" : "onSongDatabaseUpdated")
+						+ " prevented stale cache backfill (2 DB queries) (#1865)");
+				assertEq(2, midMod.getSession().getCandidatePool().size(), "Second open observes fresh 2-row DB (#1865)");
+				midRt.disableMod(ArenaMod.MOD_ID);
+				midRt.close();
+			}
+
+			// 6) #delivery #1871/#1872/#1875: Multi-path getAllPaths(), duplicate-SHA SQLite rows,
+			//    and first-file-tampered + second-file-intact MUST all aggregate paths with zero IO during
+			//    build(..., false), pass verify/browse, deliver an INDEPENDENT playable SongData copy with
+			//    getPath()==fixture.bme at BOTH DECIDE and PLAY, and NEVER mutate the original DB SongData!
+			assertEq("1.0.1", ArenaMod.MOD_VERSION, "ArenaMod.MOD_VERSION bumped to 1.0.1 (#1875)");
+			final Path fixtureBme = tmpDir.resolve("fixture.bme");
+			final Path staleBme = tmpDir.resolve("stale.bme");
+			final Path tamperedBme = tmpDir.resolve("tampered.bme");
+			Files.writeString(fixtureBme, "#TITLE Fixture\n#BPM 150\n#00111:01\n", StandardCharsets.UTF_8);
+			Files.writeString(tamperedBme, "#TITLE Tampered\n#BPM 999\n", StandardCharsets.UTF_8);
+			final String fixtureSha = ArenaCandidatePool.hashFile(fixtureBme, "SHA-256");
+
+			// Case A: Single SongData with merged getAllPaths() = [stale, fixture]
+			final SongData mergedSingleRow = makeSong("MergedPaths", fixtureSha, "", 7, 12, 1600, staleBme);
+			mergedSingleRow.addAnotherPath(fixtureBme.toString());
+			// Case B: Two separate SQLite rows with same SHA (row1=stale deleted, row2=fixture valid)
+			final SongData dupRow1Stale = makeSong("DupRows", fixtureSha, "", 7, 12, 1600, staleBme);
+			final SongData dupRow2Valid = makeSong("DupRows", fixtureSha, "", 7, 12, 1600, fixtureBme);
+			// Case C: Two separate SQLite rows with same SHA (row1=tampered exists w/ wrong SHA, row2=fixture valid)
+			final SongData tamperedRow1 = makeSong("TamperedFirst", fixtureSha, "", 7, 12, 1600, tamperedBme);
+			final SongData validRow2 = makeSong("TamperedFirst", fixtureSha, "", 7, 12, 1600, fixtureBme);
+
+			final List<List<SongData>> threeCases = List.of(
+					List.of(mergedSingleRow),
+					List.of(dupRow1Stale, dupRow2Valid),
+					List.of(tamperedRow1, validRow2));
+			final String[] caseNames = {"merged-getAllPaths", "duplicate-rows-stale-first", "duplicate-rows-tampered-first"};
+
+			for (int ci = 0; ci < threeCases.size(); ci++) {
+				final List<SongData> rows = threeCases.get(ci);
+				final SongData originalFirstRow = rows.get(0);
+				final String originalFirstPath = originalFirstRow.getPath();
+				final ArenaCandidatePool p = ArenaCandidatePool.build(rows, 7, null, null, false);
+				assertEq(1, p.size(), caseNames[ci] + ": deduplicated to 1 candidate");
+				final ArenaModels.ArenaCandidate cand = p.findBySha256(fixtureSha);
+				assertTrue(cand != null, caseNames[ci] + ": candidate present");
+				assertTrue(ArenaCandidatePool.isFastBrowseCandidateReadable(cand, new java.util.HashMap<>()),
+						caseNames[ci] + ": fast browse accepts aggregated readable fallback");
+				assertTrue(ArenaCandidatePool.verifyCandidateReadableAndUnchanged(cand),
+						caseNames[ci] + ": verifyCandidateReadableAndUnchanged finds valid SHA fallback");
+				assertEq(fixtureBme, ArenaCandidatePool.resolveVerifiedPlayablePath(cand),
+						caseNames[ci] + ": resolves fixture.bme");
+				assertEq(originalFirstPath, originalFirstRow.getPath(),
+						caseNames[ci] + ": original DB SongData path untouched after verify");
+
+				// Verify BOTH DECIDE (showDecide=true) and PLAY (showDecide=false) receive independent playable SongData!
+				final AtomicReference<SongData> decideSong = new AtomicReference<>();
+				final AtomicReference<SongData> playSong = new AtomicReference<>();
+				final ModRuntime caseRt = new ModRuntime();
+				final ModMenuRegistry caseReg = new ModMenuRegistry();
+				final ModHostContext caseHost = new ModHostContext() {
+					@Override public MainState getCurrentState() { return null; }
+					@Override public MainStateType getCurrentStateType() { return MainStateType.MUSICSELECT; }
+					@Override public SongDatabaseAccessor getSongDatabase() { return null; }
+					@Override public TableData[] getLoadedTables() { return new TableData[0]; }
+					@Override public PlayerConfig getPlayerConfig() { return new PlayerConfig(); }
+					@Override public PlayDataAccessor getPlayDataAccessor() { return null; }
+					@Override public IRStatus[] getIrStatuses() { return new IRStatus[0]; }
+					@Override public ModSingleSongIrGate getSingleSongIrGate() { return caseRt.getSingleSongIrGate(); }
+					@Override public ModMenuRegistry getModMenuRegistry() { return caseReg; }
+					@Override public void showMessage(String message, Color color, int timeMs) {}
+					@Override public void closeInGameMenu() {}
+					@Override public void requestStateChange(MainStateType target) {}
+					@Override public boolean launchIsolatedPlay(SongData song, ModPlayIsolationPolicy policy, boolean showDecide) {
+						if (showDecide) decideSong.set(song);
+						else playSong.set(song);
+						return true;
+					}
+					@Override public void setActivePlayIsolationPolicy(ModPlayIsolationPolicy policy) {}
+					@Override public void clearPlayIsolationPolicy(String modId) {}
+					@Override public boolean enterSelectBarSession(String modId, String title, Bar[] bars, int selectedIndex, ModSelectBarHandler handler) { return true; }
+					@Override public boolean updateSelectBars(String modId, String title, Bar[] bars, int selectedIndex) { return true; }
+					@Override public boolean exitSelectBarSession(String modId) { return true; }
+					@Override public boolean isSelectBarSessionActive(String modId) { return false; }
+					@Override public void addLifecycleListener(String modId, ModLifecycleListener listener) { caseRt.addLifecycleListener(modId, listener); }
+					@Override public void removeLifecycleListener(String modId) { caseRt.removeLifecycleListener(modId); }
+					@Override public void postToRenderThread(String modId, Runnable task) { task.run(); }
+				};
+				final ArenaMod caseMod = new ArenaMod();
+				caseRt.attachHost(caseHost);
+				caseRt.registerMod(caseMod, null);
+				assertTrue(caseRt.enableMod(ArenaMod.MOD_ID), caseNames[ci] + ": enable ArenaMod");
+				final LocalBotArenaTransport caseTr = new LocalBotArenaTransport(caseMod.getSession(), "YOU", 7L);
+				caseTr.createRoom("MULTI", ArenaMode.SCORE_4P, "ALL", p).join();
+				caseTr.setReady(true).join();
+				// Submit RAW un-resolved candidate from pool to prove WAIT (DECIDE) & PLAY both resolve independently too!
+				caseMod.getSession().selectLocalCandidate(cand);
+				caseMod.getSession().lockLocalPick(caseMod.getSession().getMatchId());
+				for (int s = 1; s < 4; s++) {
+					caseMod.getSession().submitSeatPick(caseMod.getSession().getMatchId(), s, cand);
+				}
+				assertEq(ArenaPhase.WAIT, caseMod.getSession().getPhase(), caseNames[ci] + ": entered WAIT");
+				assertTrue(decideSong.get() != null, caseNames[ci] + ": DECIDE launched");
+				assertEq(fixtureBme.toString(), decideSong.get().getPath(),
+						caseNames[ci] + ": DECIDE received verified fixture.bme path");
+				assertTrue(decideSong.get() != originalFirstRow,
+						caseNames[ci] + ": DECIDE received independent SongData copy");
+				assertEq(originalFirstPath, originalFirstRow.getPath(),
+						caseNames[ci] + ": original DB SongData unmutated after DECIDE");
+
+				caseTr.setReady(true).join();
+				assertEq(ArenaPhase.PLAY, caseMod.getSession().getPhase(), caseNames[ci] + ": entered PLAY");
+				assertTrue(playSong.get() != null, caseNames[ci] + ": PLAY launched");
+				assertEq(fixtureBme.toString(), playSong.get().getPath(),
+						caseNames[ci] + ": PLAY received verified fixture.bme path");
+				assertTrue(playSong.get() != originalFirstRow,
+						caseNames[ci] + ": PLAY received independent SongData copy");
+				assertEq(originalFirstPath, originalFirstRow.getPath(),
+						caseNames[ci] + ": original DB SongData unmutated after PLAY");
+				caseRt.disableMod(ArenaMod.MOD_ID);
+				caseRt.close();
+			}
+
+			// Negative control: when ONLY tamperedBme exists (no valid fallback), verify fails cleanly!
+			final ArenaCandidatePool tamperedOnlyPool = ArenaCandidatePool.build(List.of(tamperedRow1), 7, null, null, false);
+			assertTrue(!ArenaCandidatePool.verifyCandidateReadableAndUnchanged(tamperedOnlyPool.findBySha256(fixtureSha)),
+					"Tampered-only candidate without valid fallback still fails verification");
+			Files.deleteIfExists(fixtureBme);
+			Files.deleteIfExists(tamperedBme);
+
+			runtime.disableMod(ArenaMod.MOD_ID);
+			runtime.close();
+		} finally {
+			Files.deleteIfExists(realZip);
+			Files.deleteIfExists(tmpDir);
+		}
+	}
+
+	/**
+	 * #general #1422 / #delivery #1847/#1855/#1858:
+	 * Verifies:
+	 * 1) Local Arena manual ESC abort ({@code PlayOutcome.ABORTED}) exits directly back to Music Select,
+	 *    while natural gauge failure ({@code PlayOutcome.FAILED}) settles normally.
+	 * 2) Online Arena Stage 1 normal finish -> Stage 2 manual ESC abort ({@code ABORTED}, both with ScoreData
+	 *    and with null ScoreData from PRELOAD/READY) submits stage forfeit (0 EX, DEAD), keeps the player
+	 *    seated waiting for others with Stage 1 points intact, and NEVER leaves the room.
+	 * 3) Held-ESC bleed-through within 400ms is ignored; 1st fresh ESC arms leave confirmation; 2nd fresh ESC
+	 *    sends POST /leave ONCE and zeros the quitter's entire match (Stage 1 + Stage 2 = 0 pts / 0 EX)
+	 *    while preserving other seats' locked historical points.
+	 * 4) Remote Rice IR {@code abandonedMatch: true} zeroes abandoned seat in standings & rejects late progress.
+	 */
+	private static void testLocalAbortVsOnlineStageDeathWaitingAndMatchForfeit() throws Exception {
+		final AtomicLong fakeClockMs = new AtomicLong(10_000L);
+		final ModRuntime runtime = new ModRuntime();
+		final ModMenuRegistry registry = new ModMenuRegistry();
+		final AtomicReference<MainStateType> stateRef = new AtomicReference<>(MainStateType.MUSICSELECT);
+		final AtomicReference<Bar[]> activeBars = new AtomicReference<>();
+		final AtomicReference<String> activeTitle = new AtomicReference<>("");
+		final AtomicBoolean barSessionActive = new AtomicBoolean(false);
+		final List<String> messages = new CopyOnWriteArrayList<>();
+
+		final ModHostContext host = new ModHostContext() {
+			@Override public MainState getCurrentState() { return null; }
+			@Override public MainStateType getCurrentStateType() { return stateRef.get(); }
+			@Override public SongDatabaseAccessor getSongDatabase() { return null; }
+			@Override public TableData[] getLoadedTables() { return new TableData[0]; }
+			@Override public PlayerConfig getPlayerConfig() { return new PlayerConfig(); }
+			@Override public PlayDataAccessor getPlayDataAccessor() { return null; }
+			@Override public IRStatus[] getIrStatuses() { return new IRStatus[0]; }
+			@Override public ModSingleSongIrGate getSingleSongIrGate() { return runtime.getSingleSongIrGate(); }
+			@Override public ModMenuRegistry getModMenuRegistry() { return registry; }
+			@Override public void showMessage(String message, Color color, int timeMs) { messages.add(message); }
+			@Override public void closeInGameMenu() {}
+			@Override public void requestStateChange(MainStateType target) { stateRef.set(target); }
+			@Override public boolean launchIsolatedPlay(SongData song, ModPlayIsolationPolicy policy, boolean viaDecide) {
+				stateRef.set(viaDecide ? MainStateType.DECIDE : MainStateType.PLAY);
+				return true;
+			}
+			@Override public void setActivePlayIsolationPolicy(ModPlayIsolationPolicy policy) { runtime.setActivePlayIsolationPolicy(policy); }
+			@Override public void clearPlayIsolationPolicy(String modId) { runtime.clearPlayIsolationPolicy(modId); }
+			@Override public boolean enterSelectBarSession(String modId, String title, Bar[] bars, int selectedIndex, ModSelectBarHandler handler) {
+				barSessionActive.set(true); activeTitle.set(title); activeBars.set(bars); return true;
+			}
+			@Override public boolean updateSelectBars(String modId, String title, Bar[] bars, int selectedIndex) {
+				if (!barSessionActive.get()) return false;
+				activeTitle.set(title); activeBars.set(bars); return true;
+			}
+			@Override public boolean exitSelectBarSession(String modId) {
+				barSessionActive.set(false); activeBars.set(null); return true;
+			}
+			@Override public boolean isSelectBarSessionActive(String modId) { return barSessionActive.get(); }
+			@Override public void addLifecycleListener(String modId, ModLifecycleListener listener) { runtime.addLifecycleListener(modId, listener); }
+			@Override public void removeLifecycleListener(String modId) { runtime.removeLifecycleListener(modId); }
+			@Override public void postToRenderThread(String modId, Runnable task) { task.run(); }
+		};
+
+		// 1) Local Arena: PlayOutcome.ABORTED exits match immediately; PlayOutcome.FAILED settles normally
+		final ArenaMod localMod = new ArenaMod(fakeClockMs::get);
+		localMod.onLoad(host);
+		localMod.onEnable(host);
+		final List<ArenaModels.ArenaCandidate> cands = sampleCandidatesWithSongData();
+		final List<ArenaModels.ArenaStageTrack> tracks = List.of(
+				new ArenaModels.ArenaStageTrack(1, 0, cands.get(0)),
+				new ArenaModels.ArenaStageTrack(2, 1, cands.get(1)));
+		localMod.getSession().resetForTrace(ArenaPhase.PLAY, 1L, 1, 1, sampleSeats(), tracks, List.of(), ArenaCandidatePool.fromCandidates(cands));
+		final ModPlayIsolationPolicy localPol = ModPlayIsolationPolicy.isolated(ArenaMod.MOD_ID, "m1_s1_a1", cands.get(0).identity().canonicalKey(), true, true, true);
+		final ScoreData dummyScore = new ScoreData();
+		assertTrue(localMod.onPlayCompleted(null, new ModLifecycleListener.PlayCompletionEvent(
+				localPol, ModLifecycleListener.PlayOutcome.ABORTED, dummyScore, 400, 10, 2000, "DEAD", false, false)),
+				"Local Arena handles PlayOutcome.ABORTED");
+		assertTrue(!localMod.getSession().isActive(), "Local Arena ABORTED immediately exits match (no Result -> Stage 2)");
+		assertEq(MainStateType.MUSICSELECT, stateRef.get(), "Local Arena ABORTED returns to MUSICSELECT");
+
+		// Natural gauge death (FAILED) in Local Arena still settles normally into RESULT
+		localMod.getSession().resetForTrace(ArenaPhase.PLAY, 2L, 1, 1, sampleSeats(), tracks, List.of(), ArenaCandidatePool.fromCandidates(cands));
+		assertTrue(localMod.onPlayCompleted(null, new ModLifecycleListener.PlayCompletionEvent(
+				localPol, ModLifecycleListener.PlayOutcome.FAILED, dummyScore, 1200, 35, 2000, "DEAD", false, false)),
+				"Local Arena handles natural PlayOutcome.FAILED");
+		assertEq(ArenaPhase.RESULT, localMod.getSession().getPhase(), "Natural gauge death in Local Arena settles into RESULT");
+		assertEq(MainStateType.RESULT, stateRef.get(), "Natural gauge death enters RESULT");
+		localMod.onUnload();
+
+		// 2) Online Arena: Stage 1 earned 2 pts -> Stage 2 ESC ABORT (score != null AND score == null)
+		final AtomicInteger finishCalls = new AtomicInteger(0);
+		final AtomicReference<String> lastFinishBody = new AtomicReference<>("");
+		final AtomicInteger leaveCalls = new AtomicInteger(0);
+		final HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+		server.createContext("/api/arena/rooms/wait01/join", ex -> {
+			final byte[] b = ("{\"selfHandle\":\"p1\",\"state\":" + mockTwoPlayerOnlineJson("wait01", 1, "LOBBY", false) + "}").getBytes(StandardCharsets.UTF_8);
+			ex.getResponseHeaders().add("Content-Type", "application/json");
+			ex.sendResponseHeaders(200, b.length);
+			try (OutputStream os = ex.getResponseBody()) { os.write(b); }
+		});
+		server.createContext("/api/arena/rooms/wait01/library", ex -> {
+			final byte[] b = "{\"code\":\"wait01\",\"roomRevision\":2,\"commonChartState\":\"READY\",\"commonHashes\":[]}".getBytes(StandardCharsets.UTF_8);
+			ex.getResponseHeaders().add("Content-Type", "application/json");
+			ex.sendResponseHeaders(200, b.length);
+			try (OutputStream os = ex.getResponseBody()) { os.write(b); }
+		});
+		server.createContext("/api/arena/rooms/wait01/stage-finish", ex -> {
+			finishCalls.incrementAndGet();
+			lastFinishBody.set(new String(ex.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
+			// Server keeps phase PLAYING while p2 is still playing
+			final byte[] b = "{\"ok\":true}".getBytes(StandardCharsets.UTF_8);
+			ex.getResponseHeaders().add("Content-Type", "application/json");
+			ex.sendResponseHeaders(200, b.length);
+			try (OutputStream os = ex.getResponseBody()) { os.write(b); }
+		});
+		server.createContext("/api/arena/rooms/wait01/leave", ex -> {
+			leaveCalls.incrementAndGet();
+			final byte[] b = "{\"ok\":true}".getBytes(StandardCharsets.UTF_8);
+			ex.getResponseHeaders().add("Content-Type", "application/json");
+			ex.sendResponseHeaders(200, b.length);
+			try (OutputStream os = ex.getResponseBody()) { os.write(b); }
+		});
+		server.start();
+		try {
+			final String baseUrl = "http://127.0.0.1:" + server.getAddress().getPort();
+			stateRef.set(MainStateType.MUSICSELECT);
+			final ArenaMod onlineMod = new ArenaMod(fakeClockMs::get);
+			onlineMod.onLoad(host);
+			onlineMod.onEnable(host);
+			onlineMod.configureOnlineEndpoint(baseUrl, "tok", "p1");
+			assertTrue(onlineMod.openHub(), "Open Hub on MUSICSELECT");
+			onlineMod.onConfirm(ModSelectBarHandler.ModActionBar.action("join_online", "Join", "wait01"));
+			for (int i = 0; i < 100 && onlineMod.getSession().getPhase() != ArenaPhase.LOBBY; i++) {
+				Thread.sleep(15L);
+			}
+			assertEq(ArenaPhase.LOBBY, onlineMod.getSession().getPhase(), "Joined online room wait01");
+
+			// Seed Stage 1 settled (p1=2 pts 1800 EX, p2=1 pt 1600 EX) and move to Stage 2 PLAYING
+			final ArenaMatchRules.StageSettlement stage1 = ArenaMatchRules.settleStage(1, 1000, List.of(
+					new ArenaMatchRules.SeatStageInput(0, 1800, 5, 1000, false, false),
+					new ArenaMatchRules.SeatStageInput(1, 1600, 12, 1000, false, false)));
+			final List<ArenaModels.ArenaSeat> stage2Seats = List.of(
+					new ArenaModels.ArenaSeat(0, "p1", "P1", true, false, 1.0, true, true, ArenaSeatPlayState.PLAYING, 2, 1800, 5, ArenaModels.ArenaLiveTelemetry.EMPTY),
+					new ArenaModels.ArenaSeat(1, "p2", "P2", false, false, 1.0, true, true, ArenaSeatPlayState.PLAYING, 1, 1600, 12, ArenaModels.ArenaLiveTelemetry.EMPTY));
+			onlineMod.getSession().applyRemoteRoomState(
+					10L, "wait01", "Wait01", ArenaMode.SCORE_4P, "ALL", ArenaPhase.PLAY, 1L, "m1", "m1s2", 2, 4,
+					stage2Seats, tracks, List.of(stage1), 0L, 0L, List.of(), 0, false);
+
+			// 2a) Online Stage 2 manual ESC abort with null ScoreData (PRELOAD/READY abort):
+			//     MUST stay seated, enter ARENA / STAGE 2 WAITING bars (NOT raw MusicSelect), submit 0 EX forfeit, keep Stage 1 pts!
+			fakeClockMs.set(20_000L);
+			final ModPlayIsolationPolicy onlinePol = ModPlayIsolationPolicy.isolated(ArenaMod.MOD_ID, "m1_s2_a1", cands.get(1).identity().canonicalKey(), true, true, true);
+			assertTrue(onlineMod.onPlayCompleted(null, new ModLifecycleListener.PlayCompletionEvent(
+					onlinePol, ModLifecycleListener.PlayOutcome.ABORTED, null, 500, 2, 1000, "NORMAL", true, false)),
+					"Online Arena handles PRELOAD/READY ABORTED (null score)");
+			for (int i = 0; i < 60 && finishCalls.get() < 1; i++) Thread.sleep(15L);
+			assertEq(1, finishCalls.get(), "Online ESC abort submits /stage-finish once");
+			assertTrue(lastFinishBody.get().contains("\"forfeited\":true") && lastFinishBody.get().contains("\"exScore\":0") && lastFinishBody.get().contains("\"alive\":false"),
+					"Online ESC abort submits forfeited=true, exScore=0, alive=false: " + lastFinishBody.get());
+			assertEq(0, leaveCalls.get(), "Online ESC abort MUST NOT send /leave");
+			assertTrue(onlineMod.getSession().isActive() && onlineMod.getSession().getPhase() == ArenaPhase.PLAY,
+					"Player stays in Online room waiting for p2 to finish Stage 2");
+			assertEq(ArenaSeatPlayState.FORFEITED, onlineMod.getSession().snapshot().findSeat(0).playState(),
+					"Local seat marked DEAD/FORFEITED for Stage 2 only");
+			assertEq(2, onlineMod.getSession().snapshot().findSeat(0).totalPoints(),
+					"Stage 1 earned points (2 pts) stay intact while waiting on Stage 2");
+			assertTrue(barSessionActive.get() && activeTitle.get().contains("WAITING"),
+					"Null-score online abort enters dedicated Arena Waiting Select session (not stranded in raw MusicSelect)");
+
+			// 2b) Held-ESC bleed-through within < 400ms MUST be ignored completely!
+			fakeClockMs.set(20_250L);
+			assertTrue(onlineMod.onResultInput(null, false, true), "Bleed-through ESC consumed");
+			assertTrue(!onlineMod.isLeaveConfirmArmed(), "Bleed-through ESC within 400ms does NOT arm leave");
+			assertEq(0, leaveCalls.get(), "Bleed-through ESC NEVER leaves room");
+			assertTrue(onlineMod.getSession().isActive(), "Still in room after bleed-through");
+
+			// 2c) 1st fresh ESC after 400ms arms 2-step confirmation without leaving yet
+			fakeClockMs.set(20_600L);
+			assertTrue(onlineMod.onResultInput(null, false, true), "1st fresh ESC consumed");
+			assertTrue(onlineMod.isLeaveConfirmArmed(), "1st fresh ESC arms 2-step leave confirmation");
+			assertEq(0, leaveCalls.get(), "1st fresh ESC does NOT leave room yet");
+			assertTrue(onlineMod.getSession().isActive(), "Still seated awaiting confirmation");
+
+			// 2d) 2nd fresh ESC within 4s confirms voluntary leave -> full-match forfeit (0 pts / 0 EX all stages) + POST /leave ONCE!
+			fakeClockMs.set(21_200L);
+			assertTrue(onlineMod.onResultInput(null, false, true), "2nd fresh ESC confirms voluntary match leave");
+			for (int i = 0; i < 60 && leaveCalls.get() < 1; i++) Thread.sleep(15L);
+			assertEq(1, leaveCalls.get(), "Confirmed leave sends POST /leave once");
+			assertTrue(!onlineMod.getSession().isActive(), "Session exited cleanly after confirmed leave");
+			assertEq(MainStateType.MUSICSELECT, stateRef.get(), "Returned to MUSICSELECT after confirmed leave");
+			onlineMod.onUnload();
+
+			// 3) Match-wide abandonedMatch zeroing & zero-resurrection (aligned with D9 04fbd46)
+			final ArenaSession forfeitSession = new ArenaSession();
+			forfeitSession.applyRemoteRoomState(
+					1L, "abn01", "Abn01", ArenaMode.SCORE_4P, "ALL", ArenaPhase.PLAY, 1L, "mA", "mAs2", 2, 4,
+					stage2Seats, tracks, List.of(stage1), 0L, 0L, List.of(), 0, false);
+			assertTrue(forfeitSession.markSeatAbandonedMatch(1L, 0), "Mark seat 0 abandonedMatch");
+			final ArenaModels.ArenaSessionSnapshot abnSnap = forfeitSession.snapshot();
+			assertTrue(abnSnap.findSeat(0).abandonedMatch(), "Seat 0 flagged abandonedMatch");
+			assertEq(0, abnSnap.findSeat(0).totalPoints(), "Abandoned seat totalPoints zeroed to 0");
+			assertEq(0, abnSnap.findSeat(0).totalEx(), "Abandoned seat totalEx zeroed to 0");
+			assertEq(0, abnSnap.stageResults().get(0).bySeat().get(0).points(), "Abandoned seat Stage 1 points zeroed");
+			assertEq(0, abnSnap.stageResults().get(0).bySeat().get(0).exScore(), "Abandoned seat Stage 1 EX zeroed");
+			// Other player's Stage 1 earned points & EX MUST remain untouched!
+			assertEq(1, abnSnap.findSeat(1).totalPoints(), "Other player's Stage 1 points preserved");
+			assertEq(1600, abnSnap.findSeat(1).totalEx(), "Other player's Stage 1 EX preserved");
+			assertEq(1, abnSnap.standings().get(0).seatIndex(), "Non-abandoned p2 ranks #1");
+			assertEq(0, abnSnap.standings().get(1).seatIndex(), "Abandoned p1 ranks last");
+			assertEq(0, abnSnap.standings().get(1).totalPoints(), "Abandoned p1 standing points == 0");
+
+			// Late progress MUST NOT resurrect abandoned seat!
+			final boolean resurrected = forfeitSession.updateSeatTelemetryByHandle("mA", "mAs2", 2, "p1",
+					new ArenaModels.ArenaLiveTelemetry(1500, 800, 1000, 3, 200, "NORMAL", 80f, true, false, false, 99L),
+					ArenaSeatPlayState.PLAYING);
+			assertTrue(!resurrected, "Late progress NEVER resurrects abandonedMatch seat");
+			assertEq(ArenaSeatPlayState.FORFEITED, forfeitSession.snapshot().findSeat(0).playState(),
+					"Abandoned seat stays FORFEITED");
+
+			// RiceIrArenaTransport parses wire abandonedMatch=true from server snapshot
+			final ArenaSession wireSession = new ArenaSession();
+			final RiceIrArenaTransport wireTr = new RiceIrArenaTransport(wireSession, baseUrl, "tok", "p2");
+			wireTr.handleIncomingWsMessage("{\"type\":\"room\",\"state\":" + mockTwoPlayerOnlineJson("wait01", 20, "PLAYING", true) + "}");
+			assertTrue(wireSession.snapshot().findSeat(0).abandonedMatch(), "RiceIrArenaTransport parses abandonedMatch=true");
+			assertEq(0, wireSession.snapshot().findSeat(0).totalPoints(), "Wire abandonedMatch seat has 0 points");
+			assertEq(ArenaSeatPlayState.FORFEITED, wireSession.snapshot().findSeat(0).playState(), "Wire abandonedMatch seat forced FORFEITED");
+			wireTr.close();
+		} finally {
+			server.stop(0);
+		}
+	}
+
+	private static String mockTwoPlayerOnlineJson(String code, int rev, String phase, boolean p1Abandoned) {
+		return "{\"code\":\"" + code + "\",\"name\":\"WaitRoom\",\"mode\":\"4P_SCORE\",\"diffRange\":\"ALL\",\"phase\":\"" + phase
+				+ "\",\"roomRevision\":" + rev + ",\"matchSeq\":1,\"matchId\":\"m1\",\"stageId\":\"m1s2\",\"stageIndex\":2,\"trackIndex\":2,\"totalTracks\":4,\"commonChartCount\":2,"
+				+ "\"tracks\":[],\"players\":["
+				+ "{\"handle\":\"p1\",\"displayName\":\"P1\",\"seatIndex\":0,\"isBot\":false,\"ready\":" + (!p1Abandoned) + ",\"loadState\":\"" + (p1Abandoned ? "FORFEITED" : "IDLE") + "\",\"abandonedMatch\":" + p1Abandoned + ",\"libraryCount\":2,\"pickLocked\":" + p1Abandoned + ",\"points\":" + (p1Abandoned ? 0 : 2) + ",\"totalEx\":" + (p1Abandoned ? 0 : 1800) + ",\"totalBp\":0,\"currentEx\":0,\"currentRate\":0,\"currentBp\":0,\"currentCombo\":0,\"judgedNotes\":0,\"totalNotes\":1000,\"gaugeType\":\"" + (p1Abandoned ? "DEAD" : "NORMAL") + "\",\"gaugePct\":" + (p1Abandoned ? 0 : 100) + ",\"alive\":" + (!p1Abandoned) + ",\"lastSeq\":0,\"lastSeenAt\":1700000000000},"
+				+ "{\"handle\":\"p2\",\"displayName\":\"P2\",\"seatIndex\":1,\"isBot\":false,\"ready\":true,\"loadState\":\"PLAYING\",\"abandonedMatch\":false,\"libraryCount\":2,\"pickLocked\":true,\"points\":1,\"totalEx\":1600,\"totalBp\":12,\"currentEx\":800,\"currentRate\":40,\"currentBp\":4,\"currentCombo\":120,\"judgedNotes\":500,\"totalNotes\":1000,\"gaugeType\":\"NORMAL\",\"gaugePct\":88,\"alive\":true,\"lastSeq\":5,\"lastSeenAt\":1700000000000}"
+				+ "],\"stageResults\":[],\"standings\":[],\"updatedAt\":1700000000000}";
 	}
 
 	private static String probeStateJson(int rev, String phase, String common, String load) {

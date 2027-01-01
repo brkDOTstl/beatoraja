@@ -116,6 +116,7 @@ public class BMSPlayer extends MainState {
     private final long playAttemptId;
     private boolean modStartNotified;
     private boolean modCompletionNotified;
+    private boolean manuallyAborted;
     private long lastModTelemetryNs;
 
 	static final int TIME_MARGIN = 5000;
@@ -1728,16 +1729,23 @@ public class BMSPlayer extends MainState {
 					input.setStartTime(0);
 					if (autoplay.mode == BMSPlayerMode.Mode.PRACTICE) {
 						state = STATE_PRACTICE;
-					} else if (notifyModPlayCompletionOnce(
-							resource.getScoreData() != null
-									? ModLifecycleListener.PlayOutcome.FAILED
-									: ModLifecycleListener.PlayOutcome.NO_SCORE,
-							resource.getScoreData(), false, false)) {
-						// Mod handled post-play transition.
-					} else if (resource.getScoreData() != null) {
-						main.changeState(MainStateType.RESULT);
 					} else {
-						main.changeState(MainStateType.MUSICSELECT);
+						if (manuallyAborted && input != null) {
+							input.consumeEscapeTapThisFrame();
+							input.isControlKeyPressed(ControlKeys.ESCAPE);
+						}
+						final ModLifecycleListener.PlayOutcome failOutcome = manuallyAborted
+								? ModLifecycleListener.PlayOutcome.ABORTED
+								: (resource.getScoreData() != null
+										? ModLifecycleListener.PlayOutcome.FAILED
+										: ModLifecycleListener.PlayOutcome.NO_SCORE);
+						if (notifyModPlayCompletionOnce(failOutcome, resource.getScoreData(), false, false)) {
+							// Mod handled post-play transition.
+						} else if (resource.getScoreData() != null) {
+							main.changeState(MainStateType.RESULT);
+						} else {
+							main.changeState(MainStateType.MUSICSELECT);
+						}
 					}
 				}
 			}
@@ -2992,7 +3000,12 @@ public class BMSPlayer extends MainState {
 	public void stopPlay() {
 		if (main != null) {
 			main.closeInGameMenuOnPlayExit();
+			if (main.getInputProcessor() != null) {
+				main.getInputProcessor().consumeEscapeTapThisFrame();
+				main.getInputProcessor().isControlKeyPressed(ControlKeys.ESCAPE);
+			}
 		}
+		suppressInGameMenuEscHold();
 		if (state == STATE_PRACTICE) {
 			practice.saveProperty();
 			timer.setTimerOn(TIMER_FADEOUT);
@@ -3000,6 +3013,7 @@ public class BMSPlayer extends MainState {
 			return;
 		}
 		if (state == STATE_PRELOAD || state == STATE_READY) {
+			manuallyAborted = true;
 			timer.setTimerOn(TIMER_FADEOUT);
 			state = STATE_PRACTICE_FINISHED;
 			return;
@@ -3017,6 +3031,7 @@ public class BMSPlayer extends MainState {
 		} else if(state == STATE_FINISHED && !timer.isTimerOn(TIMER_FADEOUT)) {
 			timer.setTimerOn(TIMER_FADEOUT);
 		} else if(state != STATE_FINISHED) {
+			manuallyAborted = true;
 			state = STATE_FAILED;
 			timer.setTimerOn(TIMER_FAILED);
 			if (resource.mediaLoadFinished()) {

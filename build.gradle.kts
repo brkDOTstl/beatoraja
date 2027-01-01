@@ -277,7 +277,7 @@ val arenaModJar by tasks.registering(Jar::class) {
     duplicatesStrategy = DuplicatesStrategy.FAIL
     manifest.attributes(
         "Implementation-Title" to "beatoraja-arena-mod",
-        "Implementation-Version" to "1.0.0"
+        "Implementation-Version" to "1.0.1"
     )
 }
 val arenaModRegressionTest by tasks.registering(JavaExec::class) {

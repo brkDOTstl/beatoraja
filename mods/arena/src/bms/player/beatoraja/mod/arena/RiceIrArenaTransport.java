@@ -955,19 +955,21 @@ public final class RiceIrArenaTransport implements ArenaSessionTransport {
 				final boolean isBot = p.getBoolean("isBot", false);
 				final String myHandle = confirmedHandle.get();
 				final boolean isLocal = !isBot && myHandle != null && !myHandle.isEmpty() && myHandle.equals(handle);
-				final ArenaSeatPlayState ls = ArenaSeatPlayState.fromWireName(
+				final boolean abandonedMatch = p.getBoolean("abandonedMatch", p.getBoolean("matchForfeited", false));
+				final ArenaSeatPlayState rawState = ArenaSeatPlayState.fromWireName(
 						str(p, "loadState", str(p, "playState", "IDLE")));
+				final ArenaSeatPlayState ls = abandonedMatch ? ArenaSeatPlayState.FORFEITED : rawState;
 				final ArenaModels.ArenaLiveTelemetry live = new ArenaModels.ArenaLiveTelemetry(
-						p.getInt("currentEx", 0),
-						p.getInt("judgedNotes", 0),
+						abandonedMatch ? 0 : p.getInt("currentEx", 0),
+						abandonedMatch ? 0 : p.getInt("judgedNotes", 0),
 						p.getInt("totalNotes", 0),
-						p.getInt("currentBp", 0),
-						p.getInt("currentCombo", 0),
-						str(p, "gaugeType", "NORMAL"),
-						p.getFloat("gaugePct", 100.0f),
-						p.getBoolean("alive", true),
-						ls == ArenaSeatPlayState.FINISHED,
-						ls == ArenaSeatPlayState.FORFEITED,
+						abandonedMatch ? 0 : p.getInt("currentBp", 0),
+						abandonedMatch ? 0 : p.getInt("currentCombo", 0),
+						abandonedMatch ? "DEAD" : str(p, "gaugeType", "NORMAL"),
+						abandonedMatch ? 0.0f : p.getFloat("gaugePct", 100.0f),
+						!abandonedMatch && p.getBoolean("alive", true),
+						!abandonedMatch && ls == ArenaSeatPlayState.FINISHED,
+						abandonedMatch || ls == ArenaSeatPlayState.FORFEITED,
 						p.getLong("lastSeq", 0L));
 				seats.add(new ArenaModels.ArenaSeat(
 						seatIdx,
@@ -976,13 +978,14 @@ public final class RiceIrArenaTransport implements ArenaSessionTransport {
 						isLocal,
 						isBot,
 						0.0,
-						p.getBoolean("ready", false),
-						p.getBoolean("pickLocked", false),
+						!abandonedMatch && p.getBoolean("ready", false),
+						abandonedMatch || p.getBoolean("pickLocked", false),
 						ls,
-						p.getInt("points", 0),
-						p.getInt("totalEx", 0),
-						p.getInt("totalBp", 0),
-						live));
+						abandonedMatch ? 0 : p.getInt("points", 0),
+						abandonedMatch ? 0 : p.getInt("totalEx", 0),
+						abandonedMatch ? 0 : p.getInt("totalBp", 0),
+						live,
+						abandonedMatch));
 				idx++;
 			}
 		}

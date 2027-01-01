@@ -87,6 +87,7 @@ public final class HostModPlayIsolationIntegrationTest {
 		testRealMusicResultSqliteReplayAndMidSongDisableIsolation();
 		testRealMusicResultAsyncIrTwoPhaseAndGuards();
 		testRealBmsPlayerKeyPressStatsQuickRestartAndAutoTimingIsolation();
+		testRealBmsPlayerManualAbortVsNaturalGaugeFail();
 		testRealBarManagerAndMusicSelectorRoundTripSession();
 		testRealBarManagerDirectoryTreeFilterMode();
 		testRealMusicResultHoldScreenAndShortSceneTimeout();
@@ -404,6 +405,79 @@ public final class HostModPlayIsolationIntegrationTest {
 		} finally {
 			deleteRecursive(dir);
 		}
+	}
+
+	private static void testRealBmsPlayerManualAbortVsNaturalGaugeFail() throws Exception {
+		// 1) Manual stopPlay() from STATE_PLAY sets manuallyAborted=true and transitions to STATE_FAILED
+		final MainController main = allocate(MainController.class);
+		set(main, MainController.class, "sound", silentSoundManager());
+		final bms.player.beatoraja.audio.AudioDriver noOpAudio =
+				(bms.player.beatoraja.audio.AudioDriver) java.lang.reflect.Proxy.newProxyInstance(
+						bms.player.beatoraja.audio.AudioDriver.class.getClassLoader(),
+						new Class<?>[]{bms.player.beatoraja.audio.AudioDriver.class},
+						(proxy, method, args) -> {
+							final Class<?> rt = method.getReturnType();
+							if (rt == boolean.class) return false;
+							if (rt == int.class) return 0;
+							if (rt == long.class) return 0L;
+							if (rt == float.class) return 0f;
+							if (rt == double.class) return 0d;
+							return null;
+						});
+		set(main, MainController.class, "audio", noOpAudio);
+		final BMSPlayer playAborted = allocate(BMSPlayer.class);
+		final PlayerResource res = allocate(PlayerResource.class);
+		final bms.player.beatoraja.BMSResource bmsRes = allocate(bms.player.beatoraja.BMSResource.class);
+		set(bmsRes, bms.player.beatoraja.BMSResource.class, "audioloaders", new java.util.ArrayDeque<Thread>());
+		set(bmsRes, bms.player.beatoraja.BMSResource.class, "bgaloaders", new java.util.ArrayDeque<Thread>());
+		set(res, PlayerResource.class, "bmsresource", bmsRes);
+		res.setPlayMode(BMSPlayerMode.PLAY);
+		final BMSModel model = decode(BMS_A, "a.bme");
+		final TimerManager playTimer = new TimerManager();
+		playTimer.setTimerOff(bms.player.beatoraja.skin.SkinProperty.TIMER_FAILED);
+		playTimer.setTimerOff(bms.player.beatoraja.skin.SkinProperty.TIMER_FADEOUT);
+		final AbstractJudgeManager jm = allocate(bms.player.beatoraja.play.JudgeManager.class);
+		final ScoreData partialScore = new ScoreData();
+		partialScore.setNotes(Math.max(2, model.getTotalNotes()));
+		set(jm, AbstractJudgeManager.class, "score", partialScore);
+		final BMSPlayer.PlayerProperty prop0 = new BMSPlayer.PlayerProperty(null, jm, null, null);
+		final Object tracker = allocate(BMSPlayer.class.getDeclaredField("playTimeTracker").getType());
+		set(playAborted, MainState.class, "main", main);
+		set(playAborted, MainState.class, "resource", res);
+		set(playAborted, MainState.class, "timer", playTimer);
+		set(playAborted, BMSPlayer.class, "players", new BMSPlayer.PlayerProperty[]{prop0});
+		set(playAborted, BMSPlayer.class, "playTimeTracker", tracker);
+		set(playAborted, BMSPlayer.class, "state", BMSPlayer.STATE_PLAY);
+		set(playAborted, BMSPlayer.class, "model", model);
+		set(playAborted, BMSPlayer.class, "playIsolationPolicy",
+				ModPlayIsolationPolicy.isolated("arena.mod", "att_abort", "sha256:" + "1".repeat(64), true, false, true));
+
+		playAborted.stopPlay();
+		assertEq(BMSPlayer.STATE_FAILED, getField(playAborted, BMSPlayer.class, "state"),
+				"Manual stopPlay() during STATE_PLAY enters STATE_FAILED");
+		assertEq(Boolean.TRUE, getField(playAborted, BMSPlayer.class, "manuallyAborted"),
+				"Manual stopPlay() during STATE_PLAY sets manuallyAborted=true -> emits PlayOutcome.ABORTED");
+
+		// 2) Manual stopPlay() during STATE_PRELOAD also sets manuallyAborted=true -> STATE_PRACTICE_FINISHED
+		final BMSPlayer preloadAborted = allocate(BMSPlayer.class);
+		final TimerManager preloadTimer = new TimerManager();
+		preloadTimer.setTimerOff(bms.player.beatoraja.skin.SkinProperty.TIMER_FAILED);
+		preloadTimer.setTimerOff(bms.player.beatoraja.skin.SkinProperty.TIMER_FADEOUT);
+		set(preloadAborted, MainState.class, "main", main);
+		set(preloadAborted, MainState.class, "resource", res);
+		set(preloadAborted, MainState.class, "timer", preloadTimer);
+		set(preloadAborted, BMSPlayer.class, "state", BMSPlayer.STATE_PRELOAD);
+		preloadAborted.stopPlay();
+		assertEq(BMSPlayer.STATE_PRACTICE_FINISHED, getField(preloadAborted, BMSPlayer.class, "state"),
+				"Manual stopPlay() during STATE_PRELOAD enters STATE_PRACTICE_FINISHED");
+		assertEq(Boolean.TRUE, getField(preloadAborted, BMSPlayer.class, "manuallyAborted"),
+				"Manual stopPlay() during STATE_PRELOAD sets manuallyAborted=true");
+
+		// 3) Natural gauge failure leaves manuallyAborted=false (distinct from manual ESC abort)
+		final BMSPlayer naturalFailed = allocate(BMSPlayer.class);
+		set(naturalFailed, BMSPlayer.class, "state", BMSPlayer.STATE_FAILED);
+		assertEq(Boolean.FALSE, getField(naturalFailed, BMSPlayer.class, "manuallyAborted"),
+				"Natural gauge failure keeps manuallyAborted=false -> emits PlayOutcome.FAILED");
 	}
 
 	private static void testRealBarManagerAndMusicSelectorRoundTripSession() throws Exception {

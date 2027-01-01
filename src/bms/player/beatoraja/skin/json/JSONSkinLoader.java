@@ -45,6 +45,10 @@ public class JSONSkinLoader extends SkinLoader {
 	protected ObjectMap<String, String> filemap = new ObjectMap<String, String>();
 
 	protected JsonSkinSerializer serializer;
+	protected boolean lastHeaderLoadFailed;
+
+	public record HeaderLoadResult(SkinHeader header, List<SkinCatalog.FileSnapshot> snapshots, boolean cacheable) {
+	}
 
 	private SkinImagePrefetcher prefetcher;
 	
@@ -96,7 +100,106 @@ public class JSONSkinLoader extends SkinLoader {
 	}
 
 	public SkinHeader loadHeader(Path p) {
-		serializer = new JsonSkinSerializer(lua, path -> getPath(path, filemap));
+		return loadHeaderInternal(p, null, null);
+	}
+
+	public HeaderLoadResult loadHeaderWithDependencies(Path p) {
+		final Map<Path, SkinCatalog.FileSnapshot> snapshots = new LinkedHashMap<>();
+		final boolean[] nonCacheable = { false };
+		final SkinHeader header = loadHeaderInternal(p, snapshots, nonCacheable);
+		final boolean cacheable = !lastHeaderLoadFailed
+				&& !nonCacheable[0]
+				&& !snapshots.isEmpty()
+				&& (header != null || (sk != null && sk.type == -1));
+		return new HeaderLoadResult(
+				header,
+				java.util.Collections.unmodifiableList(new ArrayList<>(snapshots.values())),
+				cacheable);
+	}
+
+	private static void recordSnapshot(
+			Map<Path, SkinCatalog.FileSnapshot> snapshotSink,
+			boolean[] nonCacheableFlag,
+			SkinCatalog.FileSnapshot snap) {
+		if (snapshotSink == null) {
+			return;
+		}
+		if (snap == null) {
+			if (nonCacheableFlag != null) nonCacheableFlag[0] = true;
+			return;
+		}
+		final SkinCatalog.FileSnapshot prev = snapshotSink.putIfAbsent(snap.path(), snap);
+		if (prev != null && !prev.matches(snap) && nonCacheableFlag != null) {
+			nonCacheableFlag[0] = true;
+		}
+	}
+
+	private static Reader openTrackedReader(
+			Path path,
+			Map<Path, SkinCatalog.FileSnapshot> snapshotSink,
+			boolean[] nonCacheableFlag) throws IOException {
+		if (snapshotSink == null) {
+			return new FileReader(path.toFile());
+		}
+		final Path normalized = path.toAbsolutePath().normalize();
+		if (java.nio.file.Files.isSymbolicLink(normalized)) {
+			if (nonCacheableFlag != null) nonCacheableFlag[0] = true;
+			return new FileReader(path.toFile());
+		}
+		if (!java.nio.file.Files.exists(normalized, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+			recordSnapshot(snapshotSink, nonCacheableFlag, SkinCatalog.FileSnapshot.ofMissing(normalized));
+			throw new FileNotFoundException(normalized.toString());
+		}
+		if (!java.nio.file.Files.isRegularFile(normalized, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+			if (nonCacheableFlag != null) nonCacheableFlag[0] = true;
+			throw new FileNotFoundException(normalized.toString());
+		}
+		final byte[] bytes;
+		try {
+			final long size = java.nio.file.Files.size(normalized);
+			if (size > SkinCatalog.MAX_HASHABLE_DEPENDENCY_BYTES) {
+				if (nonCacheableFlag != null) nonCacheableFlag[0] = true;
+				return new FileReader(path.toFile());
+			}
+			bytes = java.nio.file.Files.readAllBytes(normalized);
+		} catch (IOException e) {
+			if (nonCacheableFlag != null) nonCacheableFlag[0] = true;
+			throw e;
+		}
+		recordSnapshot(snapshotSink, nonCacheableFlag, SkinCatalog.FileSnapshot.ofBytes(normalized, bytes));
+		return new InputStreamReader(new ByteArrayInputStream(bytes), java.nio.charset.Charset.defaultCharset());
+	}
+
+	private SkinHeader loadHeaderInternal(
+			Path p,
+			Map<Path, SkinCatalog.FileSnapshot> snapshotSink,
+			boolean[] nonCacheableFlag) {
+		lastHeaderLoadFailed = false;
+		sk = null;
+		serializer = new JsonSkinSerializer(
+				lua,
+				path -> {
+					if (nonCacheableFlag != null && path != null && (path.contains("*") || path.contains("|"))) {
+						nonCacheableFlag[0] = true;
+					}
+					final File resolved = getPath(path, filemap);
+					if (snapshotSink != null && resolved != null) {
+						try {
+							final Path normalized = resolved.toPath().toAbsolutePath().normalize();
+							if (java.nio.file.Files.isSymbolicLink(normalized)) {
+								if (nonCacheableFlag != null) nonCacheableFlag[0] = true;
+							} else if (!java.nio.file.Files.exists(normalized, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+								recordSnapshot(snapshotSink, nonCacheableFlag, SkinCatalog.FileSnapshot.ofMissing(normalized));
+							}
+						} catch (RuntimeException e) {
+							if (nonCacheableFlag != null) nonCacheableFlag[0] = true;
+						}
+					}
+					return resolved;
+				},
+				snapshotSink != null
+						? file -> openTrackedReader(file.toPath(), snapshotSink, nonCacheableFlag)
+						: null);
 		SkinHeader header = null;
 		try {
 			if(lua != null) {
@@ -105,15 +208,29 @@ public class JSONSkinLoader extends SkinLoader {
 			Json json = new Json();
 			json.setIgnoreUnknownFields(true);
 			serializer.setSerializers(json, null, p);
-			try (Reader reader = new FileReader(p.toFile())) {
-				sk = json.fromJson(JsonSkin.Skin.class, reader);
+			final JsonValue root;
+			try (Reader reader = openTrackedReader(p, snapshotSink, nonCacheableFlag)) {
+				root = new JsonReader().parse(reader);
 			}
+			if (root == null || root.isNull()) {
+				lastHeaderLoadFailed = true;
+				Logger.getGlobal().warning("JSONスキンファイルのルート値がnullです : " + p);
+				return null;
+			}
+			if (root.isArray()) {
+				// Valid JSON array fragment (e.g. an included property/destination fragment), not a Skin root.
+				sk = new JsonSkin.Skin();
+				return null;
+			}
+			sk = json.readValue(JsonSkin.Skin.class, root);
 			if (sk == null) {
+				lastHeaderLoadFailed = true;
 				Logger.getGlobal().warning("JSONスキンファイルのルート値がnullです : " + p);
 				return null;
 			}
 			header = loadJsonSkinHeader(sk, p);
 		} catch (IOException | SerializationException e) {
+			lastHeaderLoadFailed = true;
 			Logger.getGlobal().warning("JSONスキンファイルのヘッダ読み込み失敗 : " + p + " : " + e.getMessage());
 		}
 		return header;

@@ -13,6 +13,8 @@ import com.badlogic.gdx.utils.reflect.ReflectionException;
 import java.io.File;
 import java.io.FileNotFoundException;
 import java.io.FileReader;
+import java.io.IOException;
+import java.io.Reader;
 import java.lang.reflect.Array;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -23,12 +25,27 @@ import java.util.function.Function;
 
 public class JsonSkinSerializer {
 
+	@FunctionalInterface
+	interface IncludeReaderFactory {
+		Reader open(File file) throws IOException;
+	}
+
 	private SkinLuaAccessor lua;
 	private Function<String, File> pathGetter;
+	private IncludeReaderFactory includeReaderFactory;
 
 	public JsonSkinSerializer(SkinLuaAccessor lua, Function<String, File> pathGetter) {
+		this(lua, pathGetter, null);
+	}
+
+	JsonSkinSerializer(SkinLuaAccessor lua, Function<String, File> pathGetter, IncludeReaderFactory includeReaderFactory) {
 		this.lua = lua;
 		this.pathGetter = pathGetter;
+		this.includeReaderFactory = includeReaderFactory;
+	}
+
+	private Reader openIncludeReader(File file) throws IOException {
+		return includeReaderFactory != null ? includeReaderFactory.open(file) : new FileReader(file);
 	}
 
 	public void setSerializers(Json json, HashSet<Integer> enabledOptions, Path path) {
@@ -235,11 +252,11 @@ public class JsonSkinSerializer {
 				Json subJson = new Json();
 				subJson.setIgnoreUnknownFields(true);
 				File file = pathGetter.apply(path.getParent().toString() + "/" + jsonValue.get("include").asString());
-				if (file.exists()) {
+				if (file != null) {
 					setSerializers(subJson, this.options, file.toPath());
-					try {
-						return (T)subJson.fromJson(cls, new FileReader(file));
-					} catch (FileNotFoundException e) {
+					try (Reader subReader = openIncludeReader(file)) {
+						return (T)subJson.fromJson(cls, subReader);
+					} catch (IOException e) {
 					}
 				}
 				return null;
@@ -328,12 +345,12 @@ public class JsonSkinSerializer {
 			Json subJson = new Json();
 			subJson.setIgnoreUnknownFields(true);
 			File file = pathGetter.apply(path.getParent().toString() + "/" + jsonValue.get("include").asString());
-			if (file.exists()) {
+			if (file != null) {
 				setSerializers(subJson, this.options, file.toPath());
-				try {
-					T[] array = (T[])subJson.fromJson(cls, new FileReader(file));
+				try (Reader subReader = openIncludeReader(file)) {
+					T[] array = (T[])subJson.fromJson(cls, subReader);
 					Collections.addAll(items, array);
-				} catch (FileNotFoundException e) {
+				} catch (IOException e) {
 				}
 			}
 		}

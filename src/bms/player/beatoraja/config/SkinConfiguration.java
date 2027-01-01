@@ -723,15 +723,8 @@ public class SkinConfiguration extends MainState {
 		scanSkins(root, skinPaths);
 		for (Path path : skinPaths) {
 			String pathString = path.toString().toLowerCase(Locale.ROOT);
-			if (pathString.endsWith(".json")) {
-				JSONSkinLoader loader = new JSONSkinLoader();
-				SkinHeader header = loader.loadHeader(path);
-				if (header != null) {
-					allSkins.add(header);
-				}
-			} else if (pathString.endsWith(".luaskin")) {
-				LuaSkinLoader loader = LuaSkinLoader.sandboxed(path);
-				SkinHeader header = loader.loadHeader(path);
+			if (pathString.endsWith(".json") || pathString.endsWith(".luaskin")) {
+				SkinHeader header = SkinCatalog.loadCachedHeader(path);
 				if (header != null) {
 					allSkins.add(header);
 				}

@@ -16,6 +16,7 @@ import org.luaj.vm2.lib.*;
 import org.luaj.vm2.lib.jse.*;
 
 import bms.player.beatoraja.MainState;
+import bms.player.beatoraja.skin.SkinCatalog;
 import bms.player.beatoraja.skin.SkinHeader;
 import bms.player.beatoraja.skin.SkinProperty;
 import bms.player.beatoraja.skin.SkinHeader.CustomNumber;
@@ -38,6 +39,8 @@ public class SkinLuaAccessor implements com.badlogic.gdx.utils.Disposable {
 	private Path sandboxRoot;
 	private Path skinDirectory;
 	private final RestrictedIoLib restrictedIo;
+	private java.util.Map<Path, SkinCatalog.FileSnapshot> trackedSnapshots;
+	private boolean dependencyTrackingNonCacheable;
 
 	// 各機能のエクスポート先を globals にするかどうか
 	private final boolean isGlobal;
@@ -62,11 +65,94 @@ public class SkinLuaAccessor implements com.badlogic.gdx.utils.Disposable {
 		this.restrictedIo = null;
 		this.sandboxRoot = sandboxRoot != null ? normalizeSandboxRoot(sandboxRoot) : Path.of("").toAbsolutePath().normalize();
 		this.skinDirectory = this.sandboxRoot;
-		globals = createSandboxGlobals(this.sandboxRoot);
+		globals = createSandboxGlobals(this.sandboxRoot, this::isTrackingEnabled, this::recordSandboxSnapshot, this::markSandboxNonCacheable);
 
-		globals.finder = new SkinResourceFinder(this.sandboxRoot);
+		globals.finder = new SkinResourceFinder(this.sandboxRoot, this::isTrackingEnabled, this::recordSandboxSnapshot, this::markSandboxNonCacheable);
 		restrictPackageLoaders();
 		initializeModules();
+	}
+
+	/**
+	 * Enables exact parsed-byte snapshot and non-determinism tracking for sandboxed header loading.
+	 * Captures SHA-256 fingerprints directly from the exact bytes consumed by {@code execFile},
+	 * {@code require}/{@code dofile}/{@code loadfile}, and {@code io.open}/{@code io.lines}
+	 * (including missing-file probes), eliminating mid-scan TOCTOU races. Marks headers calling
+	 * {@code math.random}/{@code randomseed}, touching symlinks / out-of-sandbox paths, exceeding
+	 * {@link SkinCatalog#MAX_HASHABLE_DEPENDENCY_BYTES}, or reading inconsistent bytes across
+	 * multiple opens of the same file as non-cacheable.
+	 */
+	public void enableDependencyTracking() {
+		if (sandboxRoot == null) {
+			return;
+		}
+		if (trackedSnapshots == null) {
+			trackedSnapshots = new java.util.LinkedHashMap<>();
+		}
+		dependencyTrackingNonCacheable = false;
+		LuaValue mathVal = globals.get("math");
+		if (mathVal.istable()) {
+			LuaTable mathTable = mathVal.checktable();
+			LuaValue origRandom = mathTable.get("random");
+			if (origRandom.isfunction()) {
+				mathTable.set("random", new VarArgFunction() {
+					@Override
+					public Varargs invoke(Varargs args) {
+						dependencyTrackingNonCacheable = true;
+						return origRandom.invoke(args);
+					}
+				});
+			}
+			LuaValue origRandomSeed = mathTable.get("randomseed");
+			if (origRandomSeed.isfunction()) {
+				mathTable.set("randomseed", new VarArgFunction() {
+					@Override
+					public Varargs invoke(Varargs args) {
+						dependencyTrackingNonCacheable = true;
+						return origRandomSeed.invoke(args);
+					}
+				});
+			}
+		}
+	}
+
+	public java.util.Set<Path> getTrackedDependencies() {
+		return trackedSnapshots == null
+				? java.util.Collections.emptySet()
+				: java.util.Collections.unmodifiableSet(new java.util.LinkedHashSet<>(trackedSnapshots.keySet()));
+	}
+
+	public java.util.List<SkinCatalog.FileSnapshot> getTrackedSnapshots() {
+		return trackedSnapshots == null
+				? java.util.Collections.emptyList()
+				: java.util.Collections.unmodifiableList(new java.util.ArrayList<>(trackedSnapshots.values()));
+	}
+
+	public boolean isDependencyTrackingCacheable() {
+		return trackedSnapshots != null && !dependencyTrackingNonCacheable;
+	}
+
+	private boolean isTrackingEnabled() {
+		return trackedSnapshots != null;
+	}
+
+	private void recordSandboxSnapshot(SkinCatalog.FileSnapshot snapshot) {
+		if (trackedSnapshots == null) {
+			return;
+		}
+		if (snapshot == null) {
+			dependencyTrackingNonCacheable = true;
+			return;
+		}
+		final SkinCatalog.FileSnapshot prev = trackedSnapshots.putIfAbsent(snapshot.path(), snapshot);
+		if (prev != null && !prev.matches(snapshot)) {
+			dependencyTrackingNonCacheable = true;
+		}
+	}
+
+	private void markSandboxNonCacheable() {
+		if (trackedSnapshots != null) {
+			dependencyTrackingNonCacheable = true;
+		}
 	}
 
 	private static Globals createStandardGlobals(IoLib ioLib) {
@@ -105,7 +191,11 @@ public class SkinLuaAccessor implements com.badlogic.gdx.utils.Disposable {
 		}
 	}
 
-	private static Globals createSandboxGlobals(Path sandboxRoot) {
+	private static Globals createSandboxGlobals(
+			Path sandboxRoot,
+			java.util.function.BooleanSupplier trackingEnabled,
+			java.util.function.Consumer<SkinCatalog.FileSnapshot> snapshotRecorder,
+			Runnable nonCacheableMarker) {
 		Globals sandbox = new Globals();
 		sandbox.load(new BaseLib());
 		sandbox.load(new PackageLib());
@@ -114,7 +204,7 @@ public class SkinLuaAccessor implements com.badlogic.gdx.utils.Disposable {
 		sandbox.load(new StringLib());
 		sandbox.load(new CoroutineLib());
 		sandbox.load(new MathLib());
-		sandbox.load(new SandboxIoLib(sandboxRoot));
+		sandbox.load(new SandboxIoLib(sandboxRoot, trackingEnabled, snapshotRecorder, nonCacheableMarker));
 		LoadState.install(sandbox);
 		LuaC.install(sandbox);
 		return sandbox;
@@ -155,9 +245,19 @@ public class SkinLuaAccessor implements com.badlogic.gdx.utils.Disposable {
 
 	private static class SandboxIoLib extends IoLib {
 		private final Path root;
+		private final java.util.function.BooleanSupplier trackingEnabled;
+		private final java.util.function.Consumer<SkinCatalog.FileSnapshot> snapshotRecorder;
+		private final Runnable nonCacheableMarker;
 
-		private SandboxIoLib(Path root) {
+		private SandboxIoLib(
+				Path root,
+				java.util.function.BooleanSupplier trackingEnabled,
+				java.util.function.Consumer<SkinCatalog.FileSnapshot> snapshotRecorder,
+				Runnable nonCacheableMarker) {
 			this.root = root;
+			this.trackingEnabled = trackingEnabled;
+			this.snapshotRecorder = snapshotRecorder;
+			this.nonCacheableMarker = nonCacheableMarker;
 		}
 
 		@Override
@@ -177,15 +277,43 @@ public class SkinLuaAccessor implements com.badlogic.gdx.utils.Disposable {
 
 		@Override
 		protected File openFile(String filename, boolean readMode, boolean appendMode, boolean updateMode, boolean binaryMode) throws IOException {
-			Path path = resolve(filename);
+			final Path path;
+			try {
+				path = resolve(filename);
+			} catch (java.nio.file.InvalidPathException e) {
+				if (nonCacheableMarker != null) nonCacheableMarker.run();
+				throw new IOException("Lua sandbox invalid path: " + filename, e);
+			}
 			if (!path.startsWith(root)) {
+				if (nonCacheableMarker != null) nonCacheableMarker.run();
 				throw new IOException("Lua sandbox access denied: " + filename);
 			}
 			if (readMode) {
-				if (!Files.isRegularFile(path)) {
+				final boolean track = trackingEnabled != null && trackingEnabled.getAsBoolean();
+				if (track && Files.isSymbolicLink(path)) {
+					if (nonCacheableMarker != null) nonCacheableMarker.run();
+				}
+				if (!Files.exists(path, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+					if (track && snapshotRecorder != null) {
+						snapshotRecorder.accept(SkinCatalog.FileSnapshot.ofMissing(path));
+					}
 					throw new IOException("Lua sandbox file not found: " + filename);
 				}
-				return new SandboxFile(Files.readAllBytes(path));
+				if (!Files.isRegularFile(path)) {
+					if (track && nonCacheableMarker != null) nonCacheableMarker.run();
+					throw new IOException("Lua sandbox file not found: " + filename);
+				}
+				final byte[] bytes;
+				try {
+					bytes = Files.readAllBytes(path);
+				} catch (IOException e) {
+					if (track && nonCacheableMarker != null) nonCacheableMarker.run();
+					throw e;
+				}
+				if (track && snapshotRecorder != null) {
+					snapshotRecorder.accept(SkinCatalog.FileSnapshot.ofBytes(path, bytes));
+				}
+				return new SandboxFile(bytes);
 			}
 			return new SandboxFile();
 		}
@@ -1139,7 +1267,25 @@ public class SkinLuaAccessor implements com.badlogic.gdx.utils.Disposable {
 		if (sandboxRoot != null) {
 			Path normalizedPath = normalizeSandboxRoot(path);
 			if (normalizedPath == null || !isInsideSandbox(normalizedPath) || !Files.isRegularFile(normalizedPath)) {
+				markSandboxNonCacheable();
 				throw new LuaError("Lua sandbox access denied: " + path);
+			}
+			if (isTrackingEnabled()) {
+				try {
+					if (Files.isSymbolicLink(normalizedPath)
+							|| Files.size(normalizedPath) > SkinCatalog.MAX_HASHABLE_DEPENDENCY_BYTES) {
+						markSandboxNonCacheable();
+					} else {
+						byte[] bytes = Files.readAllBytes(normalizedPath);
+						recordSandboxSnapshot(SkinCatalog.FileSnapshot.ofBytes(normalizedPath, bytes));
+						try (InputStream stream = new java.io.ByteArrayInputStream(bytes)) {
+							return globals.load(stream, "@" + normalizedPath, "bt", globals).call();
+						}
+					}
+				} catch (IOException e) {
+					markSandboxNonCacheable();
+					throw new LuaError("Lua sandbox load failed: " + path + " : " + e.getMessage());
+				}
 			}
 			try (InputStream stream = Files.newInputStream(normalizedPath)) {
 				return globals.load(stream, "@" + normalizedPath, "bt", globals).call();
@@ -1314,20 +1460,63 @@ public class SkinLuaAccessor implements com.badlogic.gdx.utils.Disposable {
 
 	private static class SkinResourceFinder implements ResourceFinder {
 		private final Path root;
+		private final java.util.function.BooleanSupplier trackingEnabled;
+		private final java.util.function.Consumer<SkinCatalog.FileSnapshot> snapshotRecorder;
+		private final Runnable nonCacheableMarker;
 
-		private SkinResourceFinder(Path root) {
+		private SkinResourceFinder(
+				Path root,
+				java.util.function.BooleanSupplier trackingEnabled,
+				java.util.function.Consumer<SkinCatalog.FileSnapshot> snapshotRecorder,
+				Runnable nonCacheableMarker) {
 			this.root = root;
+			this.trackingEnabled = trackingEnabled;
+			this.snapshotRecorder = snapshotRecorder;
+			this.nonCacheableMarker = nonCacheableMarker;
 		}
 
 		@Override
 		public InputStream findResource(String filename) {
-			Path resolved = resolve(filename);
-			if (!resolved.startsWith(root) || !Files.isRegularFile(resolved)) {
+			final Path resolved;
+			try {
+				resolved = resolve(filename);
+			} catch (java.nio.file.InvalidPathException e) {
+				if (nonCacheableMarker != null) nonCacheableMarker.run();
+				return null;
+			}
+			if (!resolved.startsWith(root)) {
+				if (nonCacheableMarker != null) nonCacheableMarker.run();
+				return null;
+			}
+			final boolean track = trackingEnabled != null && trackingEnabled.getAsBoolean();
+			if (track && Files.isSymbolicLink(resolved)) {
+				if (nonCacheableMarker != null) nonCacheableMarker.run();
+			}
+			if (!Files.exists(resolved, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+				if (track && snapshotRecorder != null) {
+					snapshotRecorder.accept(SkinCatalog.FileSnapshot.ofMissing(resolved));
+				}
+				return null;
+			}
+			if (!Files.isRegularFile(resolved)) {
+				if (track && nonCacheableMarker != null) nonCacheableMarker.run();
 				return null;
 			}
 			try {
+				if (track) {
+					if (Files.size(resolved) > SkinCatalog.MAX_HASHABLE_DEPENDENCY_BYTES) {
+						if (nonCacheableMarker != null) nonCacheableMarker.run();
+					} else {
+						final byte[] bytes = Files.readAllBytes(resolved);
+						if (snapshotRecorder != null) {
+							snapshotRecorder.accept(SkinCatalog.FileSnapshot.ofBytes(resolved, bytes));
+						}
+						return new java.io.ByteArrayInputStream(bytes);
+					}
+				}
 				return Files.newInputStream(resolved);
 			} catch (IOException e) {
+				if (track && nonCacheableMarker != null) nonCacheableMarker.run();
 				return null;
 			}
 		}

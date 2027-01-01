@@ -265,6 +265,129 @@ public final class SkinHeader {
 	}
 
 	/**
+	 * Returns an independent deep copy of this {@link SkinHeader}, isolating all mutable metadata,
+	 * option/file/offset/number selection state, and {@link CustomCategory} item array references
+	 * while preserving exact reference identity between {@code categories[i].items[j]} and the
+	 * corresponding cloned item in {@code options}/{@code files}/{@code offsets}/{@code numbers}.
+	 */
+	public SkinHeader copy() {
+		final SkinHeader clone = new SkinHeader();
+		clone.type = this.type;
+		clone.path = this.path;
+		clone.mode = this.mode;
+		clone.name = this.name;
+		clone.author = this.author;
+		clone.resolution = this.resolution;
+		clone.sourceResolution = this.sourceResolution;
+		clone.destinationResolution = this.destinationResolution;
+
+		final IdentityHashMap<CustomItem, CustomItem> itemMap = new IdentityHashMap<>();
+
+		if (this.options != null && this.options.length > 0) {
+			final CustomOption[] copiedOptions = new CustomOption[this.options.length];
+			for (int i = 0; i < this.options.length; i++) {
+				final CustomOption src = this.options[i];
+				if (src != null) {
+					final CustomOption dst = src.copy();
+					copiedOptions[i] = dst;
+					itemMap.put(src, dst);
+				}
+			}
+			clone.options = copiedOptions;
+		} else {
+			clone.options = CustomOption.EMPTY_ARRAY;
+		}
+
+		if (this.files != null && this.files.length > 0) {
+			final CustomFile[] copiedFiles = new CustomFile[this.files.length];
+			for (int i = 0; i < this.files.length; i++) {
+				final CustomFile src = this.files[i];
+				if (src != null) {
+					final CustomFile dst = src.copy();
+					copiedFiles[i] = dst;
+					itemMap.put(src, dst);
+				}
+			}
+			clone.files = copiedFiles;
+		} else {
+			clone.files = CustomFile.EMPTY_ARRAY;
+		}
+
+		if (this.offsets != null && this.offsets.length > 0) {
+			final CustomOffset[] copiedOffsets = new CustomOffset[this.offsets.length];
+			for (int i = 0; i < this.offsets.length; i++) {
+				final CustomOffset src = this.offsets[i];
+				if (src != null) {
+					final CustomOffset dst = src.copy();
+					copiedOffsets[i] = dst;
+					itemMap.put(src, dst);
+				}
+			}
+			clone.offsets = copiedOffsets;
+		} else {
+			clone.offsets = CustomOffset.EMPTY_ARRAY;
+		}
+
+		if (this.numbers != null && this.numbers.length > 0) {
+			final CustomNumber[] copiedNumbers = new CustomNumber[this.numbers.length];
+			for (int i = 0; i < this.numbers.length; i++) {
+				final CustomNumber src = this.numbers[i];
+				if (src != null) {
+					final CustomNumber dst = src.copy();
+					copiedNumbers[i] = dst;
+					itemMap.put(src, dst);
+				}
+			}
+			clone.numbers = copiedNumbers;
+		} else {
+			clone.numbers = CustomNumber.EMPTY_ARRAY;
+		}
+
+		if (this.categories != null && this.categories.length > 0) {
+			final CustomCategory[] copiedCategories = new CustomCategory[this.categories.length];
+			for (int i = 0; i < this.categories.length; i++) {
+				final CustomCategory src = this.categories[i];
+				if (src != null) {
+					final CustomItem[] srcItems = src.items;
+					final CustomItem[] dstItems;
+					if (srcItems != null && srcItems.length > 0) {
+						dstItems = new CustomItem[srcItems.length];
+						for (int j = 0; j < srcItems.length; j++) {
+							final CustomItem orig = srcItems[j];
+							if (orig == null) {
+								dstItems[j] = null;
+							} else {
+								CustomItem mapped = itemMap.get(orig);
+								if (mapped == null) {
+									mapped = copyCustomItem(orig);
+									itemMap.put(orig, mapped);
+								}
+								dstItems[j] = mapped;
+							}
+						}
+					} else {
+						dstItems = new CustomItem[0];
+					}
+					copiedCategories[i] = new CustomCategory(src.name, dstItems);
+				}
+			}
+			clone.categories = copiedCategories;
+		} else {
+			clone.categories = CustomCategory.EMPTY_ARRAY;
+		}
+
+		return clone;
+	}
+
+	private static CustomItem copyCustomItem(CustomItem item) {
+		if (item instanceof CustomOption opt) return opt.copy();
+		if (item instanceof CustomFile file) return file.copy();
+		if (item instanceof CustomOffset offset) return offset.copy();
+		if (item instanceof CustomNumber num) return num.copy();
+		return item;
+	}
+
+	/**
 	 * ユーザーが選択可能な項目
 	 * 
 	 * @author exch
@@ -330,6 +453,16 @@ public final class SkinHeader {
 		public int getSelectedOption() {
 			return (selectedIndex >= 0 && selectedIndex < option.length) ? option[selectedIndex] : SkinProperty.OPTION_RANDOM_VALUE;
 		}
+
+		CustomOption copy() {
+			final CustomOption dst = new CustomOption(
+					name,
+					option != null ? Arrays.copyOf(option, option.length) : new int[0],
+					contents != null ? Arrays.copyOf(contents, contents.length) : new String[0],
+					def);
+			dst.selectedIndex = this.selectedIndex;
+			return dst;
+		}
 	}
 
 	/**
@@ -360,6 +493,12 @@ public final class SkinHeader {
 		
 		public String getSelectedFilename() {
 			return filename;
+		}
+
+		CustomFile copy() {
+			final CustomFile dst = new CustomFile(name, path, def);
+			dst.filename = this.filename;
+			return dst;
 		}
 	}
 	
@@ -403,6 +542,22 @@ public final class SkinHeader {
 		public SkinConfig.Offset getOffset() {
 			return offset;
 		}
+
+		CustomOffset copy() {
+			final CustomOffset dst = new CustomOffset(name, id, x, y, w, h, r, a);
+			if (this.offset != null) {
+				final SkinConfig.Offset copyOff = new SkinConfig.Offset();
+				copyOff.name = this.offset.name;
+				copyOff.x = this.offset.x;
+				copyOff.y = this.offset.y;
+				copyOff.w = this.offset.w;
+				copyOff.h = this.offset.h;
+				copyOff.r = this.offset.r;
+				copyOff.a = this.offset.a;
+				dst.offset = copyOff;
+			}
+			return dst;
+		}
 	}
 	
 	/**
@@ -436,6 +591,12 @@ public final class SkinHeader {
 
 		public int getValue() {
 			return value;
+		}
+
+		CustomNumber copy() {
+			final CustomNumber dst = new CustomNumber(name, min, max, def);
+			dst.value = this.value;
+			return dst;
 		}
 	}
 

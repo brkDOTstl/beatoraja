@@ -51,12 +51,30 @@ public class LuaSkinLoader extends JSONSkinLoader {
 		}
 	}
 
+	public static HeaderLoadResult loadSandboxedHeaderWithDependencies(Path path) {
+		var loader = sandboxed(path);
+		try {
+			loader.lua.enableDependencyTracking();
+			SkinHeader header = loader.loadHeader(path);
+			java.util.List<SkinCatalog.FileSnapshot> snapshots = loader.lua.getTrackedSnapshots();
+			boolean cacheable = !loader.lastHeaderLoadFailed
+					&& loader.lua.isDependencyTrackingCacheable()
+					&& !snapshots.isEmpty()
+					&& (header != null || (loader.sk != null && loader.sk.type == -1));
+			return new HeaderLoadResult(header, snapshots, cacheable);
+		} finally {
+			loader.lua.dispose();
+		}
+	}
+
 	public LuaSkinLoader(MainState state, Config c) {
 		super(state, c, new SkinLuaAccessor(false));
 	}
 
 	@Override
 	public SkinHeader loadHeader(Path p) {
+		lastHeaderLoadFailed = false;
+		sk = null;
 		SkinHeader header = null;
 		try {
 			lua.setDirectory(p.getParent());
@@ -66,8 +84,13 @@ public class LuaSkinLoader extends JSONSkinLoader {
 			var convert = SkinLoadEvents.begin("lua-convert");
 			sk = fromLuaValue(JsonSkin.Skin.class, value);
 			SkinLoadEvents.end(convert, null);
+			if (sk == null) {
+				lastHeaderLoadFailed = true;
+				return null;
+			}
 			header = loadJsonSkinHeader(sk, p);
 		} catch (Throwable e) {
+			lastHeaderLoadFailed = true;
 			e.printStackTrace();
 		}
 		return header;

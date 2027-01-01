@@ -155,8 +155,9 @@ public final class Phase7G5Lr2CourseAndGradeTest {
                         if (expectedType == HARD) {
                             checkFloat(100.0f, gauge.getValue(), "HARD init=100");
                             gauge.setValue(HARD, 50.0f);
-                            gauge.update(2); // GOOD +0.05
-                            checkFloat(50.05f, gauge.getValue(), "grade HARD GOOD +0.05");
+                            gauge.update(2); // GOOD: +0.04 on GRADE (Table A), +0.05 on non-GRADE (Table B)
+                            checkFloat(isGrade ? 50.04f : 50.05f, gauge.getValue(),
+                                    isGrade ? "grade HARD GOOD +0.04" : "non-grade HARD GOOD +0.05");
                             gauge.setValue(HARD, 50.0f);
                             gauge.update(4); // MISS -10b (b=1)
                             checkFloat(40.0f, gauge.getValue(), "grade HARD MISS -10");
@@ -173,8 +174,9 @@ public final class Phase7G5Lr2CourseAndGradeTest {
                         } else if (expectedType == EXHARD) {
                             checkFloat(100.0f, gauge.getValue(), "EXHARD init=100");
                             gauge.setValue(EXHARD, 50.0f);
-                            gauge.update(2); // GOOD +0.05
-                            checkFloat(50.05f, gauge.getValue(), "grade EXHARD GOOD +0.05");
+                            gauge.update(2); // GOOD: +0.04 on GRADE (Table A), +0.05 on non-GRADE (Table B)
+                            checkFloat(isGrade ? 50.04f : 50.05f, gauge.getValue(),
+                                    isGrade ? "grade EXHARD GOOD +0.04" : "non-grade EXHARD GOOD +0.05");
                             gauge.setValue(EXHARD, 50.0f);
                             gauge.update(4); // MISS -20b (b=1)
                             checkFloat(30.0f, gauge.getValue(), "grade EXHARD MISS -20");
@@ -195,8 +197,8 @@ public final class Phase7G5Lr2CourseAndGradeTest {
                             checkFloat(50.10f, gauge.getValue(), "CLASS PG +0.10");
                             gauge.update(1); // GR +0.10
                             checkFloat(50.20f, gauge.getValue(), "CLASS GR +0.10");
-                            gauge.update(2); // GD +0.05
-                            checkFloat(50.25f, gauge.getValue(), "CLASS GD +0.05");
+                            gauge.update(2); // GD +0.04 (LR2 GRADE Table A)
+                            checkFloat(50.24f, gauge.getValue(), "CLASS GD +0.04");
                             gauge.setValue(CLASS, 50.0f);
                             gauge.update(3); // BAD -2
                             checkFloat(48.0f, gauge.getValue(), "CLASS BAD -2");

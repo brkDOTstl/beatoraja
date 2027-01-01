@@ -82,6 +82,11 @@ public final class BGAProcessor {
 	private boolean rbga;
 	private boolean rlayer;
 
+	private boolean lr2PoorBgaEnabled;
+	private int lr2Bmp00Id = -1;
+	private boolean lr2Battle;
+	private boolean lr2FirstPrepareBgaPending;
+
 	public BGAProcessor(Config config, PlayerConfig player) {
 		this.player = player;
 		this.config = config;
@@ -221,7 +226,39 @@ public final class BGAProcessor {
 		playingbgaid = -1;
 		playinglayerid = -1;
 		misslayertime = 0;
-		misslayer = null;
+		if (lr2PoorBgaEnabled && !lr2Battle && isBgaSlotLoaded(lr2Bmp00Id)) {
+			misslayer = new Layer(new Layer.Event(Layer.EventType.MISS, 1),
+					new Layer.Sequence[][]{{new Layer.Sequence(0, lr2Bmp00Id), new Layer.Sequence(0, Integer.MIN_VALUE)}});
+		} else {
+			misslayer = null;
+		}
+		lr2FirstPrepareBgaPending = lr2PoorBgaEnabled;
+	}
+
+	/**
+	 * Configures LR2 POOR BGA parity mode ({@code #BMP00} loaded non-battle default and ch06 {@code 00} skip).
+	 * Disabled by default so standard beatoraja rule behavior is preserved verbatim.
+	 */
+	public void configureLr2PoorBga(boolean enabled, int bmp00Id, boolean battle) {
+		this.lr2PoorBgaEnabled = enabled;
+		this.lr2Bmp00Id = bmp00Id;
+		this.lr2Battle = battle;
+	}
+
+	/** Returns {@code true} when BGA slot {@code id} has a loaded movie or image resource. */
+	public boolean isBgaSlotLoaded(int id) {
+		if (id < 0) {
+			return false;
+		}
+		if (movies != null && id < movies.length && movies[id] != null) {
+			return true;
+		}
+		return cache != null && cache.hasImage(id);
+	}
+
+	/** Returns the active POOR (miss) layer frame ID, or {@code -1} when base/layer stay visible. */
+	public int getActiveMissLayerId() {
+		return bms.player.beatoraja.play.LunaticRave2PoorBga.firstFrameId(misslayer);
 	}
 
 	private void ensureMovieStarted(long time, int id, boolean cont) {
@@ -255,7 +292,10 @@ public final class BGAProcessor {
 				break;
 			}
 
-			if (tl.getTime() > this.time) {
+			final boolean due = lr2PoorBgaEnabled
+					? (lr2FirstPrepareBgaPending ? tl.getTime() >= 0 : tl.getTime() > this.time)
+					: (tl.getTime() > this.time);
+			if (due) {
 				final int bga = tl.getBGA();
 				if (bga == -2) {
 					playingbgaid = -1;
@@ -278,6 +318,11 @@ public final class BGAProcessor {
 				
 				for(Layer poor : eventlayer) {
 					if (poor.event.type == Layer.EventType.MISS) {
+						if (lr2PoorBgaEnabled
+								&& bms.player.beatoraja.play.LunaticRave2PoorBga.isSkippedZeroPoorEvent(
+										bms.player.beatoraja.play.LunaticRave2PoorBga.firstFrameId(poor), lr2Bmp00Id)) {
+							continue;
+						}
 						misslayer = poor;
 					}					
 				}
@@ -286,6 +331,7 @@ public final class BGAProcessor {
 			}
 		}
 		
+		lr2FirstPrepareBgaPending = false;
 		this.time = time;
 	}
 

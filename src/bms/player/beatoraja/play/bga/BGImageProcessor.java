@@ -78,6 +78,11 @@ public class BGImageProcessor {
 	public void clear() {
 		Arrays.fill(bgamap,  null);
 	}
+
+	/** Returns {@code true} when image slot {@code id} has a loaded {@link Pixmap}. */
+	public boolean hasImage(int id) {
+		return id >= 0 && id < bgamap.length && bgamap[id] != null;
+	}
 	
 	public void disposeOld() {
 		cache.disposeOld();

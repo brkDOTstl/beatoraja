@@ -9,6 +9,15 @@ final class LunaticRave2Rules {
         EVENT
     }
 
+    enum CourseTable {
+        /** Single-song LR2 gauge vectors. */
+        SINGLE,
+        /** LR2 course Table A (GRADE / class courses). */
+        GRADE,
+        /** LR2 course Table B (non-grade EXPERT / NONSTOP courses). */
+        NON_GRADE
+    }
+
     private static final int BAD_MS = 200;
     private static final int EMPTY_POOR_MS = 1_000;
     private static final int[][] LOAD_HIT_WINDOWS_MS = {{8, 24, 40}, {15, 30, 60}, {18, 40, 100}, {21, 60, 120}};
@@ -143,6 +152,50 @@ final class LunaticRave2Rules {
     }
 
     double[] gaugeChanges(int type, int notes) {
+        return gaugeChanges(type, CourseTable.SINGLE, notes);
+    }
+
+    /**
+     * LR2 gauge delta vectors aligned with {@code otoge-core/src/gauge/mod.rs:326-379}
+     * ({@code ParseBmsFile@0x4B0690} Table A for GRADE and Table B for non-grade EXPERT/NONSTOP).
+     * Order: {@code [PG, GR, GD, BAD, missPOOR, emptyPOOR]}.
+     * Preserves accepted Phase 7G.4 EXHARD drains and existing HAZARD semantics.
+     */
+    double[] gaugeChanges(int type, CourseTable courseTable, int notes) {
+        final CourseTable effective = courseTable != null ? courseTable : CourseTable.SINGLE;
+        if (effective == CourseTable.GRADE) {
+            return switch (type) {
+                case GrooveGauge.CLASS, GrooveGauge.NORMAL, GrooveGauge.EASY ->
+                        new double[]{0.1, 0.1, 0.04, -2.0, -3.0, -2.0};
+                case GrooveGauge.HARD -> {
+                    double damage = hardDamageMultiplier(notes);
+                    yield new double[]{0.1, 0.1, 0.04, -6 * damage, -10 * damage, -2 * damage};
+                }
+                case GrooveGauge.EXHARD -> {
+                    double damage = hardDamageMultiplier(notes);
+                    yield new double[]{0.1, 0.1, 0.04, -12 * damage, -20 * damage, -4 * damage};
+                }
+                case GrooveGauge.HAZARD -> new double[]{0, 0, 0, -100, -100, 0};
+                default -> null;
+            };
+        }
+        if (effective == CourseTable.NON_GRADE) {
+            return switch (type) {
+                case GrooveGauge.NORMAL -> new double[]{0.1, 0.1, 0.04, -1.5, -2.0, -1.5};
+                case GrooveGauge.EASY -> new double[]{0.12, 0.12, 0.048, -1.2, -1.6, -1.2};
+                case GrooveGauge.HARD -> {
+                    double damage = hardDamageMultiplier(notes);
+                    yield new double[]{0.1, 0.1, 0.05, -6 * damage, -10 * damage, -2 * damage};
+                }
+                case GrooveGauge.EXHARD -> {
+                    double damage = hardDamageMultiplier(notes);
+                    yield new double[]{0.1, 0.1, 0.05, -12 * damage, -20 * damage, -4 * damage};
+                }
+                case GrooveGauge.CLASS -> new double[]{0.1, 0.1, 0.04, -2.0, -3.0, -2.0};
+                case GrooveGauge.HAZARD -> new double[]{0, 0, 0, -100, -100, 0};
+                default -> null;
+            };
+        }
         double recovery = total / (double) Math.max(notes, 1);
         return switch (type) {
             case GrooveGauge.NORMAL -> new double[]{recovery, recovery, recovery / 2, -4, -6, -2};
@@ -156,7 +209,7 @@ final class LunaticRave2Rules {
                 yield new double[]{0.1, 0.1, 0.05, -12 * damage, -20 * damage, -4 * damage};
             }
             case GrooveGauge.HAZARD -> new double[]{0, 0, 0, -100, -100, 0};
-            case GrooveGauge.CLASS -> new double[]{0.1, 0.1, 0.05, -2, -3, -2};
+            case GrooveGauge.CLASS -> new double[]{0.1, 0.1, 0.04, -2.0, -3.0, -2.0};
             default -> null;
         };
     }

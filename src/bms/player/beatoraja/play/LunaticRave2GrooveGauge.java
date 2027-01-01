@@ -85,18 +85,76 @@ public final class LunaticRave2GrooveGauge extends AbstractGrooveGauge {
 	}
 
 	private static Gauge[] createGauges(BMSModel model, PlayerResource resource) {
-		var rules = new LunaticRave2Rules(resource.getChartRuleParameters(), model.getTotalNotes());
+		final boolean isCourse = resource != null && resource.getCourseBMSModels() != null;
+		final boolean isGrade = isCourse && resource.getCourseData() != null
+				&& resource.getCourseData().isClassCourse();
+		final boolean isNonstop = isCourse && resource.isLr2NonstopCourse();
+		final LunaticRave2Rules.CourseTable courseTable = !isCourse
+				? LunaticRave2Rules.CourseTable.SINGLE
+				: (isGrade ? LunaticRave2Rules.CourseTable.GRADE : LunaticRave2Rules.CourseTable.NON_GRADE);
+
+		final int effectiveNotes;
+		final BMSPlayerRule.ChartParameters effectiveParams;
+		if (isNonstop) {
+			effectiveNotes = sumCourseNotes(resource.getCourseBMSModels(), model);
+			effectiveParams = resolveNonstopLastStageParameters(resource, model);
+		} else {
+			effectiveNotes = model.getTotalNotes();
+			effectiveParams = resource != null ? resource.getChartRuleParameters() : null;
+		}
+
+		var rules = new LunaticRave2Rules(effectiveParams, effectiveNotes);
 		var properties = BMSPlayerRule.LunaticRave2.gauge.values;
 		var gauges = new Gauge[properties.length];
 		for (int i = 0; i < gauges.length; i++) {
 			var clearType = ClearType.getClearTypeByGauge(i);
-			double[] changes = rules.gaugeChanges(i, model.getTotalNotes());
+			double[] changes = rules.gaugeChanges(i, courseTable, effectiveNotes);
+			boolean courseSurvivalNormalOrEasy = isCourse && !isGrade && (i == NORMAL || i == EASY);
+			GaugeElementProperty element = courseSurvivalNormalOrEasy
+					? GaugeProperty.GaugeElementProperty.CLASS_LR2
+					: properties[i];
+			boolean lowHealthCorrection = i == HARD || i == HAZARD || i == CLASS || courseSurvivalNormalOrEasy;
+			boolean failBelowTwo = i == HARD || i == EXHARD || i == HAZARD || i == CLASS || courseSurvivalNormalOrEasy;
 			gauges[i] = changes != null
-					? new LunaticRave2Gauge(properties[i], clearType, changes, i == HARD || i == HAZARD || i == CLASS,
-							i == HARD || i == EXHARD || i == HAZARD || i == CLASS)
+					? new LunaticRave2Gauge(element, clearType, changes, lowHealthCorrection, failBelowTwo)
 					: GrooveGauge.standardGauge(model, properties[i], clearType);
 		}
 		return gauges;
+	}
+
+	private static int sumCourseNotes(BMSModel[] stages, BMSModel fallback) {
+		if (stages == null || stages.length == 0) {
+			return fallback != null ? fallback.getTotalNotes() : 0;
+		}
+		long sum = 0;
+		for (BMSModel stage : stages) {
+			if (stage != null) {
+				sum += stage.getTotalNotes();
+			}
+		}
+		return (int) Math.min(Integer.MAX_VALUE, Math.max(0L, sum));
+	}
+
+	private static BMSPlayerRule.ChartParameters resolveNonstopLastStageParameters(PlayerResource resource, BMSModel fallback) {
+		final BMSModel[] stages = resource.getCourseBMSModels();
+		final BMSPlayerRule.ChartParameters[] stageParams = resource.getCourseChartRuleParameters();
+		if (stageParams != null) {
+			for (int i = stageParams.length - 1; i >= 0; i--) {
+				if (stageParams[i] != null) {
+					return stageParams[i];
+				}
+			}
+		}
+		if (stages != null) {
+			for (int i = stages.length - 1; i >= 0; i--) {
+				if (stages[i] != null) {
+					return BMSPlayerRule.ChartParameters.fromBms(stages[i]);
+				}
+			}
+		}
+		return resource.getChartRuleParameters() != null
+				? resource.getChartRuleParameters()
+				: (fallback != null ? BMSPlayerRule.ChartParameters.fromBms(fallback) : null);
 	}
 
 	private static final class LunaticRave2Gauge extends Gauge {

@@ -36,6 +36,7 @@ public final class PlayerResource {
 	private SongResource chartResource;
 	private BMSPlayerRule.ChartParameters chartRuleParameters;
 	private BMSPlayerRule.ChartParameters[] courseChartRuleParameters;
+	private int lr2Bmp00BgaId = -1;
 	
 	private long marginTime;
 	/**
@@ -231,6 +232,7 @@ public final class PlayerResource {
 		courseCustomArrangement = false;
 		course = null;
 		courseChartRuleParameters = null;
+		lr2Bmp00BgaId = -1;
 		courseindex = 0;
 		lr2NonstopCourse = false;
 		resetLr2StageJudgeState();
@@ -320,7 +322,10 @@ public final class PlayerResource {
 	}
 
 	private BMSModel loadBMSModel(ChartInformation info, boolean forPlay, BMSPlayerRule.ChartParameters[] outParams) {
-		if (forPlay) chartRuleParameters = null;
+		if (forPlay) {
+			chartRuleParameters = null;
+			lr2Bmp00BgaId = -1;
+		}
 		if (outParams != null && outParams.length > 0) outParams[0] = null;
 		ChartDecoder decoder = info.source != null ? ChartDecoder.getDecoder(info.source) : ChartDecoder.getDecoder(info.path);
 		if(decoder == null) {
@@ -339,7 +344,12 @@ public final class PlayerResource {
 
 		BMSPlayerRule.ChartParameters captured = decoder instanceof BMSDecoder
 				? BMSPlayerRule.ChartParameters.fromBms(model) : null;
-		if (forPlay) chartRuleParameters = captured;
+		int capturedBmp00 = decoder instanceof BMSDecoder bmsDecoder
+				? bms.player.beatoraja.play.LunaticRave2PoorBga.extractBmp00BgaId(bmsDecoder) : -1;
+		if (forPlay) {
+			chartRuleParameters = captured;
+			lr2Bmp00BgaId = capturedBmp00;
+		}
 		if (outParams != null && outParams.length > 0) outParams[0] = captured;
 		// 選曲画面のノーツ分布用の読み込みは別スレッドで行われ、プレイする譜面の値を上書きしてはならない。
 		// The note graph of the selection screen loads charts in the background; that must not replace the margin of the chart to play.
@@ -370,6 +380,15 @@ public final class PlayerResource {
 
 	public BMSPlayerRule.ChartParameters[] getCourseChartRuleParameters() {
 		return courseChartRuleParameters;
+	}
+
+	/** Resolved {@code #BMP00} BGA list index for the currently loaded BMS chart, or {@code -1} if absent. */
+	public int getLr2Bmp00BgaId() {
+		return lr2Bmp00BgaId;
+	}
+
+	public void setLr2Bmp00BgaId(int lr2Bmp00BgaId) {
+		this.lr2Bmp00BgaId = lr2Bmp00BgaId;
 	}
 
 	private static ChartSource chartSource(SongResource resource) {

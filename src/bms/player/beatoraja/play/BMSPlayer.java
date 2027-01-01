@@ -1261,6 +1261,7 @@ public class BMSPlayer extends MainState {
 							p.lanerender.init(model);							
 						}
 					}
+					bga.configureLr2PoorBga(playRule == BMSPlayerRule.LunaticRave2, resource.getLr2Bmp00BgaId(), isBattle());
 					bga.prepare(this);
 					if (autoplay.mode != BMSPlayerMode.Mode.PRACTICE && main != null && main.getAudioProcessor() != null) {
 						final AudioDriver audio = main.getAudioProcessor();
@@ -1391,6 +1392,7 @@ public class BMSPlayer extends MainState {
 					skin.pomyu.init();
 					starttimeoffset = (property.starttime > 1000 ? property.starttime - 1000 : 0) * 100 / property.freq;
 					playtime = (property.endtime + 1000) * 100 / property.freq + TIME_MARGIN;
+					bga.configureLr2PoorBga(playRule == BMSPlayerRule.LunaticRave2, resource.getLr2Bmp00BgaId(), isBattle());
 					bga.prepare(this);
 					state = STATE_READY;
 					// setModel等の同期処理で時間が経過しているため、タイマーを更新してからREADYタイマーを設定

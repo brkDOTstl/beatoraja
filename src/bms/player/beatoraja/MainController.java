@@ -518,7 +518,9 @@ public final class MainController {
 	}
 
 	public ModPlayIsolationPolicy resolvePlayIsolationPolicy() {
-		final ModPlayIsolationPolicy policy = modRuntime.getActivePlayIsolationPolicy();
+		final ModPlayIsolationPolicy policy = modRuntime != null
+				? modRuntime.getActivePlayIsolationPolicy()
+				: ModPlayIsolationPolicy.NONE;
 		lastPlayIsolationPolicy = policy;
 		lastPlayOutcomeSummary = null;
 		return policy;
@@ -538,7 +540,7 @@ public final class MainController {
 	}
 
 	public boolean isConfigWritebackIsolated() {
-		if (modRuntime.isConfigWritebackIsolated()) {
+		if (modRuntime != null && modRuntime.isConfigWritebackIsolated()) {
 			return true;
 		}
 		if (current instanceof BMSPlayer play && play.getModPlayIsolationPolicy().isolatesConfigWriteback()) {
@@ -553,7 +555,7 @@ public final class MainController {
 		final MainStateType previousType = current != null ? current.type : null;
 		final MainStateType requestedState = state;
 		state = playableState(state, resource);
-		if (requestedState == MainStateType.PLAY && state != MainStateType.PLAY) {
+		if (requestedState == MainStateType.PLAY && state != MainStateType.PLAY && modRuntime != null) {
 			modRuntime.notifyChartLoadFailed("CHART_UNPLAYABLE");
 		}
 		// プレイ画面の読み込みが始まる前に止める。 / Held before the play screen starts loading.
@@ -581,7 +583,9 @@ public final class MainController {
 
 		final boolean stateChanged = newState != null && current != newState;
 		if (stateChanged) {
-			modRuntime.cancelShortTextInput(null);
+			if (modRuntime != null) {
+				modRuntime.cancelShortTextInput(null);
+			}
 			if (state == MainStateType.MUSICSELECT) {
 				lastPlayIsolationPolicy = ModPlayIsolationPolicy.NONE;
 				lastPlayOutcomeSummary = null;
@@ -616,7 +620,9 @@ public final class MainController {
 			timer.setMainState(newState);
 			current.prepare();
 			updateMainStateListener(0);
-			modRuntime.notifyStateChanged(previousType, current.type, current);
+			if (modRuntime != null) {
+				modRuntime.notifyStateChanged(previousType, current.type, current);
+			}
 		}
 		updateInputProcessor();
 		if (stateChanged) memoryDiagnostics.transitionComplete(this, current.type.name(), transitionStart);
@@ -658,7 +664,7 @@ public final class MainController {
 		if (Gdx.input == null) {
 			return;
 		}
-		if (modRuntime.isShortTextInputActive()) {
+		if (modRuntime != null && modRuntime.isShortTextInputActive()) {
 			Gdx.input.setInputProcessor(modRuntime.getShortTextInputProcessor());
 		} else if (favoriteOverlay != null) {
 			Gdx.input.setInputProcessor(favoriteOverlay.stage());
@@ -739,7 +745,7 @@ public final class MainController {
 	}
 
 	private boolean isAnyTextInputActive() {
-		if (modRuntime.isShortTextInputActive()) {
+		if (modRuntime != null && modRuntime.isShortTextInputActive()) {
 			return true;
 		}
 		if (inGameMenuState != null && inGameMenuState.isTextInputActive()) {
@@ -1400,7 +1406,7 @@ public final class MainController {
 			}
 		}
 		sprite.end();
-		if (modRuntime.hasEnabledMods()) {
+		if (modRuntime != null && modRuntime.hasEnabledMods()) {
 			modRuntime.notifyHostTick();
 			final float rw = config.getResolution().width;
 			final float rh = config.getResolution().height;
@@ -1428,7 +1434,7 @@ public final class MainController {
 			processDownloadEvents();
 		}
 
-		if (modRuntime.isShortTextInputActive()) {
+		if (modRuntime != null && modRuntime.isShortTextInputActive()) {
 			final boolean escClose = Gdx.input != null && Gdx.input.isKeyJustPressed(Input.Keys.ESCAPE);
 			if (escClose) {
 				modRuntime.cancelShortTextInput(null);
@@ -1644,7 +1650,9 @@ public final class MainController {
 		if (!isConfigWritebackIsolated()) {
 			saveConfig();
 		}
-		modRuntime.close();
+		if (modRuntime != null) {
+			modRuntime.close();
+		}
 		rivals.close();
 
 		Optional.ofNullable(bmsplayer).ifPresent(MainState::dispose);

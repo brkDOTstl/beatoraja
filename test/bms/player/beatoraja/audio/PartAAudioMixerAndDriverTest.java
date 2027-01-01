@@ -31,7 +31,7 @@ import bms.player.beatoraja.song.SongResources;
  * 2) AudioMixer.replace(): full-mixer reuse, duplicate-channel cleanup, activeHighWater trim, idle-slot pcm==null;
  * 3) Concurrent AudioMixer.mix() vs AudioMixer.replace(): zero silent-sample notch and zero double-voice overlap;
  * 4) AbstractAudioDriver.play(Note) / play(judge, fast) routing to playReplacing() + PortAudioDriver/GdxAudioDeviceDriver overrides;
- * 5) AbstractAudioDriver preloadGcNeeded lifecycle (new decode, cache hit reload, eviction-only, consume).
+ * 5) AbstractAudioDriver preloadGcNeeded lifecycle (clean load skip, cache hit reload skip, eviction trigger, consume).
  */
 public final class PartAAudioMixerAndDriverTest {
 
@@ -508,24 +508,24 @@ public final class PartAAudioMixerAndDriverTest {
 			check(!driver.isPreloadGcNeeded() && !driver.consumePreloadGcNeeded(),
 					"fresh driver starts with preloadGcNeeded=false");
 
-			// 1) Initial load of song A (cache miss -> decode) sets preloadGcNeeded
+			// 1) Initial clean load of song A (0 evictions, 0 orphaned direct buffers) keeps preloadGcNeeded=false
 			driver.setModel(modelA, SongResources.local(chartA));
-			check(driver.isPreloadGcNeeded(), "new song decode must set preloadGcNeeded=true");
-			check(driver.consumePreloadGcNeeded(), "consumePreloadGcNeeded returns true once");
 			check(!driver.isPreloadGcNeeded() && !driver.consumePreloadGcNeeded(),
-					"consumePreloadGcNeeded clears flag");
+					"clean fresh song decode with 0 evictions must keep preloadGcNeeded=false");
 
 			// 2) Reloading SAME song A (100% cache hit, 0 evictions) leaves preloadGcNeeded=false
 			driver.setModel(modelA, SongResources.local(chartA));
 			check(!driver.isPreloadGcNeeded() && !driver.consumePreloadGcNeeded(),
 					"100% cache-hit reload with 0 evictions must keep preloadGcNeeded=false");
 
-			// 3) Loading song B decodes b.wav (and ages a.wav) -> sets preloadGcNeeded=true
+			// 3) Loading song B with maxgen=1 evicts aged a.wav -> sets preloadGcNeeded=true
 			driver.setModel(modelB, SongResources.local(chartB));
-			check(driver.consumePreloadGcNeeded(), "song B decode sets preloadGcNeeded=true");
-			check(!driver.isPreloadGcNeeded(), "cleared after song B consume");
+			check(driver.isPreloadGcNeeded(), "evicting song A on switch to song B must set preloadGcNeeded=true");
+			check(driver.consumePreloadGcNeeded(), "consumePreloadGcNeeded returns true once after eviction");
+			check(!driver.isPreloadGcNeeded() && !driver.consumePreloadGcNeeded(),
+					"cleared after song B eviction consume");
 
-			// 4) Cache eviction ONLY (via disposeOld(), zero new decodes) sets preloadGcNeeded=true
+			// 4) Cache eviction ONLY (via disposeOld(), zero new decodes, evicting b.wav) sets preloadGcNeeded=true
 			driver.disposeOld();
 			check(driver.isPreloadGcNeeded() && driver.consumePreloadGcNeeded(),
 					"cache eviction alone must set preloadGcNeeded=true");

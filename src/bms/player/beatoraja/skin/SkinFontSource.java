@@ -35,6 +35,7 @@ public final class SkinFontSource implements Disposable {
 	private final int skinFallbackCount;
 
 	private FreeTypeFontGenerator generator;
+	private FontGeneratorPool.Lease primaryLease;
 	private FreeTypeFontGenerator[] fallbackGenerators = NO_FALLBACKS;
 	private FontGeneratorPool.Lease[] fallbackLeases = NO_LEASES;
 	/** 読み込めたスキン自身の代替フォント数(fallbackGenerators の先頭範囲)。 / Count of loaded skin-declared fallbacks at the front of fallbackGenerators. */
@@ -183,14 +184,28 @@ public final class SkinFontSource implements Disposable {
 		try {
 			if (isScalablePrimary()) {
 				try {
-					FileHandle rawFile = fontFile != null ? fontFile
-							: (Gdx.files != null ? Gdx.files.internal(fontPath) : new FileHandle(fontPath));
-					FileHandle file = resolveFontFile(rawFile);
-					FontFileSnapshot snapshot = FontFileSnapshot.capture(file);
-					generator = new FreeTypeFontGenerator(snapshot.file());
-					coverage.put(generator, snapshot.coverage());
+					if (fontFile != null) {
+						if (FontGeneratorPool.isPoolableHandle(fontFile)) {
+							primaryLease = FontGeneratorPool.acquire(fontFile, 0, 0);
+							generator = primaryLease.generator();
+							coverage.put(generator, primaryLease.coverage());
+						} else {
+							FileHandle file = resolveFontFile(fontFile);
+							FontFileSnapshot snapshot = FontFileSnapshot.capture(file);
+							generator = new FreeTypeFontGenerator(snapshot.file());
+							coverage.put(generator, snapshot.coverage());
+						}
+					} else {
+						primaryLease = FontGeneratorPool.acquire(fontPath, 0, 0);
+						generator = primaryLease.generator();
+						coverage.put(generator, primaryLease.coverage());
+					}
 				} catch (GdxRuntimeException e) {
 					Logger.getGlobal().warning("Skin Font load failed: " + fontPath + " - " + e.getMessage());
+					if (primaryLease != null) {
+						primaryLease.dispose();
+						primaryLease = null;
+					}
 					generator = null;
 				}
 			}
@@ -280,13 +295,22 @@ public final class SkinFontSource implements Disposable {
 		// 解放前に切り離し、失敗や再入でネイティブ資源を再解放しないようにする。
 		// Detach before cleanup so failed/reentrant disposal cannot retry native resources.
 		var ownedLeases = fallbackLeases;
-		var ownedGenerator = generator;
+		var ownedPrimaryLease = primaryLease;
+		var ownedGenerator = ownedPrimaryLease == null ? generator : null;
 		fallbackLeases = NO_LEASES;
 		fallbackGenerators = NO_FALLBACKS;
 		skinLoadedCount = 0;
 		globalChoice = null;
+		primaryLease = null;
 		generator = null;
 		coverage.clear();
-		FontResourceDisposer.disposeAll(ownedLeases, ownedGenerator);
+		if (ownedPrimaryLease != null) {
+			var allLeases = new Disposable[ownedLeases.length + 1];
+			allLeases[0] = ownedPrimaryLease;
+			System.arraycopy(ownedLeases, 0, allLeases, 1, ownedLeases.length);
+			FontResourceDisposer.disposeAll(allLeases, null);
+		} else {
+			FontResourceDisposer.disposeAll(ownedLeases, ownedGenerator);
+		}
 	}
 }

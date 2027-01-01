@@ -586,45 +586,53 @@ public final class MainController {
 
 		final boolean stateChanged = newState != null && current != newState;
 		if (stateChanged) {
-			if (modRuntime != null) {
-				modRuntime.cancelShortTextInput(null);
-			}
-			if (state == MainStateType.MUSICSELECT) {
-				lastPlayIsolationPolicy = ModPlayIsolationPolicy.NONE;
-				lastPlayOutcomeSummary = null;
-			}
-			bms.player.beatoraja.skin.lua.LuaCallDiagnostics.stateChanging();
-			finishSkinAdjustment(false);
-			hotkeyMenuOpen = false;
-			if (hotkeyMenuController != null) hotkeyMenuController.clearHint();
-			if (inGameMenuState != null) {
-				inGameMenuState.onStateChanged();
-			}
-			if (input != null) {
-				input.setLiveMenuInput(false);
-				input.setReplaySpeedKeysActive(false);
-			}
-			if(current != null) {
-				current.shutdown();
-				current.setSkin(null);
-			}
-			var keyboard = input.getKeyBoardInputProcesseor();
-			keyboard.setShortcutContext(player, state, false);
-			newState.create();
-			if (state == MainStateType.PLAY) {
-				var mode = resource.getPlayMode().mode;
-				if (mode == BMSPlayerMode.Mode.PLAY || mode == BMSPlayerMode.Mode.PRACTICE)
-					keyboard.setShortcutContext(player, state, true);
-			}
-			if(newState.getSkin() != null) {
-				newState.getSkin().prepare(newState);
-			}
-			current = newState;
-			timer.setMainState(newState);
-			current.prepare();
-			updateMainStateListener(0);
-			if (modRuntime != null) {
-				modRuntime.notifyStateChanged(previousType, current.type, current);
+			final Object jfrTransition = JfrFrameDiagnostics.beginPhase(
+					previousType != null ? previousType.name() : "STARTUP",
+					"state_transition",
+					state.name());
+			try {
+				if (modRuntime != null) {
+					modRuntime.cancelShortTextInput(null);
+				}
+				if (state == MainStateType.MUSICSELECT) {
+					lastPlayIsolationPolicy = ModPlayIsolationPolicy.NONE;
+					lastPlayOutcomeSummary = null;
+				}
+				bms.player.beatoraja.skin.lua.LuaCallDiagnostics.stateChanging();
+				finishSkinAdjustment(false);
+				hotkeyMenuOpen = false;
+				if (hotkeyMenuController != null) hotkeyMenuController.clearHint();
+				if (inGameMenuState != null) {
+					inGameMenuState.onStateChanged();
+				}
+				if (input != null) {
+					input.setLiveMenuInput(false);
+					input.setReplaySpeedKeysActive(false);
+				}
+				if(current != null) {
+					current.shutdown();
+					current.setSkin(null);
+				}
+				var keyboard = input.getKeyBoardInputProcesseor();
+				keyboard.setShortcutContext(player, state, false);
+				newState.create();
+				if (state == MainStateType.PLAY) {
+					var mode = resource.getPlayMode().mode;
+					if (mode == BMSPlayerMode.Mode.PLAY || mode == BMSPlayerMode.Mode.PRACTICE)
+						keyboard.setShortcutContext(player, state, true);
+				}
+				if(newState.getSkin() != null) {
+					newState.getSkin().prepare(newState);
+				}
+				current = newState;
+				timer.setMainState(newState);
+				current.prepare();
+				updateMainStateListener(0);
+				if (modRuntime != null) {
+					modRuntime.notifyStateChanged(previousType, current.type, current);
+				}
+			} finally {
+				JfrFrameDiagnostics.endPhase(jfrTransition);
 			}
 		}
 		updateInputProcessor();
@@ -1278,21 +1286,40 @@ public final class MainController {
 
 		Gdx.gl.glClear(GL20.GL_COLOR_BUFFER_BIT);
 
-		current.render();
-		final MainState drawnState = current;
-		sprite.begin();
-		if (current.getSkin() != null && (current != keyconfig || keyconfig.drawsSkin())) {
-			current.getSkin().updateCustomObjects(current);
-			current.getSkin().drawAllObjects(sprite, current);
+		final String jfrStateName = JfrFrameDiagnostics.isEnabled() && current != null ? current.type.name() : null;
+		final Object jfrStateRender = jfrStateName != null
+				? JfrFrameDiagnostics.beginPhase(jfrStateName, "state_render", "") : null;
+		try {
+			current.render();
+		} finally {
+			JfrFrameDiagnostics.endPhase(jfrStateRender);
 		}
-		sprite.end();
+		final MainState drawnState = current;
+		final Object jfrSkinDraw = jfrStateName != null
+				? JfrFrameDiagnostics.beginPhase(current.type.name(), "skin_draw", "") : null;
+		try {
+			sprite.begin();
+			if (current.getSkin() != null && (current != keyconfig || keyconfig.drawsSkin())) {
+				current.getSkin().updateCustomObjects(current);
+				current.getSkin().drawAllObjects(sprite, current);
+			}
+			sprite.end();
+		} finally {
+			JfrFrameDiagnostics.endPhase(jfrSkinDraw);
+		}
 
 		final Stage stage = current.getStage();
 		if (stage != null) {
-			current.updateStageViewport(Gdx.graphics.getWidth(), Gdx.graphics.getHeight());
-			stage.getViewport().apply();
-			stage.act(Math.min(Gdx.graphics.getDeltaTime(), 1 / 30f));
-			stage.draw();
+			final Object jfrStageDraw = jfrStateName != null
+					? JfrFrameDiagnostics.beginPhase(current.type.name(), "stage_draw", "") : null;
+			try {
+				current.updateStageViewport(Gdx.graphics.getWidth(), Gdx.graphics.getHeight());
+				stage.getViewport().apply();
+				stage.act(Math.min(Gdx.graphics.getDeltaTime(), 1 / 30f));
+				stage.draw();
+			} finally {
+				JfrFrameDiagnostics.endPhase(jfrStageDraw);
+			}
 		}
 		if (current == drawnState) memoryDiagnostics.frameRendered(this, current.type.name());
 		if (current == drawnState) bms.player.beatoraja.skin.lua.LuaCallDiagnostics.frameRendered(current.type.name());

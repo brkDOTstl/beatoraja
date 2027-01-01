@@ -293,6 +293,9 @@ public final class GameLauncher {
 						DistributionDiagnostics.event("game-create-complete");
 					}
 				};
+				Supplier<String> subStateSupplier = () -> main.getCurrentState() instanceof bms.player.beatoraja.play.BMSPlayer play
+						? play.getPlaySubStateName() : "";
+				listener = JfrFrameDiagnostics.wrap(listener, stateSupplier, subStateSupplier);
 				listener = FramePacingDiagnostics.wrap(listener, frames, stateSupplier);
 				listener = RenderHangWatchdog.wrap(listener, watchdog);
 				new Lwjgl3GameApplication(listener, cfg) {

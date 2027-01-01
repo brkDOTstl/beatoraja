@@ -239,14 +239,23 @@ public abstract class PCM<T> {
 					Logger.getGlobal().warning("WAV処理中の例外 - file : " + name + " error : "+ e.getMessage());
 				}
 			} else if (lowerName.endsWith(".ogg")) {
-				// Native STBVorbis fast path (float + legacy quantization) with transparent JOrbis fallback;
-				// allocates zero JVM DirectByteBuffers prior to exact post-trim/post-resample allocation.
+				// Native STBVorbis fast path with chunked non-humongous reads and deterministic
+				// native MemoryUtil staging straight into the single exact-sized DirectByteBuffer,
+				// with transparent pure-heap JOrbis fallback on irregular/chained/corrupt streams.
 				try (BufferedInputStream buffered = new BufferedInputStream(source)) {
-					OggVorbisDecoder.DecodedOgg decoded = OggVorbisDecoder.decodeForPlayback(buffered);
+					final int prefChannels = (driver instanceof AbstractAudioDriver<?> ad) ? ad.channels : 0;
+					final int prefSampleRate = (driver instanceof AbstractAudioDriver<?> ad) ? ad.getSampleRate() : 0;
+					OggVorbisDecoder.DecodedDirectPcm decoded = OggVorbisDecoder.decodeForDirectPcm(
+							buffered, prefChannels, prefSampleRate);
 					channels = decoded.channels;
 					sampleRate = decoded.sampleRate;
 					bitsPerSample = 16;
-					pcm = ByteBuffer.wrap(decoded.data, 0, decoded.size).order(ByteOrder.LITTLE_ENDIAN);
+					if (decoded.directPcm != null) {
+						pcm = decoded.directPcm;
+						return;
+					}
+					pcm = ByteBuffer.wrap(decoded.fallbackHeap.data, 0, decoded.fallbackHeap.size)
+							.order(ByteOrder.LITTLE_ENDIAN);
 				} catch (Throwable ex) {
 				}
 			} else if (lowerName.endsWith(".mp3")) {

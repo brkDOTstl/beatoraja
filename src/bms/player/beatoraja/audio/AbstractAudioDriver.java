@@ -1,6 +1,7 @@
 package bms.player.beatoraja.audio;
 
 import bms.model.*;
+import bms.player.beatoraja.JfrFrameDiagnostics;
 import bms.player.beatoraja.ResourcePool;
 import bms.player.beatoraja.audio.TimeStretchProcessor;
 import bms.player.beatoraja.song.ResourceResolver;
@@ -8,6 +9,9 @@ import bms.player.beatoraja.song.SongResource;
 import bms.player.beatoraja.song.SongResources;
 import bms.player.beatoraja.song.archive.SongArchives;
 
+import java.lang.ref.ReferenceQueue;
+import java.lang.ref.WeakReference;
+import java.nio.ByteBuffer;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.*;
@@ -69,6 +73,10 @@ public abstract class AbstractAudioDriver<T> implements AudioDriver {
 	 */
 	private final AudioCache cache;
 	private final AtomicBoolean preloadGcNeeded = new AtomicBoolean();
+	private final Object releasedDirectLock = new Object();
+	private final java.util.Set<IdentityBufferRef> releasedDirectRefs = new java.util.HashSet<>();
+	private final ReferenceQueue<ByteBuffer> releasedDirectQueue = new ReferenceQueue<>();
+	private final AtomicLong evictedEntryCount = new AtomicLong();
 	private SongResource modelResource;
 	
 	private int sampleRate;
@@ -433,11 +441,14 @@ public abstract class AbstractAudioDriver<T> implements AudioDriver {
 		Map<Integer, List<Note>> map = new HashMap<>();
 		notemap.iterator().forEachRemaining(m -> map.put(m.key, m.value));
 		final long loadsBefore = cache.getLoadAttempts();
+		final long directBefore = JfrFrameDiagnostics.isEnabled() ? JfrFrameDiagnostics.directBufferMemoryUsed() : 0L;
+		final Object jfrPreload = JfrFrameDiagnostics.beginPreloadAsset("audio_set_model");
 		final OggVorbisDecoder.DecodeStats oggBefore = OggVorbisDecoder.snapshotStats();
 		final AtomicInteger cacheGets = new AtomicInteger();
 		final AtomicInteger sliceGets = new AtomicInteger();
 		final AtomicInteger registeredFull = new AtomicInteger();
 		final AtomicInteger registeredSlices = new AtomicInteger();
+		int evictedForJfr = 0;
 		try (SongArchives.Lease ignoredLease = SongArchives.openLease(directory)) {
 			map.entrySet().parallelStream().forEach(waventry -> {
 				final int wavid = waventry.getKey();
@@ -513,6 +524,7 @@ public abstract class AbstractAudioDriver<T> implements AudioDriver {
 			final int prevsize = cache.size();
 			cache.disposeOld();
 			final int evicted = Math.max(0, prevsize - cache.size());
+			evictedForJfr = evicted;
 			if (evicted > 0) {
 				preloadGcNeeded.set(true);
 			}
@@ -520,8 +532,9 @@ public abstract class AbstractAudioDriver<T> implements AudioDriver {
 
 			progress.set(noteMapSize);
 		} finally {
-			if (cache.getLoadAttempts() > loadsBefore) {
-				preloadGcNeeded.set(true);
+			if (jfrPreload != null) {
+				JfrFrameDiagnostics.commitPreloadAsset(jfrPreload, (int) Math.max(0L, cache.getLoadAttempts() - loadsBefore),
+						evictedForJfr, directBefore, JfrFrameDiagnostics.directBufferMemoryUsed());
 			}
 		}
 	}
@@ -830,20 +843,222 @@ public abstract class AbstractAudioDriver<T> implements AudioDriver {
 	}
 
 	public void disposeOld() {
+		final long directBefore = JfrFrameDiagnostics.isEnabled() ? JfrFrameDiagnostics.directBufferMemoryUsed() : 0L;
+		final Object jfrToken = JfrFrameDiagnostics.beginPreloadAsset("audio_dispose_old");
 		final int prevsize = cache.size();
 		cache.disposeOld();
-		if (prevsize > cache.size()) {
+		final int evicted = Math.max(0, prevsize - cache.size());
+		if (evicted > 0) {
 			preloadGcNeeded.set(true);
+		}
+		if (jfrToken != null) {
+			JfrFrameDiagnostics.commitPreloadAsset(jfrToken, prevsize, evicted,
+					directBefore, JfrFrameDiagnostics.directBufferMemoryUsed());
 		}
 	}
 
 	/**
-	 * Returns whether any audio decode or cache eviction occurred since the previous call
-	 * (potentially leaving off-heap {@link ShortDirectPCM} buffers awaiting GC reclamation),
-	 * and clears the pending flag.
+	 * Records an evicted or orphaned audio resource that may leave off-heap {@link ShortDirectPCM}
+	 * memory awaiting GC Cleaner reclamation. Does NOT free native memory directly so active mixer
+	 * voices, shared slices, resume tails, and external {@link PCM#sample} holders remain safe.
+	 * Deduplicates by backing {@link ByteBuffer} identity via weak references so evicting many
+	 * slices of one backing buffer never multiplies byte pressure or retains the buffer strongly.
+	 */
+	void recordReleasedAudioResource(Object resource) {
+		preloadGcNeeded.set(true);
+		evictedEntryCount.incrementAndGet();
+		if (resource instanceof ShortDirectPCM direct && direct.sample != null) {
+			final ByteBuffer backing = direct.sample;
+			synchronized (releasedDirectLock) {
+				drainCollectedDirectRefsLocked();
+				final IdentityBufferRef probe = new IdentityBufferRef(backing, null);
+				if (!releasedDirectRefs.contains(probe)) {
+					releasedDirectRefs.add(new IdentityBufferRef(backing, releasedDirectQueue));
+				}
+			}
+		}
+	}
+
+	/**
+	 * Returns whether any audio eviction or orphaned direct-buffer release occurred since the
+	 * previous consumption, and clears all pending reclamation counters.
 	 */
 	public boolean consumePreloadGcNeeded() {
-		return preloadGcNeeded.getAndSet(false);
+		final boolean needed = preloadGcNeeded.getAndSet(false);
+		if (needed) {
+			synchronized (releasedDirectLock) {
+				releasedDirectRefs.clear();
+				drainCollectedDirectRefsLocked();
+			}
+			evictedEntryCount.set(0L);
+		}
+		return needed;
+	}
+
+	/**
+	 * Pressure-gated variant of {@link #consumePreloadGcNeeded()}: returns {@code true} (and clears
+	 * pending counters) only when at least one eviction/orphan occurred AND deduplicated non-live
+	 * evicted {@link ShortDirectPCM} backing bytes reach {@code directByteThreshold} (or immediately
+	 * when {@code directByteThreshold <= 0}). Process-wide non-audio {@link ByteBuffer} allocations
+	 * (e.g. live BGA/FFmpeg/GL PBO buffers) are intentionally excluded so unrelated active native
+	 * buffers never trigger audio preload GC when reclaimable evicted audio bytes are below threshold.
+	 */
+	public boolean consumePreloadGcIfThresholdReached(long directByteThreshold) {
+		if (!preloadGcNeeded.get()) {
+			return false;
+		}
+		if (directByteThreshold <= 0L) {
+			return consumePreloadGcNeeded();
+		}
+		final long evictedBytes = getEvictedDirectBytesEstimate();
+		if (evictedBytes >= directByteThreshold) {
+			return consumePreloadGcNeeded();
+		}
+		return false;
+	}
+
+	/**
+	 * Estimates how many bytes currently held in the JVM {@code direct} buffer pool exceed the
+	 * deduplicated {@link ShortDirectPCM} backing buffers currently retained by this driver and its
+	 * {@link #cache}.
+	 */
+	long estimateDirectPoolExcessBytes() {
+		final long directUsed = JfrFrameDiagnostics.directBufferMemoryUsed();
+		if (directUsed <= 0L) {
+			return 0L;
+		}
+		final long liveDirect = estimateLiveDirectBytes();
+		return Math.max(0L, directUsed - liveDirect);
+	}
+
+	long estimateCachedDirectBytes() {
+		final java.util.Set<ByteBuffer> seen = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+		return cache.getStatistics(res -> {
+			if (res instanceof ShortDirectPCM direct && direct.sample != null && seen.add(direct.sample)) {
+				return direct.sample.capacity();
+			}
+			return 0L;
+		}).estimatedBytes();
+	}
+
+	long getEvictedDirectBytesEstimate() {
+		final java.util.Set<ByteBuffer> liveBuffers = collectLiveDirectBuffers();
+		long total = 0L;
+		synchronized (releasedDirectLock) {
+			drainCollectedDirectRefsLocked();
+			final java.util.Iterator<IdentityBufferRef> it = releasedDirectRefs.iterator();
+			while (it.hasNext()) {
+				final IdentityBufferRef ref = it.next();
+				final ByteBuffer buf = ref.get();
+				if (buf == null) {
+					it.remove();
+					continue;
+				}
+				if (liveBuffers.contains(buf)) {
+					continue;
+				}
+				total += ref.capacity;
+			}
+		}
+		return total;
+	}
+
+	private long estimateLiveDirectBytes() {
+		long total = 0L;
+		for (ByteBuffer buf : collectLiveDirectBuffers()) {
+			total += Math.max(0L, buf.capacity());
+		}
+		return total;
+	}
+
+	private java.util.Set<ByteBuffer> collectLiveDirectBuffers() {
+		final java.util.Set<ByteBuffer> live = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+		cache.getStatistics(res -> {
+			if (res instanceof ShortDirectPCM direct && direct.sample != null) {
+				live.add(direct.sample);
+			}
+			return 0L;
+		});
+		final T[] wavs = this.wavmap;
+		if (wavs != null) {
+			for (T w : wavs) {
+				addDirectBacking(live, w);
+			}
+		}
+		final SliceWav<T>[][] slices = this.slicesound;
+		if (slices != null) {
+			for (SliceWav<T>[] arr : slices) {
+				if (arr != null) {
+					for (SliceWav<T> sw : arr) {
+						if (sw != null) {
+							addDirectBacking(live, sw.wav);
+						}
+					}
+				}
+			}
+		}
+		for (AudioElement<T> el : soundmap.values()) {
+			if (el != null) {
+				addDirectBacking(live, el.audio);
+			}
+		}
+		for (T[] row : additionalKeySounds) {
+			if (row != null) {
+				for (T sound : row) {
+					addDirectBacking(live, sound);
+				}
+			}
+		}
+		for (T resumed : resumedVoices.values()) {
+			addDirectBacking(live, resumed);
+		}
+		return live;
+	}
+
+	private static void addDirectBacking(java.util.Set<ByteBuffer> target, Object resource) {
+		if (resource instanceof ShortDirectPCM direct && direct.sample != null) {
+			target.add(direct.sample);
+		}
+	}
+
+	private void drainCollectedDirectRefsLocked() {
+		java.lang.ref.Reference<? extends ByteBuffer> polled;
+		while ((polled = releasedDirectQueue.poll()) != null) {
+			releasedDirectRefs.remove(polled);
+		}
+	}
+
+	private static final class IdentityBufferRef extends WeakReference<ByteBuffer> {
+		private final int identityHash;
+		private final long capacity;
+
+		IdentityBufferRef(ByteBuffer referent, ReferenceQueue<ByteBuffer> queue) {
+			super(referent, queue);
+			this.identityHash = System.identityHashCode(referent);
+			this.capacity = Math.max(0L, referent.capacity());
+		}
+
+		@Override
+		public int hashCode() {
+			return identityHash;
+		}
+
+		@Override
+		public boolean equals(Object obj) {
+			if (this == obj) {
+				return true;
+			}
+			if (!(obj instanceof IdentityBufferRef other)) {
+				return false;
+			}
+			final ByteBuffer a = get();
+			final ByteBuffer b = other.get();
+			return a != null && a == b;
+		}
+	}
+
+	long getEvictedEntryCount() {
+		return evictedEntryCount.get();
 	}
 
 	boolean isPreloadGcNeeded() {
@@ -863,6 +1078,16 @@ public abstract class AbstractAudioDriver<T> implements AudioDriver {
 		}
 		soundmap.clear();
 		resumedVoices.clear();
+		wavmap = (T[]) new Object[0];
+		slicesound = new SliceWav[0][0];
+		for (int i = 0; i < additionalKeySounds.length; i++) {
+			Arrays.fill(additionalKeySounds[i], null);
+		}
+		try {
+			cache.dispose();
+		} catch (Throwable e) {
+			Logger.getGlobal().log(java.util.logging.Level.WARNING, "Audio cache dispose failed", e);
+		}
 	}
 
 	/**
@@ -894,6 +1119,7 @@ public abstract class AbstractAudioDriver<T> implements AudioDriver {
 
 		private final AtomicLong loadAttempts = new AtomicLong();
 		private final java.util.concurrent.ConcurrentHashMap<String, PCM> pcmMap = new java.util.concurrent.ConcurrentHashMap<>();
+		private final Set<String> slicedPcmKeys = java.util.concurrent.ConcurrentHashMap.newKeySet();
 
 		long getLoadAttempts() {
 			return loadAttempts.get();
@@ -901,10 +1127,12 @@ public abstract class AbstractAudioDriver<T> implements AudioDriver {
 
 		private T loadSlice(AudioKey key) {
             PCM wav = null;
+			String matchedKey = null;
 			for (SongResource resource : AudioDriver.getResources(key.resource)) {
 				final String resourceKey = resource.cacheKey();
 				wav = pcmMap.computeIfAbsent(resourceKey, k -> PCM.load(resource, AbstractAudioDriver.this));
 				if (wav != null) {
+					matchedKey = resourceKey;
 					break;
 				}
 			}
@@ -912,7 +1140,14 @@ public abstract class AbstractAudioDriver<T> implements AudioDriver {
             if (wav != null) {
                 try {
                     final PCM slicewav = wav.slice(key.start, key.duration);
-                    return slicewav != null ? getKeySound(slicewav) : null;
+                    if (slicewav != null) {
+                        T result = getKeySound(slicewav);
+                        if (result != null && matchedKey != null) {
+                            slicedPcmKeys.add(matchedKey);
+                        }
+                        return result;
+                    }
+                    return null;
                     // System.out.println("WAV slicing - Name:"
                     // + name + " ID:" + note.getWav() +
                     // " start:" + note.getStarttime() +
@@ -934,11 +1169,15 @@ public abstract class AbstractAudioDriver<T> implements AudioDriver {
 		    T sound = key.start == 0 && key.duration == 0 ? loadFull(key) : loadSlice(key);
 
 		    if (sound != null && key.stretchRate != 1f && sound instanceof PCM<?>) {
-		    	try {
-		    		sound = (T) TimeStretchProcessor.stretch((PCM<?>) sound, key.stretchRate);
-		    	} catch (Throwable e) {
-		    		Logger.getGlobal().warning("タイムストレッチ失敗: " + e.getMessage());
-		    	}
+				try {
+					T stretched = (T) TimeStretchProcessor.stretch((PCM<?>) sound, key.stretchRate);
+					if (stretched != sound) {
+						recordReleasedAudioResource(sound);
+					}
+					sound = stretched;
+				} catch (Throwable e) {
+					Logger.getGlobal().warning("タイムストレッチ失敗: " + e.getMessage());
+				}
 		    }
 
 		    if (sound == null) {
@@ -960,13 +1199,32 @@ public abstract class AbstractAudioDriver<T> implements AudioDriver {
 		
 		@Override
 		public synchronized void disposeOld() {
-			pcmMap.clear();
+			clearTransientPcmMap();
 			super.disposeOld();
+		}
+
+		@Override
+		public synchronized void dispose() {
+			clearTransientPcmMap();
+			super.dispose();
+		}
+
+		private void clearTransientPcmMap() {
+			if (!pcmMap.isEmpty()) {
+				for (Map.Entry<String, PCM> entry : pcmMap.entrySet()) {
+					if (!slicedPcmKeys.contains(entry.getKey())) {
+						recordReleasedAudioResource(entry.getValue());
+					}
+				}
+				pcmMap.clear();
+			}
+			slicedPcmKeys.clear();
 		}
 
 
 		@Override
 		protected void dispose(T resource) {
+			recordReleasedAudioResource(resource);
 			disposeKeySound(resource);
 		}
 	}

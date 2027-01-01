@@ -6,6 +6,7 @@ import static bms.player.beatoraja.SystemSoundManager.SoundType.*;
 
 import java.nio.file.Path;
 import java.util.*;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BiFunction;
 import java.util.logging.Logger;
 
@@ -166,15 +167,102 @@ public class BMSPlayer extends MainState {
 		return playIsolationPolicy != null ? playIsolationPolicy : ModPlayIsolationPolicy.NONE;
 	}
 
+	static final String PLAY_PRELOAD_GC_PROPERTY = "beatoraja.playPreloadGc";
+	static final String PLAY_PRELOAD_GC_DIRECT_THRESHOLD_MB_PROPERTY = "beatoraja.playPreloadGcDirectThresholdMB";
+	static final long DEFAULT_PRELOAD_GC_DIRECT_THRESHOLD_MB = 32L;
+
+	private static final AtomicBoolean BACKGROUND_RECLAIM_RUNNING = new AtomicBoolean();
+	private static final AtomicBoolean BACKGROUND_RECLAIM_PENDING = new AtomicBoolean();
+
 	AudioDriver getKeysoundDriver() {
 		return keysoundDriver != null ? keysoundDriver : main.getAudioProcessor();
 	}
 
+	public String getPlaySubStateName() {
+		return switch (state) {
+			case STATE_PRELOAD -> "PRELOAD";
+			case STATE_PRACTICE -> "PRACTICE";
+			case STATE_PRACTICE_FINISHED -> "PRACTICE_FINISHED";
+			case STATE_READY -> "READY";
+			case STATE_PLAY -> "PLAY";
+			case STATE_FAILED -> "FAILED";
+			case STATE_FINISHED -> "FINISHED";
+			default -> "UNKNOWN";
+		};
+	}
+
+	static long preloadGcDirectThresholdBytes() {
+		long mb = Long.getLong(PLAY_PRELOAD_GC_DIRECT_THRESHOLD_MB_PROPERTY, DEFAULT_PRELOAD_GC_DIRECT_THRESHOLD_MB);
+		if (mb <= 0L) {
+			return 0L;
+		}
+		return mb > (Long.MAX_VALUE / (1024L * 1024L)) ? Long.MAX_VALUE : mb * 1024L * 1024L;
+	}
+
+	static boolean isPlayPreloadGcEnabled(String modeValue) {
+		if (modeValue == null || modeValue.isBlank()) {
+			return true;
+		}
+		String m = modeValue.trim().toLowerCase(Locale.ROOT);
+		return !"false".equals(m) && !"off".equals(m) && !"0".equals(m);
+	}
+
+	static boolean isPlayPreloadGcSyncMode(String modeValue) {
+		return modeValue != null && "sync".equalsIgnoreCase(modeValue.trim());
+	}
+
 	static boolean shouldRunPreloadGc(boolean enabled, AudioDriver audio) {
+		return shouldRunPreloadGc(enabled, audio, preloadGcDirectThresholdBytes());
+	}
+
+	static boolean shouldRunPreloadGc(boolean enabled, AudioDriver audio, long directByteThreshold) {
 		if (!enabled) {
 			return false;
 		}
-		return !(audio instanceof AbstractAudioDriver<?> driver) || driver.consumePreloadGcNeeded();
+		return !(audio instanceof AbstractAudioDriver<?> driver)
+				|| driver.consumePreloadGcIfThresholdReached(directByteThreshold);
+	}
+
+	/**
+	 * Submits a coalesced, non-blocking off-render-thread reclamation request so invoking
+	 * {@code System.gc()} under {@code -XX:+ExplicitGCInvokesConcurrent} never stalls the main
+	 * render thread waiting for the G1 concurrent marking cycle to complete.
+	 *
+	 * @return {@code true} if a new daemon worker was spawned; {@code false} if coalesced into an
+	 *         in-flight worker.
+	 */
+	static boolean requestBackgroundPreloadGc(Runnable gcAction) {
+		final Runnable action = gcAction != null ? gcAction : System::gc;
+		BACKGROUND_RECLAIM_PENDING.set(true);
+		if (!BACKGROUND_RECLAIM_RUNNING.compareAndSet(false, true)) {
+			return false;
+		}
+		final Thread worker = new Thread(() -> runBackgroundPreloadGcLoop(action), "Beatoraja-PreloadDirectReclaim");
+		worker.setDaemon(true);
+		worker.setPriority(Thread.MIN_PRIORITY);
+		worker.start();
+		return true;
+	}
+
+	private static void runBackgroundPreloadGcLoop(Runnable action) {
+		while (true) {
+			try {
+				while (BACKGROUND_RECLAIM_PENDING.getAndSet(false)) {
+					final Object jfrWorker = JfrFrameDiagnostics.beginPhase("BACKGROUND", "preload_gc_worker", "gc");
+					try {
+						action.run();
+					} finally {
+						JfrFrameDiagnostics.endPhase(jfrWorker);
+					}
+				}
+			} finally {
+				BACKGROUND_RECLAIM_RUNNING.set(false);
+			}
+			// Re-check pending once after releasing RUNNING so a racing submit is never lost.
+			if (!BACKGROUND_RECLAIM_PENDING.get() || !BACKGROUND_RECLAIM_RUNNING.compareAndSet(false, true)) {
+				return;
+			}
+		}
 	}
 
 	public BMSPlayer(MainController main, PlayerResource resource) {
@@ -1262,23 +1350,37 @@ public class BMSPlayer extends MainState {
 						}
 					}
 					bga.configureLr2PoorBga(playRule == BMSPlayerRule.LunaticRave2, resource.getLr2Bmp00BgaId(), isBattle());
-					bga.prepare(this);
+					final Object jfrBgaPrep = JfrFrameDiagnostics.beginPhase("PLAY", "preload_bga_prepare", "");
+					try {
+						bga.prepare(this);
+					} finally {
+						JfrFrameDiagnostics.endPhase(jfrBgaPrep);
+					}
 					if (autoplay.mode != BMSPlayerMode.Mode.PRACTICE && main != null && main.getAudioProcessor() != null) {
-						final AudioDriver audio = main.getAudioProcessor();
-						if (activeTrainingSpeedPercent != RandomTrainerConfig.SPEED_DEFAULT) {
-							final float freqRate = activeTrainingSpeedPercent / 100f;
-							final FrequencyType freqOption = main.getConfig() != null && main.getConfig().getAudioConfig() != null
-									? main.getConfig().getAudioConfig().getFreqOption() : FrequencyType.UNPROCESSED;
-							if (freqOption == FrequencyType.SPEED) {
-								audio.setGlobalPitch(1f);
-								audio.setModel(model, freqRate);
-								resource.setTrainingAudioStretched(true);
-							} else if (freqOption == FrequencyType.FREQUENCY) {
-								if (resource.isTrainingAudioStretched()) {
-									audio.setModel(model, 1f);
-									resource.setTrainingAudioStretched(false);
+						final Object jfrStretch = JfrFrameDiagnostics.beginPhase("PLAY", "preload_audio_stretch", "");
+						try {
+							final AudioDriver audio = main.getAudioProcessor();
+							if (activeTrainingSpeedPercent != RandomTrainerConfig.SPEED_DEFAULT) {
+								final float freqRate = activeTrainingSpeedPercent / 100f;
+								final FrequencyType freqOption = main.getConfig() != null && main.getConfig().getAudioConfig() != null
+										? main.getConfig().getAudioConfig().getFreqOption() : FrequencyType.UNPROCESSED;
+								if (freqOption == FrequencyType.SPEED) {
+									audio.setGlobalPitch(1f);
+									audio.setModel(model, freqRate);
+									resource.setTrainingAudioStretched(true);
+								} else if (freqOption == FrequencyType.FREQUENCY) {
+									if (resource.isTrainingAudioStretched()) {
+										audio.setModel(model, 1f);
+										resource.setTrainingAudioStretched(false);
+									}
+									audio.setGlobalPitch(freqRate);
+								} else {
+									audio.setGlobalPitch(1f);
+									if (resource.isTrainingAudioStretched()) {
+										audio.setModel(model, 1f);
+										resource.setTrainingAudioStretched(false);
+									}
 								}
-								audio.setGlobalPitch(freqRate);
 							} else {
 								audio.setGlobalPitch(1f);
 								if (resource.isTrainingAudioStretched()) {
@@ -1286,33 +1388,51 @@ public class BMSPlayer extends MainState {
 									resource.setTrainingAudioStretched(false);
 								}
 							}
-						} else {
-							audio.setGlobalPitch(1f);
-							if (resource.isTrainingAudioStretched()) {
-								audio.setModel(model, 1f);
-								resource.setTrainingAudioStretched(false);
-							}
+						} finally {
+							JfrFrameDiagnostics.endPhase(jfrStretch);
 						}
 					}
-					// Keep preload System.gc() enabled by default for new song loads/evictions:
-					// PortAudio/ShortDirectPCM decoding allocates temporary DirectByteBuffers whose
-					// native memory relies on GC Cleaner reclamation. Skip the blocking STW pause on
-					// same-song retries (reloadBMSFile or 100% AudioCache hit with 0 evictions) where
-					// no new PCM decoding or cache eviction occurred.
-					final boolean playPreloadGcEnabled = Boolean.parseBoolean(
-							System.getProperty("beatoraja.playPreloadGc", "true"));
+					// Pressure-gated off-render-thread DirectByteBuffer reclamation:
+					// - Fresh song loads with 0 evictions/orphans and same-song retries skip GC entirely
+					//   (eliminating the 13-23 ms blocking Full System.gc() pause).
+					// - Evictions accumulate until evicted/excess off-heap DirectByteBuffer bytes reach
+					//   beatoraja.playPreloadGcDirectThresholdMB (default 32 MiB), then submit a coalesced
+					//   background GC request (paired with -XX:+ExplicitGCInvokesConcurrent) so the render
+					//   thread never waits for the concurrent cycle while active mixer voices, shared slices,
+					//   resume tails, and external PCM.sample holders stay 100% JVM-GC-safe.
+					final String playPreloadGcMode = System.getProperty(PLAY_PRELOAD_GC_PROPERTY, "true");
+					final boolean playPreloadGcEnabled = isPlayPreloadGcEnabled(playPreloadGcMode);
 					final AudioDriver preloadAudio = main != null ? main.getAudioProcessor() : null;
 					if (shouldRunPreloadGc(playPreloadGcEnabled, preloadAudio)) {
-						final long mem = Runtime.getRuntime().freeMemory();
-						System.gc();
-						final long cmem = Runtime.getRuntime().freeMemory();
-						Logger.getGlobal().info("current free memory : " + (cmem / (1024 * 1024)) + "MB , disposed : "
-								+ ((cmem - mem) / (1024 * 1024)) + "MB");
+						if (isPlayPreloadGcSyncMode(playPreloadGcMode)) {
+							final Object jfrGc = JfrFrameDiagnostics.beginPhase("PLAY", "preload_gc", "sync");
+							try {
+								final long mem = Runtime.getRuntime().freeMemory();
+								System.gc();
+								final long cmem = Runtime.getRuntime().freeMemory();
+								Logger.getGlobal().info("current free memory : " + (cmem / (1024 * 1024)) + "MB , disposed : "
+										+ ((cmem - mem) / (1024 * 1024)) + "MB");
+							} finally {
+								JfrFrameDiagnostics.endPhase(jfrGc);
+							}
+						} else {
+							final Object jfrGc = JfrFrameDiagnostics.beginPhase("PLAY", "preload_gc", "async_submit");
+							try {
+								requestBackgroundPreloadGc(System::gc);
+							} finally {
+								JfrFrameDiagnostics.endPhase(jfrGc);
+							}
+							final long freeMb = Runtime.getRuntime().freeMemory() / (1024 * 1024);
+							Logger.getGlobal().info("current free memory : " + freeMb
+									+ "MB (preload off-heap reclaim scheduled asynchronously)");
+						}
 					} else {
+						final Object jfrGc = JfrFrameDiagnostics.beginPhase("PLAY", "preload_gc", "skipped");
+						JfrFrameDiagnostics.endPhase(jfrGc);
 						final long freeMb = Runtime.getRuntime().freeMemory() / (1024 * 1024);
 						final String reason = !playPreloadGcEnabled
 								? "preload System.gc skipped"
-								: "preload System.gc skipped: no new audio decode/eviction";
+								: "preload System.gc skipped: below off-heap eviction threshold";
 						Logger.getGlobal().info("current free memory : " + freeMb + "MB (" + reason + ")");
 					}
 					state = STATE_READY;

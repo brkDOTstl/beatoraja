@@ -131,9 +131,31 @@ public final class FontGeneratorPool {
 		}
 		// Skin paths may use Windows separators even on macOS/Linux. Normalize before I/O.
 		String portablePath = path.replace('\\', '/');
-		FileHandle rawHandle = Gdx.files != null ? Gdx.files.internal(portablePath) : new FileHandle(portablePath);
+		FileHandle rawHandle;
+		if (Gdx.files != null) {
+			rawHandle = isAbsoluteFontPath(portablePath)
+					? Gdx.files.absolute(portablePath)
+					: Gdx.files.internal(portablePath);
+		} else {
+			rawHandle = new FileHandle(portablePath);
+		}
+		return acquire(rawHandle, faceIndex, weight);
+	}
+
+	/**
+	 * Shares a pooled {@link FreeTypeFontGenerator} for a standard path-backed {@link FileHandle},
+	 * reusing the exact same stamp/fingerprint pool as {@link #acquire(String, int, int)}.
+	 */
+	static synchronized Lease acquire(FileHandle rawHandle, int faceIndex, int weight) {
+		if (rawHandle == null || !SkinFontSource.isScalablePath(rawHandle.path())) {
+			throw new GdxRuntimeException("Not a scalable font path: " + (rawHandle != null ? rawHandle.path() : "null"));
+		}
+		if (faceIndex < 0) {
+			throw new GdxRuntimeException("Invalid font face index: " + faceIndex);
+		}
 		FileHandle file = SkinFontSource.resolveFontFile(rawHandle);
-		String stamp = file.type() + ":" + normalizePath(file.path()) + "#" + faceIndex + "@" + Math.max(0, weight)
+		String canonicalPath = canonicalFileKey(file);
+		String stamp = canonicalPath + "#" + faceIndex + "@" + Math.max(0, weight)
 				+ "\n" + file.length() + ":" + file.lastModified();
 		String known = STAMPS.get(stamp);
 		if (known != null && ENTRIES.containsKey(known)) {
@@ -149,7 +171,7 @@ public final class FontGeneratorPool {
 		int openedFace = instance < 0 ? faceIndex : ((instance + 1) << NAMED_INSTANCE_SHIFT) | faceIndex;
 		// 実ファイル読み込みに戻った場合は内容の同一性が保証されないので、古いネイティブ書体を再利用しない。
 		// A fallback to the live file has no stable byte identity: never reuse an older native face.
-		String key = file.type() + ":" + normalizePath(file.path()) + "#" + openedFace + "\n"
+		String key = canonicalPath + "#" + openedFace + "\n"
 				+ ("unknown".equals(fingerprint) ? "unidentified-" + ++unknownSequence : fingerprint);
 		var entry = ENTRIES.get(key);
 		if (entry == null) {
@@ -164,6 +186,47 @@ public final class FontGeneratorPool {
 		}
 		entry.leases++;
 		return new Lease(key, entry);
+	}
+
+	static boolean isPoolableHandle(FileHandle handle) {
+		if (handle == null) {
+			return false;
+		}
+		Class<?> cls = handle.getClass();
+		return cls == FileHandle.class || "com.badlogic.gdx.backends.lwjgl3.Lwjgl3FileHandle".equals(cls.getName());
+	}
+
+	private static String canonicalFileKey(FileHandle file) {
+		if (file == null) {
+			return "";
+		}
+		if (file.type() != FileType.Classpath) {
+			try {
+				java.io.File ioFile = file.file();
+				if (ioFile != null) {
+					String norm = normalizePath(ioFile.toPath().toAbsolutePath().normalize().toString());
+					if (java.io.File.separatorChar == '\\') {
+						norm = norm.toLowerCase(java.util.Locale.ROOT);
+					}
+					return "File:" + norm;
+				}
+			} catch (RuntimeException ignored) {
+			}
+		}
+		return file.type() + ":" + normalizePath(file.path());
+	}
+
+	private static boolean isAbsoluteFontPath(String portablePath) {
+		if (portablePath == null || portablePath.isEmpty()) {
+			return false;
+		}
+		if (portablePath.startsWith("/") || portablePath.startsWith("//")) {
+			return true;
+		}
+		return portablePath.length() >= 3
+				&& Character.isLetter(portablePath.charAt(0))
+				&& portablePath.charAt(1) == ':'
+				&& portablePath.charAt(2) == '/';
 	}
 
 	private static synchronized void release(String path) {
@@ -259,7 +322,7 @@ public final class FontGeneratorPool {
 		}
 
 		static String stamp(FileHandle file, int faceIndex) {
-			return file.type() + ":" + normalizePath(file.path()) + "#" + faceIndex + "\n" + file.length() + ":" + file.lastModified();
+			return canonicalFileKey(file) + "#" + faceIndex + "\n" + file.length() + ":" + file.lastModified();
 		}
 
 		static FontFileSnapshot capture(FileHandle original) {
@@ -280,8 +343,11 @@ public final class FontGeneratorPool {
 			// 読む前に刻印を取る。読んでいる間に差し替わっても、古い刻印に新しい内容の指紋が結び付くだけで、逆にはならない。
 			// Take the stamp before reading: a replacement during the read can only tie new contents to an older stamp.
 			final String stamp = stamp(original, faceIndex);
+			final Object jfrFont = bms.player.beatoraja.JfrFrameDiagnostics.beginPreloadAsset("font_snapshot");
+			int readBytesCount = 0;
 			try (InputStream input = original.read()) {
 				byte[] bytes = input.readNBytes(MAX_BYTES + 1);
+				readBytesCount = bytes.length;
 				if (bytes.length > MAX_BYTES) return new FontFileSnapshot(original, null, faceIndex);
 				if (record && faceIndex == 0) SkinPreloader.fontUsed(original.type() + ":" + original.path());
 				FileHandle snapshot = new FileHandle(original.path()) {
@@ -300,6 +366,10 @@ public final class FontGeneratorPool {
 				return new FontFileSnapshot(snapshot, bytes, faceIndex, stamp);
 			} catch (Exception e) {
 				return new FontFileSnapshot(original, null, faceIndex);
+			} finally {
+				if (jfrFont != null) {
+					bms.player.beatoraja.JfrFrameDiagnostics.commitPreloadAsset(jfrFont, readBytesCount, 0, 0L, 0L);
+				}
 			}
 		}
 

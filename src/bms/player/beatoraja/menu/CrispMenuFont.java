@@ -93,20 +93,24 @@ final class CrispMenuFont {
 		BitmapFont delegate = null;
 		if (bundled && effectiveFallbacks.length > 0) {
 			final String primary = resolveBoldSibling(effectiveFallbacks[0], bold);
-			delegate = loadFont(Gdx.files.absolute(primary), param, effectiveFallbacks);
+			delegate = loadFont(Gdx.files.absolute(primary), param,
+					selectMenuFallbacks(primary, effectiveFallbacks));
 		}
 		if (delegate == null && configuredPath != null && !configuredPath.isBlank()) {
 			final String resolvedConfigured = resolveBoldSibling(configuredPath, bold);
 			if (!resolvedConfigured.equals(configuredPath)) {
-				delegate = loadFont(Gdx.files.absolute(resolvedConfigured), param, effectiveFallbacks);
+				delegate = loadFont(Gdx.files.absolute(resolvedConfigured), param,
+						selectMenuFallbacks(resolvedConfigured, effectiveFallbacks));
 			}
 			if (delegate == null) {
-				delegate = loadFont(Gdx.files.internal(configuredPath), param, effectiveFallbacks);
+				delegate = loadFont(Gdx.files.internal(configuredPath), param,
+						selectMenuFallbacks(configuredPath, effectiveFallbacks));
 			}
 		}
 		if (delegate == null && !bundled && effectiveFallbacks.length > 0) {
 			final String primary = resolveBoldSibling(effectiveFallbacks[0], bold);
-			delegate = loadFont(Gdx.files.absolute(primary), param, effectiveFallbacks);
+			delegate = loadFont(Gdx.files.absolute(primary), param,
+					selectMenuFallbacks(primary, effectiveFallbacks));
 		}
 		if (delegate == null) {
 			delegate = new BitmapFont();
@@ -256,6 +260,111 @@ final class CrispMenuFont {
 				out.append(c);
 			}
 		}
+	}
+
+	/**
+	 * Filters redundant OS CJK fallback TTCs for menu fonts so startup does not eagerly read 6+
+	 * duplicate 10-19 MiB Chinese/Japanese font collections while preserving 100% CJK BMP coverage:
+	 * - Never equates SC with JP (keeps 1 distinct JP font if primary is not JP, or NotoSansSC-VF
+	 *   which covers extended CJK/Bopomofo/Reiwa U+32FF/U+312E-312F/U+31B8-31BB when present);
+	 * - Keeps 1 distinct KR font (malgun.ttf) when primary is not KR;
+	 * - Bundled VL-Gothic + NotoEmoji remain attached automatically via global fallbacks.
+	 */
+	static String[] selectMenuFallbacks(String primaryPath, String[] candidates) {
+		if (candidates == null || candidates.length == 0) {
+			return new String[0];
+		}
+		final String primaryNorm = normalizePathKey(primaryPath);
+		final String primaryFamily = classifyCjkFamily(primaryNorm);
+		boolean hasSc = "SC".equals(primaryFamily);
+		boolean hasJp = "JP".equals(primaryFamily);
+		boolean hasKr = "KR".equals(primaryFamily);
+		boolean hasNotoExtended = isExtendedNotoCjk(primaryNorm);
+		// Check whether an extended CJK font (e.g. NotoSansSC-VF.ttf) is available in candidates;
+		// per D2 T1176, retaining it preserves full 40,122/40,122 CJK BMP coverage (incl. U+32FF Reiwa).
+		String extendedCandidate = null;
+		for (String candidate : candidates) {
+			if (candidate == null || candidate.isBlank()) continue;
+			final String norm = normalizePathKey(candidate);
+			if (!norm.equals(primaryNorm) && isExtendedNotoCjk(norm)) {
+				extendedCandidate = candidate;
+				break;
+			}
+		}
+		final List<String> selected = new ArrayList<>(4);
+		for (String candidate : candidates) {
+			if (candidate == null || candidate.isBlank()) {
+				continue;
+			}
+			final String norm = normalizePathKey(candidate);
+			if (norm.equals(primaryNorm)) {
+				continue;
+			}
+			if (isExtendedNotoCjk(norm)) {
+				if (!hasNotoExtended) {
+					hasNotoExtended = true;
+					hasSc = true;
+					selected.add(candidate);
+				}
+				continue;
+			}
+			final String family = classifyCjkFamily(norm);
+			if ("SC".equals(family)) {
+				if (hasSc) continue;
+				hasSc = true;
+				selected.add(candidate);
+			} else if ("JP".equals(family)) {
+				// If extended Noto CJK is present, skip redundant 13-17 MiB legacy JP TTCs unless
+				// primary is neither SC nor JP; otherwise keep 1 distinct JP fallback.
+				if (hasJp || (extendedCandidate != null && "SC".equals(primaryFamily))) continue;
+				hasJp = true;
+				selected.add(candidate);
+			} else if ("KR".equals(family)) {
+				if (hasKr) continue;
+				hasKr = true;
+				selected.add(candidate);
+			} else {
+				selected.add(candidate);
+			}
+		}
+		return selected.toArray(String[]::new);
+	}
+
+	private static boolean isExtendedNotoCjk(String normalizedLowerPath) {
+		return normalizedLowerPath.endsWith("notosanssc-vf.ttf")
+				|| normalizedLowerPath.endsWith("notosanscjk-regular.ttc");
+	}
+
+	private static String normalizePathKey(String path) {
+		return path == null ? "" : path.replace('\\', '/').toLowerCase(Locale.ROOT);
+	}
+
+	private static String classifyCjkFamily(String normalizedLowerPath) {
+		if (normalizedLowerPath.endsWith("msyh.ttc")
+				|| normalizedLowerPath.endsWith("msyh.ttf")
+				|| normalizedLowerPath.endsWith("msyhbd.ttc")
+				|| normalizedLowerPath.endsWith("msyhbd.ttf")
+				|| normalizedLowerPath.endsWith("deng.ttf")
+				|| normalizedLowerPath.endsWith("simhei.ttf")
+				|| normalizedLowerPath.endsWith("simsun.ttc")
+				|| normalizedLowerPath.endsWith("pingfang.ttc")
+				|| normalizedLowerPath.endsWith("stheitimedium.ttc")
+				|| normalizedLowerPath.endsWith("stheit medium.ttc")
+				|| normalizedLowerPath.endsWith("wqy-zenhei.ttc")
+				|| normalizedLowerPath.endsWith("notosanssc-vf.ttf")
+				|| normalizedLowerPath.endsWith("notosanscjk-regular.ttc")) {
+			return "SC";
+		}
+		if (normalizedLowerPath.endsWith("yugothm.ttc")
+				|| normalizedLowerPath.endsWith("meiryo.ttc")
+				|| normalizedLowerPath.endsWith("hiragino sans gb.ttc")
+				|| normalizedLowerPath.endsWith("vl-gothic-regular.ttf")) {
+			return "JP";
+		}
+		if (normalizedLowerPath.endsWith("malgun.ttf")) {
+			return "KR";
+		}
+		return "OTHER";
 	}
 
 	private static BitmapFont loadFont(

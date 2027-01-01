@@ -88,6 +88,8 @@ public final class ArenaSession {
 	private String statusBanner = "";
 	private boolean recoveryNotice;
 	private boolean localChartLoaded;
+	private boolean localLoadRequestedForAttempt;
+	private boolean localStageFailedForAttempt;
 	private boolean pendingOnlinePlayStart;
 	private boolean stagePlayLaunched;
 
@@ -388,6 +390,8 @@ public final class ArenaSession {
 		this.phase = ArenaPhase.WAIT;
 		this.deadlineMonoMs = monoClockMs.getAsLong() + READY_WAIT_MS;
 		this.localChartLoaded = false;
+		this.localLoadRequestedForAttempt = false;
+		this.localStageFailedForAttempt = false;
 		this.pendingOnlinePlayStart = false;
 		this.stagePlayLaunched = false;
 		for (int i = 0; i < seats.size(); i++) {
@@ -449,13 +453,55 @@ public final class ArenaSession {
 	 * or during online {@code PLAY} while awaiting local chart load and/or {@code startAtMonoMs} (#1486).
 	 */
 	public synchronized boolean shouldHoldDecideNow() {
-		if (!active) {
+		if (!active || isLocalSeatTerminalForStage()) {
 			return false;
 		}
 		if (phase == ArenaPhase.WAIT || phase == ArenaPhase.LOADING) {
 			return true;
 		}
 		return online && phase == ArenaPhase.PLAY && pendingOnlinePlayStart;
+	}
+
+	/**
+	 * Returns true when the local seated player is already in a terminal state for the current stage
+	 * ({@code LOAD_FAILED}, {@code FORFEITED}, {@code DISCONNECTED}, or {@code FINISHED}) and must
+	 * never report {@code LOADED}, send {@code setReady(true)}, or launch Decide/Play for this stage (#1527).
+	 */
+	public synchronized boolean isLocalSeatTerminalForStage() {
+		if (!active || !isLocalSeated()) {
+			return false;
+		}
+		if (localStageFailedForAttempt) {
+			return true;
+		}
+		final int pos = findSeatPos(localSeatIndex);
+		if (pos < 0) {
+			return false;
+		}
+		final ArenaSeatPlayState st = seats.get(pos).playState();
+		return st.isTerminalForStage() || st == ArenaSeatPlayState.DISCONNECTED;
+	}
+
+	/**
+	 * Idempotently verifies/loads the revealed stage chart in online mode at most once per
+	 * {@code (matchId, stageIndex, attemptId)} so {@code TITLE_WAIT} reports {@code LOADED}
+	 * without waiting for the 10s server timeout (#delivery #1525).
+	 */
+	public synchronized boolean requestOnlineChartLoadIfNeeded() {
+		if (!active || !online || !isLocalSeated() || isLocalSeatTerminalForStage()
+				|| localChartLoaded || localLoadRequestedForAttempt) {
+			return false;
+		}
+		if (phase != ArenaPhase.WAIT && phase != ArenaPhase.LOADING && phase != ArenaPhase.PLAY) {
+			return false;
+		}
+		final ArenaModels.ArenaStageTrack track = currentTrackInternal();
+		if (track == null || track.candidate() == null) {
+			return false;
+		}
+		this.localLoadRequestedForAttempt = true;
+		hooks.onRequestChartLoad(this.matchId, this.stageIndex, this.attemptId, track);
+		return true;
 	}
 
 	public synchronized boolean isLocalChartLoaded() {
@@ -499,7 +545,7 @@ public final class ArenaSession {
 		if (!active || !online || phase != ArenaPhase.PLAY || !pendingOnlinePlayStart || stagePlayLaunched) {
 			return;
 		}
-		if (!isLocalSeated() || !localChartLoaded) {
+		if (!isLocalSeated() || isLocalSeatTerminalForStage() || !localChartLoaded) {
 			return;
 		}
 		if (startAtMonoMs > 0L && monoClockMs.getAsLong() < startAtMonoMs) {
@@ -522,15 +568,26 @@ public final class ArenaSession {
 	 */
 	public synchronized boolean onChartLoadFailed(long expectedMatchId, int expectedStage, int expectedAttempt, String reason) {
 		if (!matchesActive(expectedMatchId, expectedStage, expectedAttempt)
-				|| (phase != ArenaPhase.LOADING && phase != ArenaPhase.PLAY)) {
+				|| (phase != ArenaPhase.WAIT && phase != ArenaPhase.LOADING && phase != ArenaPhase.PLAY)) {
 			return false;
+		}
+		this.recoveryNotice = true;
+		this.statusBanner = reason == null || reason.isBlank() ? "CHART_LOAD_FAILED" : reason;
+		updateLocalPlayState(ArenaSeatPlayState.LOAD_FAILED);
+		if (online) {
+			// Online mode: keep server roomRevision & room phase aligned so other players finish & settle normally (#1527),
+			// while locking this seat terminal for the current stage (never resurrecting LOADED / Play).
+			this.localStageFailedForAttempt = true;
+			this.localChartLoaded = false;
+			this.localLoadRequestedForAttempt = true;
+			this.pendingOnlinePlayStart = false;
+			this.stagePlayLaunched = false;
+			hooks.onRecoveryNotice(this.statusBanner);
+			return true;
 		}
 		this.attemptId++;
 		this.phase = ArenaPhase.PICK;
 		this.deadlineMonoMs = 0L;
-		this.recoveryNotice = true;
-		this.statusBanner = reason == null || reason.isBlank() ? "CHART_LOAD_FAILED" : reason;
-		updateLocalPlayState(ArenaSeatPlayState.LOAD_FAILED);
 		this.sealedPicks.clear();
 		for (int i = 0; i < seats.size(); i++) {
 			seats.set(i, seats.get(i).withPickLocked(false));
@@ -629,6 +686,8 @@ public final class ArenaSession {
 		this.phase = ArenaPhase.WAIT;
 		this.deadlineMonoMs = monoClockMs.getAsLong() + READY_WAIT_MS;
 		this.localChartLoaded = false;
+		this.localLoadRequestedForAttempt = false;
+		this.localStageFailedForAttempt = false;
 		this.pendingOnlinePlayStart = false;
 		this.stagePlayLaunched = false;
 		for (int i = 0; i < seats.size(); i++) {
@@ -650,8 +709,11 @@ public final class ArenaSession {
 		if (!active) {
 			return;
 		}
-		if (online && phase == ArenaPhase.PLAY && pendingOnlinePlayStart) {
-			tryReleasePendingOnlinePlayStart();
+		if (online) {
+			// Server owns WAIT/RESULT deadlines in online mode; local tick drives startAt barrier release (#1486/#1525).
+			if (phase == ArenaPhase.PLAY && pendingOnlinePlayStart) {
+				tryReleasePendingOnlinePlayStart();
+			}
 			return;
 		}
 		if (deadlineMonoMs <= 0L) {
@@ -681,6 +743,8 @@ public final class ArenaSession {
 		this.deadlineMonoMs = 0L;
 		this.startAtMonoMs = 0L;
 		this.localChartLoaded = false;
+		this.localLoadRequestedForAttempt = false;
+		this.localStageFailedForAttempt = false;
 		this.pendingOnlinePlayStart = false;
 		this.stagePlayLaunched = false;
 		this.sealedPicks.clear();
@@ -866,6 +930,9 @@ public final class ArenaSession {
 		if (!enteringNewOnlineRoom && incomingRevision > 0 && incomingRevision < this.roomRevision) {
 			return false;
 		}
+		if (!enteringNewOnlineRoom && remoteMatchId > 0 && this.matchId > 0 && remoteMatchId < this.matchId) {
+			return false;
+		}
 		if (!enteringNewOnlineRoom && this.active && this.phase == ArenaPhase.FINAL
 				&& remoteMatchId == this.matchId && remotePhase != ArenaPhase.FINAL) {
 			return false;
@@ -877,9 +944,7 @@ public final class ArenaSession {
 			this.onlineIntersectionKnown = false;
 			this.onlineCommonChartCount = -1;
 			this.onlineCommonRevision = 0L;
-			this.localChartLoaded = false;
-			this.pendingOnlinePlayStart = false;
-			this.stagePlayLaunched = false;
+			resetLocalStageFlags();
 			this.stageResults.clear();
 			this.settledStages.clear();
 			this.revealedTracks.clear();
@@ -903,6 +968,7 @@ public final class ArenaSession {
 				this.revealedTracks.clear();
 				this.sealedPicks.clear();
 				this.attemptId = 1;
+				resetLocalStageFlags();
 			}
 			this.matchId = remoteMatchId;
 		}
@@ -915,9 +981,7 @@ public final class ArenaSession {
 		if (remoteStageIndex >= 0) {
 			if (remoteStageIndex != this.stageIndex && remoteStageIndex > 0) {
 				this.attemptId = Math.max(1, this.attemptId + 1);
-				this.localChartLoaded = false;
-				this.pendingOnlinePlayStart = false;
-				this.stagePlayLaunched = false;
+				resetLocalStageFlags();
 			}
 			this.stageIndex = remoteStageIndex;
 		}
@@ -979,20 +1043,22 @@ public final class ArenaSession {
 			}
 		}
 		if (this.phase == ArenaPhase.WAIT && (previousPhase != ArenaPhase.WAIT || this.stageIndex != previousStage)) {
-			this.localChartLoaded = false;
-			this.pendingOnlinePlayStart = false;
-			this.stagePlayLaunched = false;
+			resetLocalStageFlags();
 		}
-		if (this.phase == ArenaPhase.PLAY && !this.stagePlayLaunched) {
-			// Online PLAYING must NOT release Decide until BOTH local seat LOADED AND monoClock >= startAtMonoMs (#1486).
-			this.pendingOnlinePlayStart = true;
-			if (!this.localChartLoaded && isLocalSeated()) {
-				final ArenaModels.ArenaStageTrack track = currentTrackInternal();
-				if (track != null && track.candidate() != null) {
-					hooks.onRequestChartLoad(this.matchId, this.stageIndex, this.attemptId, track);
-				}
+		if (this.phase == ArenaPhase.WAIT) {
+			// #delivery #1534/#1535: Do NOT auto-send LOADED on TITLE_WAIT arrival (D9 6e70c27 treats LOADED
+			// as ready=true, which would skip the 10s MusicDecide prep screen!). Wait for actual host Decide
+			// launch check + player confirm (onDecideInput), or fallback load on server PLAYING timeout.
+		} else if (this.phase == ArenaPhase.PLAY && !this.stagePlayLaunched) {
+			if (isLocalSeatTerminalForStage()) {
+				this.pendingOnlinePlayStart = false;
+				this.localChartLoaded = false;
+			} else {
+				// Online PLAYING must NOT release Decide until BOTH local seat LOADED AND monoClock >= startAtMonoMs (#1486).
+				this.pendingOnlinePlayStart = true;
+				requestOnlineChartLoadIfNeeded();
+				tryReleasePendingOnlinePlayStart();
 			}
-			tryReleasePendingOnlinePlayStart();
 		} else if (this.phase != ArenaPhase.PLAY) {
 			this.pendingOnlinePlayStart = false;
 		}
@@ -1084,6 +1150,8 @@ public final class ArenaSession {
 	private void invalidateIdentityAndClearMatch() {
 		this.active = false;
 		this.online = false;
+		this.roomCode = "";
+		this.roomName = "";
 		this.phase = ArenaPhase.IDLE;
 		this.matchId++;
 		this.wireMatchId = "";
@@ -1093,6 +1161,8 @@ public final class ArenaSession {
 		this.deadlineMonoMs = 0L;
 		this.startAtMonoMs = 0L;
 		this.localChartLoaded = false;
+		this.localLoadRequestedForAttempt = false;
+		this.localStageFailedForAttempt = false;
 		this.pendingOnlinePlayStart = false;
 		this.stagePlayLaunched = false;
 		this.roomRevision++;
@@ -1221,6 +1291,14 @@ public final class ArenaSession {
 				blindPick,
 				statusBanner,
 				recoveryNotice);
+	}
+
+	private void resetLocalStageFlags() {
+		this.localChartLoaded = false;
+		this.localLoadRequestedForAttempt = false;
+		this.localStageFailedForAttempt = false;
+		this.pendingOnlinePlayStart = false;
+		this.stagePlayLaunched = false;
 	}
 
 	private boolean matchesActive(long expectedMatchId, int expectedStage, int expectedAttempt) {

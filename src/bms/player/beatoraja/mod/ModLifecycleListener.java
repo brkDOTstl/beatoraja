@@ -99,6 +99,15 @@ public interface ModLifecycleListener {
 		return false;
 	}
 
+	/**
+	 * Called each frame on {@link MusicResult}. Return {@code true} to hold the Result screen open
+	 * (suppressing skin scene-time auto-fadeout and normal quick-retry) until the mod finishes waiting
+	 * or is disabled.
+	 */
+	default boolean holdResultScreen(MusicResult result, long elapsedMs) {
+		return false;
+	}
+
 	/** Optional lightweight overlay drawn after {@link MusicResult}'s active result skin renders. */
 	default void onResultRenderOverlay(MusicResult result, SpriteBatch batch, float width, float height) {
 	}

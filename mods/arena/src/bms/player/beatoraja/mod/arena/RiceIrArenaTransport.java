@@ -61,6 +61,8 @@ public final class RiceIrArenaTransport implements ArenaSessionTransport {
 	private final boolean useWsTicket;
 
 	private final AtomicReference<String> activeRoomCode = new AtomicReference<>("");
+	private final AtomicBoolean closed = new AtomicBoolean(false);
+	private final AtomicLong roomEpoch = new AtomicLong(0L);
 	private final AtomicBoolean leaveDispatched = new AtomicBoolean(false);
 	private final AtomicReference<WebSocket> activeSocket = new AtomicReference<>();
 	private final AtomicLong socketGeneration = new AtomicLong(0L);
@@ -165,12 +167,22 @@ public final class RiceIrArenaTransport implements ArenaSessionTransport {
 		return fetchAuthenticatedHandle().thenAccept(h -> {});
 	}
 
+	private boolean isEpochLive(long expectedEpoch) {
+		return !closed.get() && expectedEpoch > 0L && roomEpoch.get() == expectedEpoch;
+	}
+
 	@Override
 	public CompletableFuture<Void> createRoom(
 			String roomName,
 			ArenaMode mode,
 			String diffRange,
 			ArenaCandidatePool pool) {
+		if (closed.get()) {
+			return CompletableFuture.failedFuture(new IllegalStateException("Transport closed"));
+		}
+		final long opEpoch = roomEpoch.incrementAndGet();
+		activeRoomCode.set("");
+		closeWebSocket();
 		if (pool != null) {
 			session.setCandidatePool(pool);
 		}
@@ -179,10 +191,16 @@ public final class RiceIrArenaTransport implements ArenaSessionTransport {
 				+ ",\"mode\":" + jsonString(m.wireName())
 				+ ",\"diffRange\":" + jsonString(diffRange == null ? "" : diffRange) + "}";
 		return ensureHandleConfirmedBeforeRoomOp().thenCompose(ignored -> {
+			if (!isEpochLive(opEpoch)) {
+				return CompletableFuture.completedFuture(null);
+			}
 			final HttpRequest req = baseRequest("/api/arena/rooms", true)
 					.POST(HttpRequest.BodyPublishers.ofString(body))
 					.build();
 			return sendJson(req).thenCompose(root -> {
+				if (!isEpochLive(opEpoch)) {
+					return CompletableFuture.completedFuture(null);
+				}
 				absorbSelfHandle(root);
 				final JsonValue state = root != null ? root.get("state") : null;
 				final String code = state != null ? str(state, "code", "") : "";
@@ -190,7 +208,7 @@ public final class RiceIrArenaTransport implements ArenaSessionTransport {
 					leaveDispatched.set(false);
 					activeRoomCode.set(code);
 					applyPublicStateJson(state, null);
-					return connectWebSocket(code).exceptionally(ex -> null);
+					return connectWebSocketForEpoch(code, opEpoch).exceptionally(ex -> null);
 				}
 				return CompletableFuture.completedFuture(null);
 			});
@@ -199,18 +217,30 @@ public final class RiceIrArenaTransport implements ArenaSessionTransport {
 
 	@Override
 	public CompletableFuture<Void> joinRoom(String roomCode, ArenaCandidatePool pool) {
+		if (closed.get()) {
+			return CompletableFuture.failedFuture(new IllegalStateException("Transport closed"));
+		}
 		final String code = normalizeAndValidateCode(roomCode);
 		if (code.isEmpty()) {
 			return CompletableFuture.failedFuture(new IllegalArgumentException("Invalid room code (must match [a-z0-9]{4,12})"));
 		}
+		final long opEpoch = roomEpoch.incrementAndGet();
+		activeRoomCode.set("");
+		closeWebSocket();
 		if (pool != null) {
 			session.setCandidatePool(pool);
 		}
 		return ensureHandleConfirmedBeforeRoomOp().thenCompose(ignored -> {
+			if (!isEpochLive(opEpoch)) {
+				return CompletableFuture.completedFuture(null);
+			}
 			final HttpRequest req = baseRequest("/api/arena/rooms/" + code + "/join", true)
 					.POST(HttpRequest.BodyPublishers.ofString("{}"))
 					.build();
 			return sendJson(req).thenCompose(root -> {
+				if (!isEpochLive(opEpoch)) {
+					return CompletableFuture.completedFuture(null);
+				}
 				absorbSelfHandle(root);
 				final JsonValue state = root != null ? root.get("state") : null;
 				leaveDispatched.set(false);
@@ -218,7 +248,7 @@ public final class RiceIrArenaTransport implements ArenaSessionTransport {
 				if (state != null) {
 					applyPublicStateJson(state, null);
 				}
-				return connectWebSocket(code).exceptionally(ex -> null);
+				return connectWebSocketForEpoch(code, opEpoch).exceptionally(ex -> null);
 			});
 		});
 	}
@@ -238,8 +268,16 @@ public final class RiceIrArenaTransport implements ArenaSessionTransport {
 		if (requestCode.isEmpty()) {
 			return CompletableFuture.failedFuture(new IllegalArgumentException("Invalid room code (must match [a-z0-9]{4,12})"));
 		}
+		final long opEpoch = roomEpoch.get();
+		final boolean hadActiveEpoch = opEpoch > 0L && !currentCode().isEmpty();
 		final HttpRequest req = baseRequest("/api/arena/rooms/" + requestCode, false).GET().build();
 		return sendJson(req).thenAccept(root -> {
+			if (closed.get()) {
+				return;
+			}
+			if (hadActiveEpoch && (!isEpochLive(opEpoch) || !requestCode.equals(currentCode()))) {
+				return;
+			}
 			if (!currentCode().isEmpty() && !requestCode.equals(currentCode())) {
 				return;
 			}
@@ -259,11 +297,12 @@ public final class RiceIrArenaTransport implements ArenaSessionTransport {
 
 	/**
 	 * Asynchronously notifies the server ({@code POST /api/arena/rooms/:code/leave}) at most once for
-	 * the room this transport actively joined, closing its WebSocket immediately without mutating
-	 * {@link ArenaSession} on completion so concurrent/late responses can never affect a newly joined room
-	 * (#delivery #1483).
+	 * the room this transport actively joined, invalidating its {@code roomEpoch} and closing its
+	 * WebSocket immediately so any in-flight REST/WS responses can never reactivate an exited room
+	 * or clobber a newly joined room (#delivery #1483/#1533).
 	 */
 	public CompletableFuture<Void> dispatchRemoteLeaveOnce() {
+		roomEpoch.incrementAndGet();
 		final String code = activeRoomCode.getAndSet("");
 		closeWebSocket();
 		final String validated = normalizeAndValidateCode(code);
@@ -278,6 +317,7 @@ public final class RiceIrArenaTransport implements ArenaSessionTransport {
 
 	@Override
 	public CompletableFuture<Void> deleteRoom() {
+		roomEpoch.incrementAndGet();
 		final String code = activeRoomCode.getAndSet("");
 		leaveDispatched.set(true);
 		closeWebSocket();
@@ -294,20 +334,23 @@ public final class RiceIrArenaTransport implements ArenaSessionTransport {
 
 	@Override
 	public CompletableFuture<Void> setReady(boolean ready) {
+		final long opEpoch = roomEpoch.get();
 		final String code = currentCode();
-		if (code.isEmpty()) {
+		if (!isEpochLive(opEpoch) || code.isEmpty()) {
 			return CompletableFuture.failedFuture(new IllegalStateException("No active Arena room"));
 		}
+		final long opMatchId = session.getMatchId();
 		final HttpRequest req = baseRequest("/api/arena/rooms/" + code + "/ready", true)
 				.POST(HttpRequest.BodyPublishers.ofString("{\"ready\":" + ready + "}"))
 				.build();
-		return sendJson(req).thenAccept(root -> applyStateFromEnvelope(root, null));
+		return sendJson(req).thenAccept(root -> applyStateFromEnvelope(root, null, opEpoch, code, opMatchId));
 	}
 
 	@Override
 	public CompletableFuture<List<String>> syncLibrary(ArenaCandidatePool pool) {
+		final long opEpoch = roomEpoch.get();
 		final String code = currentCode();
-		if (code.isEmpty()) {
+		if (!isEpochLive(opEpoch) || code.isEmpty()) {
 			return CompletableFuture.failedFuture(new IllegalStateException("No active Arena room"));
 		}
 		final ArenaCandidatePool target = pool == null ? ArenaCandidatePool.empty() : pool;
@@ -331,6 +374,9 @@ public final class RiceIrArenaTransport implements ArenaSessionTransport {
 				.POST(HttpRequest.BodyPublishers.ofString(sb.toString()))
 				.build();
 		return sendJson(req).thenApply(root -> {
+			if (!isEpochLive(opEpoch)) {
+				return List.of();
+			}
 			final String respCode = str(root, "code", "");
 			if (!requestCode.equals(currentCode()) || (!respCode.isEmpty() && !requestCode.equalsIgnoreCase(respCode))) {
 				return List.of();
@@ -358,8 +404,9 @@ public final class RiceIrArenaTransport implements ArenaSessionTransport {
 	}
 
 	public CompletableFuture<List<String>> fetchCommonCharts() {
+		final long opEpoch = roomEpoch.get();
 		final String code = currentCode();
-		if (code.isEmpty()) {
+		if (!isEpochLive(opEpoch) || code.isEmpty()) {
 			return CompletableFuture.failedFuture(new IllegalStateException("No active Arena room"));
 		}
 		final String requestCode = code;
@@ -367,6 +414,9 @@ public final class RiceIrArenaTransport implements ArenaSessionTransport {
 				.GET()
 				.build();
 		return sendJson(req).thenApply(root -> {
+			if (!isEpochLive(opEpoch)) {
+				return List.of();
+			}
 			final String respCode = str(root, "code", "");
 			if (!requestCode.equals(currentCode()) || (!respCode.isEmpty() && !requestCode.equalsIgnoreCase(respCode))) {
 				return List.of();
@@ -394,13 +444,15 @@ public final class RiceIrArenaTransport implements ArenaSessionTransport {
 
 	@Override
 	public CompletableFuture<Void> submitBlindPick(ArenaModels.ArenaCandidate candidate) {
+		final long opEpoch = roomEpoch.get();
 		final String code = currentCode();
-		if (code.isEmpty()) {
+		if (!isEpochLive(opEpoch) || code.isEmpty()) {
 			return CompletableFuture.failedFuture(new IllegalStateException("No active Arena room"));
 		}
 		if (candidate == null || !candidate.identity().hasSha256()) {
 			return CompletableFuture.failedFuture(new IllegalArgumentException("Online Arena pick requires valid SHA-256"));
 		}
+		final long opMatchId = session.getMatchId();
 		final String wireMatchId = session.getWireMatchId();
 		final StringBuilder sb = new StringBuilder(256);
 		sb.append('{');
@@ -431,15 +483,26 @@ public final class RiceIrArenaTransport implements ArenaSessionTransport {
 		final HttpRequest req = baseRequest("/api/arena/rooms/" + code + "/pick", true)
 				.POST(HttpRequest.BodyPublishers.ofString(sb.toString()))
 				.build();
-		return sendJson(req).thenAccept(root -> applyStateFromEnvelope(root, null));
+		return sendJson(req).thenAccept(root -> applyStateFromEnvelope(root, null, opEpoch, code, opMatchId));
+	}
+
+	@Override
+	public void tick() {
+		// Drive online startAt barrier release on every host frame even when no further WS frame arrives (#1525),
+		// strictly while this transport is still live and bound to an active room (#1533).
+		if (!closed.get() && !activeRoomCode.get().isEmpty()) {
+			session.tick();
+		}
 	}
 
 	@Override
 	public CompletableFuture<Void> reportLoadState(ArenaSeatPlayState state) {
+		final long opEpoch = roomEpoch.get();
 		final String code = currentCode();
-		if (code.isEmpty() || state == null) {
+		if (!isEpochLive(opEpoch) || code.isEmpty() || state == null) {
 			return CompletableFuture.completedFuture(null);
 		}
+		final long opMatchId = session.getMatchId();
 		final String wireMatchId = session.getWireMatchId();
 		final String wireStageId = session.getWireStageId();
 		final int stageIndex = Math.max(1, session.getStageIndex());
@@ -458,7 +521,7 @@ public final class RiceIrArenaTransport implements ArenaSessionTransport {
 		final HttpRequest req = baseRequest("/api/arena/rooms/" + code + "/load-state", true)
 				.POST(HttpRequest.BodyPublishers.ofString(sb.toString()))
 				.build();
-		return sendJson(req).thenAccept(root -> applyStateFromEnvelope(root, null));
+		return sendJson(req).thenAccept(root -> applyStateFromEnvelope(root, null, opEpoch, code, opMatchId));
 	}
 
 	@Override
@@ -515,10 +578,12 @@ public final class RiceIrArenaTransport implements ArenaSessionTransport {
 			int totalNotes,
 			String gaugeType,
 			boolean alive) {
+		final long opEpoch = roomEpoch.get();
 		final String code = currentCode();
-		if (code.isEmpty()) {
+		if (!isEpochLive(opEpoch) || code.isEmpty()) {
 			return CompletableFuture.failedFuture(new IllegalStateException("No active Arena room"));
 		}
+		final long opMatchId = session.getMatchId();
 		final String wireMatchId = session.getWireMatchId();
 		final String wireStageId = session.getWireStageId();
 		final int stageIndex = Math.max(1, session.getStageIndex());
@@ -544,32 +609,36 @@ public final class RiceIrArenaTransport implements ArenaSessionTransport {
 		final HttpRequest req = baseRequest("/api/arena/rooms/" + code + "/stage-finish", true)
 				.POST(HttpRequest.BodyPublishers.ofString(sb.toString()))
 				.build();
-		return sendJson(req).thenAccept(root -> applyStateFromEnvelope(root, null));
+		return sendJson(req).thenAccept(root -> applyStateFromEnvelope(root, null, opEpoch, code, opMatchId));
 	}
 
 	@Override
 	public CompletableFuture<Void> advanceStage() {
+		final long opEpoch = roomEpoch.get();
 		final String code = currentCode();
-		if (code.isEmpty()) {
+		if (!isEpochLive(opEpoch) || code.isEmpty()) {
 			return CompletableFuture.completedFuture(null);
 		}
+		final long opMatchId = session.getMatchId();
 		final HttpRequest req = baseRequest("/api/arena/rooms/" + code + "/advance", true)
 				.POST(HttpRequest.BodyPublishers.ofString("{}"))
 				.build();
-		return sendJson(req).thenAccept(root -> applyStateFromEnvelope(root, null));
+		return sendJson(req).thenAccept(root -> applyStateFromEnvelope(root, null, opEpoch, code, opMatchId));
 	}
 
 	@Override
 	public CompletableFuture<Void> requestRematch() {
+		final long opEpoch = roomEpoch.get();
 		final String code = currentCode();
-		if (code.isEmpty()) {
+		if (!isEpochLive(opEpoch) || code.isEmpty()) {
 			return CompletableFuture.completedFuture(null);
 		}
+		final long opMatchId = session.getMatchId();
 		progressSeq.set(0L);
 		final HttpRequest req = baseRequest("/api/arena/rooms/" + code + "/rematch", true)
 				.POST(HttpRequest.BodyPublishers.ofString("{}"))
 				.build();
-		return sendJson(req).thenAccept(root -> applyStateFromEnvelope(root, null));
+		return sendJson(req).thenAccept(root -> applyStateFromEnvelope(root, null, opEpoch, code, opMatchId));
 	}
 
 	public CompletableFuture<WsTicket> requestWsTicket(String roomCode) {
@@ -583,18 +652,30 @@ public final class RiceIrArenaTransport implements ArenaSessionTransport {
 	}
 
 	public CompletableFuture<Void> connectWebSocket(String roomCode) {
+		return connectWebSocketForEpoch(roomCode, roomEpoch.get());
+	}
+
+	private CompletableFuture<Void> connectWebSocketForEpoch(String roomCode, long expectedEpoch) {
+		if (closed.get() || (expectedEpoch > 0L && !isEpochLive(expectedEpoch))) {
+			return CompletableFuture.completedFuture(null);
+		}
 		final String code = sanitizeCode(roomCode);
 		if (code.isEmpty()) {
 			return CompletableFuture.completedFuture(null);
 		}
 		closeWebSocket();
 		if (useWsTicket) {
-			return requestWsTicket(code).thenCompose(ticket -> openSocketUri(buildWsUri(code, ticket.ticket()), false));
+			return requestWsTicket(code).thenCompose(ticket -> {
+				if (closed.get() || (expectedEpoch > 0L && !isEpochLive(expectedEpoch))) {
+					return CompletableFuture.completedFuture(null);
+				}
+				return openSocketUri(buildWsUri(code, ticket.ticket()), false, expectedEpoch);
+			});
 		}
-		return openSocketUri(buildWsUri(code, null), true);
+		return openSocketUri(buildWsUri(code, null), true, expectedEpoch);
 	}
 
-	private CompletableFuture<Void> openSocketUri(URI wsUri, boolean attachBearerHeader) {
+	private CompletableFuture<Void> openSocketUri(URI wsUri, boolean attachBearerHeader, long expectedEpoch) {
 		final long gen = socketGeneration.incrementAndGet();
 		final WebSocket.Builder builder = httpClient.newWebSocketBuilder()
 				.connectTimeout(CONNECT_TIMEOUT);
@@ -603,7 +684,8 @@ public final class RiceIrArenaTransport implements ArenaSessionTransport {
 		}
 		return builder.buildAsync(wsUri, new ArenaSocketListener(gen))
 				.thenAccept(ws -> {
-					if (socketGeneration.get() != gen) {
+					if (closed.get() || socketGeneration.get() != gen
+							|| (expectedEpoch > 0L && !isEpochLive(expectedEpoch))) {
 						try {
 							ws.abort();
 						} catch (Exception ignored) {
@@ -648,7 +730,7 @@ public final class RiceIrArenaTransport implements ArenaSessionTransport {
 	 * Parses and applies an incoming WebSocket JSON frame (exposed package-publicly for deterministic unit tests).
 	 */
 	public void handleIncomingWsMessage(String text) {
-		if (text == null || text.isBlank() || "pong".equals(text)) {
+		if (closed.get() || text == null || text.isBlank() || "pong".equals(text)) {
 			return;
 		}
 		final JsonValue root;
@@ -713,6 +795,9 @@ public final class RiceIrArenaTransport implements ArenaSessionTransport {
 
 	@Override
 	public void close() {
+		closed.set(true);
+		roomEpoch.incrementAndGet();
+		activeRoomCode.set("");
 		closeWebSocket();
 	}
 
@@ -741,7 +826,7 @@ public final class RiceIrArenaTransport implements ArenaSessionTransport {
 
 		@Override
 		public CompletionStage<?> onText(WebSocket webSocket, CharSequence data, boolean last) {
-			if (socketGeneration.get() != generation) {
+			if (closed.get() || socketGeneration.get() != generation) {
 				return null;
 			}
 			textBuf.append(data);
@@ -797,14 +882,37 @@ public final class RiceIrArenaTransport implements ArenaSessionTransport {
 				});
 	}
 
-	private void applyStateFromEnvelope(JsonValue envelope, List<String> commonHashes) {
+	private void applyStateFromEnvelope(
+			JsonValue envelope,
+			List<String> commonHashes,
+			long expectedEpoch,
+			String expectedCode,
+			long minMatchId) {
+		if (!isEpochLive(expectedEpoch)) {
+			return;
+		}
+		if (expectedCode != null && !expectedCode.isEmpty() && !expectedCode.equals(currentCode())) {
+			return;
+		}
 		if (envelope == null || !envelope.isObject()) {
 			return;
 		}
 		final JsonValue state = envelope.get("state");
-		if (state != null && state.isObject()) {
-			applyPublicStateJson(state, commonHashes);
+		if (state == null || !state.isObject()) {
+			return;
 		}
+		final String stateCode = str(state, "code", "");
+		if (expectedCode != null && !expectedCode.isEmpty() && !stateCode.isEmpty()
+				&& !expectedCode.equalsIgnoreCase(stateCode)) {
+			return;
+		}
+		if (minMatchId > 0L) {
+			final long incomingMatchSeq = state.getLong("matchSeq", 0L);
+			if (incomingMatchSeq > 0L && incomingMatchSeq < minMatchId) {
+				return;
+			}
+		}
+		applyPublicStateJson(state, commonHashes);
 	}
 
 	private void applyPublicStateJson(JsonValue state, List<String> overrideCommonHashes) {

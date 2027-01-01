@@ -77,6 +77,9 @@ public final class ArenaMod implements BeatorajaMod, ModSelectBarHandler, ModLif
 	private final AtomicReference<List<ArenaModels.ArenaRoomSummary>> cachedOnlineRooms =
 			new AtomicReference<>(List.of());
 	private final AtomicLong transportGeneration = new AtomicLong(0L);
+	private volatile long decideLaunchedMatchId = -1L;
+	private volatile int decideLaunchedStage = -1;
+	private volatile int decideLaunchedAttempt = -1;
 	private volatile String lastSingleSongIrSummary = "N/A";
 	private long lastTelemetrySeq;
 
@@ -453,8 +456,29 @@ public final class ArenaMod implements BeatorajaMod, ModSelectBarHandler, ModLif
 			return true;
 		}
 		if (confirmPressed && snap.phase() == ArenaPhase.WAIT) {
+			if (!session.isLocalSeated() || session.isLocalSeatTerminalForStage()) {
+				return true;
+			}
 			final ArenaSessionTransport tr = transportRef.get();
 			if (tr != null) {
+				if (tr.isOnline()) {
+					// #delivery #1534/#1535: Only confirm LOADED/ready after host MusicDecide launch succeeded
+					// (or chart is verified locally readable), preserving the 10s prep window until user confirms.
+					if (decideLaunchedMatchId != snap.matchId()
+							|| decideLaunchedStage != snap.stageIndex()
+							|| decideLaunchedAttempt != snap.attemptId()) {
+						final ArenaModels.ArenaStageTrack track = snap.currentTrack();
+						if (track == null || !isCandidateLocallyReadable(track.candidate())) {
+							tr.reportLoadState(ArenaSeatPlayState.LOAD_FAILED);
+							session.onChartLoadFailed(snap.matchId(), snap.stageIndex(), snap.attemptId(), "CHART_MISSING");
+							return true;
+						}
+					}
+					session.requestOnlineChartLoadIfNeeded();
+					if (session.isLocalSeatTerminalForStage()) {
+						return true;
+					}
+				}
 				tr.setReady(true);
 			} else {
 				session.triggerStageLoad(snap.matchId(), snap.stageIndex(), snap.attemptId());
@@ -545,16 +569,28 @@ public final class ArenaMod implements BeatorajaMod, ModSelectBarHandler, ModLif
 	}
 
 	@Override
+	public boolean holdResultScreen(MusicResult result, long elapsedMs) {
+		if (!enabled || session == null || !session.isActive()) {
+			return false;
+		}
+		final ArenaPhase phase = session.getPhase();
+		return phase == ArenaPhase.PLAY || phase == ArenaPhase.RESULT || phase == ArenaPhase.FINAL;
+	}
+
+	@Override
 	public void onResultRenderOverlay(MusicResult result, SpriteBatch batch, float width, float height) {
 		if (session == null || !session.isActive()) {
 			return;
 		}
 		final ArenaModels.ArenaSessionSnapshot snap = session.snapshot();
-		if (snap.phase() == ArenaPhase.RESULT || snap.phase() == ArenaPhase.FINAL) {
+		if (snap.phase() == ArenaPhase.PLAY || snap.phase() == ArenaPhase.RESULT || snap.phase() == ArenaPhase.FINAL) {
 			final long nowMono = System.nanoTime() / 1_000_000L;
 			final long remSec = snap.deadlineMonoMs() > 0L
 					? Math.max(0L, (snap.deadlineMonoMs() - nowMono + 999L) / 1000L) : 0L;
-			overlay.renderResultOverlay(batch, width, height, snap, lastSingleSongIrSummary, remSec, overlayPolarity);
+			final String statusLine = snap.phase() == ArenaPhase.PLAY
+					? "WAITING FOR OTHER PLAYERS... (" + lastSingleSongIrSummary + ")"
+					: lastSingleSongIrSummary;
+			overlay.renderResultOverlay(batch, width, height, snap, statusLine, remSec, overlayPolarity);
 		}
 	}
 
@@ -564,13 +600,18 @@ public final class ArenaMod implements BeatorajaMod, ModSelectBarHandler, ModLif
 			return false;
 		}
 		final ArenaModels.ArenaSessionSnapshot snap = session.snapshot();
-		if (snap.phase() != ArenaPhase.RESULT && snap.phase() != ArenaPhase.FINAL) {
+		if (snap.phase() != ArenaPhase.PLAY && snap.phase() != ArenaPhase.RESULT && snap.phase() != ArenaPhase.FINAL) {
 			return false;
 		}
 		if (cancelPressed) {
 			leaveArenaCleanly();
 			host.requestStateChange(MainStateType.MUSICSELECT);
 			return true;
+		}
+		if (snap.phase() == ArenaPhase.PLAY) {
+			// Local player finished early while others are still PLAYING: consume confirm so Result
+			// never falls through to stock fadeout/retry while awaiting server settlement (#1530).
+			return confirmPressed;
 		}
 		if (confirmPressed) {
 			final ArenaSessionTransport tr = transportRef.get();
@@ -599,16 +640,29 @@ public final class ArenaMod implements BeatorajaMod, ModSelectBarHandler, ModLif
 	private final class SessionHooks implements ArenaSession.Hooks {
 		@Override
 		public void onRequestChartLoad(long matchId, int stageIndex, int attemptId, ArenaModels.ArenaStageTrack track) {
-			if (track == null || track.candidate() == null) {
+			if (session == null || !session.isLocalSeated() || session.isLocalSeatTerminalForStage()) {
+				return;
+			}
+			final ArenaSessionTransport tr = transportRef.get();
+			if (track == null || track.candidate() == null || track.candidate().songData() == null) {
+				if (tr != null && tr.isOnline()) {
+					tr.reportLoadState(ArenaSeatPlayState.LOAD_FAILED);
+				}
 				session.onChartLoadFailed(matchId, stageIndex, attemptId, "CHART_MISSING");
 				return;
 			}
 			final ArenaModels.ArenaCandidate cand = track.candidate();
-			if (cand.localPath() != null && !ArenaCandidatePool.verifyCandidateReadableAndUnchanged(cand)) {
-				session.onChartHashChanged(matchId, stageIndex, attemptId);
+			if (!isCandidateLocallyReadable(cand)) {
+				if (tr != null && tr.isOnline()) {
+					tr.reportLoadState(ArenaSeatPlayState.LOAD_FAILED);
+				}
+				if (cand.localPath() != null) {
+					session.onChartHashChanged(matchId, stageIndex, attemptId);
+				} else {
+					session.onChartLoadFailed(matchId, stageIndex, attemptId, "CHART_UNREADABLE");
+				}
 				return;
 			}
-			final ArenaSessionTransport tr = transportRef.get();
 			if (tr != null) {
 				if (tr.isOnline()) {
 					session.markLocalChartLoaded(matchId, stageIndex, attemptId);
@@ -659,17 +713,43 @@ public final class ArenaMod implements BeatorajaMod, ModSelectBarHandler, ModLif
 					return;
 				}
 				if (newPhase == ArenaPhase.WAIT) {
+					if (!session.isLocalSeated() || session.isLocalSeatTerminalForStage()) {
+						return;
+					}
 					final ArenaModels.ArenaStageTrack track = session.snapshot().currentTrack();
-					if (track != null && track.candidate() != null && track.candidate().songData() != null) {
-						final boolean seated = session.isLocalSeated();
-						final ModPlayIsolationPolicy policy = ModPlayIsolationPolicy.isolated(
-								MOD_ID,
-								"m" + matchId + "_s" + stageIndex + "_a" + session.getAttemptId(),
-								track.candidate().identity().canonicalKey(),
-								seated,
-								seated && allowSingleSongIr,
-								true);
-						host.launchIsolatedPlay(track.candidate().songData(), policy, true);
+					final ArenaSessionTransport tr = transportRef.get();
+					if (track == null || track.candidate() == null || track.candidate().songData() == null) {
+						if (tr != null && tr.isOnline()) {
+							tr.reportLoadState(ArenaSeatPlayState.LOAD_FAILED);
+						}
+						session.onChartLoadFailed(matchId, stageIndex, session.getAttemptId(), "CHART_MISSING");
+						return;
+					}
+					final ArenaModels.ArenaCandidate cand = track.candidate();
+					if (!isCandidateLocallyReadable(cand)) {
+						if (tr != null && tr.isOnline()) {
+							tr.reportLoadState(ArenaSeatPlayState.LOAD_FAILED);
+						}
+						session.onChartHashChanged(matchId, stageIndex, session.getAttemptId());
+						return;
+					}
+					final ModPlayIsolationPolicy policy = ModPlayIsolationPolicy.isolated(
+							MOD_ID,
+							"m" + matchId + "_s" + stageIndex + "_a" + session.getAttemptId(),
+							cand.identity().canonicalKey(),
+							true,
+							allowSingleSongIr,
+							true);
+					final boolean launched = host.launchIsolatedPlay(cand.songData(), policy, true);
+					if (launched) {
+						decideLaunchedMatchId = matchId;
+						decideLaunchedStage = stageIndex;
+						decideLaunchedAttempt = session.getAttemptId();
+					} else {
+						if (tr != null && tr.isOnline()) {
+							tr.reportLoadState(ArenaSeatPlayState.LOAD_FAILED);
+						}
+						session.onChartLoadFailed(matchId, stageIndex, session.getAttemptId(), "CHART_LOAD_FAILED");
 					}
 				} else if (newPhase == ArenaPhase.LOBBY || newPhase == ArenaPhase.PICK || newPhase == ArenaPhase.HUB) {
 					refreshSelectBarsForPhase();
@@ -697,6 +777,24 @@ public final class ArenaMod implements BeatorajaMod, ModSelectBarHandler, ModLif
 			}
 			final long gen = transportGeneration.get();
 			postGuardedOnRenderThread(gen, () -> host.showMessage("Arena: " + message, Color.ORANGE, 4000));
+		}
+	}
+
+	private static boolean isCandidateLocallyReadable(ArenaModels.ArenaCandidate cand) {
+		if (cand == null || cand.songData() == null) {
+			return false;
+		}
+		if (cand.localPath() != null) {
+			return ArenaCandidatePool.verifyCandidateReadableAndUnchanged(cand);
+		}
+		final String rawPath = cand.songData().getPath();
+		if (rawPath == null || rawPath.isBlank()) {
+			return false;
+		}
+		try {
+			return ArenaCandidatePool.isReadablePath(java.nio.file.Path.of(rawPath));
+		} catch (Exception ignored) {
+			return false;
 		}
 	}
 

@@ -751,6 +751,21 @@ public final class ModRuntime implements AutoCloseable {
 		}
 	}
 
+	public boolean shouldHoldResultScreen(MusicResult result, long elapsedMs) {
+		if (!hasEnabledMods) return false;
+		boolean held = false;
+		for (BoundListener b : listeners) {
+			try {
+				if (b.listener().holdResultScreen(result, elapsedMs)) {
+					held = true;
+				}
+			} catch (Throwable t) {
+				LOG.warning("Mod holdResult error (" + b.modId() + "): " + t);
+			}
+		}
+		return held;
+	}
+
 	public boolean dispatchResultInput(MusicResult result, boolean confirmPressed, boolean cancelPressed) {
 		if (!hasEnabledMods) return false;
 		for (BoundListener b : listeners) {

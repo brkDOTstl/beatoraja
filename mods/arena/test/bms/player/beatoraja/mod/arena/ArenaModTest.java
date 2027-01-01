@@ -431,17 +431,22 @@ public final class ArenaModTest {
 		};
 	}
 
-	private static List<ArenaModels.ArenaCandidate> sampleCandidatesWithSongData() {
+	private static List<ArenaModels.ArenaCandidate> sampleCandidatesWithSongData() throws Exception {
 		final List<ArenaModels.ArenaCandidate> out = new ArrayList<>();
 		final String[] shas = {SHA_1, SHA_2, SHA_3, SHA_4};
+		final Path tmpDir = Files.createTempDirectory("arena-sample-cands-");
+		tmpDir.toFile().deleteOnExit();
 		for (int i = 0; i < 4; i++) {
+			final Path chartPath = tmpDir.resolve("track_" + (i + 1) + ".bms");
+			Files.writeString(chartPath, "#TITLE Track " + (i + 1) + "\n#00111:01\n", StandardCharsets.UTF_8);
+			chartPath.toFile().deleteOnExit();
 			final SongData sd = new SongData();
 			sd.setTitle("Track " + (i + 1));
 			sd.setSha256(shas[i]);
 			sd.setMode(7);
 			sd.setLevel(12);
 			sd.setNotes(2000);
-			sd.setPath("track_" + (i + 1) + ".bms");
+			sd.setPath(chartPath.toAbsolutePath().toString());
 			out.add(new ArenaModels.ArenaCandidate(
 					new ArenaChartIdentity(shas[i], ""), "Track " + (i + 1), "", "Artist", 7, 12, 2000, 170, 170, "sl10", i, null, sd));
 		}
@@ -1036,6 +1041,357 @@ public final class ArenaModTest {
 		assertEq(1, startPlayCount.get(), "onStartPlay fired exactly once at startAt");
 		startAtSession.tick();
 		assertEq(1, startPlayCount.get(), "Subsequent ticks never duplicate onStartPlay");
+
+		// 8) End-to-end REAL ArenaMod.onHostTick() + RiceIrArenaTransport + onDecideInput (#delivery #1525):
+		//    Proves TITLE_WAIT dispatches LOADED + ready without 10s hang, and PLAYING with future startAt
+		//    releases via ArenaMod.onHostTick() with ZERO additional WS/HTTP frames once startAt arrives!
+		final Path tmpDir = Files.createTempDirectory("arena-online-start-");
+		final Path chartFile = tmpDir.resolve("sync99.bms");
+		final byte[] chartBytes = "#TITLE Sync99\n#00111:01\n".getBytes(StandardCharsets.UTF_8);
+		Files.write(chartFile, chartBytes);
+		final byte[] realDigest = java.security.MessageDigest.getInstance("SHA-256").digest(chartBytes);
+		final StringBuilder realHex = new StringBuilder(64);
+		for (byte b : realDigest) realHex.append(String.format("%02x", b & 0xFF));
+		final String realSha = realHex.toString();
+		final SongData realSong = makeSong("Sync99", realSha, "", 7, 12, 2000, chartFile);
+		final bms.player.beatoraja.song.SongDatabaseAccessor realSongDb =
+				(bms.player.beatoraja.song.SongDatabaseAccessor) java.lang.reflect.Proxy.newProxyInstance(
+						bms.player.beatoraja.song.SongDatabaseAccessor.class.getClassLoader(),
+						new Class<?>[]{bms.player.beatoraja.song.SongDatabaseAccessor.class},
+						(proxy, method, args) -> "getSongDatas".equals(method.getName()) ? new SongData[]{realSong} : null);
+
+		final AtomicInteger loadStatePosts = new AtomicInteger(0);
+		final AtomicInteger readyPosts = new AtomicInteger(0);
+		final AtomicReference<String> lastLoadStateBody = new AtomicReference<>("");
+		final AtomicInteger decideLaunches = new AtomicInteger(0);
+		final AtomicInteger playLaunches = new AtomicInteger(0);
+		final HttpServer syncServer = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+		final String trackJson = "[{\"stageIndex\":1,\"pickedBy\":\"buranka\",\"revealed\":true,\"chart\":{\"sha256\":\""
+				+ realSha + "\",\"title\":\"Sync99\",\"level\":12,\"totalNotes\":2000}}]";
+		syncServer.createContext("/api/arena/rooms/sync99/join", ex -> {
+			final String body = "{\"selfHandle\":\"buranka\",\"state\":{\"code\":\"sync99\",\"name\":\"Sync99\",\"mode\":\"4P_SCORE\",\"diffRange\":\"ALL\",\"phase\":\"TITLE_WAIT\",\"roomRevision\":1,\"matchSeq\":1,\"matchId\":\"m99\",\"stageId\":\"m99s1\",\"stageIndex\":1,\"trackIndex\":1,\"totalTracks\":4,\"commonChartCount\":1,\"readyDeadlineAt\":"
+					+ (System.currentTimeMillis() + 5000L) + ",\"tracks\":" + trackJson
+					+ ",\"players\":[{\"handle\":\"buranka\",\"displayName\":\"BURANKA\",\"seatIndex\":0,\"isBot\":false,\"ready\":false,\"loadState\":\"IDLE\",\"libraryCount\":1,\"pickLocked\":true}],\"stageResults\":[],\"standings\":[]}}";
+			final byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
+			ex.getResponseHeaders().add("Content-Type", "application/json");
+			ex.sendResponseHeaders(200, bytes.length);
+			try (OutputStream os = ex.getResponseBody()) { os.write(bytes); }
+		});
+		syncServer.createContext("/api/arena/rooms/sync99/library", ex -> {
+			final byte[] bytes = ("{\"commonChartCount\":1,\"commonHashes\":[\"" + realSha + "\"]}").getBytes(StandardCharsets.UTF_8);
+			ex.getResponseHeaders().add("Content-Type", "application/json");
+			ex.sendResponseHeaders(200, bytes.length);
+			try (OutputStream os = ex.getResponseBody()) { os.write(bytes); }
+		});
+		syncServer.createContext("/api/arena/rooms/sync99/load-state", ex -> {
+			final String reqBody = new String(ex.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
+			lastLoadStateBody.set(reqBody);
+			loadStatePosts.incrementAndGet();
+			final String body = "{\"state\":{\"code\":\"sync99\",\"name\":\"Sync99\",\"mode\":\"4P_SCORE\",\"diffRange\":\"ALL\",\"phase\":\"TITLE_WAIT\",\"roomRevision\":2,\"matchSeq\":1,\"matchId\":\"m99\",\"stageId\":\"m99s1\",\"stageIndex\":1,\"trackIndex\":1,\"totalTracks\":4,\"commonChartCount\":1,\"readyDeadlineAt\":"
+					+ (System.currentTimeMillis() + 5000L) + ",\"tracks\":" + trackJson
+					+ ",\"players\":[{\"handle\":\"buranka\",\"displayName\":\"BURANKA\",\"seatIndex\":0,\"isBot\":false,\"ready\":false,\"loadState\":\"LOADED\",\"libraryCount\":1,\"pickLocked\":true}],\"stageResults\":[],\"standings\":[]}}";
+			final byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
+			ex.getResponseHeaders().add("Content-Type", "application/json");
+			ex.sendResponseHeaders(200, bytes.length);
+			try (OutputStream os = ex.getResponseBody()) { os.write(bytes); }
+		});
+		syncServer.createContext("/api/arena/rooms/sync99/ready", ex -> {
+			readyPosts.incrementAndGet();
+			// Server broadcasts PLAYING with startAt 180ms in the future; NO further WS frames will be sent!
+			final long futureStartAt = System.currentTimeMillis() + 180L;
+			final String body = "{\"state\":{\"code\":\"sync99\",\"name\":\"Sync99\",\"mode\":\"4P_SCORE\",\"diffRange\":\"ALL\",\"phase\":\"PLAYING\",\"roomRevision\":3,\"matchSeq\":1,\"matchId\":\"m99\",\"stageId\":\"m99s1\",\"stageIndex\":1,\"trackIndex\":1,\"totalTracks\":4,\"commonChartCount\":1,\"startAt\":"
+					+ futureStartAt + ",\"tracks\":" + trackJson
+					+ ",\"players\":[{\"handle\":\"buranka\",\"displayName\":\"BURANKA\",\"seatIndex\":0,\"isBot\":false,\"ready\":true,\"loadState\":\"LOADED\",\"libraryCount\":1,\"pickLocked\":true}],\"stageResults\":[],\"standings\":[]}}";
+			final byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
+			ex.getResponseHeaders().add("Content-Type", "application/json");
+			ex.sendResponseHeaders(200, bytes.length);
+			try (OutputStream os = ex.getResponseBody()) { os.write(bytes); }
+		});
+		syncServer.createContext("/api/arena/rooms/sync99/leave", ex -> {
+			final byte[] bytes = "{\"ok\":true}".getBytes(StandardCharsets.UTF_8);
+			ex.getResponseHeaders().add("Content-Type", "application/json");
+			ex.sendResponseHeaders(200, bytes.length);
+			try (OutputStream os = ex.getResponseBody()) { os.write(bytes); }
+		});
+		syncServer.start();
+		try {
+			final bms.player.beatoraja.mod.ModHostContext syncHost = new bms.player.beatoraja.mod.ModHostContext() {
+				@Override public bms.player.beatoraja.menu.ModMenuRegistry getModMenuRegistry() { return new bms.player.beatoraja.menu.ModMenuRegistry(); }
+				@Override public bms.player.beatoraja.MainState.MainStateType getCurrentStateType() { return bms.player.beatoraja.MainState.MainStateType.MUSICSELECT; }
+				@Override public bms.player.beatoraja.MainState getCurrentState() { return null; }
+				@Override public bms.player.beatoraja.PlayerConfig getPlayerConfig() { return new bms.player.beatoraja.PlayerConfig(); }
+				@Override public bms.player.beatoraja.song.SongDatabaseAccessor getSongDatabase() { return realSongDb; }
+				@Override public bms.player.beatoraja.PlayDataAccessor getPlayDataAccessor() { return null; }
+				@Override public bms.player.beatoraja.TableData[] getLoadedTables() { return new bms.player.beatoraja.TableData[0]; }
+				@Override public bms.player.beatoraja.MainController.IRStatus[] getIrStatuses() { return new bms.player.beatoraja.MainController.IRStatus[0]; }
+				@Override public bms.player.beatoraja.mod.ModSingleSongIrGate getSingleSongIrGate() { return new bms.player.beatoraja.mod.ModSingleSongIrGate(); }
+				@Override public void closeInGameMenu() {}
+				@Override public void requestStateChange(bms.player.beatoraja.MainState.MainStateType target) {}
+				@Override public void showMessage(String text, com.badlogic.gdx.graphics.Color color, int durationMs) {}
+				@Override public boolean enterSelectBarSession(String modId, String parentTitle, bms.player.beatoraja.select.bar.Bar[] bars, int selectedIndex, bms.player.beatoraja.mod.ModSelectBarHandler handler) { return true; }
+				@Override public boolean updateSelectBars(String modId, String parentTitle, bms.player.beatoraja.select.bar.Bar[] bars, int selectedIndex) { return true; }
+				@Override public boolean exitSelectBarSession(String modId) { return true; }
+				@Override public boolean isSelectBarSessionActive(String modId) { return false; }
+				@Override public boolean launchIsolatedPlay(SongData song, bms.player.beatoraja.mod.ModPlayIsolationPolicy policy, boolean showDecide) {
+					if (showDecide) decideLaunches.incrementAndGet();
+					else playLaunches.incrementAndGet();
+					return true;
+				}
+				@Override public void setActivePlayIsolationPolicy(bms.player.beatoraja.mod.ModPlayIsolationPolicy policy) {}
+				@Override public void clearPlayIsolationPolicy(String ownerModId) {}
+				@Override public void addLifecycleListener(String modId, bms.player.beatoraja.mod.ModLifecycleListener listener) {}
+				@Override public void removeLifecycleListener(String modId) {}
+				@Override public void postToRenderThread(String modId, Runnable task) { task.run(); }
+			};
+			final ArenaMod mod = new ArenaMod();
+			mod.onLoad(syncHost);
+			mod.onEnable(syncHost);
+			mod.configureOnlineEndpoint("http://127.0.0.1:" + syncServer.getAddress().getPort(), "tok", "buranka");
+			assertTrue(mod.openHub(), "Opened Arena Hub");
+			mod.onConfirm(bms.player.beatoraja.mod.ModSelectBarHandler.ModActionBar.action("join_code", "Join", "sync99"));
+
+			// Wait for join -> TITLE_WAIT -> MusicDecide launched, WITHOUT prematurely sending LOADED (#1534/#1535)!
+			final long joinWaitEnd = System.currentTimeMillis() + 5000L;
+			while (decideLaunches.get() < 1 && System.currentTimeMillis() < joinWaitEnd) {
+				Thread.sleep(15L);
+			}
+			Thread.sleep(60L);
+			assertEq(1, decideLaunches.get(), "MusicDecide launched on TITLE_WAIT");
+			assertEq(0, loadStatePosts.get(), "TITLE_WAIT preserves 10s prep window without premature LOADED (#1534)");
+			assertTrue(mod.holdDecideScreen(null, 0L), "MusicDecide held during TITLE_WAIT");
+			assertEq(0, playLaunches.get(), "Play NOT launched yet during TITLE_WAIT");
+
+			// Press confirm on MusicDecide -> sends /load-state(LOADED) + /ready -> server replies PLAYING + future startAt!
+			assertTrue(mod.onDecideInput(null, true, false), "onDecideInput handled confirm");
+			final long readyWaitEnd = System.currentTimeMillis() + 5000L;
+			while ((loadStatePosts.get() < 1 || readyPosts.get() < 1 || mod.getSession().getPhase() != ArenaPhase.PLAY)
+					&& System.currentTimeMillis() < readyWaitEnd) {
+				Thread.sleep(15L);
+			}
+			assertEq(1, loadStatePosts.get(), "Decide confirm reported LOADED once after host Decide launch (#1525/#1534)");
+			assertTrue(lastLoadStateBody.get().contains("\"LOADED\""), "POST /load-state payload carried LOADED");
+			assertEq(1, readyPosts.get(), "POST /ready sent once on Decide confirm");
+			assertTrue(mod.holdDecideScreen(null, 50L), "MusicDecide STILL held immediately after PLAYING while clock < startAt (#1525)");
+			assertEq(0, playLaunches.get(), "Play NOT launched before startAt");
+
+			// Drive ONLY real ArenaMod.onHostTick() with ZERO extra server broadcasts -> MUST release after startAt!
+			final long tickEnd = System.currentTimeMillis() + 2000L;
+			while (playLaunches.get() == 0 && System.currentTimeMillis() < tickEnd) {
+				mod.onHostTick();
+				Thread.sleep(20L);
+			}
+			assertEq(1, playLaunches.get(), "Real ArenaMod.onHostTick() released startAt barrier and launched PLAY once (#1525)");
+			assertTrue(!mod.holdDecideScreen(null, 500L), "MusicDecide released after startAt");
+			mod.onHostTick();
+			assertEq(1, playLaunches.get(), "Subsequent onHostTick() calls never double-launch PLAY");
+
+			// #delivery #1530 ResultHold: while phase == PLAY (local finished early, waiting for server settlement),
+			// holdResultScreen MUST stay true, confirm input MUST be consumed (true), and onDisable() releases hold!
+			assertTrue(mod.holdResultScreen(null, 3001L), "Result screen held during PLAY while waiting for server settlement (#1530)");
+			assertTrue(mod.onResultInput(null, true, false), "Confirm on Result during PLAY consumed instead of falling through (#1530)");
+			mod.onDisable();
+			assertTrue(!mod.holdResultScreen(null, 3001L), "Disabling mod immediately releases holdResultScreen (#1530)");
+			mod.onUnload();
+
+			// 9) #delivery #1527 LostChart guards:
+			//    (a) Missing local SHA (metadata-only candidate with songData==null) reports LOAD_FAILED (NEVER LOADED),
+			//        never launches Decide/Play, and blocks onDecideInput setReady(true)!
+			//    (b) Server already marking local seat LOAD_FAILED prevents subsequent PLAYING from reporting LOADED
+			//        or launching Decide/Play, while next stage recovers cleanly when owned locally!
+			final AtomicInteger lostLoadedPosts = new AtomicInteger(0);
+			final AtomicInteger lostFailedPosts = new AtomicInteger(0);
+			final AtomicInteger lostReadyPosts = new AtomicInteger(0);
+			final AtomicInteger lostDecideLaunches = new AtomicInteger(0);
+			final AtomicInteger lostPlayLaunches = new AtomicInteger(0);
+			final String missingSha = "f".repeat(64);
+			final HttpServer lostServer = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+			lostServer.createContext("/api/arena/rooms/lost01/join", ex -> {
+				final String body = "{\"selfHandle\":\"buranka\",\"state\":{\"code\":\"lost01\",\"name\":\"Lost01\",\"mode\":\"4P_SCORE\",\"diffRange\":\"ALL\",\"phase\":\"TITLE_WAIT\",\"roomRevision\":1,\"matchSeq\":1,\"matchId\":\"mL\",\"stageId\":\"mLs1\",\"stageIndex\":1,\"trackIndex\":1,\"totalTracks\":4,\"commonChartCount\":0,\"tracks\":[{\"stageIndex\":1,\"pickedBy\":\"p2\",\"revealed\":true,\"chart\":{\"sha256\":\""
+						+ missingSha + "\",\"title\":\"MissingChart\",\"level\":12,\"totalNotes\":1800}}],\"players\":[{\"handle\":\"buranka\",\"displayName\":\"BURANKA\",\"seatIndex\":0,\"isBot\":false,\"ready\":false,\"loadState\":\"IDLE\",\"libraryCount\":1,\"pickLocked\":true}],\"stageResults\":[],\"standings\":[]}}";
+				final byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
+				ex.getResponseHeaders().add("Content-Type", "application/json");
+				ex.sendResponseHeaders(200, bytes.length);
+				try (OutputStream os = ex.getResponseBody()) { os.write(bytes); }
+			});
+			lostServer.createContext("/api/arena/rooms/lost01/library", ex -> {
+				final byte[] bytes = "{\"commonChartCount\":0,\"commonHashes\":[]}".getBytes(StandardCharsets.UTF_8);
+				ex.getResponseHeaders().add("Content-Type", "application/json");
+				ex.sendResponseHeaders(200, bytes.length);
+				try (OutputStream os = ex.getResponseBody()) { os.write(bytes); }
+			});
+			lostServer.createContext("/api/arena/rooms/lost01/load-state", ex -> {
+				final String rb = new String(ex.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
+				if (rb.contains("\"LOADED\"")) lostLoadedPosts.incrementAndGet();
+				if (rb.contains("\"LOAD_FAILED\"")) lostFailedPosts.incrementAndGet();
+				final String body = "{\"state\":{\"code\":\"lost01\",\"name\":\"Lost01\",\"mode\":\"4P_SCORE\",\"diffRange\":\"ALL\",\"phase\":\"PLAYING\",\"roomRevision\":2,\"matchSeq\":1,\"matchId\":\"mL\",\"stageId\":\"mLs1\",\"stageIndex\":1,\"trackIndex\":1,\"totalTracks\":4,\"commonChartCount\":0,\"startAt\":"
+						+ (System.currentTimeMillis() - 10L) + ",\"tracks\":[{\"stageIndex\":1,\"pickedBy\":\"p2\",\"revealed\":true,\"chart\":{\"sha256\":\""
+						+ missingSha + "\",\"title\":\"MissingChart\",\"level\":12,\"totalNotes\":1800}}],\"players\":[{\"handle\":\"buranka\",\"displayName\":\"BURANKA\",\"seatIndex\":0,\"isBot\":false,\"ready\":false,\"loadState\":\"LOAD_FAILED\",\"libraryCount\":1,\"pickLocked\":true}],\"stageResults\":[],\"standings\":[]}}";
+				final byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
+				ex.getResponseHeaders().add("Content-Type", "application/json");
+				ex.sendResponseHeaders(200, bytes.length);
+				try (OutputStream os = ex.getResponseBody()) { os.write(bytes); }
+			});
+			lostServer.createContext("/api/arena/rooms/lost01/ready", ex -> {
+				lostReadyPosts.incrementAndGet();
+				final byte[] bytes = "{\"ok\":true}".getBytes(StandardCharsets.UTF_8);
+				ex.getResponseHeaders().add("Content-Type", "application/json");
+				ex.sendResponseHeaders(200, bytes.length);
+				try (OutputStream os = ex.getResponseBody()) { os.write(bytes); }
+			});
+			lostServer.createContext("/api/arena/rooms/lost01/leave", ex -> {
+				final byte[] bytes = "{\"ok\":true}".getBytes(StandardCharsets.UTF_8);
+				ex.getResponseHeaders().add("Content-Type", "application/json");
+				ex.sendResponseHeaders(200, bytes.length);
+				try (OutputStream os = ex.getResponseBody()) { os.write(bytes); }
+			});
+			lostServer.start();
+			try {
+				final bms.player.beatoraja.mod.ModHostContext lostHost = new bms.player.beatoraja.mod.ModHostContext() {
+					@Override public bms.player.beatoraja.menu.ModMenuRegistry getModMenuRegistry() { return new bms.player.beatoraja.menu.ModMenuRegistry(); }
+					@Override public bms.player.beatoraja.MainState.MainStateType getCurrentStateType() { return bms.player.beatoraja.MainState.MainStateType.MUSICSELECT; }
+					@Override public bms.player.beatoraja.MainState getCurrentState() { return null; }
+					@Override public bms.player.beatoraja.PlayerConfig getPlayerConfig() { return new bms.player.beatoraja.PlayerConfig(); }
+					@Override public bms.player.beatoraja.song.SongDatabaseAccessor getSongDatabase() { return realSongDb; }
+					@Override public bms.player.beatoraja.PlayDataAccessor getPlayDataAccessor() { return null; }
+					@Override public bms.player.beatoraja.TableData[] getLoadedTables() { return new bms.player.beatoraja.TableData[0]; }
+					@Override public bms.player.beatoraja.MainController.IRStatus[] getIrStatuses() { return new bms.player.beatoraja.MainController.IRStatus[0]; }
+					@Override public bms.player.beatoraja.mod.ModSingleSongIrGate getSingleSongIrGate() { return new bms.player.beatoraja.mod.ModSingleSongIrGate(); }
+					@Override public void closeInGameMenu() {}
+					@Override public void requestStateChange(bms.player.beatoraja.MainState.MainStateType target) {}
+					@Override public void showMessage(String text, com.badlogic.gdx.graphics.Color color, int durationMs) {}
+					@Override public boolean enterSelectBarSession(String modId, String parentTitle, bms.player.beatoraja.select.bar.Bar[] bars, int selectedIndex, bms.player.beatoraja.mod.ModSelectBarHandler handler) { return true; }
+					@Override public boolean updateSelectBars(String modId, String parentTitle, bms.player.beatoraja.select.bar.Bar[] bars, int selectedIndex) { return true; }
+					@Override public boolean exitSelectBarSession(String modId) { return true; }
+					@Override public boolean isSelectBarSessionActive(String modId) { return false; }
+					@Override public boolean launchIsolatedPlay(SongData song, bms.player.beatoraja.mod.ModPlayIsolationPolicy policy, boolean showDecide) {
+						if (showDecide) lostDecideLaunches.incrementAndGet();
+						else lostPlayLaunches.incrementAndGet();
+						return true;
+					}
+					@Override public void setActivePlayIsolationPolicy(bms.player.beatoraja.mod.ModPlayIsolationPolicy policy) {}
+					@Override public void clearPlayIsolationPolicy(String ownerModId) {}
+					@Override public void addLifecycleListener(String modId, bms.player.beatoraja.mod.ModLifecycleListener listener) {}
+					@Override public void removeLifecycleListener(String modId) {}
+					@Override public void postToRenderThread(String modId, Runnable task) { task.run(); }
+				};
+				final ArenaMod lostMod = new ArenaMod();
+				lostMod.onLoad(lostHost);
+				lostMod.onEnable(lostHost);
+				lostMod.configureOnlineEndpoint("http://127.0.0.1:" + lostServer.getAddress().getPort(), "tok", "buranka");
+				assertTrue(lostMod.openHub(), "Opened Arena Hub for lost01");
+				lostMod.onConfirm(bms.player.beatoraja.mod.ModSelectBarHandler.ModActionBar.action("join_code", "Join", "lost01"));
+
+				final long lostEnd = System.currentTimeMillis() + 5000L;
+				while (lostFailedPosts.get() < 1 && System.currentTimeMillis() < lostEnd) {
+					Thread.sleep(15L);
+				}
+				Thread.sleep(120L); // Allow PLAYING response from /load-state to settle
+				lostMod.onDecideInput(null, true, false);
+				lostMod.onHostTick();
+				assertEq(1, lostFailedPosts.get(), "Missing local SHA reported LOAD_FAILED once (#1527)");
+				assertEq(0, lostLoadedPosts.get(), "Missing local SHA & server LOAD_FAILED NEVER reported LOADED (#1527)");
+				assertEq(0, lostReadyPosts.get(), "Terminal LOAD_FAILED seat NEVER sends setReady(true) (#1527)");
+				assertEq(0, lostDecideLaunches.get(), "Terminal LOAD_FAILED seat NEVER launches MusicDecide (#1527)");
+				assertEq(0, lostPlayLaunches.get(), "Terminal LOAD_FAILED seat NEVER launches BMSPlayer (#1527)");
+				assertTrue(!lostMod.holdDecideScreen(null, 0L), "Terminal LOAD_FAILED seat does NOT hold Decide screen (#1527)");
+
+				// Now server moves to stage 2 with locally-owned chart realSha -> launches Decide, then confirm reports LOADED!
+				final ArenaModels.ArenaCandidate ownedCand = lostMod.getSession().getRawLocalPool().findBySha256(realSha);
+				lostMod.getSession().applyRemoteRoomState(
+						3L, "lost01", "Lost01", ArenaMode.SCORE_4P, "ALL", ArenaPhase.WAIT, 1L, "mL", "mLs2", 2, 4,
+						List.of(new ArenaModels.ArenaSeat(0, "buranka", "BURANKA", true, false, 1.0, false, true, ArenaSeatPlayState.IDLE, 0, 0, 0, ArenaModels.ArenaLiveTelemetry.EMPTY)),
+						List.of(new ArenaModels.ArenaStageTrack(1, 0, null), new ArenaModels.ArenaStageTrack(2, 0, ownedCand)),
+						List.of(), 0L, 0L, List.of(realSha), 1, false);
+				final long recDecideEnd = System.currentTimeMillis() + 5000L;
+				while (lostDecideLaunches.get() < 1 && System.currentTimeMillis() < recDecideEnd) {
+					Thread.sleep(15L);
+				}
+				assertEq(1, lostDecideLaunches.get(), "Stage 2 with locally owned chart launches MusicDecide normally");
+				assertEq(0, lostLoadedPosts.get(), "Stage 2 waits for user confirm before reporting LOADED (#1534)");
+				assertTrue(lostMod.onDecideInput(null, true, false), "Stage 2 Decide confirm accepted");
+				final long recEnd = System.currentTimeMillis() + 5000L;
+				while (lostLoadedPosts.get() < 1 && System.currentTimeMillis() < recEnd) {
+					Thread.sleep(15L);
+				}
+				assertEq(1, lostLoadedPosts.get(), "Stage 2 with locally owned chart reports LOADED on confirm (#1527/#1534)");
+				lostMod.onUnload();
+			} finally {
+				lostServer.stop(0);
+			}
+
+			// 10) #delivery #1533 Late REST replies held across leaveRoom()/rejoin/newroom/close MUST NEVER
+			//     reactivate oldroom or overwrite newroom/same-code rejoin!
+			final java.util.concurrent.CountDownLatch holdReply = new java.util.concurrent.CountDownLatch(1);
+			final java.util.concurrent.CountDownLatch arrivedAtServer = new java.util.concurrent.CountDownLatch(3);
+			final HttpServer lateServer = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+			lateServer.setExecutor(java.util.concurrent.Executors.newCachedThreadPool());
+			lateServer.createContext("/api/arena/rooms/oldroom/join", ex -> {
+				final byte[] b = ("{\"selfHandle\":\"buranka\",\"state\":" + mockRoomStateJson("oldroom", 1, 1, "m1", "m1s1", 1, "LOBBY", "IDLE") + "}").getBytes(StandardCharsets.UTF_8);
+				ex.getResponseHeaders().add("Content-Type", "application/json");
+				ex.sendResponseHeaders(200, b.length);
+				try (OutputStream os = ex.getResponseBody()) { os.write(b); }
+			});
+			lateServer.createContext("/api/arena/rooms/oldroom/leave", ex -> {
+				final byte[] b = "{\"ok\":true}".getBytes(StandardCharsets.UTF_8);
+				ex.getResponseHeaders().add("Content-Type", "application/json");
+				ex.sendResponseHeaders(200, b.length);
+				try (OutputStream os = ex.getResponseBody()) { os.write(b); }
+			});
+			for (String ep : new String[]{"ready", "load-state", "advance"}) {
+				lateServer.createContext("/api/arena/rooms/oldroom/" + ep, ex -> {
+					arrivedAtServer.countDown();
+					try { holdReply.await(5, TimeUnit.SECONDS); } catch (InterruptedException ignored) {}
+					final byte[] b = ("{\"state\":" + mockRoomStateJson("oldroom", 99, 1, "m1", "m1s1", 1, "PLAYING", "LOADED") + "}").getBytes(StandardCharsets.UTF_8);
+					ex.getResponseHeaders().add("Content-Type", "application/json");
+					ex.sendResponseHeaders(200, b.length);
+					try (OutputStream os = ex.getResponseBody()) { os.write(b); }
+				});
+			}
+			lateServer.createContext("/api/arena/rooms/newroom/join", ex -> {
+				final byte[] b = ("{\"selfHandle\":\"buranka\",\"state\":" + mockRoomStateJson("newroom", 1, 1, "m2", "m2s1", 0, "LOBBY", "IDLE") + "}").getBytes(StandardCharsets.UTF_8);
+				ex.getResponseHeaders().add("Content-Type", "application/json");
+				ex.sendResponseHeaders(200, b.length);
+				try (OutputStream os = ex.getResponseBody()) { os.write(b); }
+			});
+			lateServer.start();
+			try {
+				final String lateBase = "http://127.0.0.1:" + lateServer.getAddress().getPort();
+				final ArenaSession lateSession = new ArenaSession();
+				final RiceIrArenaTransport oldTr = new RiceIrArenaTransport(lateSession, lateBase, "tok", "buranka");
+				oldTr.joinRoom("oldroom", abPool).get(5, TimeUnit.SECONDS);
+				assertEq("oldroom", lateSession.getRoomCode(), "Joined oldroom");
+
+				// Fire ready, load-state, advance concurrently while server holds all 3 responses!
+				final var fReady = oldTr.setReady(true);
+				final var fLoad = oldTr.reportLoadState(ArenaSeatPlayState.LOADED);
+				final var fAdv = oldTr.advanceStage();
+				assertTrue(arrivedAtServer.await(5, TimeUnit.SECONDS), "All 3 in-flight REST calls reached server");
+
+				// Now leave oldroom BEFORE any of the 3 responses return!
+				oldTr.leaveRoom().get(5, TimeUnit.SECONDS);
+				assertTrue(!lateSession.isActive(), "Session inactive after leaveRoom()");
+
+				// Release all 3 late responses -> MUST NOT reactivate oldroom!
+				holdReply.countDown();
+				java.util.concurrent.CompletableFuture.allOf(fReady, fLoad, fAdv).get(5, TimeUnit.SECONDS);
+				assertTrue(!lateSession.isActive(), "Late ready/load-state/advance replies after leaveRoom NEVER reactivate oldroom (#1533)");
+				assertEq("", lateSession.getRoomCode(), "roomCode stays cleared after late replies");
+
+				// Also verify joining newroom after leaving oldroom is untouched by late oldTr close/replies!
+				final RiceIrArenaTransport newTr = new RiceIrArenaTransport(lateSession, lateBase, "tok", "buranka");
+				newTr.joinRoom("newroom", abPool).get(5, TimeUnit.SECONDS);
+				oldTr.close();
+				assertTrue(lateSession.isActive() && "newroom".equals(lateSession.getRoomCode()),
+						"Joining newroom stays intact after closing old transport (#1533)");
+				newTr.close();
+			} finally {
+				lateServer.stop(0);
+			}
+		} finally {
+			syncServer.stop(0);
+			Files.deleteIfExists(chartFile);
+			Files.deleteIfExists(tmpDir);
+		}
 	}
 
 	private static String probeStateJson(int rev, String phase, String common, String load) {

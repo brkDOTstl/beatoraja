@@ -1502,7 +1502,7 @@ public class BMSPlayer extends MainState {
 				notifyObsPlayEnd();
 				stopJudging();
 				keysound.stopBGPlay();
-				if (!playIsolationPolicy.disablesQuickRestart()
+				if (!getModPlayIsolationPolicy().disablesQuickRestart()
 						&& (input.startPressed() ^ input.isSelectPressed()) && resource.getCourseBMSModels() == null
 						&& autoplay.mode == BMSPlayerMode.Mode.PLAY) {
 					if (main != null && main.getAudioProcessor() != null) {
@@ -1937,7 +1937,7 @@ public class BMSPlayer extends MainState {
 		candidate.setEditableNoteProperties(storedProps);
 		activeSkinKey = SettingsResolver.skinPathFor(profile, type, side);
 		long persistMs = 0L;
-		if (!playIsolationPolicy.isolatesConfigWriteback()
+		if (!getModPlayIsolationPolicy().isolatesConfigWriteback()
 				&& resource.getConfig() != null && !PreviewGuard.blocks("player config write")) {
 			final long persistStartNs = System.nanoTime();
 			final boolean persisted = PlayerConfig.writeWithResult(resource.getConfig().getPlayerpath(), profile);
@@ -2169,7 +2169,7 @@ public class BMSPlayer extends MainState {
 			}
 			default -> { }
 		}
-		if (main != null && !playIsolationPolicy.isolatesConfigWriteback()) {
+		if (main != null && !getModPlayIsolationPolicy().isolatesConfigWriteback()) {
 			main.getHotkeyMenuController().saveHotkeyChange();
 		}
 		return true;
@@ -2321,7 +2321,7 @@ public class BMSPlayer extends MainState {
 	}
 
 	public boolean canRestartFromInGameMenu() {
-		if (playIsolationPolicy.disablesQuickRestart()) {
+		if (getModPlayIsolationPolicy().disablesQuickRestart()) {
 			return false;
 		}
 		if (resource == null || resource.getCourseBMSModels() != null || resource.getPlayMode() == null) {
@@ -2461,7 +2461,7 @@ public class BMSPlayer extends MainState {
 	}
 
 	private void saveConfig() {
-		if (playIsolationPolicy.isolatesConfigWriteback()) {
+		if (getModPlayIsolationPolicy().isolatesConfigWriteback()) {
 			return;
 		}
 		// 曲の終わり(完奏・途中終了・リトライ・練習)はすべてここを通る / Every end of a song comes here
@@ -2471,7 +2471,7 @@ public class BMSPlayer extends MainState {
 	}
 
 	void saveConfig(int player) {
-		if (playIsolationPolicy.isolatesConfigWriteback()) {
+		if (getModPlayIsolationPolicy().isolatesConfigWriteback()) {
 			return;
 		}
 		final LaneRenderer lanerender = getLanerender(player);
@@ -2665,7 +2665,7 @@ public class BMSPlayer extends MainState {
 	private void stopJudging() {
 		if (keyinput == null) return;
 		var results = keyinput.stopJudge(state == STATE_FINISHED);
-		if (!playIsolationPolicy.isolatesKeyPressStats()) {
+		if (!getModPlayIsolationPolicy().isolatesKeyPressStats()) {
 			saveKeyPressStats();
 		}
 		if (results.isEmpty()) return;
@@ -2693,7 +2693,7 @@ public class BMSPlayer extends MainState {
 					display.add(new PlayerResource.AlternateResultScore(rule.id(), rule.displayName(),
 							score, previous, secondary.gaugeHistory(), secondary.outcome() == SecondaryJudgingGroup.Outcome.FINISHED));
 				}
-				if (!playIsolationPolicy.isolatesLocalScoreDb()
+				if (!getModPlayIsolationPolicy().isolatesLocalScoreDb()
 						&& rule != SecondaryScoringRule.BEATORAJA && resource.getPlayProvenance().localScoreEligible()) {
 					data.writeRuleAttempt(rule, attempt, eligibility.updateScore());
 				}
@@ -2730,7 +2730,7 @@ public class BMSPlayer extends MainState {
 		final boolean alive = gg == null || !gg.isFailed();
 		final String gaugeType = resolveGaugeLabel(gg, alive);
 		main.getModRuntime().dispatchPlayTelemetry(this, new ModLifecycleListener.PlayTelemetrySnapshot(
-				playIsolationPolicy.attemptKey(),
+				getModPlayIsolationPolicy().attemptKey(),
 				ex, judged, totalNotes, bp, jm.getCombo(), gaugeType, gaugePct, alive, false));
 	}
 
@@ -2743,9 +2743,10 @@ public class BMSPlayer extends MainState {
 			return false;
 		}
 		modCompletionNotified = true;
+		final ModPlayIsolationPolicy activeIso = getModPlayIsolationPolicy();
 		if (main != null) {
 			main.recordPlayOutcomeSummary(new MainController.ModPlayOutcomeSummary(
-					playIsolationPolicy.attemptKey(), outcome, !judgingFailed, completed));
+					activeIso.attemptKey(), outcome, !judgingFailed, completed));
 		}
 		if (main == null || main.getModRuntime() == null || !main.getModRuntime().hasEnabledMods()) {
 			return false;
@@ -2766,7 +2767,7 @@ public class BMSPlayer extends MainState {
 		}
 		final int totalNotes = model != null ? model.getTotalNotes() : 0;
 		return main.getModRuntime().dispatchPlayCompleted(this, new ModLifecycleListener.PlayCompletionEvent(
-				playIsolationPolicy, outcome, scoreData, ex, bp, totalNotes, gaugeType, alive, completed));
+				activeIso, outcome, scoreData, ex, bp, totalNotes, gaugeType, alive, completed));
 	}
 
 	private static String resolveGaugeLabel(AbstractGrooveGauge gg, boolean alive) {

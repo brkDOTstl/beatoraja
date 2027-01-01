@@ -89,7 +89,8 @@ public final class HostModPlayIsolationIntegrationTest {
 		testRealBmsPlayerKeyPressStatsQuickRestartAndAutoTimingIsolation();
 		testRealBarManagerAndMusicSelectorRoundTripSession();
 		testRealBarManagerDirectoryTreeFilterMode();
-		System.out.println("HostModPlayIsolationIntegrationTest PASS (all 5 real-engine groups green)");
+		testRealMusicResultHoldScreenAndShortSceneTimeout();
+		System.out.println("HostModPlayIsolationIntegrationTest PASS (all 6 real-engine groups green)");
 	}
 
 	private static void testRealMusicResultSqliteReplayAndMidSongDisableIsolation() throws Exception {
@@ -578,6 +579,61 @@ public final class HostModPlayIsolationIntegrationTest {
 		assertTrue(runtime.exitSelectFilterSession("browse.mod", selector), "Exited filter session");
 		assertEq(null, bm.getModSelectFilter(), "BarManager filter cleared on exit");
 		assertEq(2, currentBars(bm).length, "Original bars restored");
+		runtime.close();
+	}
+
+	/**
+	 * Verifies #delivery #1530: generic host {@code holdResultScreen} suppresses short-scene
+	 * {@code MusicResultSkin} {@code TIMER_FADEOUT} at 3001ms while active, and releases cleanly
+	 * once the mod disables or stops holding.
+	 */
+	private static void testRealMusicResultHoldScreenAndShortSceneTimeout() throws Exception {
+		final MainController main = allocate(MainController.class);
+		final ModRuntime runtime = new ModRuntime();
+		final PlayerResource res = allocate(PlayerResource.class);
+		final Config cfg = new Config();
+		final PlayerConfig pc = new PlayerConfig();
+		set(res, PlayerResource.class, "config", cfg);
+		set(res, PlayerResource.class, "pconfig", pc);
+		res.setPlayMode(BMSPlayerMode.PLAY);
+		set(main, MainController.class, "modRuntime", runtime);
+		set(main, MainController.class, "resource", res);
+		set(main, MainController.class, "config", cfg);
+		set(main, MainController.class, "player", pc);
+		set(main, MainController.class, "sound", silentSoundManager());
+
+		final java.util.concurrent.atomic.AtomicBoolean holdFlag = new java.util.concurrent.atomic.AtomicBoolean(true);
+		final BeatorajaMod holdMod = simpleMod("hold.mod");
+		runtime.registerMod(holdMod, null);
+		runtime.addLifecycleListener("hold.mod", new ModLifecycleListener() {
+			@Override public boolean holdResultScreen(MusicResult result, long elapsedMs) {
+				return holdFlag.get();
+			}
+		});
+
+		final TimerManager timer = new TimerManager();
+		timer.setTimerOff(bms.player.beatoraja.skin.SkinProperty.TIMER_FADEOUT);
+		set(timer, TimerManager.class, "nowmicrotime", 3_001_000L);
+		final bms.player.beatoraja.result.MusicResultSkin shortSkin = allocate(bms.player.beatoraja.result.MusicResultSkin.class);
+		shortSkin.setScene(3000);
+		shortSkin.setFadeout(500);
+
+		final MusicResult mr = new MusicResult(main);
+		set(mr, MainState.class, "timer", timer);
+		set(mr, MainState.class, "skin", shortSkin);
+		set(mr, MusicResult.class, "resultIsolationPolicy",
+				ModPlayIsolationPolicy.isolated("hold.mod", "att_hold", "sha256:" + "1".repeat(64), true, false, true));
+
+		// At 3001ms (> 3000ms skin scene), holdResultScreen=true MUST suppress TIMER_FADEOUT (#1530)!
+		mr.render();
+		assertTrue(!timer.isTimerOn(bms.player.beatoraja.skin.SkinProperty.TIMER_FADEOUT),
+				"holdResultScreen suppresses short-scene TIMER_FADEOUT at 3001ms (#1530)");
+
+		// Releasing hold (or disabling mod) immediately allows normal TIMER_FADEOUT at 3001ms!
+		runtime.disableMod("hold.mod");
+		mr.render();
+		assertTrue(timer.isTimerOn(bms.player.beatoraja.skin.SkinProperty.TIMER_FADEOUT),
+				"Disabling mod releases holdResultScreen and restores normal TIMER_FADEOUT (#1530)");
 		runtime.close();
 	}
 

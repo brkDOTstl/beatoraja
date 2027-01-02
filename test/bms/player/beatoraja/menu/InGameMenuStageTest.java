@@ -348,7 +348,7 @@ public final class InGameMenuStageTest extends ApplicationAdapter {
 					"discard exits the standalone drawer without reopening ESC");
 			main.attachInGameMenuOverlay(null);
 
-			overlay.drawEscAbortProgress(.55f, 1000);
+			checkEscRingPixels();
 			checkDarkLayers();
 			checkScreenView();
 		} catch (Exception ex) {
@@ -529,9 +529,20 @@ public final class InGameMenuStageTest extends ApplicationAdapter {
 						&& findVisibleByName("KC_KEY_0") != null
 						&& findVisibleByName("KC_BIND_KEYBOARD") != null
 						&& findVisibleByName("KC_CLEAR_KEYBOARD") != null
-						&& findVisibleByName("KC_BIND_CONTROLLER_1") != null
-						&& findVisibleByName("KC_BIND_MIDI") != null,
+						&& findVisibleByName("KC_DEVICE_CONTROLLER_1") != null
+						&& findVisibleByName("KC_DEVICE_MIDI") != null
+						&& findVisibleByName("KC_BIND_CONTROLLER_1") == null
+						&& findVisibleByName("KC_BIND_MIDI") == null,
 				"7F.6 KEY_CONFIG Play Keys core actors must be visible");
+		check(findVisibleByName("KC_DECK_P1") != null && findVisibleByName("KC_DECK_P2") != null,
+				"SP must show both sides for key binding");
+		clickByNameScrolled("KC_DEVICE_CONTROLLER_1");
+		check(findVisibleByName("KC_BIND_CONTROLLER_1") != null && findVisibleByName("KC_BIND_KEYBOARD") == null,
+				"controller tab isolates bindings");
+		clickByNameScrolled("KC_DEVICE_MIDI");
+		check(findVisibleByName("KC_BIND_MIDI") != null && findVisibleByName("KC_BIND_CONTROLLER_1") == null,
+				"MIDI tab isolates bindings");
+		clickByNameScrolled("KC_DEVICE_KEYBOARD");
 		checkNoClippedButtonsOrMissingGlyphs("KEY_CONFIG:DARK_PLAY_KEYS");
 		captureScreenshot("en-dark-11-key-config-play.png");
 		captureScreenshot("en-dark-09-key-config.png");
@@ -558,6 +569,8 @@ public final class InGameMenuStageTest extends ApplicationAdapter {
 		// Dual-column switcher toggles cleanly in-place
 		clickByNameScrolled("KC_COL_2");
 		check(kc.getActiveBindingColumn() == 1, "7I KC_COL_2 selects Column 2");
+		check(findVisibleByName("KC_COL_BADGE_KEYBOARD_0") == null && findVisibleByName("KC_COL_BADGE_KEYBOARD_1") != null,
+				"show just the selected binding column");
 		clickByNameScrolled("KC_COL_1");
 		check(kc.getActiveBindingColumn() == 0, "7I KC_COL_1 selects Column 1");
 
@@ -2194,6 +2207,21 @@ public final class InGameMenuStageTest extends ApplicationAdapter {
 		typeIntoNumericInput("PLAY_INPUT_JUDGETIMING", "-12", true, state);
 		int jt = (Integer) resolver.effectiveValue(PlaySettingKey.JUDGETIMING, mode, skinPath);
 		check(jt == -12, "7F.3 PLAY_INPUT_JUDGETIMING expected -12, got " + jt);
+		final int oldTap = controller.getEscShortPressDuration();
+		final int oldHold = controller.getEscAbortPressDuration();
+		final int oldCombo = main.getPlayerConfig().getExitPressDuration();
+		typeIntoNumericInput("PLAY_INPUT_ESC_ABORT_PRESS_DURATION", "800", true, state);
+		typeIntoNumericInput("PLAY_INPUT_ESC_SHORT_PRESS_DURATION", "250", true, state);
+		typeIntoNumericInput("PLAY_INPUT_EXIT_PRESS_DURATION", "2500", true, state);
+		check(controller.getEscShortPressDuration() == 250 && controller.getEscAbortPressDuration() == 800
+						&& main.getPlayerConfig().getExitPressDuration() == 2500, "three exit timings are independent");
+		typeIntoNumericInput("PLAY_INPUT_ESC_ABORT_PRESS_DURATION", "200", true, state);
+		check(controller.getEscShortPressDuration() == 150 && controller.getEscAbortPressDuration() == 200
+						&& main.getPlayerConfig().getExitPressDuration() == 2500, "short ceiling follows long threshold");
+		controller.setSettingValue(PlaySettingKey.ESC_ABORT_PRESS_DURATION, oldHold);
+		controller.setSettingValue(PlaySettingKey.ESC_SHORT_PRESS_DURATION, oldTap);
+		controller.setSettingValue(PlaySettingKey.EXIT_PRESS_DURATION, oldCombo);
+		overlay.draw();
 
 		clickByNameScrolled("PLAY_PAGE_FLIP");
 		final int expectedPlaySettingRows = PlaySettingKey.values().length;
@@ -3168,6 +3196,11 @@ public final class InGameMenuStageTest extends ApplicationAdapter {
 		Pixmap frame = Pixmap.createFromFrameBuffer(0, 0, bbW, bbH);
 		try {
 			int cyanCount = 0;
+			int blueCount = 0;
+			final boolean paper = controller.isLightMenuTheme();
+			if (paper) {
+				check(Color.rgb888(overlay.theme().cAccent) == 0x2658c5, "paper uses the approved cobalt accent");
+			}
 			int firstX = -1, firstY = -1, firstR = 0, firstG = 0, firstB = 0;
 			for (int y = 0; y < bbH; y += 2) {
 				for (int x = 0; x < bbW; x += 2) {
@@ -3175,6 +3208,12 @@ public final class InGameMenuStageTest extends ApplicationAdapter {
 					int r = (rgba >>> 24) & 0xFF;
 					int g = (rgba >>> 16) & 0xFF;
 					int b = (rgba >>> 8) & 0xFF;
+					// Paper has a deliberate blue accent (#2658c5), including its antialiasing
+					// against warm paper. Continue rejecting cyan/sky-blue and all blue in dark mode.
+					if (paper && b > 120 && b - r > 35 && b - g > (b - r) * .52f && g >= r) {
+						if (Math.abs(r-38) + Math.abs(g-88) + Math.abs(b-197) <= 5) blueCount++;
+						continue;
+					}
 					if (b > 120 && (b - r) > 35 && b >= g - 25) {
 						if (cyanCount == 0) {
 							firstX = x; firstY = y; firstR = r; firstG = g; firstB = b;
@@ -3183,6 +3222,7 @@ public final class InGameMenuStageTest extends ApplicationAdapter {
 					}
 				}
 			}
+			if (paper && context.endsWith(":ROOT")) check(blueCount > 10, "missing cobalt navigation");
 			check(cyanCount == 0, context + " leaked " + cyanCount
 					+ " cyan/sky-blue pixels! First at (" + firstX + "," + firstY
 					+ ") rgb=(" + firstR + "," + firstG + "," + firstB + ")");
@@ -3256,6 +3296,37 @@ public final class InGameMenuStageTest extends ApplicationAdapter {
 				}
 			} finally {
 				p.dispose();
+			}
+		}
+	}
+
+	private void checkEscRingPixels() {
+		final int w = Gdx.graphics.getBackBufferWidth(), h = Gdx.graphics.getBackBufferHeight();
+		final int half = (int) Math.ceil(Math.max(34, Math.min(w, h) * .067)) + 2;
+		for (float progress : new float[] {.1f, .55f, 1f}) {
+			Gdx.gl.glClearColor(0, 0, 0, 1);
+			Gdx.gl.glClear(GL20.GL_COLOR_BUFFER_BIT);
+			overlay.drawEscAbortProgress(progress, 1000L, progress == 1f);
+			if (progress == 1f) check(overlay.isEscAbortFlashActive(), "same-frame abort flash");
+			Pixmap frame = Pixmap.createFromFrameBuffer(w/2 - half, h/2 - half, half*2, half*2);
+			try {
+				int bright = 0;
+				for (int y = 0; y < half * 2; y++) {
+					for (int x = 0; x < half * 2; x++) {
+						int color = frame.getPixel(x, y);
+						int r = color >>> 24;
+						int g = (color >>> 16) & 255;
+						int b = (color >>> 8) & 255;
+						if (r + g + b < 90) continue;
+						check(Math.hypot(x - half, y - half) > half * .36f, "abort center must stay empty");
+						if (progress == .1f) throw new AssertionError("no ring during first 100 ms");
+						if ((progress < 1f && r > 110 && Math.abs(r - b) < 16)
+								|| (progress == 1f && r > 130 && r > g * 2)) bright++;
+					}
+				}
+				if (progress > .1f) check(bright > half, "expected luminous arc at " + progress);
+			} finally {
+				frame.dispose();
 			}
 		}
 	}

@@ -983,7 +983,7 @@ public final class MenuRedesignInteractionTest {
 			checkEq(enKeys, jaKeys, "EN and JA resource bundles must have 100% key parity");
 			checkEq(enKeys, zhKeys, "EN and ZH resource bundles must have 100% key parity");
 			checkEq(enKeys, MenuI18n.keys(MenuI18n.UiLanguage.ZH), "MenuI18n.keys(ZH) matches ZH bundle");
-			check(enKeys.size() == 1065, "expected 1065 i18n keys in all 3 bundles, got " + enKeys.size());
+			check(enKeys.size() == 1080, "expected 1080 i18n keys in all 3 bundles, got " + enKeys.size());
 			check(enKeys.contains("floating.ui.resetLayout") && enKeys.contains("floating.status.layoutReset"),
 					"Phase 7J floating layout reset i18n keys must exist in EN/ZH/JA");
 			check(enKeys.contains("skin.ui.drawerTag") && enKeys.contains("skin.ui.floatingTag")
@@ -1574,11 +1574,11 @@ public final class MenuRedesignInteractionTest {
 			checkEq(33, MenuTheme.Symbol.DRAWER_EXPAND.ordinal(), "Symbol.DRAWER_EXPAND ordinal == 33");
 
 			// 13B. PlaySettingsPage switching, openPlaySettingsPage, and UP/DOWN auto-sync across all 23 rows (14 + 9)
-			final int totalPlayRows = PlaySettingKey.values().length;
 			state.openModal(false);
 			checkEq(InGameMenuController.PlaySettingsPage.SPEED_AND_COVER, menu.getPlaySettingsPage(),
 					"default PlaySettingsPage == SPEED_AND_COVER");
 			menu.openView(View.PLAY_SETTINGS);
+			final int totalPlayRows = PlaySettingKey.values().length;
 			checkEq(23, totalPlayRows, "PlaySettingKey.values().length == 23 (14 + 9)");
 			checkEq(totalPlayRows, menu.getSettingRows().size(), "total PLAY_SETTINGS rows == 23 (14 + 9)");
 			checkEq(InGameMenuController.PlaySettingsPage.SPEED_AND_COVER, menu.getPlaySettingsPage(),

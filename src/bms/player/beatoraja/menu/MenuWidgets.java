@@ -906,8 +906,8 @@ final class MenuWidgets {
 
 	static final class SmoothSlider extends Table {
 		private static final float BUTTON_SIZE = 26f;
-		private static final float TRACK_HEIGHT = 4f;
-		private static final float KNOB_SIZE = 13f;
+		private static final float TRACK_HEIGHT = 2f;
+		private static final float KNOB_SIZE = 11f;
 		private static final float HALO_SIZE = 21f;
 		private static final float EDGE_PAD = 8f;
 
@@ -1310,15 +1310,10 @@ final class MenuWidgets {
 					batch.setColor(m.r, m.g, m.b, alpha * 0.72f);
 					theme.circle.draw(batch, knobCx - KNOB_SIZE * 0.5f, cy - KNOB_SIZE * 0.5f, KNOB_SIZE, KNOB_SIZE);
 				} else {
-					// Monochrome precision thumb: crisp 2px accent border ring around inverted core
-					final float innerSz = KNOB_SIZE - 4f;
-					final Color coreCol = theme.cOnAccent;
 					batch.setColor(accentCol.r, accentCol.g, accentCol.b, alpha);
 					theme.circle.draw(batch, knobCx - KNOB_SIZE * 0.5f, cy - KNOB_SIZE * 0.5f,
 							KNOB_SIZE, KNOB_SIZE);
-					batch.setColor(coreCol.r, coreCol.g, coreCol.b, alpha);
-					theme.circle.draw(batch, knobCx - innerSz * 0.5f, cy - innerSz * 0.5f,
-							innerSz, innerSz);
+
 				}
 
 				batch.setColor(prevR, prevG, prevB, prevA);
@@ -1624,7 +1619,7 @@ final class MenuWidgets {
 				pad.setName((legacyLockedMode ? "RT_LOCK_" : "RT_LANE_") + i);
 				pad.getLabel().setAlignment(Align.center);
 				pad.getLabel().setEllipsis(false);
-				if (is24kMode()) {
+				if (usesPositionedKeys()) {
 					pad.pad(0f);
 				}
 				attachPadInputListener(pad, slotIndex);
@@ -1657,7 +1652,7 @@ final class MenuWidgets {
 			}
 
 			align(Align.left);
-			if (is24kMode()) {
+			if (usesPositionedKeys()) {
 				add(canvas).width(pianoCanvasW).height(pianoCanvasH);
 				if (flipButton != null) {
 					add(flipButton).width(compact ? 24f : 32f).height(pianoKeyAreaH)
@@ -1697,6 +1692,10 @@ final class MenuWidgets {
 				return mode == Mode.POPN_9K ? theme.small : theme.body;
 			}
 			return theme.headline;
+		}
+
+		private boolean usesPositionedKeys() {
+			return is24kMode() || isBeatMode();
 		}
 
 		private boolean isBeatMode() {
@@ -1780,7 +1779,7 @@ final class MenuWidgets {
 			if (laneCount == 0) {
 				return;
 			}
-			if (is24kMode()) {
+			if (usesPositionedKeys()) {
 				// Explicit 2-octave piano layout: white + wheel slots FIRST, black keys AFTER
 				// so reverse-order Group.hit() always hits overlaid black keys first.
 				for (int slot = 0; slot < laneCount; slot++) {
@@ -1909,6 +1908,32 @@ final class MenuWidgets {
 				}
 				return;
 			}
+			if (isBeatMode()) {
+				// Keep lane IDs in their logical order. Odd keys occupy the front row,
+				// even keys sit above the gaps and the turntable follows the play side.
+				final int count = (mode == Mode.BEAT_5K || mode == Mode.BEAT_10K) ? 5 : 7;
+				final boolean scratch = includeScratch && laneCount > count;
+				final float keyWidth = compact ? 42f : 65f;
+				final float keyHeight = compact ? 29f : 39f;
+				final float disc = (keyHeight * 2f + gap);
+				final float step = keyWidth + gap;
+				final float boardWidth = ((count + 1) / 2) * step - gap;
+				final float left = scratch && side == 0 ? disc + 2f * gap : 0f;
+				pianoCanvasW = boardWidth + (scratch ? disc + 2f * gap : 0f);
+				pianoCanvasH = pianoKeyAreaH = disc;
+				for (int slot = 0; slot < Math.min(count, laneCount); slot++) {
+					nominalSlotX[slot] = left + slot * .5f * step;
+					nominalSlotY[slot] = (slot & 1) == 0 ? 0f : keyHeight + gap;
+					nominalSlotW[slot] = keyWidth;
+					nominalSlotH[slot] = keyHeight;
+				}
+				if (scratch) {
+					nominalSlotX[count] = side == 0 ? 0f : boardWidth + 2f * gap;
+					nominalSlotY[count] = 0f;
+					nominalSlotW[count] = nominalSlotH[count] = disc;
+				}
+				return;
+			}
 			float cursorX = 0f;
 			for (int vis = 0; vis < laneCount; vis++) {
 				final int slot = visualOrder[vis];
@@ -1991,7 +2016,7 @@ final class MenuWidgets {
 						dragLocalX = local.x;
 						dragLocalY = local.y;
 						lift[draggedKeyId] = KEY_LIFT_PX;
-						if (is24kMode()) {
+						if (usesPositionedKeys()) {
 							final int directOver = findPianoSlotUnderPoint(local.x, local.y);
 							if (directOver >= 0 && directOver != pointerDownSlot && !isSlotLocked(directOver)) {
 								hoverSlot = directOver;
@@ -2081,7 +2106,7 @@ final class MenuWidgets {
 				}
 				final float cx = slotX(slot) + slotW(slot) * 0.5f;
 				final float cy = slotY(slot) + slotH(slot) * 0.5f;
-				final float dist = is24kMode()
+				final float dist = usesPositionedKeys()
 						? (float) Math.hypot(localX - cx, localY - cy)
 						: Math.abs(localX - cx);
 				if (dist < bestDist) {
@@ -2240,7 +2265,7 @@ final class MenuWidgets {
 				}
 				if (dragThresholdCrossed && k == draggedKeyId) {
 					lift[k] = KEY_LIFT_PX;
-					if (is24kMode()) {
+					if (usesPositionedKeys()) {
 						final float dw = targetW[k] - animW[k];
 						final float dh = targetH[k] - animH[k];
 						if (Math.abs(dw) <= KEY_SETTLE_PX && Math.abs(dh) <= KEY_SETTLE_PX) {
@@ -2373,7 +2398,7 @@ final class MenuWidgets {
 
 		private float slotW(int slot) {
 			if (slot < 0 || slot >= laneCount) return padNominalW;
-			if (is24kMode()) {
+			if (usesPositionedKeys()) {
 				return nominalSlotW[slot];
 			}
 			return canvasLaidOut && pads[slot].getWidth() > 0.5f ? pads[slot].getWidth() : nominalSlotW[slot];
@@ -2381,7 +2406,7 @@ final class MenuWidgets {
 
 		private float slotH(int slot) {
 			if (slot < 0 || slot >= laneCount) return padNominalH;
-			if (is24kMode()) {
+			if (usesPositionedKeys()) {
 				return nominalSlotH[slot];
 			}
 			return canvasLaidOut && pads[slot].getHeight() > 0.5f ? pads[slot].getHeight() : nominalSlotH[slot];
@@ -2649,17 +2674,17 @@ final class MenuWidgets {
 
 			@Override
 			public float getPrefWidth() {
-				return is24kMode() ? pianoCanvasW : super.getPrefWidth();
+				return usesPositionedKeys() ? pianoCanvasW : super.getPrefWidth();
 			}
 
 			@Override
 			public float getPrefHeight() {
-				return is24kMode() ? pianoCanvasH : super.getPrefHeight();
+				return usesPositionedKeys() ? pianoCanvasH : super.getPrefHeight();
 			}
 
 			@Override
 			public void layout() {
-				if (is24kMode()) {
+				if (usesPositionedKeys()) {
 					for (int slot = 0; slot < laneCount; slot++) {
 						pads[slot].setBounds(nominalSlotX[slot], nominalSlotY[slot], nominalSlotW[slot], nominalSlotH[slot]);
 						pads[slot].validate();
@@ -2775,9 +2800,9 @@ final class MenuWidgets {
 				final float drawX = (keyId >= 0 && keyId < laneCount && initialized[keyId]) ? animX[keyId] : origX;
 				final float drawY = ((keyId >= 0 && keyId < laneCount && initialized[keyId]) ? animY[keyId] : origY)
 						+ ((keyId >= 0 && keyId < laneCount) ? lift[keyId] : 0f);
-				final float drawW = (is24kMode() && keyId >= 0 && keyId < laneCount && initialized[keyId])
+				final float drawW = (usesPositionedKeys() && keyId >= 0 && keyId < laneCount && initialized[keyId])
 						? animW[keyId] : origW;
-				final float drawH = (is24kMode() && keyId >= 0 && keyId < laneCount && initialized[keyId])
+				final float drawH = (usesPositionedKeys() && keyId >= 0 && keyId < laneCount && initialized[keyId])
 						? animH[keyId] : origH;
 
 				if (isDragged) {

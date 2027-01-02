@@ -222,9 +222,9 @@ final class MenuTheme implements Disposable {
 		cRow = Color.valueOf(light ? "FFFFFF" : "1C1D21");
 		cControl = Color.valueOf(light ? "EFEDE7" : "24262B");
 		cHover = Color.valueOf(light ? "E4E1D8" : "2E3036");
-		cAccent = Color.valueOf(light ? "181816" : "F2F1EC");
-		cAccentBright = Color.valueOf(light ? "181816" : "F2F1EC");
-		cAccentSoft = light ? Color.valueOf("E8E5DE") : rgba(242, 241, 236, 0.11f);
+		cAccent = Color.valueOf(light ? "2658C5" : "F2F1EC");
+		cAccentBright = Color.valueOf(light ? "2658C5" : "F2F1EC");
+		cAccentSoft = light ? Color.valueOf("E5EBFA") : rgba(242, 241, 236, 0.11f);
 		cOnAccent = Color.valueOf(light ? "FAF9F6" : "121316");
 		cText = Color.valueOf(light ? "181816" : "F0EFEA");
 		cSoft = Color.valueOf(light ? "4F4D47" : "B8B6AE");
@@ -317,8 +317,8 @@ final class MenuTheme implements Disposable {
 		final Color disabledFill = Color.valueOf(light ? "EAE7DF" : "17181B");
 		final Color disabledInk = Color.valueOf(light ? "9B988F" : "5E5D58");
 		final Color downFill = Color.valueOf(light ? "DCD8CE" : "141518");
-		final Color accentHover = Color.valueOf(light ? "2E2D2A" : "FFFFFF");
-		final Color accentDown = Color.valueOf(light ? "0E0E0D" : "DCDAD2");
+		final Color accentHover = Color.valueOf(light ? "214EAB" : "FFFFFF");
+		final Color accentDown = Color.valueOf(light ? "1B408E" : "DCDAD2");
 		final Color dangerHover = Color.valueOf(light ? "FADBD5" : "471F1A");
 		final Color dangerDown = Color.valueOf(light ? "F5C3B9" : "592620");
 		final Color clear = Color.valueOf("00000000");
@@ -328,7 +328,7 @@ final class MenuTheme implements Disposable {
 		rim = solid.tint(cRule);
 		shadow = round(10, light ? rgba(24, 24, 22, 0.12f) : rgba(0, 0, 0, 0.42f));
 		sidebarBg = roundSide(9, cSidebar, true, false);
-		shellFrame = roundedBordered(10, cSurface, cRule);
+		shellFrame = solid.tint(clear);
 		shellBorderOverlay = roundedBordered(10, rgba(0, 0, 0, 0f), cRule);
 		cardBg = cardWithShadow(10, cCard, cRule);
 		cardBorder = solid.tint(cRule);
@@ -345,7 +345,7 @@ final class MenuTheme implements Disposable {
 		keycap = roundedBordered(4, cControl, cRule);
 		accentStripV = solid.tint(cAccent);
 
-		pillBarBg = roundedBordered(6, cPanelSoft, cRule);
+		pillBarBg = transparentDrawable;
 		// Radius <= 6 keeps NinePatch top+bottom cap height strictly below pill height (zero seam)
 		capsuleBg = roundedBordered(5, cControl, cRule);
 		capsuleOk = round(6, cTealSoft);
@@ -367,13 +367,13 @@ final class MenuTheme implements Disposable {
 		pillTrackOff = round(8, Color.valueOf(light ? "D5D1C7" : "2B2D32"));
 		pillTrackOn = round(8, cAccentBright);
 		pillTrackDisabled = round(8, disabledFill);
-		sliderTrack = round(3, Color.valueOf(light ? "D5D1C7" : "2B2D32"));
-		sliderFill = round(3, cAccentBright);
-		sliderFillWarn = round(3, cGold);
+		sliderTrack = solid.tint(Color.valueOf(light ? "CAC7BE" : "3B3B3C"));
+		sliderFill = solid.tint(cAccentBright);
+		sliderFillWarn = solid.tint(cGold);
 		segmentedBg = roundedBordered(6, cPanelSoft, cRule);
 
 		// Click-to-type numeric input pill states
-		numInputIdle = roundedBordered(5, cPanelSoft, cRule);
+		numInputIdle = transparentDrawable;
 		numInputHover = roundedBordered(5, cCard, cBorderStrong);
 		numInputFocused = roundedThickBordered(cCard, cAccentBright);
 
@@ -388,7 +388,7 @@ final class MenuTheme implements Disposable {
 		// Ordinary controls: crisp r=5 rounded buttons with delicate 1px hairline border
 		action = roundedButton(body, 5, cControl, cHover, downFill, cBtnBorder, disabledFill, cText, cText, disabledInk);
 		quiet = roundedButton(small, 5, cControl, cHover, downFill, cBtnBorder, disabledFill, cText, cText, disabledInk);
-		miniIconBtn = roundedButton(small, 5, cControl, cHover, downFill, cBtnBorder, disabledFill, cSoft, cText, disabledInk);
+		miniIconBtn = roundedButton(small, 5, clear, cHover, downFill, clear, clear, cSoft, cText, disabledInk);
 		danger = roundedButton(small, 5, cDangerSoft, dangerHover, dangerDown, Color.valueOf(light ? "F3C6BE" : "6E2C23"), disabledFill, cDanger, cDanger, disabledInk);
 		focusAction = roundedButton(small, 5, cHover, cHover, downFill, cBorderStrong, disabledFill, cText, cText, disabledInk);
 		link = roundedButton(small, 5, clear, cHover, downFill, clear, clear, cSoft, cText, disabledInk);

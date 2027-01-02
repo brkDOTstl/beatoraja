@@ -100,7 +100,7 @@ public final class HotkeyMenuOverlay implements Disposable {
 		};
 		this.root.setFillParent(false);
 		this.root.setTouchable(Touchable.enabled);
-		this.root.setBackground(theme.cardBg);
+		this.root.setBackground(theme.panel);
 
 		this.contentFrame = new Table();
 		this.contentFrame.top().left().pad(12f, 14f, 10f, 14f);
@@ -277,7 +277,7 @@ public final class HotkeyMenuOverlay implements Disposable {
 		onNumericEditStateChanged(false);
 		contentFrame.clearChildren();
 		rebuildThemesForScale(nextScale);
-		root.setBackground(theme.cardBg);
+		root.setBackground(theme.panel);
 		controller.markDirty();
 		return true;
 	}
@@ -410,7 +410,7 @@ public final class HotkeyMenuOverlay implements Disposable {
 
 		final boolean narrow = controller.getPanelWidth() < 340f;
 		final boolean shortPanel = controller.getPanelHeight() < 260f;
-		root.setBackground(theme.cardBg);
+		root.setBackground(theme.panel);
 		contentFrame.clearChildren();
 		contentFrame.pad(shortPanel ? 8f : 12f, narrow ? 10f : 14f, shortPanel ? 8f : 10f, narrow ? 10f : 14f);
 		contentFrame.defaults().growX().spaceBottom(shortPanel ? 4f : 8f);
@@ -423,7 +423,6 @@ public final class HotkeyMenuOverlay implements Disposable {
 		final Table leftTitle = new Table();
 		leftTitle.left();
 		leftTitle.setTouchable(Touchable.disabled);
-		leftTitle.add(tagPill("HOTKEY", theme.tagKicker, theme.kicker)).spaceRight(8f);
 		final Label titleLabel = new Label(MenuI18n.t("hotkey.ui.title"), theme.title);
 		titleLabel.setEllipsis(true);
 		leftTitle.add(titleLabel).growX().left().minWidth(0f);
@@ -446,7 +445,10 @@ public final class HotkeyMenuOverlay implements Disposable {
 		});
 		resetLayoutBtn.setName("HOTKEY_RESET_LAYOUT");
 		resetLayoutBtn.pad(2f, 8f, 2f, 8f);
-		final TextButton closeButton = button("×", theme.miniIconBtn, controller::closeMenu);
+		final TextButton closeButton = button("", theme.link, controller::closeMenu);
+		closeButton.clearChildren();
+		closeButton.add(theme.icon(MenuTheme.Symbol.CLOSE, theme.cText)).size(14f);
+		closeButton.setName("HOTKEY_CLOSE");
 		activeResetLayoutButton = resetLayoutBtn;
 		activeCloseButton = closeButton;
 
@@ -608,7 +610,6 @@ public final class HotkeyMenuOverlay implements Disposable {
 		final Label lcLabel = new Label(MenuI18n.t("hotkey.ui.laneCover"), theme.normal);
 		lcLabel.setEllipsis(true);
 		lcLabelCol.add(lcLabel).minWidth(0f).left().spaceRight(6f);
-		lcLabelCol.add(liveTag()).left();
 		lcRow.add(lcLabelCol).growX().left().minWidth(0f).spaceRight(4f);
 		lcRow.add(button("-", theme.miniIconBtn, () -> { controller.stepLaneCoverAlpha(-1); rebuild(); })).size(24f, 24f);
 		final MenuWidgets.NumericInput lcInput = new MenuWidgets.NumericInput(
@@ -724,7 +725,7 @@ public final class HotkeyMenuOverlay implements Disposable {
 
 		final HotkeyMenuController.CalibratorStatus cal = controller.getCalibratorStatus();
 		final Table calRow = new Table();
-		calRow.setBackground(theme.subCardBg);
+		calRow.setBackground(theme.transparentDrawable);
 		calRow.pad(6f, 8f, 6f, 8f);
 		final Label calLabel = new Label(cal.summary(), cal.available() ? theme.accent : theme.faint);
 		calLabel.setWrap(true);
@@ -804,7 +805,7 @@ public final class HotkeyMenuOverlay implements Disposable {
 	private Table rowTable() {
 		final Table t = new Table();
 		t.setBackground(theme.row);
-		t.pad(4f, 6f, 4f, 6f);
+		t.pad(7f, 4f, 7f, 4f);
 		t.defaults().space(4f);
 		return t;
 	}
@@ -823,9 +824,6 @@ public final class HotkeyMenuOverlay implements Disposable {
 		final Label lbl = new Label(label, theme.normal);
 		lbl.setEllipsis(true);
 		labelCol.add(lbl).minWidth(0f).left().spaceRight(showLiveTag ? 6f : 0f);
-		if (showLiveTag) {
-			labelCol.add(liveTag()).left();
-		}
 		final MenuWidgets.NumericInput input = new MenuWidgets.NumericInput(
 				theme, min, max, allowDecimal, allowNegative, displayScale,
 				valueText, rawSupplier, onCommit, this::onNumericEditStateChanged);
@@ -852,9 +850,6 @@ public final class HotkeyMenuOverlay implements Disposable {
 		final Label lbl = new Label(label, theme.normal);
 		lbl.setEllipsis(true);
 		labelCol.add(lbl).minWidth(0f).left().spaceRight(showLiveTag ? 6f : 0f);
-		if (showLiveTag) {
-			labelCol.add(liveTag()).left();
-		}
 		final Label val = new Label(valueText, theme.normal);
 		val.setAlignment(Align.center);
 		row.add(labelCol).growX().left().minWidth(0f).spaceRight(4f);
@@ -879,9 +874,6 @@ public final class HotkeyMenuOverlay implements Disposable {
 		final Label lbl = new Label(label, theme.normal);
 		lbl.setEllipsis(true);
 		labelCol.add(lbl).minWidth(0f).left().spaceRight(showLiveTag ? 6f : 0f);
-		if (showLiveTag) {
-			labelCol.add(liveTag()).left();
-		}
 		row.add(labelCol).growX().left().minWidth(0f).spaceRight(8f);
 		final MenuWidgets.ToggleSwitch sw = new MenuWidgets.ToggleSwitch(theme, on, checked -> {
 			if (toggle != null) {
@@ -928,10 +920,6 @@ public final class HotkeyMenuOverlay implements Disposable {
 			onSetValue.accept(valueSupplier.get() + step);
 		})).size(24f, 24f);
 		parent.add(row).growX().row();
-	}
-
-	private Table liveTag() {
-		return tagPill(MenuI18n.t("ui.play.timing.immediate"), theme.tagLive, theme.teal);
 	}
 
 	private Table tagPill(String text, Drawable bg, Label.LabelStyle style) {

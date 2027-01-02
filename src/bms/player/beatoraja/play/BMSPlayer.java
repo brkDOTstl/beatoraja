@@ -2598,15 +2598,42 @@ public class BMSPlayer extends MainState {
 		}
 	}
 
+	boolean isInTerminalPlayState() {
+		return state == STATE_FAILED || state == STATE_FINISHED || state == STATE_PRACTICE_FINISHED;
+	}
+
 	public boolean isEscAbortHolding() {
-		if (control == null
-				|| state == STATE_FAILED || state == STATE_FINISHED || state == STATE_PRACTICE_FINISHED) {
+		if (control == null || isInTerminalPlayState()) {
 			return false;
 		}
 		if (main != null && main.getInGameMenuState() != null && main.getInGameMenuState().isModalMenu()) {
 			return false;
 		}
 		return control.isEscAbortHolding();
+	}
+
+	public boolean isEscAbortRingVisible() {
+		if (!isEscAbortHolding()) {
+			return false;
+		}
+		return control.isEscAbortRingVisible();
+	}
+
+	/**
+	 * One-shot edge indicating ESC long-hold abort triggered; survives {@link #stopPlay()},
+	 * {@link #suppressInGameMenuEscHold()}, and terminal states ({@code STATE_FAILED} /
+	 * {@code STATE_PRACTICE_FINISHED} / {@code STATE_FINISHED}) for same-frame HUD flash.
+	 */
+	public boolean consumeEscAbortTriggered() {
+		return control != null && control.consumeEscAbortTriggered();
+	}
+
+	/**
+	 * Monotonic timestamp (nanos) of the latest ESC long-hold abort in this play session,
+	 * surviving {@link #stopPlay()} and terminal states until restart or new play instance.
+	 */
+	public long getEscAbortTriggeredNanos() {
+		return control != null ? control.getEscAbortTriggeredNanos() : 0L;
 	}
 
 	public float getEscAbortHoldProgress() {
@@ -2635,6 +2662,9 @@ public class BMSPlayer extends MainState {
 	public boolean restartFromInGameMenu() {
 		if (!canRestartFromInGameMenu() || main == null) {
 			return false;
+		}
+		if (control != null) {
+			control.clearEscAbortTriggered();
 		}
 		main.closeInGameMenuOnPlayExit();
 		notifyObsPlayEnd();

@@ -7,9 +7,10 @@ package bms.player.beatoraja.menu;
  * <ul>
  *   <li>When {@code allowLongAbort == true} (live play / pre-play):
  *     <ul>
- *       <li>Short press (&lt; {@code abortDurationMs}) emits {@link Action#SHORT_RELEASE} on release.</li>
+ *       <li>Short press (&lt;= {@link #SHORT_PRESS_MAX_MS}, 100ms) emits {@link Action#SHORT_RELEASE} on release.</li>
+ *       <li>Cancelled hold (&gt; {@link #SHORT_PRESS_MAX_MS} and &lt; {@code abortDurationMs}) emits {@link Action#NONE} on release.</li>
  *       <li>Long press (&gt;= {@code abortDurationMs}) emits {@link Action#LONG_ABORT} strictly once
- *           while held and suppresses {@link Action#SHORT_RELEASE} on subsequent release.</li>
+ *           while held (or on cross-sample release) and suppresses {@link Action#SHORT_RELEASE} on subsequent release.</li>
  *     </ul>
  *   </li>
  *   <li>When {@code allowLongAbort == false} (Select / Result):
@@ -23,6 +24,10 @@ package bms.player.beatoraja.menu;
  */
 public final class EscHoldTracker {
 
+	public static final long SHORT_PRESS_MAX_MS = 100L;
+	public static final long MIN_SHORT_PRESS_MAX_MS = 50L;
+	public static final long MAX_SHORT_PRESS_MAX_MS = 500L;
+	public static final long MIN_SHORT_TO_ABORT_GAP_MS = 50L;
 	public static final long DEFAULT_ABORT_DURATION_MS = 1000L;
 	public static final long MIN_ABORT_DURATION_MS = 200L;
 	public static final long MAX_ABORT_DURATION_MS = 10_000L;
@@ -68,10 +73,30 @@ public final class EscHoldTracker {
 	}
 
 	/**
-	 * Advances the hold-capable ESC state machine (default {@code allowLongAbort = true}).
+	 * Normalizes a configured ESC short-press ceiling into {@code [50ms, 500ms]} while
+	 * guaranteeing it stays strictly below {@code abortDurationMs} by at least {@code 50ms}.
+	 */
+	public static long normalizeShortPressDurationMs(long configuredShortMs, long abortDurationMs) {
+		final long effectiveAbort = normalizeAbortDurationMs(abortDurationMs);
+		final long raw = configuredShortMs <= 0L ? SHORT_PRESS_MAX_MS
+				: Math.max(MIN_SHORT_PRESS_MAX_MS, Math.min(MAX_SHORT_PRESS_MAX_MS, configuredShortMs));
+		final long maxAllowed = Math.max(MIN_SHORT_PRESS_MAX_MS, effectiveAbort - MIN_SHORT_TO_ABORT_GAP_MS);
+		return Math.min(raw, maxAllowed);
+	}
+
+	/**
+	 * Advances the hold-capable ESC state machine (default {@code allowLongAbort = true},
+	 * {@code shortPressMaxMs = 100ms}).
 	 */
 	public Action update(boolean escPressed, long nowNanos, long abortDurationMs) {
-		return update(escPressed, nowNanos, true, abortDurationMs);
+		return update(escPressed, nowNanos, true, abortDurationMs, SHORT_PRESS_MAX_MS);
+	}
+
+	/**
+	 * Advances the ESC state machine with the default {@link #SHORT_PRESS_MAX_MS} short-press window.
+	 */
+	public Action update(boolean escPressed, long nowNanos, boolean allowLongAbort, long abortDurationMs) {
+		return update(escPressed, nowNanos, allowLongAbort, abortDurationMs, SHORT_PRESS_MAX_MS);
 	}
 
 	/**
@@ -81,9 +106,11 @@ public final class EscHoldTracker {
 	 * @param nowNanos        monotonic clock timestamp in nanoseconds
 	 * @param allowLongAbort  true in play states (short-on-release + long-hold abort), false on non-play screens (instant press edge)
 	 * @param abortDurationMs long-press abort threshold in milliseconds (uses {@link #DEFAULT_ABORT_DURATION_MS} if &lt;= 0)
+	 * @param shortPressMaxMs max hold duration (ms) treated as {@link Action#SHORT_RELEASE} (clamped strictly below {@code abortDurationMs})
 	 * @return the single action emitted on this tick
 	 */
-	public Action update(boolean escPressed, long nowNanos, boolean allowLongAbort, long abortDurationMs) {
+	public Action update(boolean escPressed, long nowNanos, boolean allowLongAbort, long abortDurationMs,
+			long shortPressMaxMs) {
 		if (pendingFocusReleaseCheck) {
 			pendingFocusReleaseCheck = false;
 			if (escPressed) {
@@ -140,16 +167,19 @@ public final class EscHoldTracker {
 			wasDown = false;
 			final boolean wasArmed = armed && !abortFired;
 			armed = false;
+			abortFired = false;
 			if (wasArmed && allowLongAbort) {
 				final long thresholdMs = abortDurationMs > 0L ? abortDurationMs : DEFAULT_ABORT_DURATION_MS;
 				final long elapsedNanos = Math.max(0L, nowNanos - pressStartNanos);
 				if (elapsedNanos >= thresholdMs * 1_000_000L) {
-					abortFired = false;
 					return Action.LONG_ABORT;
 				}
+				final long effectiveShortMs = normalizeShortPressDurationMs(shortPressMaxMs, thresholdMs);
+				return elapsedNanos <= effectiveShortMs * 1_000_000L
+						? Action.SHORT_RELEASE
+						: Action.NONE;
 			}
-			abortFired = false;
-			return wasArmed ? Action.SHORT_RELEASE : Action.NONE;
+			return Action.NONE;
 		}
 
 		return Action.NONE;
@@ -195,6 +225,23 @@ public final class EscHoldTracker {
 		return armed && !abortFired && wasDown && !suppressUntilRelease && !pendingFocusReleaseCheck;
 	}
 
+	/**
+	 * Whether the abort hold has passed the default short-press window ({@link #SHORT_PRESS_MAX_MS})
+	 * so the abort ring HUD should be displayed.
+	 */
+	public boolean isAbortRingVisible(long nowNanos) {
+		return isAbortRingVisible(nowNanos, SHORT_PRESS_MAX_MS, DEFAULT_ABORT_DURATION_MS);
+	}
+
+	/**
+	 * Whether the abort hold has passed the configured short-press window (clamped strictly below
+	 * {@code abortDurationMs}) so the abort ring HUD should be displayed.
+	 */
+	public boolean isAbortRingVisible(long nowNanos, long shortPressMaxMs, long abortDurationMs) {
+		final long effectiveShortMs = normalizeShortPressDurationMs(shortPressMaxMs, abortDurationMs);
+		return isHoldingForAbort() && Math.max(0L, nowNanos - pressStartNanos) > effectiveShortMs * 1_000_000L;
+	}
+
 	public boolean isAbortFired() {
 		return abortFired;
 	}
@@ -207,7 +254,8 @@ public final class EscHoldTracker {
 	}
 
 	/**
-	 * Returns abort hold progress in {@code [0.0f, 1.0f]} for optional HUD feedback.
+	 * Returns full-hold linear abort progress in {@code [0.0f, 1.0f]} (including the initial
+	 * {@link #SHORT_PRESS_MAX_MS} window; UI derives arc sweep after subtracting 100ms).
 	 */
 	public float getHoldProgress(long nowNanos, long abortDurationMs) {
 		if (abortFired && wasDown) {

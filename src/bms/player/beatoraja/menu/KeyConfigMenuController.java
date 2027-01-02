@@ -612,6 +612,53 @@ public final class KeyConfigMenuController {
 		};
 	}
 
+	/**
+	 * Pure read-only slot binding lookup for a specific {@link PlaySide} (e.g. rendering both 1P
+	 * and 2P decks simultaneously on SP key-config screens).
+	 *
+	 * <p>Guaranteed side-effect free: never switches play side, never writes to disk, never resets
+	 * live input, never cancels an active capture/conflict, and never mutates {@link PlayerConfig}
+	 * or controller state. For DP modes (where {@link PlaySide#supports(Mode)} is {@code false}),
+	 * {@code side} is ignored and the existing mode row mapping is used directly.
+	 */
+	public String getSlotBindingText(PlaySide side, int rowIndex, DeviceSlot slot, int column) {
+		if (slot == null || slot == DeviceSlot.ALL) {
+			return "";
+		}
+		final int safeSlot = Math.floorMod(modeSlot, INDEPENDENT_MODE_ORDER.length);
+		final int modeId = modeIdAt(safeSlot, true);
+		final int currentMode = modeId % MODE_NAMES.length;
+		if (rowIndex < 0 || rowIndex >= KEYSA[currentMode].length) {
+			return "";
+		}
+		final PlayerConfig player = resolvePlayerConfig();
+		if (player == null) {
+			return "";
+		}
+		final Mode activeMode = MODE_HINT[currentMode];
+		final PlaySide effectiveSide;
+		if (!PlaySide.supports(activeMode)) {
+			effectiveSide = PlaySide.P1;
+		} else if (side != null) {
+			effectiveSide = side;
+		} else {
+			effectiveSide = modeId >= MODE_NAMES.length ? PlaySide.P2 : PlaySide.P1;
+		}
+		final PlayModeConfig pmc = player.peekPlayInputConfig(activeMode, effectiveSide);
+		if (pmc == null) {
+			return "";
+		}
+		final int codeIdx = KEYSA[currentMode][rowIndex];
+		final int col = column == 1 ? 1 : 0;
+		return switch (slot) {
+			case KEYBOARD -> formatKeyboardSlotText(pmc.getKeyboardConfig(), codeIdx, col);
+			case CONTROLLER_1 -> formatControllerSlotText(pmc.getController(), 0, codeIdx, col);
+			case CONTROLLER_2 -> formatControllerSlotText(pmc.getController(), 1, codeIdx, col);
+			case MIDI -> formatMidiSlotText(pmc.getMidiConfig(), codeIdx, col);
+			case ALL -> "";
+		};
+	}
+
 	public int getRowTotalBindingCount(int rowIndex) {
 		syncActiveMode();
 		if (rowIndex < 0 || rowIndex >= KEYSA[mode].length) {
@@ -2089,24 +2136,30 @@ public final class KeyConfigMenuController {
 	}
 
 	private String formatKeyboardSlotText(int keyCodeIndex, int column) {
-		if (keyboardConfig == null) {
+		return formatKeyboardSlotText(keyboardConfig, keyCodeIndex, column);
+	}
+
+	private static String formatKeyboardSlotText(KeyboardConfig kb, int keyCodeIndex, int column) {
+		if (kb == null) {
 			return "";
 		}
 		if (column == 0) {
-			final MouseScratchConfig ms = keyboardConfig.getMouseScratchConfig();
+			final MouseScratchConfig ms = kb.getMouseScratchConfig();
 			if (ms != null) {
+				final int[] msKeys = ms.getKeyAssign();
 				final String msText = switch (keyCodeIndex) {
 					case -1 -> ms.getStartString();
 					case -2 -> ms.getSelectString();
 					case -3 -> ms.getFunctionString();
-					default -> keyCodeIndex >= 0 && keyCodeIndex < ms.getKeyAssign().length ? ms.getKeyString(keyCodeIndex) : null;
+					default -> keyCodeIndex >= 0 && msKeys != null && keyCodeIndex < msKeys.length
+							? ms.getKeyString(keyCodeIndex) : null;
 				};
 				if (msText != null) {
 					return msText;
 				}
 			}
 		}
-		final int key = getKeyboardKeyAssign(keyCodeIndex, column);
+		final int key = getKeyboardKeyAssign(kb, keyCodeIndex, column);
 		if (key == -1) {
 			return "";
 		}
@@ -2119,10 +2172,14 @@ public final class KeyConfigMenuController {
 	}
 
 	private String formatControllerSlotText(int device, int keyCodeIndex, int column) {
-		if (controllerConfigs == null || device < 0 || device >= controllerConfigs.length || controllerConfigs[device] == null) {
+		return formatControllerSlotText(controllerConfigs, device, keyCodeIndex, column);
+	}
+
+	private static String formatControllerSlotText(ControllerConfig[] ctrls, int device, int keyCodeIndex, int column) {
+		if (ctrls == null || device < 0 || device >= ctrls.length || ctrls[device] == null) {
 			return "";
 		}
-		final int btn = getControllerKeyAssign(device, keyCodeIndex, column);
+		final int btn = getControllerKeyAssign(ctrls[device], keyCodeIndex, column);
 		if (btn == -1) {
 			return "";
 		}
@@ -2135,10 +2192,14 @@ public final class KeyConfigMenuController {
 	}
 
 	private String formatMidiSlotText(int keyCodeIndex, int column) {
-		if (midiConfig == null) {
+		return formatMidiSlotText(midiConfig, keyCodeIndex, column);
+	}
+
+	private static String formatMidiSlotText(MidiConfig midiCfg, int keyCodeIndex, int column) {
+		if (midiCfg == null) {
 			return "";
 		}
-		final MidiConfig.Input midi = getMidiKeyAssign(keyCodeIndex, column);
+		final MidiConfig.Input midi = getMidiKeyAssign(midiCfg, keyCodeIndex, column);
 		if (midi == null) {
 			return "";
 		}
@@ -2147,34 +2208,47 @@ public final class KeyConfigMenuController {
 	}
 
 	private int getKeyboardKeyAssign(int index, int column) {
-		if (keyboardConfig == null) {
+		return getKeyboardKeyAssign(keyboardConfig, index, column);
+	}
+
+	private static int getKeyboardKeyAssign(KeyboardConfig kb, int index, int column) {
+		if (kb == null) {
 			return -1;
 		}
 		if (column == 1) {
 			if (index >= 0) {
-				final int[] sec = keyboardConfig.getSecondaryKeyAssign();
+				final int[] sec = kb.getSecondaryKeyAssign();
 				return sec != null && index < sec.length ? sec[index] : -1;
 			}
 			return switch (index) {
-				case -1 -> keyboardConfig.getSecondaryStart();
-				case -2 -> keyboardConfig.getSecondarySelect();
-				case -3 -> keyboardConfig.getSecondaryFunction();
+				case -1 -> kb.getSecondaryStart();
+				case -2 -> kb.getSecondarySelect();
+				case -3 -> kb.getSecondaryFunction();
 				default -> -1;
 			};
 		}
 		if (index >= 0) {
-			return index < keyboardConfig.getKeyAssign().length ? keyboardConfig.getKeyAssign()[index] : -1;
+			final int[] keys = kb.getKeyAssign();
+			return keys != null && index < keys.length ? keys[index] : -1;
 		}
 		return switch (index) {
-			case -1 -> keyboardConfig.getStart();
-			case -2 -> keyboardConfig.getSelect();
-			case -3 -> keyboardConfig.getFunction();
+			case -1 -> kb.getStart();
+			case -2 -> kb.getSelect();
+			case -3 -> kb.getFunction();
 			default -> -1;
 		};
 	}
 
 	private int getControllerKeyAssign(int device, int index, int column) {
-		final ControllerConfig cc = controllerConfigs[device];
+		return controllerConfigs != null && device >= 0 && device < controllerConfigs.length
+				? getControllerKeyAssign(controllerConfigs[device], index, column)
+				: -1;
+	}
+
+	private static int getControllerKeyAssign(ControllerConfig cc, int index, int column) {
+		if (cc == null) {
+			return -1;
+		}
 		if (column == 1) {
 			if (index >= 0) {
 				final int[] sec = cc.getSecondaryKeyAssign();
@@ -2188,7 +2262,8 @@ public final class KeyConfigMenuController {
 			};
 		}
 		if (index >= 0) {
-			return index < cc.getKeyAssign().length ? cc.getKeyAssign()[index] : -1;
+			final int[] keys = cc.getKeyAssign();
+			return keys != null && index < keys.length ? keys[index] : -1;
 		}
 		return switch (index) {
 			case -1 -> cc.getStart();
@@ -2199,28 +2274,33 @@ public final class KeyConfigMenuController {
 	}
 
 	private MidiConfig.Input getMidiKeyAssign(int index, int column) {
-		if (midiConfig == null) {
+		return getMidiKeyAssign(midiConfig, index, column);
+	}
+
+	private static MidiConfig.Input getMidiKeyAssign(MidiConfig midiCfg, int index, int column) {
+		if (midiCfg == null) {
 			return null;
 		}
 		if (column == 1) {
 			if (index >= 0) {
-				final MidiConfig.Input[] sec = midiConfig.getSecondaryKeys();
+				final MidiConfig.Input[] sec = midiCfg.getSecondaryKeys();
 				return sec != null && index < sec.length ? sec[index] : null;
 			}
 			return switch (index) {
-				case -1 -> midiConfig.getSecondaryStart();
-				case -2 -> midiConfig.getSecondarySelect();
-				case -3 -> midiConfig.getSecondaryFunction();
+				case -1 -> midiCfg.getSecondaryStart();
+				case -2 -> midiCfg.getSecondarySelect();
+				case -3 -> midiCfg.getSecondaryFunction();
 				default -> null;
 			};
 		}
 		if (index >= 0) {
-			return index < midiConfig.getKeys().length ? midiConfig.getKeyAssign(index) : null;
+			final MidiConfig.Input[] keys = midiCfg.getKeys();
+			return keys != null && index < keys.length ? midiCfg.getKeyAssign(index) : null;
 		}
 		return switch (index) {
-			case -1 -> midiConfig.getStart();
-			case -2 -> midiConfig.getSelect();
-			case -3 -> midiConfig.getFunction();
+			case -1 -> midiCfg.getStart();
+			case -2 -> midiCfg.getSelect();
+			case -3 -> midiCfg.getFunction();
 			default -> null;
 		};
 	}

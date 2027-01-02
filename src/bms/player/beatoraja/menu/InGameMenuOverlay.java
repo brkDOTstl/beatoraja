@@ -787,6 +787,16 @@ public final class InGameMenuOverlay implements Disposable {
 		}
 	}
 
+	/** Wave 2 bridge overload confirmed in #1992; replaced by the glowing ring + red flash UI card. */
+	public void drawEscAbortProgress(float progress, long abortDurationMs, boolean abortTriggered) {
+		drawEscAbortProgress(progress, abortDurationMs);
+	}
+
+	/** Whether the post-abort full-ring red flash fade-out is currently animating. */
+	public boolean isEscAbortFlashActive() {
+		return false;
+	}
+
 	// ---- Structural Key & Reactive Rebuild Engine ----------------------------------------------
 
 	private StructuralKey computeStructuralKey(

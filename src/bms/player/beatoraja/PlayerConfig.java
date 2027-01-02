@@ -45,6 +45,11 @@ public final class PlayerConfig {
 	public static final int HRAN_THRESHOLD_BPM_MAX = 1000;
 	public static final int EXIT_PRESS_DURATION_MIN = 0;
 	public static final int EXIT_PRESS_DURATION_MAX = 100000;
+	/** ESC short-press menu toggle max duration (ms); always clamped strictly below {@link #getEscAbortPressDuration()}. */
+	public static final int ESC_SHORT_PRESS_DURATION_MIN = 50;
+	public static final int ESC_SHORT_PRESS_DURATION_MAX = 500;
+	public static final int ESC_SHORT_PRESS_DURATION_DEFAULT = 100;
+	public static final int ESC_SHORT_TO_ABORT_MIN_GAP_MS = 50;
 	/** ESC long-press abort threshold (ms); independent of {@link #getExitPressDuration()}. */
 	public static final int ESC_ABORT_PRESS_DURATION_MIN = 200;
 	public static final int ESC_ABORT_PRESS_DURATION_MAX = 10000;
@@ -268,6 +273,11 @@ public final class PlayerConfig {
 	 * Missing or non-positive values in older profiles resolve to {@link #ESC_ABORT_PRESS_DURATION_DEFAULT}.
 	 */
 	private int escAbortPressDuration = ESC_ABORT_PRESS_DURATION_DEFAULT;
+	/**
+	 * ESC短押しでインゲームメニューを開く上限時間(ms) / Max ESC hold time (ms) treated as a menu-toggle short press.
+	 * Missing or non-positive values in older profiles resolve to {@link #ESC_SHORT_PRESS_DURATION_DEFAULT}.
+	 */
+	private int escShortPressDuration = ESC_SHORT_PRESS_DURATION_DEFAULT;
 
 	/**
 	 * Hierarchical (Global / Mode / Per-Skin / Session) play settings. Optional in JSON: older profiles load with
@@ -415,6 +425,22 @@ public final class PlayerConfig {
 		if (side != PlaySide.P2 || index < 0) return getPlayConfig(mode);
 		ensureRightSideInputs();
 		return rightSideInput[index];
+	}
+
+	/**
+	 * Pure read-only lookup of the play-side input config; never lazily allocates or mutates
+	 * {@code rightSideInput}. Falls back to the 1P mode config (matching initial P2 defaults)
+	 * when P2 inputs have not been materialized yet.
+	 */
+	public PlayModeConfig peekPlayInputConfig(Mode mode, PlaySide side) {
+		final int index = PlaySide.index(mode);
+		if (side != PlaySide.P2 || index < 0) {
+			return getPlayConfig(mode);
+		}
+		if (rightSideInput != null && index < rightSideInput.length && rightSideInput[index] != null) {
+			return rightSideInput[index];
+		}
+		return getPlayConfig(mode);
 	}
 
 	public static String keyBindingBankKey(Mode mode, PlaySide side) {
@@ -697,8 +723,17 @@ public final class PlayerConfig {
 	private boolean enableRequest = false;
 	private boolean notifyRequest = false;
 	private int maxRequestCount = 30;
+	public static final int MENU_WIDTH_MODE_AUTO = 0;
+	public static final int MENU_WIDTH_MODE_COMPACT = 1;
+	public static final int MENU_WIDTH_MODE_STANDARD = 2;
+	public static final int MENU_WIDTH_MODE_WIDE = 3;
+	public static final int MENU_WIDTH_MODE_FULL = 4;
+	public static final int MENU_WIDTH_MODE_MIN = MENU_WIDTH_MODE_AUTO;
+	public static final int MENU_WIDTH_MODE_MAX = MENU_WIDTH_MODE_FULL;
+
 	private String menuTheme = "DARK";
 	private String menuLanguage = "AUTO";
+	private int menuWidthMode = MENU_WIDTH_MODE_AUTO;
 
 	public PlayerConfig() {
 		validate();
@@ -1332,7 +1367,7 @@ public final class PlayerConfig {
 	}
 
 	public void setExitPressDuration(int exitPressDuration) {
-		this.exitPressDuration = exitPressDuration;
+		this.exitPressDuration = MathUtils.clamp(exitPressDuration, EXIT_PRESS_DURATION_MIN, EXIT_PRESS_DURATION_MAX);
 	}
 
 	public int getEscAbortPressDuration() {
@@ -1341,11 +1376,28 @@ public final class PlayerConfig {
 
 	public void setEscAbortPressDuration(int escAbortPressDuration) {
 		this.escAbortPressDuration = sanitizeEscAbortPressDuration(escAbortPressDuration);
+		this.escShortPressDuration = sanitizeEscShortPressDuration(this.escShortPressDuration, this.escAbortPressDuration);
+	}
+
+	public int getEscShortPressDuration() {
+		return sanitizeEscShortPressDuration(escShortPressDuration, getEscAbortPressDuration());
+	}
+
+	public void setEscShortPressDuration(int escShortPressDuration) {
+		this.escShortPressDuration = sanitizeEscShortPressDuration(escShortPressDuration, getEscAbortPressDuration());
 	}
 
 	private static int sanitizeEscAbortPressDuration(int value) {
 		return value <= 0 ? ESC_ABORT_PRESS_DURATION_DEFAULT
 				: MathUtils.clamp(value, ESC_ABORT_PRESS_DURATION_MIN, ESC_ABORT_PRESS_DURATION_MAX);
+	}
+
+	private static int sanitizeEscShortPressDuration(int value, int abortDurationMs) {
+		final int effectiveAbort = sanitizeEscAbortPressDuration(abortDurationMs);
+		final int raw = value <= 0 ? ESC_SHORT_PRESS_DURATION_DEFAULT
+				: MathUtils.clamp(value, ESC_SHORT_PRESS_DURATION_MIN, ESC_SHORT_PRESS_DURATION_MAX);
+		final int maxAllowed = Math.max(ESC_SHORT_PRESS_DURATION_MIN, effectiveAbort - ESC_SHORT_TO_ABORT_MIN_GAP_MS);
+		return Math.min(raw, maxAllowed);
 	}
 
 	/** Hierarchical play settings of this profile (never {@code null}). */
@@ -1472,6 +1524,18 @@ public final class PlayerConfig {
 			}
 		}
 		return "AUTO";
+	}
+
+	public int getMenuWidthMode() {
+		return normalizeMenuWidthMode(menuWidthMode);
+	}
+
+	public void setMenuWidthMode(int menuWidthMode) {
+		this.menuWidthMode = normalizeMenuWidthMode(menuWidthMode);
+	}
+
+	public static int normalizeMenuWidthMode(int value) {
+		return MathUtils.clamp(value, MENU_WIDTH_MODE_MIN, MENU_WIDTH_MODE_MAX);
 	}
 
 	public boolean isGuideSE() {
@@ -1926,6 +1990,7 @@ public final class PlayerConfig {
 		maxRequestCount = MathUtils.clamp(maxRequestCount, MAX_REQUEST_COUNT_MIN, MAX_REQUEST_COUNT_MAX);
 
 		escAbortPressDuration = sanitizeEscAbortPressDuration(escAbortPressDuration);
+		escShortPressDuration = sanitizeEscShortPressDuration(escShortPressDuration, escAbortPressDuration);
 		autoJudgeCalibrationMode = MathUtils.clamp(
 				autoJudgeCalibrationMode, AUTO_JUDGE_CALIBRATION_OFF, AUTO_JUDGE_CALIBRATION_LR2);
 		getPlayHotkeys().validate();
@@ -1935,6 +2000,7 @@ public final class PlayerConfig {
 		getHotkeyPanelLayout().validate();
 		menuTheme = normalizeMenuTheme(menuTheme);
 		menuLanguage = normalizeMenuLanguage(menuLanguage);
+		menuWidthMode = normalizeMenuWidthMode(menuWidthMode);
 		final bms.player.beatoraja.menu.HierarchicalSettingsConfig hs = getHierarchicalSettings();
 		hs.validate();
 		final boolean legacy = hs.getSchemaVersion() == 1;

@@ -109,32 +109,62 @@ public final class InGameMenuInputAndEscTest {
 		checkEq(EscHoldTracker.Action.NONE, taps.completedTap(13, 2100 * MS_TO_NS, 200), "consumed ESC stays consumed");
 		checkEq(EscHoldTracker.Action.SHORT_RELEASE, taps.completedTap(14, 2150 * MS_TO_NS, 200), "next distinct tap");
 
-		// 2. Short press under default (1000ms) and custom thresholds (800ms, 2500ms)
+		// 1b. SHORT_PRESS_MAX_MS constant & boundary checks (<=100ms SHORT_RELEASE, (100ms, threshold) NONE)
+		checkEq(100L, EscHoldTracker.SHORT_PRESS_MAX_MS, "SHORT_PRESS_MAX_MS == 100ms");
+
+		// 2. Short press (<= 100ms) vs cancelled hold ((100ms, threshold)) under default (1000ms) and custom thresholds (800ms, 2500ms)
 		for (long threshold : new long[] { 1000L, 800L, 2500L }) {
 			EscHoldTracker tracker = new EscHoldTracker();
 			long t0 = 10_000L * MS_TO_NS;
 			checkEq(EscHoldTracker.Action.NONE, tracker.update(false, t0, threshold), "idle before press");
 			check(!tracker.isHoldingForAbort(), "not holding before press");
+			check(!tracker.isAbortRingVisible(t0), "ring hidden before press");
 
+			// 2a. Short press released at exact 100ms boundary -> SHORT_RELEASE, ring stays hidden <= 100ms
 			checkEq(EscHoldTracker.Action.NONE, tracker.update(true, t0, threshold), "press edge returns NONE");
 			check(tracker.isHoldingForAbort(), "holding after press");
+			check(!tracker.isAbortRingVisible(t0), "ring hidden at 0ms");
 			check(!tracker.isAbortFired(), "abort not fired at t0");
 			checkEq(0L, tracker.getHeldDurationMs(t0), "held duration 0 at press");
 
-			long mid = t0 + (threshold / 2) * MS_TO_NS;
+			long at100 = t0 + EscHoldTracker.SHORT_PRESS_MAX_MS * MS_TO_NS;
+			checkEq(EscHoldTracker.Action.NONE, tracker.update(true, at100, threshold), "100ms held returns NONE");
+			check(!tracker.isAbortRingVisible(at100), "ring still hidden at exact 100ms");
+			float p100 = tracker.getHoldProgress(at100, threshold);
+			float expectedP100 = 100.0f / threshold;
+			check(Math.abs(p100 - expectedP100) < 0.01f,
+					"full-hold linear progress at 100ms near " + expectedP100 + ", got " + p100);
+
+			EscHoldTracker.Action shortRel = tracker.update(false, at100, threshold);
+			checkEq(EscHoldTracker.Action.SHORT_RELEASE, shortRel,
+					"release at exact 100ms fires SHORT_RELEASE (threshold=" + threshold + ")");
+			check(shortRel.isToggleAction(), "SHORT_RELEASE is toggle action");
+			check(!tracker.isHoldingForAbort(), "not holding after short release");
+			check(!tracker.isAbortRingVisible(at100), "ring hidden after short release");
+
+			// 2b. Cancelled hold released in (100ms, threshold) -> ring visible > 100ms, release emits NONE (does NOT open menu!)
+			long tCancel = t0 + 1000L * MS_TO_NS;
+			checkEq(EscHoldTracker.Action.NONE, tracker.update(true, tCancel, threshold), "cancel hold press");
+			long at101 = tCancel + 101L * MS_TO_NS;
+			checkEq(EscHoldTracker.Action.NONE, tracker.update(true, at101, threshold), "101ms held returns NONE");
+			check(tracker.isAbortRingVisible(at101), "ring becomes visible at 101ms (> 100ms)");
+
+			long mid = tCancel + (threshold / 2) * MS_TO_NS;
 			checkEq(EscHoldTracker.Action.NONE, tracker.update(true, mid, threshold), "mid-hold returns NONE");
 			checkEq(threshold / 2, tracker.getHeldDurationMs(mid), "mid held duration");
+			check(tracker.isAbortRingVisible(mid), "ring visible at mid-hold");
 			float progress = tracker.getHoldProgress(mid, threshold);
-			check(progress > 0.45f && progress < 0.55f, "mid progress near 0.5, got " + progress);
+			check(progress > 0.45f && progress < 0.55f, "mid full-hold linear progress near 0.5, got " + progress);
 
-			long justBefore = t0 + (threshold - 1) * MS_TO_NS;
+			long justBefore = tCancel + (threshold - 1) * MS_TO_NS;
 			checkEq(EscHoldTracker.Action.NONE, tracker.update(true, justBefore, threshold), "just before threshold returns NONE");
 
-			EscHoldTracker.Action rel = tracker.update(false, justBefore + 500_000L, threshold);
-			checkEq(EscHoldTracker.Action.SHORT_RELEASE, rel, "short release fires SHORT_RELEASE once (threshold=" + threshold + ")");
-			check(rel.isToggleAction(), "SHORT_RELEASE is toggle action");
-			check(!tracker.isHoldingForAbort(), "not holding after release");
-			checkEq(EscHoldTracker.Action.NONE, tracker.update(false, justBefore + 2 * MS_TO_NS, threshold), "idle after release");
+			EscHoldTracker.Action cancelRel = tracker.update(false, justBefore + 500_000L, threshold);
+			checkEq(EscHoldTracker.Action.NONE, cancelRel,
+					"release in (100ms, threshold) emits NONE and does NOT open menu (threshold=" + threshold + ")");
+			check(!tracker.isHoldingForAbort(), "not holding after cancelled release");
+			check(!tracker.isAbortRingVisible(justBefore + MS_TO_NS), "ring hidden after cancelled release");
+			checkEq(EscHoldTracker.Action.NONE, tracker.update(false, justBefore + 2 * MS_TO_NS, threshold), "idle after cancelled release");
 		}
 
 		// 3. Long press >= threshold: LONG_ABORT strictly ONCE, NONE on continued hold, NONE on release (never opens menu!)
@@ -539,10 +569,10 @@ public final class InGameMenuInputAndEscTest {
 
 			long boundaryBefore = getInputBoundaryGeneration(input);
 
-			// Step 2: Open LIVE_PLAY_MENU via EscHoldTracker short-press + release
+			// Step 2: Open LIVE_PLAY_MENU via EscHoldTracker short-press (<= 100ms) + release
 			long t0 = 1_000_000_000L;
 			checkEq(EscHoldTracker.Action.NONE, esc.update(true, t0, 1500L), "ESC down");
-			checkEq(EscHoldTracker.Action.SHORT_RELEASE, esc.update(false, t0 + 120 * MS_TO_NS, 1500L), "ESC short release opens live menu");
+			checkEq(EscHoldTracker.Action.SHORT_RELEASE, esc.update(false, t0 + 80 * MS_TO_NS, 1500L), "ESC short release (<=100ms) opens live menu");
 			menu.openLivePlayMenu(false);
 
 			check(!input.isOverlayInput(), "LIVE_PLAY_MENU must NEVER set overlayInput=true");
@@ -709,19 +739,37 @@ public final class InGameMenuInputAndEscTest {
 		setClock.setAccessible(true);
 		setClock.invoke(control, (LongSupplier) fakeNowNanos::get);
 
-		// 1. Short ESC press (700ms < configured 800ms) -> toggles LIVE_PLAY_MENU, does NOT call stopPlay
+		// 1a. Mid-hold cancel (700ms in (100ms, 800ms)) -> shows ring > 100ms, release cancels cleanly (neither abort nor menu!)
 		setControlKey(input, ControlKeys.ESCAPE, true, 1000L);
 		control.input();
-		fakeNowNanos.addAndGet(700L * MS_TO_NS);
+		check(!player.isEscAbortRingVisible(), "ring hidden at 0ms");
+		fakeNowNanos.addAndGet(100L * MS_TO_NS);
 		control.input();
+		check(!player.isEscAbortRingVisible(), "ring still hidden at 100ms");
+		fakeNowNanos.addAndGet(600L * MS_TO_NS);
+		control.input();
+		check(player.isEscAbortRingVisible(), "ring visible at 700ms (> 100ms)");
 		checkEq(0, stopPlayCalls.get(), "no abort at 700ms < 800ms");
 		check(!menuState.isOpen(), "menu does not open before release in play");
 
 		setControlKey(input, ControlKeys.ESCAPE, false, Long.MIN_VALUE);
 		fakeNowNanos.addAndGet(10L * MS_TO_NS);
 		control.input();
-		checkEq(0, stopPlayCalls.get(), "still no abort on short release");
-		checkEq(MenuInputMode.LIVE_PLAY_MENU, menuState.getInputMode(), "short ESC release opens LIVE_PLAY_MENU in STATE_PLAY");
+		checkEq(0, stopPlayCalls.get(), "no abort on cancelled 710ms release");
+		check(!menuState.isOpen(), "cancelled release (>100ms, <abortMs) must NOT open menu");
+		check(!player.consumeEscAbortTriggered(), "cancelled release must NOT latch escAbortTriggered");
+		checkEq(0L, player.getEscAbortTriggeredNanos(), "cancelled release leaves escAbortTriggeredNanos == 0");
+
+		// 1b. Short ESC press (<= 100ms) -> toggles LIVE_PLAY_MENU, does NOT call stopPlay or show ring
+		fakeNowNanos.addAndGet(50L * MS_TO_NS);
+		setControlKey(input, ControlKeys.ESCAPE, true, 1500L);
+		control.input();
+		fakeNowNanos.addAndGet(80L * MS_TO_NS);
+		check(!player.isEscAbortRingVisible(), "ring stays hidden during <= 100ms press");
+		setControlKey(input, ControlKeys.ESCAPE, false, Long.MIN_VALUE);
+		control.input();
+		checkEq(0, stopPlayCalls.get(), "still no abort on <=100ms short release");
+		checkEq(MenuInputMode.LIVE_PLAY_MENU, menuState.getInputMode(), "short ESC release (<=100ms) opens LIVE_PLAY_MENU in STATE_PLAY");
 		check(input.isLiveMenuInput(), "input.isLiveMenuInput() == true");
 
 		// 2. While live menu is open, cursor UP/DOWN and mouse scroll MUST NOT move lane cover
@@ -744,12 +792,18 @@ public final class InGameMenuInputAndEscTest {
 		control.input();
 		checkEq(0, stopPlayCalls.get(), "no abort at 799ms");
 		fakeNowNanos.addAndGet(1L * MS_TO_NS);
+		final long expectedAbortNanos = fakeNowNanos.get();
 		control.input();
 		checkEq(1, stopPlayCalls.get(), "LONG_ABORT calls stopPlay() at 800ms");
+		checkEq(expectedAbortNanos, player.getEscAbortTriggeredNanos(), "LONG_ABORT records abortTriggeredNanos");
+		check(player.consumeEscAbortTriggered(), "consumeEscAbortTriggered() returns true once after LONG_ABORT");
+		check(!player.consumeEscAbortTriggered(), "consumeEscAbortTriggered() is one-shot (2nd call false)");
+		checkEq(expectedAbortNanos, player.getEscAbortTriggeredNanos(), "abortTriggeredNanos retained after edge consumed");
 		// Continued hold does not call stopPlay again
 		fakeNowNanos.addAndGet(500L * MS_TO_NS);
 		control.input();
 		checkEq(1, stopPlayCalls.get(), "continued hold does not double-abort");
+		check(!player.consumeEscAbortTriggered(), "continued hold does not re-latch abort trigger");
 		// Release after abort does not open menu
 		setControlKey(input, ControlKeys.ESCAPE, false, Long.MIN_VALUE);
 		fakeNowNanos.addAndGet(50L * MS_TO_NS);

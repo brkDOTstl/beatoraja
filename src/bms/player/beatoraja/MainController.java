@@ -1646,13 +1646,18 @@ public final class MainController {
 		if (!hotkeyMenuOpen && !menuOpen && hotkeyMenuOverlay != null
 				&& current instanceof BMSPlayer playing
 				&& playing.acceptsPlayHotkeys()
-				&& !playing.isEscAbortHolding()) {
+				&& !playing.isEscAbortRingVisible()) {
 			hotkeyMenuOverlay.drawHint(System.nanoTime());
 		}
-		if (current instanceof BMSPlayer play && play.isEscAbortHolding() && inGameMenuOverlay != null) {
-			final long abortMs = EscHoldTracker.normalizeAbortDurationMs(
-					player != null ? player.getEscAbortPressDuration() : EscHoldTracker.DEFAULT_ABORT_DURATION_MS);
-			inGameMenuOverlay.drawEscAbortProgress(play.getEscAbortHoldProgress(), abortMs);
+		if (inGameMenuOverlay != null) {
+			final boolean abortTriggered = current instanceof BMSPlayer play && play.consumeEscAbortTriggered();
+			final boolean ringVisible = current instanceof BMSPlayer play && play.isEscAbortRingVisible();
+			final float abortProgress = current instanceof BMSPlayer play ? play.getEscAbortHoldProgress() : 0f;
+			if (abortTriggered || ringVisible || inGameMenuOverlay.isEscAbortFlashActive()) {
+				final long abortMs = EscHoldTracker.normalizeAbortDurationMs(
+						player != null ? player.getEscAbortPressDuration() : EscHoldTracker.DEFAULT_ABORT_DURATION_MS);
+				inGameMenuOverlay.drawEscAbortProgress(abortTriggered ? 1.0f : abortProgress, abortMs, abortTriggered);
+			}
 		}
 		if (inGameMenuState != null && inGameMenuState.isModalMenu()) {
 			if (!inGameMenuState.isTextInputActive() && input.consumeMenuEscape()) {

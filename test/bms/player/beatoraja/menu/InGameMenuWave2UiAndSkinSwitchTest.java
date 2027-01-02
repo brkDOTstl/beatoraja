@@ -112,6 +112,7 @@ public final class InGameMenuWave2UiAndSkinSwitchTest {
 		testSection11PersistenceFailureVisibility();
 		testSection12RealEscExitsAdjustModeFirstAndFocusChangedAndCjkFonts();
 		LiveSkinHotSwapEngineTest.runAll();
+		MenuWave2EngineContractTest.runAll();
 		System.out.println("InGameMenuWave2UiAndSkinSwitchTest PASSED (" + passedSections
 				+ "/12 sections: root actions & layout separation, 4-tier editor/scoped reset/live sync, "
 				+ "3 presets UI flow, PENDING_RESTART player switch & failure safety, modal controller nav, "
@@ -244,7 +245,7 @@ public final class InGameMenuWave2UiAndSkinSwitchTest {
 
 			// 1. Verify SettingRow metadata accuracy (sourceTier, saveTarget, applyTiming)
 			List<SettingRow> rows = fx.controller.getSettingRows();
-			checkEq(PlaySettingKey.values().length, rows.size(), "all 21 PlaySettingKeys exposed in SettingRows");
+			checkEq(PlaySettingKey.values().length, rows.size(), "all PlaySettingKeys exposed in SettingRows");
 			SettingRow lcRow = findSettingRow(rows, PlaySettingKey.LANECOVER);
 			SettingRow fixRow = findSettingRow(rows, PlaySettingKey.FIX_HISPEED);
 			SettingRow jtRow = findSettingRow(rows, PlaySettingKey.JUDGETIMING);
@@ -938,10 +939,12 @@ public final class InGameMenuWave2UiAndSkinSwitchTest {
 			setControlKey(fx.input, ControlKeys.ESCAPE, true, 1000L);
 			fx.control.input();
 			check(fx.player.isEscAbortHolding(), "holding ESC in STATE_PLAY");
+			check(!fx.player.isEscAbortRingVisible(), "ring hidden at 0ms <= 100ms");
 			float p0 = fx.player.getEscAbortHoldProgress();
 
 			fakeNow.addAndGet(250L * MS_TO_NS);
 			fx.control.input();
+			check(fx.player.isEscAbortRingVisible(), "ring visible at 250ms > 100ms");
 			float p25 = fx.player.getEscAbortHoldProgress();
 
 			fakeNow.addAndGet(250L * MS_TO_NS);

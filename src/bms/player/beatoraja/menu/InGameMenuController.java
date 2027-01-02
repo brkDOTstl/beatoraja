@@ -59,6 +59,12 @@ public final class InGameMenuController {
 	public static final int GREEN_NUMBER_MIN = 1;
 	public static final int GREEN_NUMBER_MAX = 6000;
 
+	public static final int MENU_WIDTH_MODE_AUTO = PlayerConfig.MENU_WIDTH_MODE_AUTO;
+	public static final int MENU_WIDTH_MODE_COMPACT = PlayerConfig.MENU_WIDTH_MODE_COMPACT;
+	public static final int MENU_WIDTH_MODE_STANDARD = PlayerConfig.MENU_WIDTH_MODE_STANDARD;
+	public static final int MENU_WIDTH_MODE_WIDE = PlayerConfig.MENU_WIDTH_MODE_WIDE;
+	public static final int MENU_WIDTH_MODE_FULL = PlayerConfig.MENU_WIDTH_MODE_FULL;
+
 	public static final List<Mode> SELECTABLE_MODES = List.of(
 			Mode.BEAT_7K,
 			Mode.BEAT_5K,
@@ -159,7 +165,9 @@ public final class InGameMenuController {
 				PlaySettingKey.JUDGETIMING,
 				PlaySettingKey.AUTO_JUDGETIMING)),
 		CONTROLS_AND_ABORT("menu.play.group.controlsAbort", List.of(
+				PlaySettingKey.ESC_SHORT_PRESS_DURATION,
 				PlaySettingKey.ESC_ABORT_PRESS_DURATION,
+				PlaySettingKey.EXIT_PRESS_DURATION,
 				PlaySettingKey.LANECOVER_MARGIN_LOW,
 				PlaySettingKey.LANECOVER_MARGIN_HIGH,
 				PlaySettingKey.LANECOVER_SWITCH_DURATION,
@@ -358,6 +366,121 @@ public final class InGameMenuController {
 
 	public boolean toggleMenuTheme() {
 		return setLightMenuTheme(!isLightMenuTheme());
+	}
+
+	/**
+	 * Effective ESC short-press menu-toggle ceiling (ms), clamped into {@code [50..500]} and
+	 * strictly below {@link #getEscAbortPressDuration()}. Used by the ESC abort ring HUD to
+	 * align its ring start threshold with the user's configured short-press window.
+	 */
+	public int getEscShortPressDuration() {
+		final PlayerConfig player = main.getPlayerConfig();
+		return player != null ? player.getEscShortPressDuration() : PlayerConfig.ESC_SHORT_PRESS_DURATION_DEFAULT;
+	}
+
+	/** Effective ESC long-press abort threshold (ms), normalized into {@code [200..10000]}. */
+	public int getEscAbortPressDuration() {
+		final PlayerConfig player = main.getPlayerConfig();
+		return player != null ? player.getEscAbortPressDuration() : PlayerConfig.ESC_ABORT_PRESS_DURATION_DEFAULT;
+	}
+
+	/**
+	 * Persisted 5-level menu width preset ({@code 0=Auto, 1=Compact 62%, 2=Standard 76%,
+	 * 3=Wide 90%, 4=Full 100%}). Defaults to {@code 0} for legacy profiles.
+	 */
+	public int getMenuWidthMode() {
+		final PlayerConfig player = main.getPlayerConfig();
+		return player != null ? player.getMenuWidthMode() : MENU_WIDTH_MODE_AUTO;
+	}
+
+	/**
+	 * Persists the menu width mode clamped to {@code [0..4]} and returns whether the value is
+	 * persisted cleanly (returning {@code true} on no-op when already at that clamped mode;
+	 * rolling back in memory and returning {@code false} on preview block, unavailable player,
+	 * or disk write failure).
+	 */
+	public boolean setMenuWidthMode(int mode) {
+		if (PreviewGuard.blocks("menu width")) {
+			setStatus(MenuI18n.t("common.previewNoSave"), true);
+			dirty = true;
+			return false;
+		}
+		final PlayerConfig player = main.getPlayerConfig();
+		final Config config = main.getConfig();
+		if (player == null || config == null) {
+			setStatus(MenuI18n.t("common.playerUnavailable"), true);
+			dirty = true;
+			return false;
+		}
+		final int backup = player.getMenuWidthMode();
+		final int next = PlayerConfig.normalizeMenuWidthMode(mode);
+		if (backup == next) {
+			return true;
+		}
+		player.setMenuWidthMode(next);
+		if (!PlayerConfig.writeWithResult(config.getPlayerpath(), player)) {
+			player.setMenuWidthMode(backup);
+			setStatus(MenuI18n.t("common.savePlayerFailed"), true);
+			dirty = true;
+			return false;
+		}
+		clearStatus();
+		dirty = true;
+		return true;
+	}
+
+	/** Current player groove gauge index ({@code 0..5}: Assist Easy .. Hazard). */
+	public int getMenuGauge() {
+		final PlayerConfig player = main.getPlayerConfig();
+		if (player == null) {
+			return 0;
+		}
+		return Math.max(0, Math.min(5, player.getGauge()));
+	}
+
+	/** Whether the groove gauge can be changed from the overview menu (read-only during live play). */
+	public boolean isMenuGaugeEditable() {
+		return main.getPlayerConfig() != null && !(main.getCurrentState() instanceof BMSPlayer);
+	}
+
+	/**
+	 * Updates and persists {@link PlayerConfig#setGauge(int)} clamped to {@code [0..5]} outside of
+	 * live play. Rejects edits during {@link BMSPlayer} or {@link PreviewGuard}, rolls back in-memory
+	 * value on disk write failure, marks {@code dirty}, and returns persistence success.
+	 */
+	public boolean setMenuGauge(int gauge) {
+		if (PreviewGuard.blocks("menu gauge")) {
+			setStatus(MenuI18n.t("common.previewNoSave"), true);
+			dirty = true;
+			return false;
+		}
+		if (main.getCurrentState() instanceof BMSPlayer) {
+			setStatus(MenuI18n.t("common.optionUnavailable"), true);
+			dirty = true;
+			return false;
+		}
+		final PlayerConfig player = main.getPlayerConfig();
+		final Config config = main.getConfig();
+		if (player == null || config == null) {
+			setStatus(MenuI18n.t("common.playerUnavailable"), true);
+			dirty = true;
+			return false;
+		}
+		final int backup = player.getGauge();
+		final int next = Math.max(0, Math.min(5, gauge));
+		if (backup == next) {
+			return true;
+		}
+		player.setGauge(next);
+		if (!PlayerConfig.writeWithResult(config.getPlayerpath(), player)) {
+			player.setGauge(backup);
+			setStatus(MenuI18n.t("common.savePlayerFailed"), true);
+			dirty = true;
+			return false;
+		}
+		clearStatus();
+		dirty = true;
+		return true;
 	}
 
 	public void setSystemLocaleSupplier(Supplier<Locale> supplier) {
@@ -2506,7 +2629,8 @@ public final class InGameMenuController {
 			case CONSTANT_FADEIN_TIME -> ((Number) currentValue).intValue() + dir * 10;
 			case NOTE_VISIBILITY -> Math.floorMod(((Number) currentValue).intValue() + dir, NOTE_VISIBILITY_KEYS.length);
 			case JUDGETIMING -> ((Number) currentValue).intValue() + dir;
-			case ESC_ABORT_PRESS_DURATION -> ((Number) currentValue).intValue() + dir * 100;
+			case ESC_SHORT_PRESS_DURATION -> ((Number) currentValue).intValue() + dir * 10;
+			case ESC_ABORT_PRESS_DURATION, EXIT_PRESS_DURATION -> ((Number) currentValue).intValue() + dir * 100;
 			case ENABLE_LANECOVER, ENABLE_LIFT, ENABLE_HIDDEN, CONSTANT, HISPEED_AUTO_ADJUST,
 					ANALOG_SCRATCH_HISPEED, AUTO_JUDGETIMING -> !Boolean.TRUE.equals(currentValue);
 		};
@@ -2538,8 +2662,15 @@ public final class InGameMenuController {
 			case ANALOG_SCRATCH_HISPEED -> MenuI18n.t("menu.play.key.analogScratchHispeed");
 			case JUDGETIMING -> MenuI18n.t("menu.play.key.judgetiming");
 			case AUTO_JUDGETIMING -> MenuI18n.t("menu.play.key.autoJudgetiming");
+			case ESC_SHORT_PRESS_DURATION -> labelOrFallback("menu.play.key.escShortDuration", "ESC Menu Tap");
 			case ESC_ABORT_PRESS_DURATION -> MenuI18n.t("menu.play.key.escAbortDuration");
+			case EXIT_PRESS_DURATION -> labelOrFallback("menu.play.key.exitPressDuration", "START+SELECT Exit");
 		};
+	}
+
+	private static String labelOrFallback(String key, String fallback) {
+		final String localized = MenuI18n.t(key);
+		return key.equals(localized) ? fallback : localized;
 	}
 
 	public static String formatSettingValue(PlaySettingKey key, Object value) {
@@ -2559,7 +2690,8 @@ public final class InGameMenuController {
 				yield idx >= 0 && idx < NOTE_VISIBILITY_KEYS.length ? MenuI18n.t(NOTE_VISIBILITY_KEYS[idx]) : String.valueOf(idx);
 			}
 			case DURATION -> Integer.toString(durationToGreenNumber(((Number) value).intValue()));
-			case LANECOVER_SWITCH_DURATION, CONSTANT_FADEIN_TIME, ESC_ABORT_PRESS_DURATION ->
+			case LANECOVER_SWITCH_DURATION, CONSTANT_FADEIN_TIME,
+					ESC_SHORT_PRESS_DURATION, ESC_ABORT_PRESS_DURATION, EXIT_PRESS_DURATION ->
 					((Number) value).intValue() + " ms";
 			case JUDGETIMING -> {
 				int v = ((Number) value).intValue();

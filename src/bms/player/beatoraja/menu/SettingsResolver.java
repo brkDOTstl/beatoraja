@@ -253,9 +253,9 @@ public final class SettingsResolver {
 				materializeModesFollowingGlobal(key);
 				return changed;
 			} else {
-				boolean changed = !key.sameValue(key.read(player), v);
+				Object before = key.read(player);
 				key.write(player, v);
-				return changed;
+				return !key.sameValue(before, key.read(player));
 			}
 		default:
 			throw new IllegalArgumentException("not writable: " + tier);

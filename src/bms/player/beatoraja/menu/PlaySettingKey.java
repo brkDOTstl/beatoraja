@@ -63,10 +63,18 @@ public enum PlaySettingKey {
 	AUTO_JUDGETIMING("notesDisplayTimingAutoAdjust", Type.BOOL, false, 0, 1, ApplyTiming.NEXT_PLAY,
 			EnumSet.of(SettingTier.GLOBAL, SettingTier.SESSION),
 			PlayerConfig::isNotesDisplayTimingAutoAdjust, (p, v) -> p.setNotesDisplayTimingAutoAdjust((Boolean) v)),
+	ESC_SHORT_PRESS_DURATION("escShortPressDuration", Type.INT, PlayerConfig.ESC_SHORT_PRESS_DURATION_DEFAULT,
+			PlayerConfig.ESC_SHORT_PRESS_DURATION_MIN, PlayerConfig.ESC_SHORT_PRESS_DURATION_MAX,
+			ApplyTiming.IMMEDIATE, EnumSet.of(SettingTier.GLOBAL),
+			PlayerConfig::getEscShortPressDuration, (p, v) -> p.setEscShortPressDuration((Integer) v)),
 	ESC_ABORT_PRESS_DURATION("escAbortPressDuration", Type.INT, PlayerConfig.ESC_ABORT_PRESS_DURATION_DEFAULT,
 			PlayerConfig.ESC_ABORT_PRESS_DURATION_MIN, PlayerConfig.ESC_ABORT_PRESS_DURATION_MAX,
 			ApplyTiming.IMMEDIATE, EnumSet.of(SettingTier.GLOBAL),
-			PlayerConfig::getEscAbortPressDuration, (p, v) -> p.setEscAbortPressDuration((Integer) v));
+			PlayerConfig::getEscAbortPressDuration, (p, v) -> p.setEscAbortPressDuration((Integer) v)),
+	EXIT_PRESS_DURATION("exitPressDuration", Type.INT, 1000,
+			PlayerConfig.EXIT_PRESS_DURATION_MIN, PlayerConfig.EXIT_PRESS_DURATION_MAX,
+			ApplyTiming.IMMEDIATE, EnumSet.of(SettingTier.GLOBAL),
+			PlayerConfig::getExitPressDuration, (p, v) -> p.setExitPressDuration((Integer) v));
 
 	/** Value type of a key. */
 	public enum Type { FLOAT, INT, BOOL }

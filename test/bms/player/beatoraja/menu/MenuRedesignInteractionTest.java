@@ -1573,12 +1573,14 @@ public final class MenuRedesignInteractionTest {
 			checkEq(32, MenuTheme.Symbol.DRAWER_COLLAPSE.ordinal(), "Symbol.DRAWER_COLLAPSE ordinal == 32");
 			checkEq(33, MenuTheme.Symbol.DRAWER_EXPAND.ordinal(), "Symbol.DRAWER_EXPAND ordinal == 33");
 
-			// 13B. PlaySettingsPage switching, openPlaySettingsPage, and UP/DOWN auto-sync across all 21 rows
+			// 13B. PlaySettingsPage switching, openPlaySettingsPage, and UP/DOWN auto-sync across all 23 rows (14 + 9)
+			final int totalPlayRows = PlaySettingKey.values().length;
 			state.openModal(false);
 			checkEq(InGameMenuController.PlaySettingsPage.SPEED_AND_COVER, menu.getPlaySettingsPage(),
 					"default PlaySettingsPage == SPEED_AND_COVER");
 			menu.openView(View.PLAY_SETTINGS);
-			checkEq(21, menu.getSettingRows().size(), "total PLAY_SETTINGS rows == 21 (14 + 7)");
+			checkEq(23, totalPlayRows, "PlaySettingKey.values().length == 23 (14 + 9)");
+			checkEq(totalPlayRows, menu.getSettingRows().size(), "total PLAY_SETTINGS rows == 23 (14 + 9)");
 			checkEq(InGameMenuController.PlaySettingsPage.SPEED_AND_COVER, menu.getPlaySettingsPage(),
 					"PLAY_SETTINGS starts on SPEED_AND_COVER");
 			checkEq(0, menu.getFocusedIndex(), "initial focusedIndex == 0");
@@ -1593,8 +1595,8 @@ public final class MenuRedesignInteractionTest {
 					"setPlaySettingsPage(SPEED_AND_COVER)");
 			checkEq(0, menu.getFocusedIndex(), "SPEED_AND_COVER aligns focusedIndex to 0");
 
-			// Step DOWN across all 21 rows -> auto-syncs page so focus NEVER lands on a hidden page!
-			for (int expectedIdx = 1; expectedIdx < 21; expectedIdx++) {
+			// Step DOWN across all 23 rows -> auto-syncs page so focus NEVER lands on a hidden page!
+			for (int expectedIdx = 1; expectedIdx < totalPlayRows; expectedIdx++) {
 				menu.handleNavAction(InGameMenuState.PrePlayNavAction.DOWN);
 				checkEq(expectedIdx, menu.getFocusedIndex(), "DOWN nav focusedIndex == " + expectedIdx);
 				InGameMenuController.PlaySettingsPage expectedPage = expectedIdx < 14
@@ -1603,8 +1605,8 @@ public final class MenuRedesignInteractionTest {
 				checkEq(expectedPage, menu.getPlaySettingsPage(),
 						"DOWN nav auto-synced playSettingsPage at row " + expectedIdx);
 			}
-			// Step UP back from row 20 -> 0 -> auto-syncs back to SPEED_AND_COVER at row 13!
-			for (int expectedIdx = 19; expectedIdx >= 0; expectedIdx--) {
+			// Step UP back from row 22 -> 0 -> auto-syncs back to SPEED_AND_COVER at row 13!
+			for (int expectedIdx = totalPlayRows - 2; expectedIdx >= 0; expectedIdx--) {
 				menu.handleNavAction(InGameMenuState.PrePlayNavAction.UP);
 				checkEq(expectedIdx, menu.getFocusedIndex(), "UP nav focusedIndex == " + expectedIdx);
 				InGameMenuController.PlaySettingsPage expectedPage = expectedIdx < 14

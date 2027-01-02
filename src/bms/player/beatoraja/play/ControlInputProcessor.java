@@ -64,6 +64,8 @@ public final class ControlInputProcessor {
 
 	private final long exitPressDuration;
 	private final EscHoldTracker escHoldTracker = new EscHoldTracker();
+	private boolean escAbortTriggeredPending;
+	private long escAbortTriggeredNanos;
 	private LongSupplier nanoClock = System::nanoTime;
 
 	private boolean enableControl = true;
@@ -193,15 +195,61 @@ public final class ControlInputProcessor {
 		return escHoldTracker;
 	}
 
+	private long resolveAbortDurationMs() {
+		final var pconfig = player != null && player.main != null ? player.main.getPlayerConfig() : null;
+		return EscHoldTracker.normalizeAbortDurationMs(
+				pconfig != null ? pconfig.getEscAbortPressDuration() : EscHoldTracker.DEFAULT_ABORT_DURATION_MS);
+	}
+
+	private long resolveShortPressMaxMs(long abortDurationMs) {
+		final var pconfig = player != null && player.main != null ? player.main.getPlayerConfig() : null;
+		return EscHoldTracker.normalizeShortPressDurationMs(
+				pconfig != null ? pconfig.getEscShortPressDuration() : EscHoldTracker.SHORT_PRESS_MAX_MS,
+				abortDurationMs);
+	}
+
+	private long resolveExitPressDurationMs() {
+		final var pconfig = player != null && player.main != null ? player.main.getPlayerConfig() : null;
+		return pconfig != null ? pconfig.getExitPressDuration() : exitPressDuration;
+	}
+
 	public boolean isEscAbortHolding() {
 		return escHoldTracker.isHoldingForAbort();
 	}
 
+	public boolean isEscAbortRingVisible() {
+		final long abortMs = resolveAbortDurationMs();
+		return escHoldTracker.isAbortRingVisible(nanoClock.getAsLong(), resolveShortPressMaxMs(abortMs), abortMs);
+	}
+
+	/**
+	 * Consumes the one-shot ESC long-hold abort trigger edge. Intentionally survives
+	 * {@link BMSPlayer#stopPlay()}, {@link EscHoldTracker#suppressCurrentHold()}, and
+	 * terminal play states so the HUD can render the same-frame full-ring red flash.
+	 */
+	public boolean consumeEscAbortTriggered() {
+		if (!escAbortTriggeredPending) {
+			return false;
+		}
+		escAbortTriggeredPending = false;
+		return true;
+	}
+
+	/**
+	 * Monotonic timestamp (nanos) of the latest ESC long-hold abort in this play session,
+	 * or {@code 0L} if none occurred (START+SELECT exits never set this).
+	 */
+	public long getEscAbortTriggeredNanos() {
+		return escAbortTriggeredNanos;
+	}
+
+	public void clearEscAbortTriggered() {
+		escAbortTriggeredPending = false;
+		escAbortTriggeredNanos = 0L;
+	}
+
 	public float getEscAbortHoldProgress() {
-		final var pconfig = player != null && player.main != null ? player.main.getPlayerConfig() : null;
-		final long abortDurationMs = EscHoldTracker.normalizeAbortDurationMs(
-				pconfig != null ? pconfig.getEscAbortPressDuration() : EscHoldTracker.DEFAULT_ABORT_DURATION_MS);
-		return escHoldTracker.getHoldProgress(nanoClock.getAsLong(), abortDurationMs);
+		return escHoldTracker.getHoldProgress(nanoClock.getAsLong(), resolveAbortDurationMs());
 	}
 
 	public void syncLiveControlConfig(PlayConfig playConfig) {
@@ -406,14 +454,14 @@ public final class ControlInputProcessor {
 			}
 		}
 		long now = System.currentTimeMillis();
-		if((startPressed(input) && selectPressed(input) && now - exitpressedtime > exitPressDuration )||
+		if((startPressed(input) && selectPressed(input) && now - exitpressedtime > resolveExitPressDurationMs() )||
 				(player.isNoteEnd() && (startPressed(input) || selectPressed(input)))){
 			input.resetStartSelect();
 			player.stopPlay();
 		}else if(!(startPressed(input) && selectPressed(input))){
 			exitpressedtime = now;
 		}
-		// ESC: short-press-on-release toggles unified in-game menu; long-press >= escAbortPressDuration aborts play once
+		// ESC: short-press-on-release (<= escShortPressDuration) toggles unified in-game menu; long-press >= escAbortPressDuration aborts play once
 		if (side == 0) {
 			final boolean textActive = player.getSkin() != null && player.getSkin().isTextInputActive();
 			final boolean windowInactive = Gdx.input instanceof PollingLwjgl3Input polling && !polling.isWindowInputActive();
@@ -425,16 +473,19 @@ public final class ControlInputProcessor {
 				}
 			} else {
 				final boolean escDown = input.getControlKeyState(ControlKeys.ESCAPE);
-				final var pconfig = player.main != null ? player.main.getPlayerConfig() : null;
-				final long abortDurationMs = EscHoldTracker.normalizeAbortDurationMs(
-						pconfig != null ? pconfig.getEscAbortPressDuration() : EscHoldTracker.DEFAULT_ABORT_DURATION_MS);
+				final long abortDurationMs = resolveAbortDurationMs();
+				final long shortPressMaxMs = resolveShortPressMaxMs(abortDurationMs);
 				final long nowNanos = nanoClock.getAsLong();
 				final EscHoldTracker.Action escAction = !escDown && Gdx.graphics != null && input.isPlayControlTap(ControlKeys.ESCAPE)
 						? escHoldTracker.completedTap(Gdx.graphics.getFrameId(), nowNanos, abortDurationMs)
-						: escHoldTracker.update(escDown, nowNanos, true, abortDurationMs);
+						: escHoldTracker.update(escDown, nowNanos, true, abortDurationMs, shortPressMaxMs);
 				// Consume legacy ESC edge so no downstream handler double-triggers.
 				input.isControlKeyPressed(ControlKeys.ESCAPE);
 				if (escAction == EscHoldTracker.Action.LONG_ABORT) {
+					if (!player.isInTerminalPlayState()) {
+						escAbortTriggeredPending = true;
+						escAbortTriggeredNanos = nowNanos;
+					}
 					player.stopPlay();
 				} else if (escAction == EscHoldTracker.Action.SHORT_RELEASE) {
 					player.toggleInGameMenu();

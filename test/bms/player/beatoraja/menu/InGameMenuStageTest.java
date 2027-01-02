@@ -210,7 +210,7 @@ public final class InGameMenuStageTest extends ApplicationAdapter {
 			controller.setPlaySettingsPage(InGameMenuController.PlaySettingsPage.SPEED_AND_COVER);
 			overlay.draw();
 			ScrollPane scroll = (ScrollPane) stage.getScrollFocus();
-			for (int i = 0; i < 21; i++) {
+			for (int i = 0; i < PlaySettingKey.values().length; i++) {
 				controller.handleNavAction(InGameMenuState.PrePlayNavAction.DOWN);
 				overlay.draw();
 				scroll = (ScrollPane) stage.getScrollFocus();
@@ -2196,10 +2196,12 @@ public final class InGameMenuStageTest extends ApplicationAdapter {
 		check(jt == -12, "7F.3 PLAY_INPUT_JUDGETIMING expected -12, got " + jt);
 
 		clickByNameScrolled("PLAY_PAGE_FLIP");
+		final int expectedPlaySettingRows = PlaySettingKey.values().length;
 		check(controller.getPlaySettingsPage() == InGameMenuController.PlaySettingsPage.SPEED_AND_COVER
 				&& controller.getFocusedIndex() < 14
-				&& controller.getSettingRows().size() == 21,
-				"7G PLAY_PAGE_FLIP returns to SPEED_AND_COVER with focusedIndex < 14 and total rows == 21");
+				&& controller.getSettingRows().size() == expectedPlaySettingRows,
+				"7G PLAY_PAGE_FLIP returns to SPEED_AND_COVER with focusedIndex < 14 and total rows == "
+						+ expectedPlaySettingRows);
 
 		// Restore original play settings cleanly for deterministic subsequent assertions/screenshots
 		controller.setSettingValue(PlaySettingKey.HISPEED, origHispeed);

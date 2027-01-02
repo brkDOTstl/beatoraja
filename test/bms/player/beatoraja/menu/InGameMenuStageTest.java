@@ -326,6 +326,15 @@ public final class InGameMenuStageTest extends ApplicationAdapter {
 			check(!state.isOpen(), "LIVE_PLAY_MENU ESC #2 closes cleanly");
 
 			// The real host enters a standalone drawer, not the legacy modal skin layer.
+			final var layout = main.getPlayerConfig().getSkinPanelLayout();
+			layout.setHasPosition(true);
+			layout.setHasSize(true);
+			layout.setX(100f);
+			layout.setY(72f);
+			layout.setWidth(320f);
+			layout.setHeight(265f);
+			layout.setScale(1.15f);
+			skins.setUserPanelBounds(100f, 72f, 320f, 265f, stage.getWidth(), stage.getHeight());
 			main.attachInGameMenuOverlay(overlay);
 			state.openModal(false);
 			overlay.draw();
@@ -333,6 +342,13 @@ public final class InGameMenuStageTest extends ApplicationAdapter {
 					"enter persistent drawer");
 			overlay.drawPersistentSkinDrawer();
 			check(main.isPersistentSkinDrawerActive() && !state.isOpen(), "game stays interactive");
+			final Actor drawer = overlay.skinSettingsPanel().getRootActor();
+			check(overlay.skinSettingsPanel().isDockedDrawer() && Math.abs(drawer.getY()) < 1f
+					&& Math.abs(stage.getHeight() - drawer.getHeight()) < 1f
+					&& Math.abs(stage.getWidth() - drawer.getX() - drawer.getWidth()) < 1f,
+					"old floating geometry must not override the persistent right-edge drawer");
+			check(layout.isHasPosition() && layout.isHasSize() && layout.getX() == 100f && layout.getScale() == 1.15f,
+					"opening the drawer must preserve saved legacy layout");
 			check(!overlay.isPersistentSkinDrawerHit(12, 12), "outside drawer remains gameplay");
 			check(skins.previewOffset(0, 0, 21), "in-place edit");
 			overlay.skinSettingsPanel().collapseDrawer();
@@ -346,6 +362,23 @@ public final class InGameMenuStageTest extends ApplicationAdapter {
 			clickByName("SKIN_BACK");
 			check(!main.isPersistentSkinDrawerActive() && !state.isOpen() && !skins.hasPendingChanges(),
 					"discard exits the standalone drawer without reopening ESC");
+			state.openModal(false);
+			overlay.draw();
+			check(findVisibleByName("NAV_ROOT") != null, "discard returns to visible menu on next ESC");
+			check(controller.executeRootAction(InGameMenuController.RootActionId.SKIN_SETTINGS), "reopen drawer");
+			overlay.drawPersistentSkinDrawer();
+			skins.setUserPanelBounds(55f, 40f, 358f, 318f, stage.getWidth(), stage.getHeight());
+			overlay.skinSettingsPanel().rebuild();
+			overlay.drawPersistentSkinDrawer();
+			clickByName("SKIN_CLOSE");
+			state.openModal(false);
+			overlay.draw();
+			check(findVisibleByName("MENU_SHELL") != null && findVisibleByName("NAV_ROOT") != null,
+					"closing a detached drawer with X must not leave only the blur layer");
+			clickByName("PLAY_SETTINGS");
+			check(controller.getCurrentView() == InGameMenuController.View.PLAY_SETTINGS,
+					"reopened menu accepts clicks");
+			state.close();
 			main.attachInGameMenuOverlay(null);
 
 			checkEscRingPixels();
@@ -3278,7 +3311,20 @@ public final class InGameMenuStageTest extends ApplicationAdapter {
 		int yTopGl = Math.max(0, Math.min(bbH - 1, bbH - 1 - Math.round(trScreen.y * sy)));
 		int yBotGl = Math.max(0, Math.min(bbH - 1, bbH - 1 - Math.round(blScreen.y * sy) + 1));
 
-		int[][] corners = { { xL, yTopGl }, { xR, yTopGl }, { xL, yBotGl }, { xR, yBotGl } };
+		// The central workspace now stays opaque. Sample the outer edge of the actual
+		// framebuffer for the four sentinels, plus both inner margins for background bleed.
+		for (int x : new int[]{xL + Math.max(15, bbW / 40), xR - Math.max(15, bbW / 40)}) {
+			final Pixmap point = Pixmap.createFromFrameBuffer(x, yTopGl, 1, 1);
+			try {
+				int color = point.getPixel(0,0);
+				int red = color >>> 24, green = (color >>> 16) & 255;
+				check(lightTheme ? red > 220 && green > 220 : green < 40 && red < 40,
+						"no underlying game color may reach the workspace margin");
+			} finally {
+				point.dispose();
+			}
+		}
+		int[][] corners = { { 0, yTopGl }, { bbW-1, yTopGl }, { 0, yBotGl }, { bbW-1, yBotGl } };
 		String[] names = { "TOP_LEFT", "TOP_RIGHT", "BOTTOM_LEFT", "BOTTOM_RIGHT" };
 		for (int i = 0; i < corners.length; i++) {
 			Pixmap p = Pixmap.createFromFrameBuffer(corners[i][0], corners[i][1], 1, 1);

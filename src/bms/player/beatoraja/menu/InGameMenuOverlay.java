@@ -767,6 +767,8 @@ public final class InGameMenuOverlay implements Disposable {
 	private ShaderProgram frostShader;
 	private ShaderProgram ringShader;
 	private boolean skipFrost, skipRingShader;
+	private long lastFrostFrame = Long.MIN_VALUE;
+	private long frostStart;
 	private static final String MENU_VERTEX = """
 			attribute vec4 a_position;
 			attribute vec4 a_color;
@@ -800,16 +802,19 @@ public final class InGameMenuOverlay implements Disposable {
 			varying vec4 tint;
 			uniform sampler2D u_texture;
 			uniform float halfWidth;
+			uniform float reveal;
 			uniform float paper;
 			void main() {
 				float x = abs(uv.x - .5);
-				float edge = smoothstep(halfWidth - min(.048, halfWidth * .14), halfWidth + .014, x);
+				// Spread the entire transition across the outside margin. The workspace
+				// and its typography never receive a second, translucent copy of the game.
+				float edge = smoothstep(max(0., halfWidth - .012), .5, x);
 				vec3 base = mix(vec3(.051,.051,.055),vec3(.966,.960,.943),paper);
 				vec3 blur = texture2D(u_texture, uv).rgb;
 				float l = dot(blur, vec3(.2126,.7152,.0722));
 				blur = mix(vec3(l),blur,.64);
-				float fill = mix(.984, mix(.43,.34,paper),edge);
-				gl_FragColor = vec4(mix(blur,base,fill),1.) * tint;
+				float fill = mix(1., mix(.44,.36,paper),edge);
+				gl_FragColor = vec4(mix(blur,base,fill),1. - edge * (1. - reveal)) * tint;
 			}
 			""";
 	private static final String RING_FRAGMENT = """
@@ -911,6 +916,12 @@ public final class InGameMenuOverlay implements Disposable {
 		batch.setShader(frostShader);
 		batch.begin();
 		try {
+			final long frame = Gdx.graphics.getFrameId();
+			final long now = System.nanoTime();
+			if (lastFrostFrame == Long.MIN_VALUE || frame > lastFrostFrame + 1) frostStart = now;
+			lastFrostFrame = frame;
+			final float reveal = Math.min(1f, (now - frostStart) / 260_000_000f);
+			frostShader.setUniformf("reveal", reveal * reveal * (3f - 2f * reveal));
 			frostShader.setUniformf("halfWidth", shellFraction * .5f);
 			frostShader.setUniformf("paper", theme.mode == MenuTheme.PaletteMode.LIGHT ? 1f : 0f);
 			batch.draw(frost.getColorBufferTexture(), 0f, 0f, w, h, 0f, 0f, 1f, 1f);
@@ -1135,6 +1146,8 @@ public final class InGameMenuOverlay implements Disposable {
 		final Mode playMode = controller.getActiveMode();
 		final MenuInputMode inputMode = menuState.getInputMode();
 		final boolean draggable = menuState.isDraggablePanelActive();
+		// The independent drawer hides the ESC shell even when the cached view is still ROOT.
+		if (!draggable && !centeredWrapper.isVisible()) force = true;
 		if (Gdx.graphics != null && Gdx.graphics.getWidth() > 0 && Gdx.graphics.getHeight() > 0
 				&& !skinSettingsPanel.isCornerScaling()
 				&& draggable != lastDraggableViewportMode) {
@@ -1275,6 +1288,7 @@ public final class InGameMenuOverlay implements Disposable {
 		MenuWidgets.resetSliderDrags();
 		MenuWidgets.resetKeyDrags();
 		centeredWrapper.setVisible(false);
+		if (!alreadyActive) controller.getSkinSettingsController().beginDrawerSession();
 		MenuI18n.syncActive(controller.getEffectiveUiLanguage());
 		applyActiveTheme(controller.isLightMenuTheme());
 		if (Gdx.graphics != null && Gdx.graphics.getWidth() > 0 && Gdx.graphics.getHeight() > 0) {
@@ -1316,6 +1330,7 @@ public final class InGameMenuOverlay implements Disposable {
 		MenuWidgets.cancelAllNumericEdits();
 		onNumericEditStateChanged(false);
 		lastPersistentDrawerScreen = null;
+		controller.getSkinSettingsController().endDrawerSession();
 		skinSettingsPanel.closeDropdown();
 		skinSettingsPanel.onPanelClosed();
 		final Actor skinActor = skinSettingsPanel.getRootActor();

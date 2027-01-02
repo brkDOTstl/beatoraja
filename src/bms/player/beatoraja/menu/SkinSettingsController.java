@@ -320,6 +320,37 @@ public final class SkinSettingsController {
 	private boolean hasUserPosition;
 	private boolean hasUserSize;
 	private PlayerConfig loadedLayoutProfile;
+	private boolean drawerSession;
+
+	/** The persistent menu owns a fresh right-edge drawer. Old floating window
+	 * preferences are left intact for the legacy panel and explicitly detached windows. */
+	void beginDrawerSession() {
+		drawerSession = true;
+		loadedLayoutProfile = playerSupplier.get();
+		startDocked();
+	}
+
+	void endDrawerSession() {
+		drawerSession = false;
+		loadedLayoutProfile = null;
+	}
+
+	private void startDocked() {
+		hasUserPosition = false;
+		hasUserSize = false;
+		panelScale = FloatingPanelLayout.DEFAULT_USER_SCALE;
+	}
+
+	private float drawerWidth(float worldWidth) {
+		if (!drawerSession || !(worldWidth > 0f) || !Float.isFinite(worldWidth)) {
+			return defaultDrawerWidth(worldWidth);
+		}
+		float pixels = com.badlogic.gdx.Gdx.graphics != null ? com.badlogic.gdx.Gdx.graphics.getBackBufferWidth() : worldWidth;
+		if (pixels <= 0f) pixels = worldWidth;
+		float ideal = Math.max(346f, Math.min(586f, pixels * .276f)) * worldWidth / pixels;
+		return Math.min(Math.max(FloatingPanelLayout.MIN_PANEL_WIDTH, worldWidth - 16f),
+				Math.max(MIN_DRAWER_WIDTH, Math.round(ideal)));
+	}
 
 	public SkinSettingsController(MainController main) {
 		this(
@@ -1085,7 +1116,7 @@ public final class SkinSettingsController {
 			float defaultWidth, float defaultHeight) {
 		loadLayoutFromProfileIfNeeded();
 		if (!hasUserPosition && !hasUserSize) {
-			panelWidth = defaultDrawerWidth(viewportWidth);
+			panelWidth = drawerWidth(viewportWidth);
 			panelHeight = defaultDrawerHeight(viewportHeight);
 			panelX = defaultDrawerX(viewportWidth, panelWidth);
 			panelY = 0f;
@@ -1188,6 +1219,10 @@ public final class SkinSettingsController {
 			return;
 		}
 		loadedLayoutProfile = profile;
+		if (drawerSession) {
+			startDocked();
+			return;
+		}
 		final FloatingPanelLayout.FloatingPanelPrefs prefs = profile.getSkinPanelLayout();
 		prefs.validate();
 		panelScale = prefs.getScale();

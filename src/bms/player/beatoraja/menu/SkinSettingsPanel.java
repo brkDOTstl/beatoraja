@@ -684,7 +684,7 @@ public final class SkinSettingsPanel {
 		if (theme == null) {
 			return;
 		}
-		root.setBackground(isDockedDrawer() ? theme.solid.tint(theme.cSidebar) : theme.cardBg);
+		root.setBackground(isDockedDrawer() ? theme.solid.tint(theme.cSurface) : theme.cardBg);
 	}
 
 	private void syncDrawerPositionImmediate() {
@@ -965,7 +965,9 @@ public final class SkinSettingsPanel {
 		root.setTouchable(drawerSlideT > 0.15f || !docked ? Touchable.enabled : Touchable.disabled);
 		updateRootSurfaceBackground();
 		contentFrame.clearChildren();
-		contentFrame.pad(shortPanel ? 8f : 12f, narrow ? 10f : 14f, shortPanel ? 8f : 12f, narrow ? 10f : 14f);
+		final boolean pinnedLayout = docked && controller.isPersistent() && controller.getPanelHeight() >= 400f;
+		if (pinnedLayout) contentFrame.pad(25f, 22f, 20f, 22f);
+		else contentFrame.pad(shortPanel ? 8f : 12f, narrow ? 10f : 14f, shortPanel ? 8f : 12f, narrow ? 10f : 14f);
 		contentFrame.defaults().growX().spaceBottom(shortPanel ? 4f : 8f);
 
 		// Keep drag, pin and window controls outside the scrollable rows.
@@ -1051,7 +1053,7 @@ public final class SkinSettingsPanel {
 			titleBar.add(pinBtn).size(26f, 26f).top().right().spaceRight(4f);
 			titleBar.add(collapseBtn).size(26f, 26f).top().right().spaceRight(4f);
 		}
-		titleBar.add(resetLayoutBtn).size(26f, 26f).top().right();
+		if (!pinnedLayout) titleBar.add(resetLayoutBtn).size(26f, 26f).top().right();
 		if (!docked) titleBar.add(closeButton).size(26f, 26f).top().right().spaceLeft(4f);
 
 		titleBar.addListener(new InputListener() {
@@ -1134,13 +1136,16 @@ public final class SkinSettingsPanel {
 			}
 		});
 		contentFrame.add(titleBar).growX().spaceBottom(0f).row();
-		addHairline(contentFrame, 0f, 8f);
+		if (!pinnedLayout) addHairline(contentFrame, 0f, 8f);
 
-		// 2. Scrollable body
+		// The skin selector and page tabs stay accessible while scrolling long lists.
+		final Table toolbar = new Table();
+		toolbar.defaults().growX();
+		if (pinnedLayout) contentFrame.add(toolbar).growX().row();
 		final Table body = new Table();
 		body.top().left().pad(0f, 0f, 0f, 6f);
 		body.defaults().growX().spaceBottom(0f);
-		addChoice(body, MenuI18n.t("skin.ui.currentSkin"), "SKIN_SELECT_DROPDOWN",
+		addChoice(pinnedLayout ? toolbar : body, MenuI18n.t("skin.ui.currentSkin"), "SKIN_SELECT_DROPDOWN",
 				controller.getSelectedSkinName(), controller.getAvailableSkinNames(), controller.getSelectedSkinIndex(),
 				index -> {
 					if (controller.previewSkin(index)) {
@@ -1148,7 +1153,7 @@ public final class SkinSettingsPanel {
 						resetScroll = true;
 					}
 				});
-		buildPage(body);
+		buildPage(body, pinnedLayout ? toolbar : body);
 
 		final ScrollPane scroll = new ScrollPane(body, theme.scroll);
 		scroll.setSmoothScrolling(false);
@@ -1191,10 +1196,10 @@ public final class SkinSettingsPanel {
 			else rebuild();
 		});
 		applyBtn.setName("SKIN_APPLY");
-		final float btnH = shortPanel ? 26f : 35f;
-		actions.add(revertBtn).height(btnH).width(narrow ? 76f : 104f).spaceRight(10f);
+		final float btnH = shortPanel ? 26f : pinnedLayout ? 39f : 35f;
+		actions.add(revertBtn).height(btnH).width(pinnedLayout ? controller.getPanelWidth() * .322f : narrow ? 76f : 104f).spaceRight(10f);
 		actions.add(applyBtn).height(btnH).growX();
-		footer.add(actions).colspan(2).growX().padTop(shortPanel ? 3f : 10f);
+		footer.add(actions).colspan(2).growX().padTop(shortPanel ? 3f : pinnedLayout ? 18f : 10f);
 		contentFrame.add(footer).growX().spaceBottom(0f);
 
 		// Short skins and the switch preview do not need a full-height empty panel in detached mode;
@@ -1259,7 +1264,7 @@ public final class SkinSettingsPanel {
 		}
 	}
 
-	private void buildPage(Table body) {
+	private void buildPage(Table body, Table toolbar) {
 		final var options = controller.getOptionRows();
 		final var files = controller.getFileRows();
 		final var offsets = controller.getOffsetRows();
@@ -1300,7 +1305,7 @@ public final class SkinSettingsPanel {
 			else column.add().height(2f);
 			tabs.add(column).minWidth(0f).spaceRight(14f);
 		}
-		body.add(tabs).growX().spaceBottom(12f).row();
+		toolbar.add(tabs).growX().padBottom(toolbar == body ? 12f : 16f).row();
 		switch (page) {
 			case OPTIONS -> {
 				for (int i = 0; i < options.size(); i++) {

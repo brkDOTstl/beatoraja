@@ -45,6 +45,11 @@ import bms.player.beatoraja.Config;
 import bms.player.beatoraja.CourseData;
 import bms.player.beatoraja.MainController;
 import bms.player.beatoraja.MainState;
+import bms.player.beatoraja.PlaySide;
+import bms.player.beatoraja.Resolution;
+import bms.player.beatoraja.SkinConfig;
+import bms.player.beatoraja.select.MusicSelectSkin;
+import bms.player.beatoraja.skin.SkinObject.SkinOffset;
 import bms.player.beatoraja.PlayDataAccessor;
 import bms.player.beatoraja.PlayModeConfig;
 import bms.player.beatoraja.PlayModeConfig.MidiConfig;
@@ -140,8 +145,9 @@ public final class MenuRedesignInteractionTest {
 		testSection12Phase7F6GreenNumberAndKeyConfigMenuController();
 		testSection13Phase7GPlaySettingsPagesRootQuickSpeedAndIcons();
 		testSection14Phase7HKeyConfigConflictAndDeviceStatus();
+		testLiveSkinDrafts();
 		System.out.println("MenuRedesignInteractionTest PASSED (" + passedSections
-				+ "/14 sections: setSettingValue 4-tier/clamp/no-op/PreviewGuard/disk-error/live-sync, "
+				+ "/15 sections: skin draft isolation/commit/rollback,  setSettingValue 4-tier/clamp/no-op/PreviewGuard/disk-error/live-sync, "
 				+ "dual-column 1-click direct switch & single-layer ESC, "
 				+ "LIVE_PLAY_MENU 0-LN-drop & swap-cancel ESC priority, "
 				+ "D2 #693 POPN_9K/POPN_5K mode resolution matrix, "
@@ -977,7 +983,7 @@ public final class MenuRedesignInteractionTest {
 			checkEq(enKeys, jaKeys, "EN and JA resource bundles must have 100% key parity");
 			checkEq(enKeys, zhKeys, "EN and ZH resource bundles must have 100% key parity");
 			checkEq(enKeys, MenuI18n.keys(MenuI18n.UiLanguage.ZH), "MenuI18n.keys(ZH) matches ZH bundle");
-			check(enKeys.size() == 1053, "expected 1053 i18n keys in all 3 bundles, got " + enKeys.size());
+			check(enKeys.size() == 1065, "expected 1065 i18n keys in all 3 bundles, got " + enKeys.size());
 			check(enKeys.contains("floating.ui.resetLayout") && enKeys.contains("floating.status.layoutReset"),
 					"Phase 7J floating layout reset i18n keys must exist in EN/ZH/JA");
 			check(enKeys.contains("skin.ui.drawerTag") && enKeys.contains("skin.ui.floatingTag")
@@ -2205,6 +2211,148 @@ public final class MenuRedesignInteractionTest {
 			} else if (key == PlaySettingKey.LANECOVER) {
 				hitLanecover.set(true);
 			}
+		}
+	}
+
+	/** Isolate the UI contract from the loader. The engine tests exercise real replacement and rollback. */
+	private static final class PreviewScreen extends MusicSelector {
+		SkinType type;
+		PlaySide side;
+		boolean failPreview, failCommit;
+		int previews, commits;
+		SkinConfig.Property saved;
+		List<PendingSkinStageCommit> otherStages;
+		SkinOffset live;
+
+		private PreviewScreen() { super(null, false); }
+
+		@Override public SkinType getActiveSkinType() { return type; }
+		@Override public PlaySide getActiveSkinPlaySide() { return side; }
+
+		void display(SkinHeader header, SkinConfig.Property property) {
+			try {
+				final SkinHeader copy = header.copy();
+				copy.setSkinConfigProperty(property);
+				set(this, MainState.class, "skin", new MusicSelectSkin(copy));
+				live.x = property.getOffset().length == 0 ? 0 : property.getOffset()[0].x;
+			} catch (Exception ex) {
+				throw new AssertionError(ex);
+			}
+		}
+
+		@Override public boolean previewInGameMenuSkinChange(SkinHeader target, SkinConfig.Property property) {
+			previews++;
+			if (failPreview) return false;
+			display(target != null ? target : getSkin().header, property);
+			return true;
+		}
+
+		@Override public boolean commitInGameMenuSkinPreview(SkinHeader header, SkinConfig.Property property,
+				List<PendingSkinStageCommit> others) {
+			commits++;
+			saved = property;
+			otherStages = others;
+			return !failCommit;
+		}
+	}
+
+	private static void testLiveSkinDrafts() throws Exception {
+		final Path dir = Files.createTempDirectory("live-skin-drafts-");
+		try {
+			final SkinHeader a = new SkinHeader();
+			a.setName("A");
+			a.setPath(dir.resolve("a.json"));
+			a.setSkinType(SkinType.PLAY_7KEYS);
+			a.setSourceResolution(Resolution.HD);
+			a.setDestinationResolution(Resolution.HD);
+			a.setCustomOptions(new SkinHeader.CustomOption[] {
+					new SkinHeader.CustomOption("Side", new int[] { 910, 911 }, new String[] { "L", "R" }) });
+			a.setCustomNumbers(new SkinHeader.CustomNumber[] { new SkinHeader.CustomNumber("Zoom", 10, 60, 30) });
+			a.setCustomOffsets(new SkinHeader.CustomOffset[] {
+					new SkinHeader.CustomOffset("Judge", 930, true, false, false, false, false, false) });
+			Files.createFile(dir.resolve("a.png"));
+			Files.createFile(dir.resolve("b.png"));
+			a.setCustomFiles(new SkinHeader.CustomFile[] {
+					new SkinHeader.CustomFile("Note", dir.toString().replace('\\', '/') + "/*.png", "a.png") });
+			final SkinHeader b = a.copy();
+			b.setName("B");
+			b.setPath(dir.resolve("b.json"));
+
+			final PlayerConfig[] profiles = { new PlayerConfig() };
+			profiles[0].setIndependentPlaySides(true);
+			final SkinConfig config = new SkinConfig(a.getPath().toString());
+			final SkinConfig.NumberValue extra = new SkinConfig.NumberValue();
+			extra.name = "Other";
+			extra.value = 7;
+			final SkinConfig.Property original = new SkinConfig.Property();
+			original.setNumber(new SkinConfig.NumberValue[] { extra });
+			original.setNotesOffsetCenter(5);
+			config.setProperties(original);
+			profiles[0].setSkinConfig(SkinType.PLAY_7KEYS, PlaySide.P1, config);
+			final PreviewScreen screen = allocate(PreviewScreen.class);
+			screen.type = SkinType.PLAY_7KEYS;
+			screen.side = PlaySide.P1;
+			screen.live = new SkinOffset();
+			screen.display(a, original);
+			final SkinSettingsController ui = new SkinSettingsController(() -> screen, () -> profiles[0],
+					() -> List.of(a, b), id -> screen.live);
+			ui.refresh();
+			check(ui.getNumberRows().get(0).value() == 30, "author numeric default");
+			check(!ui.previewOffset(0, 1, 9) && ui.previewOffset(0, 0, 23), "enabled axes only");
+			check(screen.live.x == 23 && screen.previews == 0, "offset updates in place");
+			check(ui.previewOption(0, 1) && ui.previewNumber(0, 100), "option and number preview");
+			check(ui.getNumberRows().get(0).value() == 60 && screen.live.x == 23, "clamp, preserve offsets");
+			check(ui.previewFile(0, 1) && "b.png".equals(ui.getFileRows().get(0).currentChoice()), "swap note");
+			check(original.getOption().length == 0 && original.getFile().length == 0
+					&& original.getNumber().length == 1 && screen.commits == 0, "preview isolated from configuration");
+			screen.failPreview = true;
+			check(!ui.previewSkin(1) && !ui.previewOption(0, 0) && !ui.resetPreview(), "reject failed preview / reset");
+			check("A".equals(ui.getActiveSkinName()) && ui.getOptionRows().get(0).selectedIndex() == 1
+					&& ui.hasPendingChanges() && screen.live.x == 23, "failed swap keeps last valid preview");
+			screen.failPreview = false;
+			check(ui.previewSkin(1) && "B".equals(ui.getActiveSkinName()) && screen.live.x == 0, "new skin defaults");
+			check(ui.previewSkin(0) && screen.live.x == 23, "return to previously tuned skin");
+
+			screen.side = PlaySide.P2;
+			screen.display(a, new SkinConfig.Property());
+			ui.refresh();
+			check(screen.live.x == 0 && ui.previewOffset(0, 0, 44), "independent P2 draft");
+			screen.side = PlaySide.P1;
+			screen.display(a, original);
+			screen.failPreview = true;
+			ui.refresh();
+			check(ui.isStatusError() && !ui.savePreviews() && screen.commits == 0 && !ui.previewOffset(0, 0, 1),
+					"unrestored draft cannot be overwritten by the fallback or saved silently");
+			screen.failPreview = false;
+			ui.refresh();
+			check(screen.live.x == 23 && ui.getNumberRows().get(0).value() == 60, "P1 draft restored");
+			screen.type = SkinType.MUSIC_SELECT;
+			screen.display(b, new SkinConfig.Property());
+			ui.refresh();
+			check(ui.previewOffset(0, 0, 31) && ui.resetPreview() && screen.live.x == 0, "reset current screen only");
+			final int loads = screen.previews;
+			screen.failCommit = true;
+			check(!ui.savePreviews() && ui.isStatusError() && ui.hasPendingChanges(), "failed commit retains drafts");
+			screen.failCommit = false;
+			check(ui.savePreviews() && !ui.hasPendingChanges() && screen.commits == 2 && screen.previews == loads,
+					"one write per attempt, no reload on save");
+			check(screen.saved == null && screen.otherStages.size() == 2, "no overwrite of unchanged screen");
+			final var first = screen.otherStages.get(0);
+			check(first.playSide() == PlaySide.P1 && first.properties().getOffset()[0].x == 23
+					&& first.properties().getNotesOffsetCenter() == 5 && first.properties().getNumber().length == 2
+					&& first.properties().getNumber()[0].value == 7, "preserve unexposed properties");
+			check(screen.otherStages.get(1).playSide() == PlaySide.P2
+					&& screen.otherStages.get(1).properties().getOffset()[0].x == 44, "separate side commits");
+
+			check(ui.previewOffset(0, 0, 12), "draft before player change");
+			profiles[0] = new PlayerConfig();
+			check(!ui.savePreviews(), "stale player rejected");
+			screen.display(a, new SkinConfig.Property());
+			ui.refresh();
+			check(!ui.hasPendingChanges() && screen.live.x == 0, "no transfer to new player");
+			passedSections++;
+		} finally {
+			TestFiles.deleteTree(dir);
 		}
 	}
 

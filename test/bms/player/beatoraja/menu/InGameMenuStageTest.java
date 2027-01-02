@@ -153,6 +153,11 @@ public final class InGameMenuStageTest extends ApplicationAdapter {
 			SkinHeader header = new SkinHeader();
 			header.setPath(Path.of("skin/menu-test.json"));
 			header.setName("Test skin");
+			header.setCustomOptions(new SkinHeader.CustomOption[] {
+					new SkinHeader.CustomOption("Side", new int[] { 910, 911 }, new String[] { "Left", "Right" }) });
+			header.setCustomNumbers(new SkinHeader.CustomNumber[] { new SkinHeader.CustomNumber("Zoom", 50, 175, 100) });
+			header.setCustomOffsets(new SkinHeader.CustomOffset[] {
+					new SkinHeader.CustomOffset("Judge", 930, true, false, true, false, false, false) });
 			header.setSkinType(SkinType.MUSIC_SELECT);
 			header.setSourceResolution(Resolution.HD);
 			header.setDestinationResolution(Resolution.HD);
@@ -319,6 +324,29 @@ public final class InGameMenuStageTest extends ApplicationAdapter {
 			main.toggleInGameMenu();
 			overlay.draw();
 			check(!state.isOpen(), "LIVE_PLAY_MENU ESC #2 closes cleanly");
+
+			// The real host enters a standalone drawer, not the legacy modal skin layer.
+			main.attachInGameMenuOverlay(overlay);
+			state.openModal(false);
+			overlay.draw();
+			check(controller.executeRootAction(InGameMenuController.RootActionId.SKIN_SETTINGS),
+					"enter persistent drawer");
+			overlay.drawPersistentSkinDrawer();
+			check(main.isPersistentSkinDrawerActive() && !state.isOpen(), "game stays interactive");
+			check(!overlay.isPersistentSkinDrawerHit(12, 12), "outside drawer remains gameplay");
+			check(skins.previewOffset(0, 0, 21), "in-place edit");
+			overlay.skinSettingsPanel().collapseDrawer();
+			overlay.skinSettingsPanel().actDrawer(.4f);
+			check(!overlay.isPersistentSkinDrawerHit(targetWidth - 80, 140), "collapsed drawer passes through");
+			overlay.skinSettingsPanel().expandDrawer();
+			overlay.skinSettingsPanel().actDrawer(.2f);
+			stage.mouseMoved(targetWidth - 60, 90);
+			check(overlay.isPersistentSkinDrawerHit(targetWidth - 60, 90), "expanded drawer handles pointer");
+			overlay.drawPersistentSkinDrawer();
+			clickByName("SKIN_BACK");
+			check(!main.isPersistentSkinDrawerActive() && !state.isOpen() && !skins.hasPendingChanges(),
+					"discard exits the standalone drawer without reopening ESC");
+			main.attachInGameMenuOverlay(null);
 
 			overlay.drawEscAbortProgress(.55f, 1000);
 			checkDarkLayers();
@@ -3030,7 +3058,14 @@ public final class InGameMenuStageTest extends ApplicationAdapter {
 				"Wave1 drawer expand caused 0.0px camera displacement");
 
 		// 5. NumericInput editing blocks auto-retract even when pointer leaves drawer!
+		check(findVisibleByName("SKIN_TAB_OPTIONS") != null && findVisibleByName("SKIN_TAB_FILES") == null,
+				"skin tabs reflect the author's declarations");
+		check(findVisibleByName("SKIN_NUMBER_0") instanceof MenuWidgets.NumericInput,
+				"author-defined number exposes direct entry");
+		clickByName("SKIN_TAB_OFFSETS");
+		check(findVisibleByName("SKIN_OFFSET_0_1") == null, "undeclared offset Y must not be exposed");
 		Actor offsetInput = findVisibleByName("SKIN_OFFSET_0_0");
+		check(offsetInput instanceof MenuWidgets.NumericInput, "X offset exposes direct entry");
 		if (offsetInput instanceof MenuWidgets.NumericInput ni) {
 			ni.enterEdit();
 			check(MenuWidgets.isAnyNumericEditing(), "Wave1 NumericInput entered edit mode");
@@ -3040,6 +3075,14 @@ public final class InGameMenuStageTest extends ApplicationAdapter {
 			ni.cancelEdit();
 			check(!MenuWidgets.isAnyNumericEditing(), "Wave1 NumericInput edit cancelled cleanly");
 		}
+
+		Actor offsetTrack = findVisibleByName("SKIN_OFFSET_0_0_TRACK");
+		check(offsetTrack != null, "skin offset has a drag track");
+		dragSliderTrack(offsetTrack, .3f, .6f, .8f);
+		check(skins.getOffsetRows().get(0).value(0) > 0 && !MenuWidgets.isAnySliderDragging(),
+				"offset drag stays focused and releases cleanly");
+		check(findVisibleByName("SKIN_REVERT") != null && findVisibleByName("SKIN_APPLY") != null,
+				"reset and save remain accessible after scrolling");
 
 		// 6. Pin button blocks auto-retract even when pointer leaves drawer!
 		clickByName("SKIN_DRAWER_PIN");

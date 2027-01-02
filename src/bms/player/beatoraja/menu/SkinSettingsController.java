@@ -68,6 +68,20 @@ public final class SkinSettingsController {
 	public record FileRow(String name, List<String> choices, int selectedIndex, String currentChoice) {
 	}
 
+	public record NumberRow(String name, int min, int max, int value) {
+	}
+
+	private static final class MutableNumber {
+		final SkinHeader.CustomNumber definition;
+		final int initial;
+		int value;
+
+		MutableNumber(SkinHeader.CustomNumber definition, int value) {
+			this.definition = definition;
+			this.initial = this.value = definition.clamp(value);
+		}
+	}
+
 	public record OffsetRow(String name, int id, boolean[] enabledAxes, int[] values) {
 		public OffsetRow {
 			enabledAxes = enabledAxes != null ? Arrays.copyOf(enabledAxes, AXIS_COUNT) : new boolean[AXIS_COUNT];
@@ -262,6 +276,7 @@ public final class SkinSettingsController {
 
 	private final List<MutableOption> options = new ArrayList<>();
 	private final List<MutableFile> files = new ArrayList<>();
+	private final List<MutableNumber> numbers = new ArrayList<>();
 	private final List<MutableOffset> offsets = new ArrayList<>();
 
 	private String statusMessage = "";
@@ -352,28 +367,112 @@ public final class SkinSettingsController {
 		loadLayoutFromProfileIfNeeded();
 	}
 
-	/**
-	 * Reloads the active screen's skin catalog, custom options, custom files, and custom offsets.
-	 * Reverts any pending unsaved live offset edits on the still-active skin first.
-	 */
+	// Only lightweight metadata survives a stage change. A closed Skin owns GL resources.
+	private record Slot(SkinType type, PlaySide side) {}
+	private record Selection(SkinHeader header, SkinConfig.Property property) {}
+
+	private static final class StageDraft {
+		final Selection original;
+		final Map<String, SkinConfig.Property> variants = new LinkedHashMap<>();
+		Selection preview;
+		boolean reloaded;
+		boolean restoreFailed;
+
+		StageDraft(Selection original) {
+			this.original = this.preview = original;
+		}
+
+		void remember(Selection selected) {
+			preview = selected;
+			if (selected.header().getPath() != null) {
+				variants.put(selected.header().getPath().toString(), selected.property());
+			}
+		}
+
+		SkinConfig.Property find(String path) {
+			for (var entry : variants.entrySet()) {
+				if (SkinCatalog.samePath(path, entry.getKey())) return entry.getValue();
+			}
+			return null;
+		}
+	}
+
+	private PlayerConfig boundProfile;
+	private Slot boundSlot;
+	private final Map<Slot, StageDraft> drafts = new LinkedHashMap<>();
+
+	private boolean currentBinding() {
+		return boundState != null && boundState == stateSupplier.get() && boundProfile == playerSupplier.get()
+				&& boundState.getSkin() == boundSkin && activeHeader != null
+				&& activeSkinType == boundState.getActiveSkinType()
+				&& activePlaySide == Objects.requireNonNullElse(boundState.getActiveSkinPlaySide(), PlaySide.P1);
+	}
+
+	private Selection capture() {
+		return new Selection(activeHeader, buildDraftProperty());
+	}
+
+	private StageDraft startDraft() {
+		return drafts.computeIfAbsent(boundSlot, ignored -> new StageDraft(capture()));
+	}
+
+	/** Rebind after a stage transition without touching the new state's shared offset objects. */
 	public void refresh() {
-		refresh(true);
+		final PlayerConfig profile = playerSupplier.get();
+		if (profile != boundProfile) {
+			drafts.clear();
+		} else {
+			final StageDraft previous = drafts.get(boundSlot);
+			if (previous != null && !previous.restoreFailed && activeHeader != null) {
+				previous.remember(capture());
+				if (currentBinding()) return;
+			}
+		}
+		refresh(profile == boundProfile);
+		final StageDraft draft = drafts.get(boundSlot);
+		if (draft != null && currentBinding() && boundState.canSwitchSkinFromMenu()) {
+			// A temporarily missing asset must not silently discard earlier work or
+			// let a later Save write a selection the player could not review.
+			draft.restoreFailed = !preview(draft.preview);
+			if (draft.restoreFailed) showRestoreFailure(draft);
+			else draft.reloaded = true;
+		}
+	}
+
+	private void showRestoreFailure(StageDraft draft) {
+		setStatus(MenuI18n.tf("skin.live.restoreFailed", skinDisplayName(draft.preview.header())), true);
+	}
+
+	private boolean canEditPreview() {
+		if (!currentBinding() || !boundState.canSwitchSkinFromMenu()) return false;
+		final StageDraft draft = drafts.get(boundSlot);
+		if (draft == null || !draft.restoreFailed) return true;
+		showRestoreFailure(draft);
+		return false;
 	}
 
 	private void refresh(boolean revertPendingLiveOffsets) {
+		refresh(revertPendingLiveOffsets, null);
+	}
+
+	private void refresh(boolean revertPendingLiveOffsets, SkinConfig.Property previewProperty) {
 		final MainState nextState = stateSupplier.get();
 		final Skin nextSkin = nextState != null ? nextState.getSkin() : null;
 		// Only revert unsaved live offsets when still bound to the exact same screen and skin instance;
 		// after a committed swap or cross-screen transition, stale snapshots must never overwrite live offsets.
-		if (revertPendingLiveOffsets && boundState != null && boundState == nextState && boundSkin != null && boundSkin == nextSkin) {
+		if (revertPendingLiveOffsets && currentBinding()) {
 			revertLiveOffsetsOnly();
 		}
 		options.clear();
 		files.clear();
+		numbers.clear();
 		offsets.clear();
-		availableSkins = List.of();
-		activeSkinIndex = -1;
-		selectedSkinIndex = -1;
+		if (previewProperty == null) {
+			availableSkins = List.of();
+			activeSkinIndex = -1;
+			selectedSkinIndex = -1;
+		}
+		boundProfile = playerSupplier.get();
 		boundState = nextState;
 		boundSkin = nextSkin;
 		activeHeader = boundSkin != null ? boundSkin.header : null;
@@ -382,7 +481,9 @@ public final class SkinSettingsController {
 				? boundState.getActiveSkinPlaySide()
 				: PlaySide.P1;
 		activeSkinPath = resolveActiveSkinPath();
-		baseProperty = resolveBaseProperty();
+		boundSlot = new Slot(activeSkinType, boundProfile != null && boundProfile.isIndependentPlaySides()
+				&& PlaySide.supports(activeSkinType) ? activePlaySide : PlaySide.P1);
+		baseProperty = previewProperty != null ? previewProperty : resolveBaseProperty();
 		clearStatus();
 		loadLayoutFromProfileIfNeeded();
 
@@ -391,18 +492,190 @@ public final class SkinSettingsController {
 			return;
 		}
 
-		populateAvailableSkins();
+		// Previewing a single option must not rediscover the entire skin library.
+		if (previewProperty == null) {
+			populateAvailableSkins();
+		} else {
+			for (int i = 0; i < availableSkins.size(); i++) {
+				if (matchesActiveHeader(availableSkins.get(i))) {
+					activeSkinIndex = selectedSkinIndex = i;
+					break;
+				}
+			}
+		}
 		if (activeHeader != null) {
 			populateOptions(activeHeader, baseProperty);
 			populateFiles(activeHeader, baseProperty);
+			populateNumbers(activeHeader, baseProperty);
 			populateOffsets(activeHeader, boundSkin, baseProperty);
 		}
 	}
 
-	/**
-	 * Reverts any live offset edits back to their snapshot values and discards draft option/file/skin edits.
-	 */
+	/** A failed reload leaves both the displayed skin and the last successful draft intact. */
+	private boolean preview(Selection change) {
+		if (!currentBinding() || !boundState.canSwitchSkinFromMenu()) {
+			setStatus(MenuI18n.t("skin.status.cannotApply"), true);
+			return false;
+		}
+		final boolean same = matchesActiveHeader(change.header());
+		if (!boundState.previewInGameMenuSkinChange(same ? null : change.header(), change.property().candidateFor(null))) {
+			setStatus(MenuI18n.t(same ? "skin.status.applyFailed" : "skin.status.switchFailed"), true);
+			return false;
+		}
+		refresh(false, change.property());
+		return true;
+	}
+
+	private boolean changePreview(Selection change, StageDraft draft) {
+		if (!preview(change)) return false;
+		draft.reloaded = true;
+		draft.remember(capture());
+		drafts.put(boundSlot, draft);
+		return true;
+	}
+
+	private StageDraft candidateDraft() {
+		final StageDraft draft = drafts.get(boundSlot);
+		return draft != null ? draft : new StageDraft(capture());
+	}
+
+	boolean previewSkin(int index) {
+		if (!canEditPreview() || index < 0 || index >= availableSkins.size()) return false;
+		final SkinHeader target = availableSkins.get(index);
+		if (matchesActiveHeader(target)) return true;
+		if (target.getPath() == null) return false;
+		final StageDraft draft = candidateDraft();
+		draft.remember(capture());
+		final String path = target.getPath().toString();
+		SkinConfig.Property property = draft.find(path);
+		if (property == null) property = savedProperty(path);
+		return changePreview(new Selection(target, property), draft);
+	}
+
+	boolean previewOption(int row, int index) {
+		if (!canEditPreview() || row < 0 || row >= options.size()) return false;
+		final MutableOption item = options.get(row);
+		if (index == item.selectedIndex) return true;
+		final StageDraft draft = candidateDraft();
+		if (!selectOption(row, index)) return false;
+		final Selection candidate = capture();
+		item.selectedIndex = item.initialIndex;
+		return changePreview(candidate, draft);
+	}
+
+	boolean previewFile(int row, int index) {
+		if (!canEditPreview() || row < 0 || row >= files.size()) return false;
+		final MutableFile item = files.get(row);
+		if (index == item.selectedIndex) return true;
+		final StageDraft draft = candidateDraft();
+		if (!selectFile(row, index)) return false;
+		final Selection candidate = capture();
+		item.selectedIndex = item.initialIndex;
+		return changePreview(candidate, draft);
+	}
+
+	boolean previewNumber(int row, int value) {
+		if (!canEditPreview() || row < 0 || row >= numbers.size()) return false;
+		final MutableNumber item = numbers.get(row);
+		final int clamped = item.definition.clamp(value);
+		if (clamped == item.value) return true;
+		final StageDraft draft = candidateDraft();
+		item.value = clamped;
+		final Selection candidate = capture();
+		item.value = item.initial;
+		return changePreview(candidate, draft);
+	}
+
+	boolean previewOffset(int row, int axis, int value) {
+		if (!canEditPreview() || row < 0 || row >= offsets.size() || !offsets.get(row).isEnabled(axis)) return false;
+		final MutableOffset offset = offsets.get(row);
+		if (offset.values[axis] == value) return true;
+		final StageDraft draft = startDraft();
+		final boolean changed = stepOffset(row, axis, value - offset.values[axis]);
+		if (!draft.reloaded && !hasUnsavedOffsetEdits()) drafts.remove(boundSlot);
+		return changed;
+	}
+
+	/** Reset this screen only. Other screens remain pending until save or discard. */
+	boolean resetPreview() {
+		final StageDraft draft = drafts.get(boundSlot);
+		if (draft != null && draft.reloaded && !draft.restoreFailed) {
+			if (!preview(draft.original)) return false;
+		} else if (currentBinding()) {
+			restoreRows();
+		}
+		drafts.remove(boundSlot);
+		setStatus(MenuI18n.t("skin.status.reverted"), false);
+		return true;
+	}
+
+	boolean isPersistent() {
+		return boundState != null && boundState.main != null && boundState.main.isPersistentSkinDrawerActive();
+	}
+
+	boolean savePreviews() {
+		if (!currentBinding() || !boundState.canSwitchSkinFromMenu()) {
+			setStatus(MenuI18n.t("skin.status.cannotApply"), true);
+			return false;
+		}
+		if (!hasPendingChanges()) return true;
+		final List<MainState.PendingSkinStageCommit> others = new ArrayList<>();
+		for (var entry : drafts.entrySet()) {
+			if (entry.getValue().restoreFailed) {
+				showRestoreFailure(entry.getValue());
+				return false;
+			}
+			final Slot slot = entry.getKey();
+			if (slot.equals(boundSlot)) continue;
+			final Selection selection = entry.getValue().preview;
+			if (selection.header().getPath() == null) {
+				setStatus(MenuI18n.t("skin.live.saveFailed"), true);
+				return false;
+			}
+			others.add(new MainState.PendingSkinStageCommit(slot.type(), slot.side(),
+					selection.header().getPath().toString(), selection.property()));
+		}
+		final boolean here = drafts.containsKey(boundSlot) || hasUnsavedOffsetEdits();
+		final SkinConfig.Property property = here ? buildDraftProperty() : null;
+		boolean committed;
+		try {
+			committed = boundState.commitInGameMenuSkinPreview(here ? activeHeader : null, property, others);
+		} catch (RuntimeException failure) {
+			if (!boundState.wasLastMenuSkinPersistFailed()) throw failure;
+			java.util.logging.Logger.getGlobal().log(java.util.logging.Level.WARNING, "Skin save failed", failure);
+			committed = false;
+		}
+		if (!committed) {
+			setStatus(MenuI18n.t("skin.live.saveFailed"), true);
+			return false;
+		}
+		drafts.clear();
+		// A subsequent close must not restore a pre-save offset snapshot.
+		if (here) {
+			// Saving intentionally skips reload. Keep the loaded skin's own offset table in sync
+			// so opening the drawer again sees the committed numbers, not the last load.
+			if (boundSkin.getOffset() != null) {
+				for (MutableOffset row : offsets) {
+					if (row.isDirty()) boundSkin.getOffset().put(row.definition.id, row.toConfigOffset());
+				}
+			}
+			refresh(false, property);
+		}
+		clearStatus();
+		return true;
+	}
+
+	boolean discardPreviews() {
+		if (!resetPreview()) return false;
+		drafts.clear();
+		return true;
+	}
+
 	public void cancel() {
+		discardPreviews();
+	}
+
+	private void restoreRows() {
 		for (MutableOffset offset : offsets) {
 			offset.revertAll();
 		}
@@ -412,8 +685,10 @@ public final class SkinSettingsController {
 		for (MutableFile file : files) {
 			file.selectedIndex = file.initialIndex;
 		}
+		for (MutableNumber number : numbers) {
+			number.value = number.initial;
+		}
 		selectedSkinIndex = activeSkinIndex;
-		setStatus(MenuI18n.t("skin.status.reverted"), false);
 	}
 
 	/**
@@ -480,11 +755,16 @@ public final class SkinSettingsController {
 	}
 
 	public boolean hasPendingChanges() {
-		if (isSwitchingToDifferentSkin() || hasUnsavedOffsetEdits()) {
+		if (!drafts.isEmpty() || isSwitchingToDifferentSkin() || hasUnsavedOffsetEdits()) {
 			return true;
 		}
 		for (MutableOption option : options) {
 			if (option.selectedIndex != option.initialIndex) {
+				return true;
+			}
+		}
+		for (MutableNumber number : numbers) {
+			if (number.value != number.initial) {
 				return true;
 			}
 		}
@@ -684,6 +964,15 @@ public final class SkinSettingsController {
 		file.selectedIndex = choiceIndex;
 		setStatus(MenuI18n.tf("skin.status.optionChanged", file.name, file.currentChoice()), false);
 		return true;
+	}
+
+	public List<NumberRow> getNumberRows() {
+		final List<NumberRow> rows = new ArrayList<>(numbers.size());
+		for (MutableNumber number : numbers) {
+			final SkinHeader.CustomNumber def = number.definition;
+			rows.add(new NumberRow(def.name, def.min, def.max, number.value));
+		}
+		return rows;
 	}
 
 	public List<OffsetRow> getOffsetRows() {
@@ -953,6 +1242,24 @@ public final class SkinSettingsController {
 		return null;
 	}
 
+	private SkinConfig.Property savedProperty(String path) {
+		if (boundProfile != null) {
+			final SkinConfig configured = boundProfile.getSkinConfig(activeSkinType, activePlaySide);
+			if (configured != null && configured.getProperties() != null && SkinCatalog.samePath(configured.getPath(), path)) {
+				return configured.getProperties();
+			}
+			final SkinConfig[] history = boundProfile.getSkinHistory(activePlaySide);
+			if (history == null) return new SkinConfig.Property();
+			for (SkinConfig entry : history) {
+				if (entry != null && entry.getProperties() != null && SkinCatalog.samePath(entry.getPath(), path)) {
+					final SkinConfig.Property historyProperty = entry.getProperties();
+					return historyProperty.candidateFor(historyProperty.getPendingSelection());
+				}
+			}
+		}
+		return new SkinConfig.Property();
+	}
+
 	private SkinConfig.Property resolveBaseProperty() {
 		final PlayerConfig profile = playerSupplier.get();
 		if (profile != null && activeSkinType != null) {
@@ -1065,6 +1372,20 @@ public final class SkinSettingsController {
 		}
 	}
 
+	private void populateNumbers(SkinHeader header, SkinConfig.Property property) {
+		final Map<String, Integer> stored = new LinkedHashMap<>();
+		for (SkinConfig.NumberValue entry : property.getNumber()) {
+			if (entry != null && entry.name != null) {
+				stored.put(entry.name, entry.value);
+			}
+		}
+		for (SkinHeader.CustomNumber def : header.getCustomNumbers()) {
+			if (def != null && def.name != null) {
+				numbers.add(new MutableNumber(def, stored.getOrDefault(def.name, def.getValue())));
+			}
+		}
+	}
+
 	private void populateOffsets(SkinHeader header, Skin skin, SkinConfig.Property property) {
 		final Map<String, SkinConfig.Offset> storedByName = new LinkedHashMap<>();
 		if (property != null && property.getOffset() != null) {
@@ -1146,6 +1467,23 @@ public final class SkinSettingsController {
 			fileMap.put(file.name, entry);
 		}
 		draft.setFile(fileMap.values().toArray(SkinConfig.FilePath[]::new));
+
+		final Map<String, SkinConfig.NumberValue> numberMap = new LinkedHashMap<>();
+		for (SkinConfig.NumberValue number : draft.getNumber()) {
+			if (number != null && number.name != null) {
+				final SkinConfig.NumberValue entry = new SkinConfig.NumberValue();
+				entry.name = number.name;
+				entry.value = number.value;
+				numberMap.put(entry.name, entry);
+			}
+		}
+		for (MutableNumber number : numbers) {
+			final SkinConfig.NumberValue entry = new SkinConfig.NumberValue();
+			entry.name = number.definition.name;
+			entry.value = number.value;
+			numberMap.put(entry.name, entry);
+		}
+		draft.setNumber(numberMap.values().toArray(SkinConfig.NumberValue[]::new));
 
 		// Merge custom offsets (all 6 axes)
 		final Map<String, SkinConfig.Offset> offsetMap = new LinkedHashMap<>();

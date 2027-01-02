@@ -394,6 +394,8 @@ public final class SkinSettingsPanel {
 	}
 
 	public void onPanelOpened() {
+		page = null;
+		resetScroll = true;
 		drawerExpanded = true;
 		drawerSlideT = 1f;
 		hoverExpandTimer = 0f;
@@ -949,7 +951,8 @@ public final class SkinSettingsPanel {
 		closeDropdown();
 		MenuWidgets.cancelAllNumericEdits();
 		this.smallTextStyle = new Label.LabelStyle(theme.small, theme.cText);
-		final float savedScrollY = activeScrollPane != null ? activeScrollPane.getScrollY() : 0f;
+		final float savedScrollY = !resetScroll && activeScrollPane != null ? activeScrollPane.getScrollY() : 0f;
+		resetScroll = false;
 		final boolean docked = isDockedDrawer();
 		final float vpWNow = resolveViewportWidth();
 		final float vpHNow = resolveViewportHeight();
@@ -965,7 +968,7 @@ public final class SkinSettingsPanel {
 		contentFrame.pad(shortPanel ? 8f : 12f, narrow ? 10f : 14f, shortPanel ? 8f : 12f, narrow ? 10f : 14f);
 		contentFrame.defaults().growX().spaceBottom(shortPanel ? 4f : 8f);
 
-		// 1. Header (eyebrow pills + title + Pin / Hide / Reset / Close)
+		// Keep drag, pin and window controls outside the scrollable rows.
 		final Table titleBar = new Table();
 		titleBar.pad(0f, 0f, shortPanel ? 4f : 8f, 0f);
 		titleBar.setTouchable(Touchable.enabled);
@@ -974,36 +977,12 @@ public final class SkinSettingsPanel {
 		headerLeft.left().top();
 		headerLeft.setTouchable(Touchable.disabled);
 
-		final Table eyebrow = new Table();
-		eyebrow.left();
-		if (!narrow) {
-			eyebrow.add(tagPill(
-					MenuI18n.t(docked ? "skin.ui.drawerTag" : "skin.ui.floatingTag"),
-					theme.tagKicker, theme.kicker)).spaceRight(6f);
+		if (!shortPanel) {
+			final Label screenInfo = truncate(controller.getScreenLabel() + "  /  " + controller.getSideLabel(), theme.faint);
+			headerLeft.add(screenInfo).growX().minWidth(0f).left().spaceBottom(4f).row();
 		}
-		if (controller.isSwitchingToDifferentSkin()) {
-			eyebrow.add(statusCapsule(theme.capsuleWarn, theme.cGold,
-					MenuI18n.t("skin.ui.pendingSkin"), theme.hint)).spaceRight(6f);
-		} else if (controller.hasPendingChanges()) {
-			eyebrow.add(statusCapsule(theme.capsuleWarn, theme.cGold,
-					MenuI18n.t("skin.ui.unsavedDraft"), theme.hint)).spaceRight(6f);
-		} else {
-			eyebrow.add(statusCapsule(theme.capsuleOk, theme.cTeal,
-					MenuI18n.t("ui.play.timing.immediate"), theme.teal)).spaceRight(6f);
-		}
-		final String sideMeta = narrow
-				? controller.getSideLabel()
-				: (controller.getScreenLabel() + " · " + controller.getSideLabel());
-		final Label screenInfo = truncate(sideMeta, theme.faint);
-		eyebrow.add(screenInfo).minWidth(0f).growX().left();
-		headerLeft.add(eyebrow).left().growX().spaceBottom(shortPanel ? 2f : 4f).row();
-
-		final Table titleRow = new Table();
-		titleRow.left();
-		titleRow.add(theme.icon(Symbol.GRIP, theme.cMuted)).size(narrow ? 14f : 16f).spaceRight(narrow ? 5f : 6f);
-		titleRow.add(truncate(MenuI18n.t("skin.ui.title"), narrow ? theme.emphasis : theme.title))
+		headerLeft.add(truncate(MenuI18n.t("skin.live.title"), narrow ? theme.emphasis : theme.title))
 				.minWidth(0f).growX().left();
-		headerLeft.add(titleRow).left().growX();
 
 		final TextButton pinBtn = iconActionButton(
 				Symbol.PIN,
@@ -1051,19 +1030,14 @@ public final class SkinSettingsPanel {
 			}
 			rebuild(false);
 		};
-		final boolean iconResetBtn = narrow && docked;
-		final TextButton resetLayoutBtn = iconResetBtn
-				? iconActionButton(Symbol.RESET, theme.miniIconBtn, theme.cSoft, resetLayoutAction)
-				: button(MenuI18n.t("floating.ui.resetLayout"), theme.quiet, resetLayoutAction);
+		final TextButton resetLayoutBtn = iconActionButton(Symbol.RESET, theme.miniIconBtn, theme.cSoft, resetLayoutAction);
 		resetLayoutBtn.setName("SKIN_RESET_LAYOUT");
-		if (!iconResetBtn) {
-			resetLayoutBtn.pad(2f, narrow ? 5f : 8f, 2f, narrow ? 5f : 8f);
-		}
 
 		final TextButton closeButton = iconActionButton(Symbol.CLOSE, theme.miniIconBtn, theme.cSoft, () -> {
 			closeDropdown();
 			cancelTransition();
-			onClose.run();
+			if (controller.discardPreviews()) onClose.run();
+			else rebuild();
 		});
 		closeButton.setName("SKIN_CLOSE");
 
@@ -1077,12 +1051,8 @@ public final class SkinSettingsPanel {
 			titleBar.add(pinBtn).size(26f, 26f).top().right().spaceRight(4f);
 			titleBar.add(collapseBtn).size(26f, 26f).top().right().spaceRight(4f);
 		}
-		if (iconResetBtn) {
-			titleBar.add(resetLayoutBtn).size(26f, 26f).top().right().spaceRight(4f);
-		} else {
-			titleBar.add(resetLayoutBtn).height(26f).top().right().spaceRight(4f);
-		}
-		titleBar.add(closeButton).size(26f, 26f).top().right();
+		titleBar.add(resetLayoutBtn).size(26f, 26f).top().right();
+		if (!docked) titleBar.add(closeButton).size(26f, 26f).top().right().spaceLeft(4f);
 
 		titleBar.addListener(new InputListener() {
 			private float startStageX;
@@ -1169,37 +1139,16 @@ public final class SkinSettingsPanel {
 		// 2. Scrollable body
 		final Table body = new Table();
 		body.top().left().pad(0f, 0f, 0f, 6f);
-		body.defaults().growX().spaceBottom(8f);
-
-		buildSkinSelectorSection(body);
-		if (controller.isSwitchingToDifferentSkin()) {
-			final Label switchHint = new Label(MenuI18n.t("skin.ui.switchHint"), theme.hint);
-			switchHint.setWrap(true);
-			final Table hintBox = new Table();
-			hintBox.setBackground(theme.alertWarn);
-			hintBox.pad(8f, 10f, 8f, 10f);
-			hintBox.add(switchHint).growX().left();
-			body.add(hintBox).growX().row();
-		} else {
-			final List<SkinSettingsController.OffsetRow> offsetRows = controller.getOffsetRows();
-			final List<SkinSettingsController.OptionRow> optionRows = controller.getOptionRows();
-			final List<SkinSettingsController.FileRow> fileRows = controller.getFileRows();
-
-			if (!offsetRows.isEmpty()) {
-				buildOffsetsSection(body, offsetRows);
-			}
-			if (!optionRows.isEmpty()) {
-				buildOptionsSection(body, optionRows);
-			}
-			if (!fileRows.isEmpty()) {
-				buildFilesSection(body, fileRows);
-			}
-			if (offsetRows.isEmpty() && optionRows.isEmpty() && fileRows.isEmpty()) {
-				final Label empty = new Label(MenuI18n.t("skin.ui.noOptions"), theme.secondary);
-				empty.setWrap(true);
-				body.add(empty).growX().left().padTop(4f).row();
-			}
-		}
+		body.defaults().growX().spaceBottom(0f);
+		addChoice(body, MenuI18n.t("skin.ui.currentSkin"), "SKIN_SELECT_DROPDOWN",
+				controller.getSelectedSkinName(), controller.getAvailableSkinNames(), controller.getSelectedSkinIndex(),
+				index -> {
+					if (controller.previewSkin(index)) {
+						page = null;
+						resetScroll = true;
+					}
+				});
+		buildPage(body);
 
 		final ScrollPane scroll = new ScrollPane(body, theme.scroll);
 		scroll.setSmoothScrolling(false);
@@ -1209,56 +1158,43 @@ public final class SkinSettingsPanel {
 		contentFrame.add(scroll).grow().minHeight(0f).spaceBottom(0f).row();
 		activeScrollPane = scroll;
 
-		// 3. Footer (hairline divider + optional status + Revert / Menu / primary Apply)
-		addHairline(contentFrame, shortPanel ? 4f : 8f, shortPanel ? 4f : 8f);
+		// Keep reset and save reachable even in a detached 280 x 220 panel.
+		addHairline(contentFrame, shortPanel ? 2f : 8f, shortPanel ? 2f : 8f);
 		final Table footer = new Table();
-		footer.defaults().growX().spaceBottom(shortPanel ? 4f : 6f);
-
-		final String status = controller.getStatusMessage();
-		if (status != null && !status.isEmpty()) {
-			final Label statusLabel = new Label(status, controller.isStatusError() ? theme.error : theme.accent);
-			statusLabel.setWrap(true);
-			footer.add(statusLabel).growX().left().row();
-		}
-
-		final Table actions = new Table();
-		final TextButton revertBtn = button(MenuI18n.t("skin.ui.revert"), theme.quiet, () -> {
+		liveStatus = truncate("", theme.faint);
+		liveStatus.setName("SKIN_LIVE_STATUS");
+		updateLiveStatus();
+		final TextButton backBtn = button(MenuI18n.t("skin.live.discard"), theme.link, () -> {
 			closeDropdown();
 			cancelTransition();
-			controller.cancel();
+			if (!controller.discardPreviews()) rebuild();
+			else if (controller.isPersistent()) onClose.run();
+			else onBack.run();
+		});
+		backBtn.setName("SKIN_BACK");
+		backBtn.pad(0f, 4f, 0f, 4f);
+		footer.add(liveStatus).growX().minWidth(0f).left().spaceRight(4f);
+		footer.add(backBtn).height(shortPanel ? 21f : 26f).right().row();
+
+		final Table actions = new Table();
+		final TextButton revertBtn = button(MenuI18n.t("skin.live.reset"), theme.quiet, () -> {
+			closeDropdown();
+			cancelTransition();
+			controller.resetPreview();
 			rebuild();
 		});
 		revertBtn.setName("SKIN_REVERT");
-		final TextButton backBtn = button(MenuI18n.t("skin.ui.back"), theme.quiet, () -> {
+		final TextButton applyBtn = button(MenuI18n.t("skin.live.save"), theme.primarySmall, () -> {
 			closeDropdown();
 			cancelTransition();
-			onBack.run();
+			if (controller.savePreviews()) onClose.run();
+			else rebuild();
 		});
-		backBtn.setName("SKIN_BACK");
-		final TextButton applyBtn = button(
-				MenuI18n.t(controller.isSwitchingToDifferentSkin() ? "skin.ui.switchSkin" : "skin.ui.apply"),
-				theme.primarySmall, this::requestAnimatedApply);
 		applyBtn.setName("SKIN_APPLY");
-
-		for (TextButton actionBtn : new TextButton[] { revertBtn, backBtn, applyBtn }) {
-			actionBtn.pad(2f, narrow ? 6f : 10f, 2f, narrow ? 6f : 10f);
-			actionBtn.getLabel().setEllipsis(true);
-			actionBtn.getLabelCell().minWidth(0f);
-		}
-		final float btnH = shortPanel ? 26f : 30f;
-		if (narrow) {
-			actions.add(revertBtn).height(btnH).minWidth(54f).maxWidth(80f).left();
-			actions.add().growX().minWidth(4f);
-			actions.add(backBtn).height(btnH).minWidth(50f).maxWidth(76f).spaceRight(4f);
-			actions.add(applyBtn).height(btnH).minWidth(68f).maxWidth(104f).right();
-		} else {
-			actions.add(revertBtn).height(btnH).minWidth(74f).left();
-			actions.add().growX();
-			actions.add(backBtn).height(btnH).minWidth(70f).spaceRight(8f);
-			actions.add(applyBtn).height(btnH).minWidth(92f).right();
-		}
-		footer.add(actions).growX().spaceBottom(0f);
-
+		final float btnH = shortPanel ? 26f : 35f;
+		actions.add(revertBtn).height(btnH).width(narrow ? 76f : 104f).spaceRight(10f);
+		actions.add(applyBtn).height(btnH).growX();
+		footer.add(actions).colspan(2).growX().padTop(shortPanel ? 3f : 10f);
 		contentFrame.add(footer).growX().spaceBottom(0f);
 
 		// Short skins and the switch preview do not need a full-height empty panel in detached mode;
@@ -1296,216 +1232,155 @@ public final class SkinSettingsPanel {
 		}
 	}
 
-	private void buildSkinSelectorSection(Table body) {
-		final Table strip = new Table();
-		strip.setBackground(theme.subCardBg);
-		strip.pad(8f, 10f, 8f, 10f);
+	private enum Page {
+		OPTIONS("skin.live.options"), FILES("skin.live.files"), OFFSETS("skin.live.offsets");
 
-		final int count = controller.getAvailableSkins().size();
-		final int index = controller.getSelectedSkinIndex();
-		final Table topRow = new Table();
-		topRow.add(new Label(MenuI18n.t(
-				controller.isSwitchingToDifferentSkin() ? "skin.ui.pendingSkin" : "skin.ui.currentSkin"),
-				theme.secondary)).left().growX();
-		if (count > 0 && index >= 0) {
-			topRow.add(new Label((index + 1) + " / " + count, theme.faint)).right();
+		final String key;
+
+		Page(String key) {
+			this.key = key;
 		}
-		strip.add(topRow).colspan(3).growX().spaceBottom(6f).row();
-
-		final TextButton prev = button("<", theme.miniIconBtn, () -> {
-			controller.stepSkin(-1);
-			rebuild();
-		});
-		final TextButton next = button(">", theme.miniIconBtn, () -> {
-			controller.stepSkin(1);
-			rebuild();
-		});
-		if (count <= 1) {
-			prev.setDisabled(true);
-			next.setDisabled(true);
-		}
-		final List<String> skinNames = controller.getAvailableSkinNames();
-		final TextButton skinTrigger = dropdownTriggerButton(
-				"SKIN_SELECT_DROPDOWN",
-				controller.getSelectedSkinName(),
-				controller.isSwitchingToDifferentSkin(),
-				skinNames,
-				index,
-				controller::selectSkin);
-
-		strip.add(prev).size(26f, 26f).spaceRight(6f);
-		strip.add(skinTrigger).growX().minWidth(0f).height(26f);
-		strip.add(next).size(26f, 26f).spaceLeft(6f).row();
-
-		body.add(strip).growX().row();
 	}
 
-	private void buildOffsetsSection(Table body, List<SkinSettingsController.OffsetRow> rows) {
-		final Table section = new Table();
-		section.defaults().growX();
+	private Page page;
+	private boolean resetScroll;
+	private Label liveStatus;
 
-		final Label heading = new Label(MenuI18n.t("skin.ui.offsets"), theme.kicker);
-		section.add(heading).left().padBottom(4f).row();
+	private void updateLiveStatus() {
+		if (liveStatus == null) return;
+		if (controller.isStatusError()) {
+			liveStatus.setStyle(theme.error);
+			liveStatus.setText(controller.getStatusMessage());
+		} else {
+			liveStatus.setStyle(theme.faint);
+			final String mode = MenuI18n.t(drawerPinned ? "skin.ui.pinned" : "skin.live.auto");
+			final String state = MenuI18n.t(controller.hasPendingChanges() ? "skin.live.dirty" : "skin.live.now");
+			liveStatus.setText(mode + "  /  " + state);
+		}
+	}
 
-		for (int rowIndex = 0; rowIndex < rows.size(); rowIndex++) {
-			final int rIdx = rowIndex;
-			final SkinSettingsController.OffsetRow row = rows.get(rowIndex);
-
-			final Table elemHeader = new Table();
-			elemHeader.setBackground(theme.subCardBg);
-			elemHeader.pad(5f, 8f, 5f, 8f);
-			final Label nameLabel = new Label(row.name(), theme.normal);
-			nameLabel.setEllipsis(true);
-			elemHeader.add(nameLabel).growX().left().minWidth(0f);
-			section.add(elemHeader).growX().padTop(rowIndex > 0 ? 6f : 0f).padBottom(2f).row();
-
-			boolean firstAxis = true;
-			for (int axis = 0; axis < SkinSettingsController.AXIS_COUNT; axis++) {
-				if (!row.isAxisEnabled(axis)) {
-					continue;
+	private void buildPage(Table body) {
+		final var options = controller.getOptionRows();
+		final var files = controller.getFileRows();
+		final var offsets = controller.getOffsetRows();
+		final var numbers = controller.getNumberRows();
+		final var counts = new java.util.EnumMap<Page, Integer>(Page.class);
+		if (!options.isEmpty() || !numbers.isEmpty()) counts.put(Page.OPTIONS, options.size() + numbers.size());
+		if (!files.isEmpty()) counts.put(Page.FILES, files.size());
+		if (!offsets.isEmpty()) counts.put(Page.OFFSETS, offsets.size());
+		if (counts.isEmpty()) {
+			final Label empty = new Label(MenuI18n.t("skin.ui.noOptions"), theme.secondary);
+			empty.setWrap(true);
+			body.add(empty).growX().padTop(6f).row();
+			return;
+		}
+		if (!counts.containsKey(page)) page = counts.keySet().iterator().next();
+		final Table tabs = new Table();
+		tabs.left().padTop(8f);
+		for (var entry : counts.entrySet()) {
+			final Page target = entry.getKey();
+			final boolean selected = target == page;
+			final var style = new TextButton.TextButtonStyle(theme.link);
+			style.font = selected ? theme.smallBold : theme.small;
+			style.fontColor = selected ? theme.cText : theme.cMuted;
+			final TextButton tab = button(MenuI18n.t(target.key) + " " + entry.getValue(), style, () -> {
+				if (target != page) {
+					page = target;
+					resetScroll = true;
+					rebuild();
 				}
-				if (!firstAxis) {
-					addHairline(section, 0f, 0f);
+			});
+			tab.pad(0f);
+			tab.setName("SKIN_TAB_" + target);
+			tab.getLabel().setEllipsis(true);
+			tab.getLabelCell().minWidth(0f);
+			final Table column = new Table();
+			column.add(tab).minWidth(0f).growX().height(30f).row();
+			if (selected) column.add(new Image(theme.solid.tint(theme.cText))).height(2f).growX();
+			else column.add().height(2f);
+			tabs.add(column).minWidth(0f).spaceRight(14f);
+		}
+		body.add(tabs).growX().spaceBottom(12f).row();
+		switch (page) {
+			case OPTIONS -> {
+				for (int i = 0; i < options.size(); i++) {
+					final int index = i;
+					final var option = options.get(i);
+					addChoice(body, option.name(), "SKIN_OPT_DROPDOWN_" + i, option.currentLabel(),
+							option.labels(), option.selectedIndex(), value -> controller.previewOption(index, value));
 				}
-				firstAxis = false;
-
-				final int axisIdx = axis;
-				final Table line = new Table();
-				line.setBackground(theme.row);
-				line.pad(5f, 4f, 5f, 4f);
-
-				final Table labelCol = new Table();
-				labelCol.left();
-				labelCol.add(new Label(MenuI18n.t(AXIS_KEYS[axis]), theme.normal)).left().spaceRight(6f);
-				labelCol.add(tagPill(MenuI18n.t("ui.play.timing.immediate"), theme.tagLive, theme.teal)).left();
-
-				final int currentAxisVal = row.value(axis);
-				final MenuWidgets.NumericInput valueInput = new MenuWidgets.NumericInput(
-						theme,
-						-4000.0,
-						4000.0,
-						false,
-						true,
-						1.0,
-						Integer.toString(currentAxisVal),
-						() -> Integer.toString(currentAxisVal),
-						v -> {
-							final int target = (int) Math.round(v);
-							final int delta = target - currentAxisVal;
-							if (delta != 0) {
-								controller.stepOffset(rIdx, axisIdx, delta);
-								rebuild();
-							}
-						},
-						numericEditStateListener);
-				valueInput.setAlignment(Align.center);
-				valueInput.setName("SKIN_OFFSET_" + rIdx + "_" + axisIdx);
-				valueInput.updateDisplay(Integer.toString(currentAxisVal), false, theme.normal);
-
-				line.add(labelCol).growX().left().minWidth(0f).spaceRight(4f);
-				line.add(button("-10", theme.miniIconBtn, () -> {
-					controller.stepOffset(rIdx, axisIdx, -10);
-					rebuild();
-				})).size(34f, 24f).spaceRight(3f);
-				line.add(button("-", theme.miniIconBtn, () -> {
-					controller.stepOffset(rIdx, axisIdx, -1);
-					rebuild();
-				})).size(24f, 24f).spaceRight(3f);
-				line.add(valueInput).width(52f).height(24f).spaceRight(3f);
-				line.add(button("+", theme.miniIconBtn, () -> {
-					controller.stepOffset(rIdx, axisIdx, 1);
-					rebuild();
-				})).size(24f, 24f).spaceRight(3f);
-				line.add(button("+10", theme.miniIconBtn, () -> {
-					controller.stepOffset(rIdx, axisIdx, 10);
-					rebuild();
-				})).size(34f, 24f);
-				section.add(line).growX().row();
+				for (int i = 0; i < numbers.size(); i++) {
+					final int index = i;
+					final var number = numbers.get(i);
+					addSlider(body, number.name(), "SKIN_NUMBER_" + i, number.value(), number.min(), number.max(),
+							number.min(), number.max(), value -> controller.previewNumber(index, value));
+				}
+			}
+			case FILES -> {
+				for (int i = 0; i < files.size(); i++) {
+					final int index = i;
+					final var file = files.get(i);
+					addChoice(body, file.name(), "SKIN_FILE_DROPDOWN_" + i, file.currentChoice(),
+							file.choices(), file.selectedIndex(), value -> controller.previewFile(index, value));
+				}
+			}
+			case OFFSETS -> {
+				for (int i = 0; i < offsets.size(); i++) {
+					final int index = i;
+					final var row = offsets.get(i);
+					final Table heading = new Table();
+					heading.add(truncate(row.name(), theme.emphasis)).minWidth(0f).left().spaceRight(12f);
+					heading.add(new Image(theme.hairlineBg)).height(1f).growX();
+					body.add(heading).growX().padTop(i == 0 ? 2f : 16f).padBottom(4f).row();
+					for (int a = 0; a < SkinSettingsController.AXIS_COUNT; a++) {
+						if (!row.isAxisEnabled(a)) continue;
+						final int axis = a;
+						final int limit = a == SkinSettingsController.AXIS_A ? 255 : 360;
+						addSlider(body, MenuI18n.t(AXIS_KEYS[a]), "SKIN_OFFSET_" + index + "_" + a,
+								row.value(a), -limit, limit, SkinSettingsController.OFFSET_MIN,
+								SkinSettingsController.OFFSET_MAX, value -> controller.previewOffset(index, axis, value));
+					}
+				}
 			}
 		}
-		body.add(section).growX().row();
 	}
 
-	private void buildOptionsSection(Table body, List<SkinSettingsController.OptionRow> rows) {
-		final Table section = new Table();
-		section.defaults().growX();
-		section.add(new Label(MenuI18n.t("skin.ui.options"), theme.kicker)).left().padBottom(4f).row();
-
-		for (int i = 0; i < rows.size(); i++) {
-			if (i > 0) {
-				addHairline(section, 0f, 0f);
-			}
-			final int rowIndex = i;
-			final SkinSettingsController.OptionRow row = rows.get(i);
-			final Table line = new Table();
-			line.setBackground(theme.row);
-			line.pad(5f, 4f, 5f, 4f);
-
-			final Label nameLabel = new Label(row.name(), smallTextStyle);
-			nameLabel.setEllipsis(true);
-			final TextButton valueTrigger = dropdownTriggerButton(
-					"SKIN_OPT_DROPDOWN_" + rowIndex,
-					row.currentLabel(),
-					false,
-					row.labels(),
-					row.selectedIndex(),
-					optIdx -> controller.selectOption(rowIndex, optIdx));
-
-			final float nameW = Math.max(76f, Math.min(132f, (controller.getPanelWidth() - 36f) * 0.34f));
-			line.add(nameLabel).width(nameW).left().minWidth(0f).spaceRight(4f);
-			line.add(button("<", theme.miniIconBtn, () -> {
-				controller.stepOption(rowIndex, -1);
-				rebuild();
-			})).size(24f, 24f).spaceRight(4f);
-			line.add(valueTrigger).growX().minWidth(0f).height(24f).spaceRight(4f);
-			line.add(button(">", theme.miniIconBtn, () -> {
-				controller.stepOption(rowIndex, 1);
-				rebuild();
-			})).size(24f, 24f);
-			section.add(line).growX().row();
-		}
-		body.add(section).growX().row();
+	private void addChoice(Table body, String name, String id, String current, List<String> items,
+			int selected, IntConsumer choose) {
+		final Table line = new Table();
+		final Label label = truncate(name, smallTextStyle);
+		line.add(label).minWidth(0f).width(Math.max(70f, (controller.getPanelWidth() - 48f) * 0.42f)).left();
+		final TextButton trigger = dropdownTriggerButton(id, current, false, items, selected, choose);
+		line.add(trigger).growX().minWidth(0f).height(38f).spaceLeft(6f);
+		body.add(line).growX().row();
+		addHairline(body, 0f, 0f);
 	}
 
-	private void buildFilesSection(Table body, List<SkinSettingsController.FileRow> rows) {
-		final Table section = new Table();
-		section.defaults().growX();
-		section.add(new Label(MenuI18n.t("skin.ui.files"), theme.kicker)).left().padBottom(4f).row();
+	private void addSlider(Table body, String name, String id, int initial, int min, int max,
+			int inputMin, int inputMax, java.util.function.IntPredicate preview) {
+		final Table line = new Table();
+		line.add(truncate(name, smallTextStyle)).left().growX().minWidth(0f).spaceRight(6f);
+		// Updating just this row keeps Scene2D touch focus for the entire drag.
+		final class Binding {
+			int value = initial;
+			final MenuWidgets.SmoothSlider slider = new MenuWidgets.SmoothSlider(
+					theme, min, max, 1f, initial, Integer.toString(initial), 58f, null, null, null, null,
+					this::commit, inputMin, inputMax, false, inputMin < 0, 1.0,
+					() -> Integer.toString(value), numericEditStateListener, id);
 
-		for (int i = 0; i < rows.size(); i++) {
-			if (i > 0) {
-				addHairline(section, 0f, 0f);
+			void commit(float next) {
+				final int requested = Math.round(next);
+				if (requested != value && preview.test(requested)) value = requested;
+				slider.updateState(value, Integer.toString(value), false, false, false);
+				updateLiveStatus();
+				refreshDrawerHandleState();
 			}
-			final int rowIndex = i;
-			final SkinSettingsController.FileRow row = rows.get(i);
-			final Table line = new Table();
-			line.setBackground(theme.row);
-			line.pad(5f, 4f, 5f, 4f);
-
-			final Label nameLabel = new Label(row.name(), smallTextStyle);
-			nameLabel.setEllipsis(true);
-			final TextButton valueTrigger = dropdownTriggerButton(
-					"SKIN_FILE_DROPDOWN_" + rowIndex,
-					row.currentChoice(),
-					false,
-					row.choices(),
-					row.selectedIndex(),
-					choiceIdx -> controller.selectFile(rowIndex, choiceIdx));
-
-			final float nameW = Math.max(76f, Math.min(132f, (controller.getPanelWidth() - 36f) * 0.34f));
-			line.add(nameLabel).width(nameW).left().minWidth(0f).spaceRight(4f);
-			line.add(button("<", theme.miniIconBtn, () -> {
-				controller.stepFile(rowIndex, -1);
-				rebuild();
-			})).size(24f, 24f).spaceRight(4f);
-			line.add(valueTrigger).growX().minWidth(0f).height(24f).spaceRight(4f);
-			line.add(button(">", theme.miniIconBtn, () -> {
-				controller.stepFile(rowIndex, 1);
-				rebuild();
-			})).size(24f, 24f);
-			section.add(line).growX().row();
 		}
-		body.add(section).growX().row();
+		final MenuWidgets.SmoothSlider slider = new Binding().slider;
+		slider.setTrackName(id + "_TRACK");
+		line.add(slider).width(Math.max(155f, controller.getPanelWidth() * 0.56f)).height(36f).right();
+		body.add(line).growX().row();
+		addHairline(body, 0f, 0f);
 	}
 
 	// ---- Clickable Scrollable Dropdown Popover -------------------------------------------------
@@ -1518,11 +1393,14 @@ public final class SkinSettingsPanel {
 			int selectedIndex,
 			IntConsumer onSelect) {
 		final String safeText = (currentText != null && !currentText.isEmpty()) ? currentText : "-";
-		final TextButton.TextButtonStyle baseStyle = highlighted ? theme.focusAction : theme.quiet;
+		final TextButton.TextButtonStyle baseStyle = new TextButton.TextButtonStyle(
+				highlighted ? theme.focusAction : theme.link);
+		baseStyle.font = theme.small;
+		baseStyle.fontColor = theme.cText;
 		final TextButton trigger = new TextButton(safeText, baseStyle);
 		trigger.setName(triggerName);
 		final Label lbl = trigger.getLabel();
-		lbl.setAlignment(Align.left);
+		lbl.setAlignment(Align.right);
 		lbl.setEllipsis(true);
 		final Image chevron = theme.icon(Symbol.CHEVRON_DOWN, highlighted ? theme.cText : theme.cSoft);
 		trigger.clearChildren();
@@ -1799,25 +1677,6 @@ public final class SkinSettingsPanel {
 		}
 		final String baseKey = controller.isSwitchingToDifferentSkin() ? "skin.ui.switchSkin" : "skin.ui.apply";
 		return MenuI18n.t(baseKey) + "...";
-	}
-
-	private Table tagPill(String text, com.badlogic.gdx.scenes.scene2d.utils.Drawable bg, Label.LabelStyle style) {
-		final Table pill = new Table();
-		pill.setBackground(bg);
-		pill.pad(1f, 5f, 1f, 5f);
-		pill.add(new Label(text, style));
-		return pill;
-	}
-
-	private Table statusCapsule(com.badlogic.gdx.scenes.scene2d.utils.Drawable bg,
-			com.badlogic.gdx.graphics.Color dotColor, String text, Label.LabelStyle style) {
-		final Table cap = new Table();
-		cap.setBackground(bg);
-		cap.pad(1f, 7f, 1f, 7f);
-		final Image dot = new Image(theme.circle.tint(dotColor));
-		cap.add(dot).size(6f).spaceRight(4f);
-		cap.add(new Label(text, style));
-		return cap;
 	}
 
 	private void addHairline(Table parent, float padTop, float padBottom) {

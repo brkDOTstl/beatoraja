@@ -1487,6 +1487,11 @@ final class MenuWidgets {
 		private int[] currentLanes;
 		private int[] currentLocks;
 		private boolean groupMode;
+		private boolean labelGroups;
+
+		void showGroupLabels() {
+			labelGroups = true;
+		}
 		private boolean lockRandomMode;
 		private boolean randomOffMode;
 		private int selectedSwapSlot = -1;
@@ -1914,13 +1919,13 @@ final class MenuWidgets {
 				final int count = (mode == Mode.BEAT_5K || mode == Mode.BEAT_10K) ? 5 : 7;
 				final boolean scratch = includeScratch && laneCount > count;
 				final float keyWidth = compact ? 42f : 65f;
-				final float keyHeight = compact ? 29f : 39f;
-				final float disc = (keyHeight * 2f + gap);
+				final float keyHeight = compact ? 31f : 51f;
+				final float disc = compact ? 62f : 76f;
 				final float step = keyWidth + gap;
 				final float boardWidth = ((count + 1) / 2) * step - gap;
 				final float left = scratch && side == 0 ? disc + 2f * gap : 0f;
 				pianoCanvasW = boardWidth + (scratch ? disc + 2f * gap : 0f);
-				pianoCanvasH = pianoKeyAreaH = disc;
+				pianoCanvasH = pianoKeyAreaH = keyHeight * 2f + gap;
 				for (int slot = 0; slot < Math.min(count, laneCount); slot++) {
 					nominalSlotX[slot] = left + slot * .5f * step;
 					nominalSlotY[slot] = (slot & 1) == 0 ? 0f : keyHeight + gap;
@@ -1929,7 +1934,7 @@ final class MenuWidgets {
 				}
 				if (scratch) {
 					nominalSlotX[count] = side == 0 ? 0f : boardWidth + 2f * gap;
-					nominalSlotY[count] = 0f;
+					nominalSlotY[count] = (pianoCanvasH - disc) * .5f;
 					nominalSlotW[count] = nominalSlotH[count] = disc;
 				}
 				return;
@@ -2352,7 +2357,7 @@ final class MenuWidgets {
 				final int origKeyId = currentLanes[slot];
 				final boolean isLocked = isSlotLocked(slot);
 				final boolean isSwapSelected = !randomOffMode && !lockRandomMode && slot == selectedSwapSlot;
-				final boolean blankGroupFace = groupMode && !isLocked && !randomOffMode;
+				final boolean blankGroupFace = groupMode && !labelGroups && !isLocked && !randomOffMode;
 
 				final String text = blankGroupFace ? "" : labelFor(laneLabelFn, origKeyId);
 				pads[slot].setText(text);

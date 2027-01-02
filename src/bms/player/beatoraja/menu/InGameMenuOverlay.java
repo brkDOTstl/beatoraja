@@ -240,6 +240,7 @@ public final class InGameMenuOverlay implements Disposable {
 	private int lastKeyConfigOnlineMask = -1;
 	private long lastKeyConfigLivePressMask;
 	private PendingDeleteSlotContext pendingDeleteProfileSlot;
+	private boolean deviceTools;
 	private KeyConfigMenuController.DeviceSlot deviceTab = KeyConfigMenuController.DeviceSlot.KEYBOARD;
 	private WarningSnapshot lastWarningSnapshot;
 	private Actor focusedScrollTarget;
@@ -733,7 +734,7 @@ public final class InGameMenuOverlay implements Disposable {
 				}
 			}
 		}
-		menuState.setTextInputActive(MenuWidgets.isAnyNumericEditing() || isKeyConfigCapturing());
+		menuState.setTextInputActive(laneEntry != null || MenuWidgets.isAnyNumericEditing() || isKeyConfigCapturing());
 		rebuildIfNeeded(false);
 		if (controller.getCurrentView() == InGameMenuController.View.KEY_CONFIG) {
 			final KeyConfigMenuController kc = controller.getKeyConfigMenuController();
@@ -1096,6 +1097,7 @@ public final class InGameMenuOverlay implements Disposable {
 		final boolean dirty = controller.consumeDirty();
 		final boolean focusChanged = controller.consumeFocusChanged();
 
+		if (laneEntry != null && !force && lastBuiltScreen == main.getCurrentState()) return;
 		if (MenuWidgets.isAnySliderDragging() || MenuWidgets.isAnyKeyDragging() || MenuWidgets.isAnyNumericEditing()) {
 			if (dirty || focusChanged) {
 				refreshInPlace(false);
@@ -1145,6 +1147,10 @@ public final class InGameMenuOverlay implements Disposable {
 		final boolean rtLock = isRt && rt.isToolboxLockRandomActive(rtSide);
 		final Mode playMode = controller.getActiveMode();
 		final MenuInputMode inputMode = menuState.getInputMode();
+		if (!isKc || kcTab != KeyConfigMenuController.Tab.PLAY_KEYS) deviceTools = false;
+		final var trainerPage = isRt ? controller.getTrainerPage() : null;
+		final boolean pageChanged = lastTrainerPage != trainerPage;
+		if (pageChanged) force = true;
 		final boolean draggable = menuState.isDraggablePanelActive();
 		// The independent drawer hides the ESC shell even when the cached view is still ROOT.
 		if (!draggable && !centeredWrapper.isVisible()) force = true;
@@ -1203,7 +1209,7 @@ public final class InGameMenuOverlay implements Disposable {
 			pendingConfirmActionKey = null;
 		}
 
-		final boolean preserveScroll = activeScrollPane != null
+		final boolean preserveScroll = !pageChanged && activeScrollPane != null
 				&& lastStructuralKey != null
 				&& !key.draggable()
 				&& key.view() == lastStructuralKey.view()
@@ -1217,7 +1223,8 @@ public final class InGameMenuOverlay implements Disposable {
 				&& Objects.equals(key.selectedModId(), lastStructuralKey.selectedModId());
 		final float savedScrollY = preserveScroll ? activeScrollPane.getScrollY() : 0f;
 
-		final boolean enterPage = lastStructuralKey == null || lastStructuralKey.view() != key.view()
+		lastTrainerPage = trainerPage;
+		final boolean enterPage = pageChanged || lastStructuralKey == null || lastStructuralKey.view() != key.view()
 				|| lastStructuralKey.playPage() != key.playPage() || lastStructuralKey.systemTab() != key.systemTab()
 				|| lastStructuralKey.kcTab() != key.kcTab();
 		applyActiveTheme(key.lightTheme());
@@ -2190,7 +2197,9 @@ public final class InGameMenuOverlay implements Disposable {
 
 		copy.add(eyebrow).growX().minWidth(0f).left().row();
 
-		if (!root) {
+		if (!root && key.view() != InGameMenuController.View.RANDOM_TRAINER
+				&& !(wideSplit && key.view() == InGameMenuController.View.PLAY_SETTINGS)
+				&& !(key.view() == InGameMenuController.View.KEY_CONFIG && key.kcTab() == KeyConfigMenuController.Tab.PLAY_KEYS)) {
 			final Label titleLbl = truncate(key.view().title(), theme.title);
 			copy.add(titleLbl).growX().minWidth(0f).left().padTop(shortScreen ? 1f : 3f).row();
 		}
@@ -2202,8 +2211,7 @@ public final class InGameMenuOverlay implements Disposable {
 			final Table modeBar = buildHeaderModePillBar(key);
 			h.add(modeBar).height(32f).spaceRight(8f);
 		} else if (wideSplit && key.view() == InGameMenuController.View.PLAY_SETTINGS) {
-			final Table playJumpBar = buildPlayQuickJumpBar(false);
-			h.add(playJumpBar).height(32f).spaceRight(8f);
+			h.add(buildHeaderModePillBar(key)).height(32f).spaceRight(8f);
 		} else if (wideSplit && key.view() == InGameMenuController.View.SYSTEM_SETTINGS
 				&& controller.getSystemSettingsController() != null) {
 			final SystemSettingsController sys = controller.getSystemSettingsController();
@@ -2313,8 +2321,92 @@ public final class InGameMenuOverlay implements Disposable {
 
 	private Table headerPopup;
 
+	private com.badlogic.gdx.scenes.scene2d.ui.TextField laneEntry;
+
+	private void openLaneEntry(RandomTrainerMenuController rt, int side) {
+		closeHeaderPopup();
+		final Mode mode = rt.getActiveMode();
+		final int count = rt.getLaneCount(side);
+		final Table mask = new Table();
+		mask.setBounds(0, 0, stage.getWidth(), stage.getHeight());
+		mask.setBackground(theme.dimDrawable);
+		mask.setTouchable(Touchable.enabled);
+		final Table dialog = new Table();
+		dialog.setBackground(theme.cardBg);
+		dialog.pad(20f);
+		dialog.defaults().growX().minWidth(0f);
+		dialog.add(new Label(MenuI18n.t("rt.page.enter"), theme.title)).left().row();
+		final Label info = new Label(MenuI18n.tf("rt.page.digitHint", count), theme.secondary);
+		info.setWrap(true);
+		dialog.add(info).padTop(9f).row();
+		final var style = new com.badlogic.gdx.scenes.scene2d.ui.TextField.TextFieldStyle(
+				theme.body, theme.cText, theme.solid.tint(theme.cAccent), theme.selected, theme.numInputFocused);
+		final var field = new com.badlogic.gdx.scenes.scene2d.ui.TextField(
+				RandomTrainerConfig.formatLaneDigits(rt.getEffectiveFixedLanes(side)), style);
+		field.setName("RT_CODE_FIELD");
+		field.setMaxLength(150);
+		field.setFocusTraversal(false);
+		field.setOnlyFontChars(false);
+		field.setTextFieldFilter((input, ch) -> ch >= '0' && ch <= '9' || ch == ',' || ch == '，' || ch == ' ');
+		dialog.add(field).height(40f).padTop(14f).row();
+		Runnable apply = () -> {
+			if (laneEntry != field) return;
+			if (rt.getActiveSide() != side || rt.getActiveMode() != mode || rt.getLaneCount(side) != count) {
+				closeHeaderPopup();
+				controller.markDirty();
+				return;
+			}
+			if (rt.applyLaneDigits(side, field.getText().replace('，', ',').trim())) {
+				closeHeaderPopup();
+				controller.markDirty();
+			} else {
+				info.setStyle(theme.error);
+				info.setText(rt.getStatusMessage());
+				field.selectAll();
+				stage.setKeyboardFocus(field);
+			}
+		};
+		field.addCaptureListener(new InputListener() {
+			@Override public boolean keyDown(InputEvent event, int keycode) {
+				if (keycode == Input.Keys.ESCAPE) closeHeaderPopup();
+				else if (keycode == Input.Keys.ENTER || keycode == Input.Keys.NUMPAD_ENTER) apply.run();
+				else return false;
+				event.stop();
+				return true;
+			}
+		});
+		final Table buttons = new Table();
+		final TextButton dismiss = button(MenuI18n.t("rt.page.cancel"), theme.link, this::closeHeaderPopup, true);
+		final TextButton confirm = button(MenuI18n.t("rt.page.use"), theme.primarySmall, apply, true);
+		dismiss.setName("RT_CODE_CANCEL");
+		confirm.setName("RT_CODE_APPLY");
+		buttons.add().growX();
+		buttons.add(dismiss).height(33f).spaceRight(10f);
+		buttons.add(confirm).height(33f).minWidth(85f);
+		dialog.add(buttons).padTop(14f).row();
+		mask.add(dialog).width(Math.min(510f, stage.getWidth() - 36f));
+		mask.addListener(new ClickListener() {
+			@Override public void clicked(InputEvent event, float x, float y) {
+				if (event.getTarget() == mask) closeHeaderPopup();
+			}
+		});
+		headerPopup = mask;
+		laneEntry = field;
+		stage.addActor(mask);
+		stage.setKeyboardFocus(field);
+		stage.setScrollFocus(null);
+		field.selectAll();
+		onNumericEditStateChanged(true);
+	}
+
 	private boolean closeHeaderPopup() {
 		if (headerPopup == null) return false;
+		if (laneEntry != null) {
+			if (stage.getKeyboardFocus() == laneEntry) stage.setKeyboardFocus(null);
+			laneEntry = null;
+			if (activeScrollPane != null && activeScrollPane.getStage() == stage) stage.setScrollFocus(activeScrollPane);
+			onNumericEditStateChanged(false);
+		}
 		headerPopup.remove();
 		headerPopup = null;
 		return true;
@@ -3115,6 +3207,14 @@ public final class InGameMenuOverlay implements Disposable {
 
 		if (!wideSplit) {
 			controls.add(buildPlayQuickJumpBar(compact)).growX().height(30f).padBottom(6f).row();
+		} else {
+			final Table heading = new Table();
+			final Label name = truncate(MenuI18n.t("ui.nav.playSettings"), theme.title);
+			name.setFontScale(theme.headline.getData().scaleX * 1.35f);
+			heading.add(name).growX().minWidth(0f).left();
+			heading.add(buildPlayQuickJumpBar(false)).height(31f).right();
+			content.add(heading).height(40f).growX().row();
+			addHairline(content);
 		}
 
 		final Label modeLbl = new Label(modeLabel(controller.getActiveMode()), theme.emphasis);
@@ -3143,18 +3243,17 @@ public final class InGameMenuOverlay implements Disposable {
 			}
 			final Table bar = new Table();
 			bar.left();
-			if (!controller.isModeLocked()) {
-				bar.add(button("<", theme.miniIconBtn, () -> controller.stepSelectedMode(-1), true))
-						.size(navBtnW, ctrlH).spaceRight(gapSm);
+			if (!wideSplit) {
+				if (!controller.isModeLocked()) {
+					bar.add(button("<", theme.miniIconBtn, () -> controller.stepSelectedMode(-1), true))
+							.size(navBtnW, ctrlH).spaceRight(gapSm);
+				}
+				bar.add(modeLbl).spaceRight(gapSm);
+				if (!controller.isModeLocked()) {
+					bar.add(button(">", theme.miniIconBtn, () -> controller.stepSelectedMode(1), true))
+							.size(navBtnW, ctrlH).spaceRight(gapMd);
+				}
 			}
-			bar.add(modeLbl).spaceRight(gapSm);
-			if (!controller.isModeLocked()) {
-				bar.add(button(">", theme.miniIconBtn, () -> controller.stepSelectedMode(1), true))
-						.size(navBtnW, ctrlH).spaceRight(gapMd);
-			} else {
-				bar.add().width(gapMd);
-			}
-			bar.add(theme.icon(Symbol.OVERRIDE_LAYER, theme.cSoft)).size(14f).spaceRight(gapSm);
 			bar.add(new Label(MenuI18n.t("ui.play.defaultSave"), theme.faint)).spaceRight(gapSm);
 			bar.add(saveTargetBtn).height(ctrlH).spaceRight(gapMd);
 			bar.add(new Label(MenuI18n.t("ui.play.editTarget"), theme.faint)).spaceRight(gapSm);
@@ -3216,12 +3315,12 @@ public final class InGameMenuOverlay implements Disposable {
 			final int splitAt = Math.min(7, speedRows.size());
 			final Table leftSpeedCard = buildPlayGroupCard(
 					Symbol.SPEED,
-					MenuI18n.t("ui.play.card.speedMain"),
+					MenuI18n.t("ui.play.speedGroup"),
 					InGameMenuController.SettingGroup.SPEED_AND_COVER,
 					speedRows.subList(0, splitAt), 0, compact, playTwoCol, cardInnerW, tightCard);
 			final Table rightSpeedCard = buildPlayGroupCard(
 					Symbol.COVER_HIDDEN,
-					MenuI18n.t("ui.play.card.hiddenVis"),
+					MenuI18n.t("ui.play.visibilityGroup"),
 					InGameMenuController.SettingGroup.SPEED_AND_COVER,
 					speedRows.subList(splitAt, speedRows.size()), splitAt, compact, playTwoCol, cardInnerW, tightCard);
 
@@ -3385,7 +3484,7 @@ public final class InGameMenuOverlay implements Disposable {
 			boolean tightCard) {
 		final Table item = new Table();
 		item.setBackground(theme.row);
-		item.pad(tightCard ? 4f : 5f, 6f, tightCard ? 4f : 5f, 6f);
+		item.pad(tightCard ? 3f : 4f, 6f, tightCard ? 3f : 4f, 6f);
 
 
 		final Label nameLbl = truncate(initialRow.label(), theme.normal);
@@ -3523,7 +3622,7 @@ public final class InGameMenuOverlay implements Disposable {
 			popDefBtn = null;
 			popActions = null;
 		}
-		card.add(item).growX().minWidth(0f).minHeight(compact ? 32f : Math.min(56f, stage.getHeight() * .06f)).row();
+		card.add(item).growX().minWidth(0f).minHeight(compact ? 32f : Math.min(53f, stage.getHeight() * .055f)).row();
 
 		inPlaceUpdaters.add(() -> {
 			final InGameMenuController.SettingRow row = findPlaySettingRow(group, key);
@@ -3892,560 +3991,57 @@ public final class InGameMenuOverlay implements Disposable {
 		};
 	}
 
-	// ---- View.RANDOM_TRAINER (Zero-Scroll Wide 3-Band Stitch E/F Layout) -----------------------
+	// Random & Training: edit, scoring and history share the same controller state.
+	private InGameMenuController.TrainerPage lastTrainerPage;
 
 	private void buildRandomTrainerBody(Table content, float contentW, boolean compact, boolean wideSplit) {
-		final RandomTrainerMenuController rt = controller.getRandomTrainerMenuController();
+		final var rt = controller.getRandomTrainerMenuController();
 		if (rt == null) {
 			content.add(new Label(MenuI18n.t("rt.ui.notReady"), theme.faint)).row();
 			return;
 		}
-		final RandomTrainerConfig rtc = rt.getConfig();
-		final int side = rt.getActiveSide();
-		final int visualDeckSide = rt.getVisualDeckSide();
-		final String sideLabel = rt.getVisualSideLabel();
-		final boolean dp = rt.isDoublePlayMode();
-		final Mode activeMode = rt.getActiveMode();
-		final boolean is24k = activeMode == Mode.KEYBOARD_24K || activeMode == Mode.KEYBOARD_24K_DOUBLE;
-		final RandomTrainerConfig.ArrangementMode sideMode = rt.getArrangementMode(side);
-		final boolean groupActive = rt.isToolboxGroupActive(side);
-		final boolean lockActive = rt.isToolboxLockRandomActive(side);
-		final boolean legacyConstrained = sideMode == RandomTrainerConfig.ArrangementMode.CONSTRAINED_RANDOM
-				&& !groupActive && !lockActive;
-		final int laneCount = rt.getLaneCount(side);
-		final float btnH = compact ? 26f : 28f;
-
-		// NOTE: infoCard & sideRow clutter removed (provenance lives in Header status capsule).
-		// Active Key-Order well (always keeps KeyDeckWidget as direct child of keyWell for #792!).
-		final Table keyWell = new Table();
-		keyWell.setBackground(theme.transparentDrawable);
-		keyWell.pad(compact ? 7f : 9f);
-
-		final Table codeBox = new Table();
-		codeBox.setBackground(theme.keyCodeBox);
-		final Label codeLbl;
-		if (is24k) {
-			codeBox.pad(4f, 8f, 4f, 8f);
-			codeLbl = new Label("", theme.secondary);
-			codeLbl.setWrap(true);
-			codeLbl.setName("RT_CODE_BOX");
-			codeLbl.setAlignment(Align.left);
-			codeBox.add(codeLbl).growX().minWidth(0f).left();
-			keyWell.add(codeBox).growX().minWidth(0f).minHeight(compact ? 36f : 34f).padBottom(6f).row();
+		final var page = controller.getTrainerPage();
+		final Table top = new Table();
+		final Label title = truncate(MenuI18n.t("ui.nav.randomTrainer"), theme.title);
+		title.setFontScale(theme.headline.getData().scaleX * (compact ? 1f : 1.35f));
+		final Table tabs = new Table();
+		tabs.right();
+		for (var next : InGameMenuController.TrainerPage.values()) {
+			final boolean selected = page == next;
+			final var style = new TextButton.TextButtonStyle(theme.link);
+			style.font = selected ? theme.smallBold : theme.small;
+			style.fontColor = selected ? theme.cText : theme.cMuted;
+			final TextButton tab = button(MenuI18n.t(next.labelKey), style, () -> {
+				if (controller.getTrainerPage() == next) return;
+				controller.setTrainerPage(next);
+				rebuildIfNeeded(true);
+			}, compact);
+			tab.setName("RT_TAB_" + next);
+			tab.pad(0f);
+			final Table cell = new Table();
+			cell.add(tab).height(compact ? 27f : 32f).growX().row();
+			if (selected) cell.add(new Image(theme.solid.tint(theme.cAccent))).height(2f).growX();
+			else cell.add().height(2f);
+			tabs.add(cell).spaceLeft(compact ? 14f : 24f);
+		}
+		if (contentW < tabs.getPrefWidth() + 180f) {
+			top.add(title).growX().left().row();
+			top.add(tabs).left();
 		} else {
-			codeBox.pad(2f, 8f, 2f, 8f);
-			codeLbl = truncate("", theme.emphasis);
-			codeLbl.setName("RT_CODE_BOX");
-			codeLbl.setAlignment(Align.left);
-			codeBox.add(codeLbl).growX().minWidth(0f).left();
+			top.add(title).growX().minWidth(0f).left();
+			top.add(tabs).right();
 		}
-
-		// Gate 1: Zero skewed text clipping — EN >= 46f (50f wide / 42f compact), ZH/JA >= 34f (38f wide / 32f compact)
-		// NEVER call .pad(0f) on slanted buttons so the 10px slant margin is always respected!
-		final boolean isEn = MenuI18n.getActive() == MenuI18n.UiLanguage.EN;
-		final float tbBtnW = compact ? (isEn ? 42f : 32f) : (isEn ? 50f : 38f);
-		final float tbPadX = compact ? 6f : 10f;
-
-		final TextButton tbNormalBtn = makeToolboxModeButton(MenuI18n.t("rt.ui.tb.normal"), "RT_PRESET_IDENTITY", tbPadX, () -> {
-			rt.applyToolboxNormal(side);
-			controller.markDirty();
-		});
-		final TextButton tbMirrorBtn = makeToolboxModeButton(MenuI18n.t("rt.ui.tb.mirror"), "RT_PRESET_MIRROR", tbPadX, () -> {
-			rt.applyToolboxMirror(side);
-			controller.markDirty();
-		});
-		final TextButton tbRandomBtn = makeToolboxModeButton(MenuI18n.t("rt.ui.tb.random"), "RT_MODE_OFF", tbPadX, () -> {
-			rt.applyToolboxRandom(side);
-			controller.markDirty();
-		});
-		final TextButton tbGroupBtn = makeToolboxModeButton(MenuI18n.t("rt.ui.tb.group"), "RT_TB_GROUP", tbPadX, () -> {
-			rt.toggleToolboxGroup(side);
-			controller.markDirty();
-		});
-		final TextButton tbLockBtn = makeToolboxModeButton(MenuI18n.t("rt.ui.tb.lock"), "RT_TB_LOCK", tbPadX, () -> {
-			rt.toggleToolboxLockRandom(side);
-			controller.markDirty();
-		});
-
-		final boolean splitControls = !is24k && !dp && contentW >= 760f && (activeMode == Mode.BEAT_7K || activeMode == Mode.BEAT_5K);
-		final Table tbHeader = new Table();
-		tbHeader.left();
-		final Label tbSideLbl = new Label(sideLabel, theme.accent);
-		tbHeader.add(tbSideLbl).left().spaceRight(compact ? 5f : 8f);
-		if (is24k) tbHeader.add().growX();
-		else tbHeader.add(codeBox).growX().minWidth(0f).height(26f).spaceRight(compact ? 5f : 8f);
-		final Table toolbox = new Table();
-		for (TextButton action : new TextButton[]{tbNormalBtn, tbMirrorBtn, tbRandomBtn, tbGroupBtn, tbLockBtn}) {
-			toolbox.add(action).size(tbBtnW, 29f).spaceRight(4f);
+		content.add(top).growX().padTop(compact ? 1f : 7f).padBottom(compact ? 3f : 11f).row();
+		switch (page) {
+			case ORDER -> buildArrangement(content, contentW, compact, wideSplit, rt);
+			case TRAINING -> buildTraining(content, contentW, compact, rt);
+			case RECENT -> buildRecent(content, contentW, compact, rt);
 		}
-		if (!splitControls) tbHeader.add(toolbox).right();
-		keyWell.add(tbHeader).growX().minWidth(0f).padBottom(4f).row();
+	}
 
-		final Label cueLbl = truncate("", theme.faint);
-		cueLbl.setAlignment(Align.left);
-		keyWell.add(cueLbl).growX().minWidth(0f).left().padBottom(compact ? 4f : 6f).row();
-
-		if (rt.isStoredFixedLanesLengthMismatch(side)) {
-			final Label mismatch = new Label(MenuI18n.t("rt.ui.mismatch"), theme.hint);
-			mismatch.setWrap(true);
-			keyWell.add(mismatch).growX().minWidth(0f).left().padBottom(4f).row();
-		}
-
-		final MenuWidgets.KeyDeckWidget deck = new MenuWidgets.KeyDeckWidget(
-				theme, activeMode, visualDeckSide, rtc.isIncludeScratch(), compact,
-				is24k ? Math.max(440f, contentW - (compact ? 24f : 44f)) : 0f,
-				slotIdx -> {
-					rt.clickLaneSlot(slotIdx);
-					controller.markDirty();
-				},
-				(fromSlot, toSlot) -> {
-					rt.dragMoveLaneSlot(side, fromSlot, toSlot);
-					controller.markDirty();
-				},
-				() -> {
-					rt.flipCurrentArrangement(side);
-					controller.markDirty();
-				});
-		activeKeyDeck = deck;
-		if (splitControls) {
-			final Table controlsAndKeys = new Table();
-			controlsAndKeys.setName("RT_SIDE_TOOLS");
-			if (visualDeckSide == 1) controlsAndKeys.add(toolbox).expandX().left().padRight(10f);
-			controlsAndKeys.add(deck).minWidth(0f).expandX().align(visualDeckSide == 0 ? Align.left : Align.right);
-			if (visualDeckSide == 0) controlsAndKeys.add(toolbox).expandX().right().padLeft(10f);
-			keyWell.add(controlsAndKeys).growX().minWidth(0f).row();
-		} else {
-			keyWell.add(deck).growX().minWidth(0f).row();
-		}
-
-		// Prepare DP side selector buttons (compact TextButtons with clip=true for #792!)
-		final MenuWidgets.SegmentedBar<Integer> dpSideBar;
-		final TextButton dp1pBtn;
-		final TextButton dp2pBtn;
-		final Label dpOtherCodeLbl;
-		final Label dpOtherSummaryLbl;
-
-		if (dp && !is24k && wideSplit) {
-			dpSideBar = null;
-			dp1pBtn = makeDpSideHeaderButton(compactSideBarLabel(rt, 0), "RT_SIDE_1P", side == 0, () -> {
-				rt.setActiveSide(0);
-				controller.markDirty();
-			});
-			dp2pBtn = makeDpSideHeaderButton(compactSideBarLabel(rt, 1), "RT_SIDE_2P", side == 1, () -> {
-				rt.setActiveSide(1);
-				controller.markDirty();
-			});
-			dpOtherCodeLbl = truncate("", theme.emphasis);
-			dpOtherSummaryLbl = truncate("", theme.faint);
-		} else if (dp) {
-			dpSideBar = new MenuWidgets.SegmentedBar<>(
-					theme,
-					List.of(
-							new MenuWidgets.SegmentedBar.Option<>(0, compactSideBarLabel(rt, 0), "RT_SIDE_1P"),
-							new MenuWidgets.SegmentedBar.Option<>(1, compactSideBarLabel(rt, 1), "RT_SIDE_2P")),
-					side, btnH - 2f,
-					s -> {
-						rt.setActiveSide(s);
-						controller.markDirty();
-					});
-			dp1pBtn = null;
-			dp2pBtn = null;
-			dpOtherCodeLbl = null;
-			dpOtherSummaryLbl = null;
-		} else {
-			dpSideBar = null;
-			dp1pBtn = null;
-			dp2pBtn = null;
-			dpOtherCodeLbl = null;
-			dpOtherSummaryLbl = null;
-		}
-
-		// Recent chips helper (placed in right card in SP wide, or inside Band 2/3 in DP/24K/compact)
-		final List<int[]> recent = rt.getRecentPatterns(side);
-		final Table recentGrid = buildRecentPatternsGrid(rt, side, laneCount, recent, compact ? 2 : 3, btnH - 2f);
-
-		// Constrained sample preview controls (always created when in CONSTRAINED_RANDOM!)
-		final Label previewLbl;
-		final TextButton rerollBtn;
-		final TextButton clearLocksBtn;
-		final Table previewHolder;
-		if (sideMode == RandomTrainerConfig.ArrangementMode.CONSTRAINED_RANDOM) {
-			previewLbl = truncate("", theme.accent);
-			rerollBtn = button(MenuI18n.t("rt.ui.reroll"), theme.quiet, () -> {
-				rt.rerollConstrainedPreview();
-				controller.markDirty();
-			}, true);
-			rerollBtn.setName("RT_REROLL_PREVIEW");
-			rerollBtn.getLabel().setEllipsis(true);
-			clearLocksBtn = button(MenuI18n.t("rt.ui.clearLocks"), theme.quiet, () -> {
-				rt.clearLockedPositions(side);
-				controller.markDirty();
-			}, true);
-			clearLocksBtn.setName("RT_CLEAR_LOCKS");
-			clearLocksBtn.getLabel().setEllipsis(true);
-			previewHolder = new Table();
-		} else {
-			previewLbl = null;
-			rerollBtn = null;
-			clearLocksBtn = null;
-			previewHolder = null;
-		}
-
-		// ---- BAND 1: Key-Deck Cards --------------------------------------------------------
-		final Table band1FocusContainer;
-		if (is24k || !wideSplit) {
-			final Table keyCard = new Table();
-			keyCard.setBackground(theme.transparentDrawable);
-			keyCard.pad(compact ? 7f : 10f);
-			if (dpSideBar != null) {
-				keyCard.add(dpSideBar).growX().minWidth(0f).padBottom(7f).row();
-			}
-			keyCard.add(keyWell).growX().minWidth(0f).row();
-			content.add(keyCard).growX().row();
-			band1FocusContainer = keyCard;
-		} else if (dp) {
-			// Wide DP: 1P Card Left | 2P Card Right (active side gets interactive keyWell, inactive gets summary)
-			final float activeW = Math.max(460f, Math.round((contentW - 10f) * .5f));
-			final float inactiveW = Math.max(320f, contentW - activeW - 10f);
-
-			final Table card1P = new Table();
-			card1P.setBackground(theme.transparentDrawable);
-			card1P.pad(9f);
-			card1P.top().left();
-			final Table head1P = new Table();
-			head1P.left();
-			head1P.add(dp1pBtn).height(26f).maxWidth(180f).left();
-			head1P.add().expandX();
-			card1P.add(head1P).growX().minWidth(0f).padBottom(6f).row();
-
-			final Table card2P = new Table();
-			card2P.setBackground(theme.transparentDrawable);
-			card2P.pad(9f);
-			card2P.top().left();
-			final Table head2P = new Table();
-			head2P.left();
-			head2P.add(dp2pBtn).height(26f).maxWidth(180f).left();
-			head2P.add().expandX();
-			card2P.add(head2P).growX().minWidth(0f).padBottom(6f).row();
-
-			final Table otherWell = new Table();
-			otherWell.setBackground(theme.subCardBg);
-			otherWell.pad(10f);
-			otherWell.left();
-			otherWell.add(dpOtherCodeLbl).growX().minWidth(0f).left().padBottom(4f).row();
-			otherWell.add(dpOtherSummaryLbl).growX().minWidth(0f).left().row();
-			otherWell.setTouchable(Touchable.enabled);
-			final int otherSideIdx = side == 0 ? 1 : 0;
-			final MenuWidgets.KeyDeckWidget secondDeck = new MenuWidgets.KeyDeckWidget(
-					theme, activeMode, otherSideIdx, rtc.isIncludeScratch(), false, inactiveW < 420f, ignored -> {});
-			secondDeck.setTouchable(Touchable.disabled);
-			secondDeck.setName("RT_OTHER_SIDE");
-			for (int i = 0; i < secondDeck.getPadCount(); i++) secondDeck.getPad(i).setName("RT_OTHER_" + i);
-			otherWell.add(secondDeck).left().padTop(6f).row();
-			inPlaceUpdaters.add(() -> secondDeck.refreshToolbox(rt.getEffectiveFixedLanes(otherSideIdx),
-					rt.getEffectiveLockedPositions(otherSideIdx), rt.isToolboxGroupActive(otherSideIdx),
-					rt.isToolboxLockRandomActive(otherSideIdx), rt.isToolboxRandomActive(otherSideIdx),
-					-1, idx -> rt.getLaneLabel(otherSideIdx, idx)));
-			otherWell.addListener(new ClickListener() {
-				@Override
-				public void clicked(InputEvent event, float x, float y) {
-					rt.setActiveSide(otherSideIdx);
-					controller.markDirty();
-				}
-			});
-
-			if (side == 0) {
-				card1P.add(keyWell).growX().minWidth(0f).row();
-				card2P.add(otherWell).grow().minWidth(0f).row();
-			} else {
-				card1P.add(otherWell).grow().minWidth(0f).row();
-				card2P.add(keyWell).growX().minWidth(0f).row();
-			}
-
-			final Table band1 = new Table();
-			band1.add(card1P).width(side == 0 ? activeW : inactiveW).top().fillY().spaceRight(10f);
-			band1.add(card2P).width(side == 1 ? activeW : inactiveW).top().fillY();
-			content.add(band1).growX().row();
-			band1FocusContainer = side == 0 ? card1P : card2P;
-		} else if (splitControls || (recentGrid == null && (previewHolder == null || legacyConstrained))) {
-			// Clean full-width SP key card without empty half-width history card bloat (#1000/#1001).
-			final Table keyCard = new Table();
-			keyCard.setBackground(theme.transparentDrawable);
-			keyCard.pad(10f);
-			keyCard.top().left();
-			keyCard.add(keyWell).growX().minWidth(0f).row();
-			content.add(keyCard).growX().row();
-			band1FocusContainer = keyCard;
-		} else {
-			// Wide SP: Left Card (~58% width = active 1P keyWell) | Right Card (~42% = Recent / Sample summary)
-			final float leftW = Math.max(510f, Math.round(contentW * 0.57f));
-			final float rightW = Math.max(280f, contentW - leftW - 10f);
-
-			final Table leftCard = new Table();
-			leftCard.setBackground(theme.transparentDrawable);
-			leftCard.pad(9f);
-			leftCard.top().left();
-			leftCard.add(keyWell).growX().minWidth(0f).row();
-
-			final Table rightCard = new Table();
-			rightCard.setBackground(theme.transparentDrawable);
-			rightCard.pad(9f, 11f, 9f, 11f);
-			rightCard.top().left();
-			addCardHeader(rightCard,
-					sideMode == RandomTrainerConfig.ArrangementMode.CONSTRAINED_RANDOM
-							? MenuI18n.tf("rt.ui.heading.sample", sideLabel)
-							: MenuI18n.t("rt.ui.recent"),
-					null);
-			if (previewHolder != null && !legacyConstrained) {
-				previewHolder.pad(4f, 6f, 4f, 6f);
-				previewHolder.setBackground(theme.subCardBg);
-				previewHolder.add(previewLbl).colspan(2).growX().minWidth(0f).left().padBottom(6f).row();
-				previewHolder.add(rerollBtn).uniformX().fillX().minWidth(0f).height(btnH - 2f).spaceRight(5f);
-				previewHolder.add(clearLocksBtn).uniformX().fillX().minWidth(0f).height(btnH - 2f);
-				rightCard.add(previewHolder).growX().minWidth(0f).padBottom(recentGrid != null ? 7f : 0f).row();
-			}
-			if (recentGrid != null) {
-				rightCard.add(recentGrid).growX().minWidth(0f).row();
-			} else if (previewHolder == null || legacyConstrained) {
-				final Table emptyWell = new Table();
-				emptyWell.setBackground(theme.subCardBg);
-				emptyWell.pad(10f);
-				emptyWell.add(truncate(MenuI18n.t("ui.alert.rtIdle"), theme.faint)).growX().minWidth(0f).left();
-				rightCard.add(emptyWell).growX().minWidth(0f).row();
-			}
-
-			final Table band1 = new Table();
-			band1.add(leftCard).width(leftW).top().fillY().spaceRight(10f);
-			band1.add(rightCard).width(rightW).top().fillY();
-			content.add(band1).growX().row();
-			band1FocusContainer = leftCard;
-		}
-
-		// ---- Legacy Full-Width Constrained Random Card (only when non-toolbox CONSTRAINED_RANDOM) --
-		final Table sameColorRow;
-		final Label scLbl;
-		final MenuWidgets.ToggleSwitch scSwitch;
-		final Table maxOrigRow;
-		final Label moLbl;
-		final Label moVal;
-		final MenuWidgets.KeyDeckWidget lockDeck;
-
-		if (legacyConstrained) {
-			final Table constrainedCard = new Table();
-			constrainedCard.setBackground(theme.transparentDrawable);
-			constrainedCard.pad(compact ? 8f : 10f, compact ? 9f : 12f, compact ? 8f : 10f, compact ? 9f : 12f);
-			addCardHeader(constrainedCard, MenuI18n.tf("rt.ui.heading.constrained", sideLabel), null);
-
-			sameColorRow = new Table();
-			sameColorRow.setBackground(theme.row);
-			sameColorRow.pad(5f, 6f, 5f, 6f);
-			scLbl = truncate(MenuI18n.t("rt.ui.sameColor"), theme.normal);
-			scSwitch = new MenuWidgets.ToggleSwitch(theme, rtc.isSameColor(side), next -> {
-				rt.setSameColor(side, next);
-				controller.markDirty();
-			});
-			scSwitch.setName("RT_SAME_COLOR");
-			sameColorRow.add(scLbl).growX().minWidth(0f).left().padRight(8f);
-			sameColorRow.add(scSwitch).right();
-
-			maxOrigRow = new Table();
-			maxOrigRow.setBackground(theme.row);
-			maxOrigRow.pad(5f, 6f, 5f, 6f);
-			moLbl = truncate(MenuI18n.t("rt.ui.maxOrig"), theme.normal);
-			final Table moControls = new Table();
-			moControls.defaults().spaceRight(4f);
-			final TextButton moMinus = button("-", theme.miniIconBtn, () -> {
-				rt.stepMaxOriginalPositions(-1);
-				controller.markDirty();
-			}, true);
-			moMinus.setName("RT_MAX_ORIG_MINUS");
-			moVal = truncate("", theme.normal);
-			moVal.setAlignment(Align.center);
-			final TextButton moPlus = button("+", theme.miniIconBtn, () -> {
-				rt.stepMaxOriginalPositions(1);
-				controller.markDirty();
-			}, true);
-			moPlus.setName("RT_MAX_ORIG_PLUS");
-			moControls.add(moMinus).size(26f, btnH - 2f);
-			moControls.add(moVal).width(compact ? 88f : 104f);
-			moControls.add(moPlus).size(26f, btnH - 2f).spaceRight(0f);
-			maxOrigRow.add(moLbl).growX().minWidth(0f).left().padRight(8f);
-			maxOrigRow.add(moControls).right();
-
-			if (wideSplit) {
-				final Table topOpts = new Table();
-				topOpts.add(sameColorRow).uniformX().growX().minWidth(0f).spaceRight(10f);
-				topOpts.add(maxOrigRow).uniformX().growX().minWidth(0f);
-				constrainedCard.add(topOpts).growX().padBottom(6f).row();
-			} else {
-				constrainedCard.add(sameColorRow).growX().row();
-				addHairline(constrainedCard);
-				constrainedCard.add(maxOrigRow).growX().padBottom(6f).row();
-			}
-
-			lockDeck = new MenuWidgets.KeyDeckWidget(
-					theme, activeMode, visualDeckSide, rtc.isIncludeScratch(), true, compact,
-					slotIdx -> {
-						rt.cycleLockedPosition(side, slotIdx);
-						controller.markDirty();
-					});
-			final Table lockWell = new Table();
-			lockWell.setBackground(theme.keyWellBg);
-			lockWell.pad(6f);
-			lockWell.add(lockDeck).growX().minWidth(0f);
-			constrainedCard.add(lockWell).growX().minWidth(0f).padBottom(6f).row();
-
-			previewHolder.pad(4f, 6f, 4f, 6f);
-			if (compact) {
-				previewHolder.add(previewLbl).colspan(2).growX().minWidth(0f).left().padBottom(4f).row();
-				previewHolder.add(rerollBtn).uniformX().fillX().minWidth(0f).height(btnH).spaceRight(5f);
-				previewHolder.add(clearLocksBtn).uniformX().fillX().minWidth(0f).height(btnH);
-			} else {
-				previewHolder.add(previewLbl).growX().minWidth(0f).left().padRight(8f);
-				previewHolder.add(rerollBtn).height(btnH).spaceRight(6f);
-				previewHolder.add(clearLocksBtn).height(btnH);
-			}
-			constrainedCard.add(previewHolder).growX().row();
-			content.add(constrainedCard).growX().row();
-		} else {
-			sameColorRow = null;
-			scLbl = null;
-			scSwitch = null;
-			maxOrigRow = null;
-			moLbl = null;
-			moVal = null;
-			lockDeck = null;
-		}
-
-		// ---- BAND 2: Presets & Arrangement Rules Card --------------------------------------
-		final Table presetCard = new Table();
-		presetCard.setBackground(theme.transparentDrawable);
-		presetCard.pad(compact ? 7f : 9f, compact ? 9f : 12f, compact ? 7f : 9f, compact ? 9f : 12f);
-
-		final TextButton shiftLeftBtn = button(MenuI18n.t("rt.ui.shiftLeft"), theme.quiet, () -> {
-			rt.applyShiftPreset(side, 1);
-			controller.markDirty();
-		}, true);
-		shiftLeftBtn.setName("RT_PRESET_SHIFT_LEFT");
-		shiftLeftBtn.getLabel().setEllipsis(true);
-
-		final TextButton shiftRightBtn = button(MenuI18n.t("rt.ui.shiftRight"), theme.quiet, () -> {
-			rt.applyShiftPreset(side, -1);
-			controller.markDirty();
-		}, true);
-		shiftRightBtn.setName("RT_PRESET_SHIFT_RIGHT");
-		shiftRightBtn.getLabel().setEllipsis(true);
-
-		final TextButton randomOnceBtn = button(MenuI18n.t("rt.ui.randomOnce"), theme.primarySmall, () -> {
-			rt.applyRandomPreset(side);
-			controller.markDirty();
-		}, true);
-		randomOnceBtn.setName("RT_PRESET_RANDOM");
-		randomOnceBtn.getLabel().setEllipsis(true);
-
-		final TextButton fromReplayBtn = button(MenuI18n.t("rt.ui.fromReplay"), theme.quiet, () -> {
-			rt.extractFromCurrentReplay(side);
-			controller.markDirty();
-		}, true);
-		fromReplayBtn.setName("RT_PRESET_FROM_REPLAY");
-		fromReplayBtn.getLabel().setEllipsis(true);
-
-		final TextButton resetSideBtn = button(MenuI18n.t("rt.ui.resetSide"), theme.quiet, () -> {
-			rt.resetSide(side);
-			controller.markDirty();
-		}, true);
-		resetSideBtn.setName("RT_RESET_SIDE");
-		resetSideBtn.getLabel().setEllipsis(true);
-
-		final Table utilRow = new Table();
-		utilRow.add(shiftLeftBtn).uniformX().fillX().minWidth(0f).height(btnH).spaceRight(5f);
-		utilRow.add(shiftRightBtn).uniformX().fillX().minWidth(0f).height(btnH).spaceRight(5f);
-		utilRow.add(randomOnceBtn).uniformX().fillX().minWidth(0f).height(btnH).spaceRight(5f);
-		utilRow.add(fromReplayBtn).uniformX().fillX().minWidth(0f).height(btnH).spaceRight(5f);
-		utilRow.add(resetSideBtn).uniformX().fillX().minWidth(0f).height(btnH);
-		presetCard.add(utilRow).growX().minWidth(0f).row();
-
-		addHairline(presetCard);
-
-		final Table scratchWell = new Table();
-		scratchWell.setBackground(theme.subCardBg);
-		scratchWell.pad(5f, 8f, 5f, 8f);
-		final Label scratchLbl = truncate(MenuI18n.t("rt.ui.scratch"), theme.normal);
-		final MenuWidgets.ToggleSwitch scratchSwitch = new MenuWidgets.ToggleSwitch(
-				theme, rtc.isIncludeScratch(),
-				next -> {
-					rt.setIncludeScratch(next);
-					controller.markDirty();
-				});
-		scratchSwitch.setName("RT_INCLUDE_SCRATCH");
-		scratchWell.add(scratchLbl).growX().minWidth(0f).left().padRight(6f);
-		scratchWell.add(scratchSwitch).right();
-
-		final Table modeWell = new Table();
-		modeWell.setBackground(theme.subCardBg);
-		modeWell.pad(4f, 6f, 4f, 6f);
-		final TextButton manualModeBtn = button(MenuI18n.t(compact ? "rt.ui.modeManual" : "rt.ui.modeManualWide"), theme.quiet, () -> {
-			rt.setArrangementMode(side, RandomTrainerConfig.ArrangementMode.MANUAL_FIXED);
-			controller.markDirty();
-		}, true);
-		manualModeBtn.setName("RT_MODE_MANUAL_FIXED");
-		manualModeBtn.getLabel().setEllipsis(true);
-		final TextButton constrainedModeBtn = button(MenuI18n.t(compact ? "rt.ui.modeConstrained" : "rt.ui.modeConstrainedWide"), theme.quiet, () -> {
-			rt.setArrangementMode(side, RandomTrainerConfig.ArrangementMode.CONSTRAINED_RANDOM);
-			controller.markDirty();
-		}, true);
-		constrainedModeBtn.setName("RT_MODE_CONSTRAINED_RANDOM");
-		constrainedModeBtn.getLabel().setEllipsis(true);
-		modeWell.add(manualModeBtn).uniformX().growX().minWidth(0f).height(btnH - 2f).spaceRight(5f);
-		modeWell.add(constrainedModeBtn).uniformX().growX().minWidth(0f).height(btnH - 2f);
-
-		// In DP / 24K / compact where previewHolder wasn't already placed in Band 1 Right Card:
-		final boolean previewPlacedInBand2 = previewHolder != null && !legacyConstrained && (splitControls || dp || is24k || !wideSplit);
-		if (previewPlacedInBand2) {
-			previewHolder.setBackground(theme.subCardBg);
-			previewHolder.pad(4f, 6f, 4f, 6f);
-			if (compact) {
-				previewHolder.add(previewLbl).colspan(2).growX().minWidth(0f).left().padBottom(4f).row();
-				previewHolder.add(rerollBtn).uniformX().fillX().minWidth(0f).height(btnH - 2f).spaceRight(5f);
-				previewHolder.add(clearLocksBtn).uniformX().fillX().minWidth(0f).height(btnH - 2f);
-			} else {
-				previewHolder.add(previewLbl).growX().minWidth(0f).left().padRight(6f);
-				previewHolder.add(rerollBtn).height(btnH - 2f).spaceRight(4f);
-				previewHolder.add(clearLocksBtn).height(btnH - 2f);
-			}
-		}
-
-		if (wideSplit) {
-			final Table wellRow = new Table();
-			wellRow.add(scratchWell).uniformX().growX().fillY().minWidth(0f).spaceRight(8f);
-			wellRow.add(modeWell).uniformX().growX().fillY().minWidth(0f).spaceRight(previewPlacedInBand2 ? 8f : 0f);
-			if (previewPlacedInBand2) {
-				wellRow.add(previewHolder).uniformX().growX().fillY().minWidth(0f);
-			}
-			presetCard.add(wellRow).growX().minWidth(0f).row();
-		} else {
-			presetCard.add(modeWell).growX().minWidth(0f).padBottom(5f).row();
-			presetCard.add(scratchWell).growX().minWidth(0f).row();
-			if (previewPlacedInBand2) {
-				presetCard.add(previewHolder).growX().minWidth(0f).padTop(5f).row();
-			}
-		}
-
-		if (recentGrid != null && (splitControls || dp || is24k || !wideSplit)) {
-			presetCard.add(new Label(MenuI18n.t("rt.ui.recent"), theme.faint)).left().padTop(6f).padBottom(3f).row();
-			presetCard.add(recentGrid).growX().minWidth(0f).row();
-		}
-		content.add(presetCard).growX().row();
-
-		// ---- BAND 3: Training & IR Policy Card (2-col wide, 1-col compact) -----------------
-		final Table trainingCard = new Table();
-		trainingCard.setBackground(theme.transparentDrawable);
-		trainingCard.pad(compact ? 7f : 9f, compact ? 9f : 12f, compact ? 7f : 9f, compact ? 9f : 12f);
-
-		final Table trainHeader = new Table();
-		trainHeader.left();
-		trainHeader.add(truncate(MenuI18n.t("rt.ui.heading.training") + " · " + MenuI18n.t("rt.ui.heading.irPolicy"), theme.kicker))
-				.growX().minWidth(0f).left();
+	private void buildTraining(Table content, float contentW, boolean compact, RandomTrainerMenuController rt) {
+		final var rtc = rt.getConfig();
+		final float btnH = compact ? 26f : 30f;
 		final TextButton resetTrainBtn = button(MenuI18n.t("rt.ui.resetTraining"), theme.quiet, () -> {
 			rt.resetTraining();
 			controller.markDirty();
@@ -4457,12 +4053,6 @@ public final class InGameMenuOverlay implements Disposable {
 			controller.markDirty();
 		}, true);
 		resetAllBtn.setName("RT_RESET_ALL");
-		resetAllBtn.getLabel().setEllipsis(true);
-		trainHeader.add(resetTrainBtn).height(25f).spaceRight(6f).right();
-		trainHeader.add(resetAllBtn).height(25f).right();
-		trainingCard.add(trainHeader).growX().minWidth(0f).row();
-		addHairline(trainingCard);
-
 		final Table speedRow = new Table();
 		speedRow.setBackground(theme.row);
 		speedRow.pad(5f, 6f, 5f, 6f);
@@ -4556,37 +4146,631 @@ public final class InGameMenuOverlay implements Disposable {
 				checked -> MenuI18n.t(checked ? "rt.ui.policy.training" : "rt.ui.policy.ranked"),
 				checked -> checked ? theme.error : theme.faint);
 
-		if (wideSplit) {
-			final Table leftCol = new Table();
-			leftCol.top().left();
-			leftCol.add(speedRow).growX().minWidth(0f).row();
-			addHairline(leftCol);
-			leftCol.add(judgeRow).growX().minWidth(0f).row();
-			addHairline(leftCol);
-			leftCol.add(constrainedTrainRow).growX().minWidth(0f).row();
-
-			final Table rightCol = new Table();
-			rightCol.top().left();
-			rightCol.add(manualIrRow).growX().minWidth(0f).row();
-			addHairline(rightCol);
-			rightCol.add(constrainedIrRow).growX().minWidth(0f).row();
-
-			final Table body2Col = new Table();
-			body2Col.add(leftCol).uniformX().growX().top().minWidth(0f).spaceRight(14f);
-			body2Col.add(rightCol).uniformX().growX().top().minWidth(0f);
-			trainingCard.add(body2Col).growX().minWidth(0f).row();
-		} else {
-			trainingCard.add(speedRow).growX().minWidth(0f).row();
-			addHairline(trainingCard);
-			trainingCard.add(judgeRow).growX().minWidth(0f).row();
-			addHairline(trainingCard);
-			trainingCard.add(manualIrRow).growX().minWidth(0f).row();
-			addHairline(trainingCard);
-			trainingCard.add(constrainedIrRow).growX().minWidth(0f).row();
-			addHairline(trainingCard);
-			trainingCard.add(constrainedTrainRow).growX().minWidth(0f).row();
+		final Table training = new Table();
+		final Table scoring = new Table();
+		training.top().left();
+		scoring.top().left();
+		addOverviewTitle(training, "01", MenuI18n.t("rt.ui.heading.training"), resetTrainBtn, compact);
+		addOverviewTitle(scoring, "02", MenuI18n.t("rt.page.scoring"), null, compact);
+		final float height = compact ? 40f : 51f;
+		for (Table row : new Table[]{speedRow, judgeRow, constrainedTrainRow}) {
+			training.add(row).growX().minHeight(height).row();
+			addHairline(training);
 		}
-		content.add(trainingCard).growX().row();
+		for (Table row : new Table[]{manualIrRow, constrainedIrRow}) {
+			scoring.add(row).growX().minHeight(height).row();
+			addHairline(scoring);
+		}
+		final Label gauge = overviewAction(scoring, "RT_GAUGE", MenuI18n.t("ui.home.gauge"),
+				controller.isMenuGaugeEditable() ? () -> openHeaderChoice("RT_GAUGE", GAUGE_LABELS,
+						controller.getMenuGauge(), controller::setMenuGauge) : null, compact);
+		addTrainerColumns(content, contentW, training, scoring);
+		final Table bottom = new Table();
+		final Label note = truncate("", theme.secondary);
+		bottom.add(note).growX().minWidth(0f).left().padRight(8f);
+		bottom.add(resetAllBtn).height(btnH + 2f).right();
+		content.add(bottom).growX().padTop(14f).row();
+		inPlaceUpdaters.add(() -> {
+			final var fId = focusedRandomTrainerRowId(rt);
+			final var curCfg = rt.getConfig();
+			gauge.setText(GAUGE_LABELS.get(controller.getMenuGauge()));
+			note.setText(rt.previewProvenance().localScoreEligible() ? MenuI18n.t("rt.ui.policy.ranked")
+					: MenuI18n.t("ui.alert.training"));
+			resetTrainBtn.setStyle(fId == RandomTrainerMenuController.RowId.RESET_TRAINING ? theme.focusAction : theme.quiet);
+			if (fId == RandomTrainerMenuController.RowId.RESET_TRAINING) focusedScrollTarget = resetTrainBtn;
+			if (fId == RandomTrainerMenuController.RowId.RESET_ALL) focusedScrollTarget = resetAllBtn;
+			final int pct = curCfg.getTrainingSpeedPercent();
+			final boolean speedMod = pct != RandomTrainerConfig.SPEED_DEFAULT;
+			final boolean spFoc = fId == RandomTrainerMenuController.RowId.TRAINING_SPEED;
+			speedRow.setBackground(spFoc ? theme.selected : theme.row);
+			speedLbl.setStyle(spFoc ? theme.emphasis : theme.normal);
+			speedSlider.updateState(pct, pct + "%", false, speedMod, spFoc && controller.isAdjustMode());
+			speedResetBtn.setDisabled(!speedMod);
+			if (spFoc) focusedScrollTarget = speedRow;
+
+			final int jRank = curCfg.getTrainingJudgeRank();
+			final boolean jFoc = fId == RandomTrainerMenuController.RowId.TRAINING_JUDGE_RANK;
+			judgeRow.setBackground(jFoc ? theme.selected : theme.row);
+			judgeLbl.setStyle(jFoc ? theme.emphasis : theme.normal);
+			judgeVal.setText(RandomTrainerMenuController.formatJudgeRank(jRank));
+			judgeVal.setStyle(jRank >= 0 ? theme.hint : (jFoc && controller.isAdjustMode() ? theme.accent : theme.normal));
+			if (jFoc) focusedScrollTarget = judgeRow;
+		});
+	}
+
+	private void addTrainerColumns(Table content, float width, Table left, Table right) {
+		if (width < 735f) {
+			content.add(left).growX().row();
+			content.add(right).growX().padTop(8f).row();
+			return;
+		}
+		final float gap = Math.min(56f, width * .048f);
+		final float half = (width - gap) * .5f;
+		final Table band = new Table();
+		band.add(left).width(half).top().spaceRight(gap);
+		band.add(right).width(half).top();
+		content.add(band).growX().row();
+	}
+
+	private void buildRecent(Table content, float contentW, boolean compact, RandomTrainerMenuController rt) {
+		final int side = rt.getActiveSide();
+		final var patterns = rt.getRecentPatterns(side);
+		final Table heading = new Table();
+		if (rt.isDoublePlayMode()) {
+			for (int index = 0; index < 2; index++) {
+				final int target = index;
+				TextButton option = button(index == 0 ? "1P" : "2P",
+						index == side ? theme.primarySmall : theme.link, () -> {
+							rt.setActiveSide(target);
+							controller.markDirty();
+						}, true);
+				option.setName("RT_HISTORY_SIDE_" + index);
+				heading.add(option).height(30f).spaceRight(6f);
+			}
+		} else heading.add(new Label(rt.getVisualSideLabel(), theme.emphasis)).padRight(10f);
+		heading.add(truncate(MenuI18n.t("rt.page.historyHint"), theme.faint)).left().growX().minWidth(0f);
+		content.add(heading).growX().padTop(7f).row();
+		addHairline(content);
+		if (patterns.isEmpty()) {
+			Label empty = new Label(MenuI18n.t("rt.page.empty"), theme.secondary);
+			empty.setName("RT_HISTORY_EMPTY");
+			empty.setWrap(true);
+			content.add(empty).growX().padTop(20f).row();
+			return;
+		}
+		for (int i = 0; i < patterns.size(); i++) {
+			final int index = i;
+			final int[] pat = patterns.get(i);
+			final boolean compatible = pat != null && pat.length == rt.getLaneCount(side);
+			final String code = pat == null ? "-" : RandomTrainerConfig.formatLaneDigits(pat);
+			final TextButton restore = button(MenuI18n.t("rt.page.restore"), theme.link, () -> {
+				if (rt.lockRecentPattern(side, index)) controller.setTrainerPage(InGameMenuController.TrainerPage.ORDER);
+				controller.markDirty();
+			}, true);
+			restore.setName("RT_RECENT_" + i);
+			restore.setDisabled(!compatible);
+			final Table row = new Table();
+			row.add(new Label(i < 9 ? "0" + (i+1) : Integer.toString(i+1), theme.faint)).width(34f);
+			final Label label = new Label(compatible ? code : MenuI18n.tf("rt.ui.recentLanes", code, pat == null ? 0 : pat.length),
+					compatible ? theme.normal : theme.hint);
+			label.setWrap(true);
+			row.add(label).growX().minWidth(0f).left().padRight(10f);
+			row.add(restore).height(32f).right();
+			content.add(row).growX().minHeight(compact ? 35f : 42f).row();
+			addHairline(content);
+			inPlaceUpdaters.add(() -> {
+				final boolean selected = controller.getFocusedIndex() == index;
+				row.setBackground(selected ? theme.selected : theme.row);
+				if (selected) focusedScrollTarget = row;
+			});
+		}
+	}
+
+	private static float toolWidthFor(float width) {
+		return Math.min(490f, width * .47f);
+	}
+
+	private void buildArrangement(Table content, float contentW, boolean compact, boolean wideSplit,
+			RandomTrainerMenuController rt) {
+		final RandomTrainerConfig rtc = rt.getConfig();
+		final int side = rt.getActiveSide();
+		final int visualDeckSide = rt.getVisualDeckSide();
+		final String sideLabel = rt.getVisualSideLabel();
+		final boolean dp = rt.isDoublePlayMode();
+		final Mode activeMode = rt.getActiveMode();
+		final boolean is24k = activeMode == Mode.KEYBOARD_24K || activeMode == Mode.KEYBOARD_24K_DOUBLE;
+		final RandomTrainerConfig.ArrangementMode sideMode = rt.getArrangementMode(side);
+		final boolean groupActive = rt.isToolboxGroupActive(side);
+		final boolean lockActive = rt.isToolboxLockRandomActive(side);
+		final boolean legacyConstrained = sideMode == RandomTrainerConfig.ArrangementMode.CONSTRAINED_RANDOM
+				&& !groupActive && !lockActive;
+		final int laneCount = rt.getLaneCount(side);
+		final float btnH = compact ? 26f : 28f;
+
+		final Table keyWell = new Table();
+		keyWell.setBackground(theme.transparentDrawable);
+		keyWell.pad(compact ? 7f : 9f);
+
+		final Table codeBox = new Table();
+		codeBox.setBackground(theme.transparentDrawable);
+		final Label codeLbl;
+		if (is24k) {
+			codeBox.pad(4f, 8f, 4f, 8f);
+			codeLbl = new Label("", theme.secondary);
+			codeLbl.setWrap(true);
+			codeLbl.setName("RT_CODE_BOX");
+			codeLbl.setAlignment(Align.left);
+			codeBox.add(codeLbl).growX().minWidth(0f).left();
+			keyWell.add(codeBox).growX().minWidth(0f).minHeight(compact ? 36f : 34f).padBottom(6f).row();
+		} else {
+			codeBox.pad(2f, 8f, 2f, 8f);
+			codeLbl = truncate("", theme.emphasis);
+			codeLbl.setName("RT_CODE_BOX");
+			codeLbl.setAlignment(Align.left);
+			codeBox.add(codeLbl).growX().minWidth(0f).left();
+		}
+
+		// Gate 1: Zero skewed text clipping — EN >= 46f (50f wide / 42f compact), ZH/JA >= 34f (38f wide / 32f compact)
+		// NEVER call .pad(0f) on slanted buttons so the 10px slant margin is always respected!
+		final boolean isEn = MenuI18n.getActive() == MenuI18n.UiLanguage.EN;
+		final float tbBtnW = compact ? (isEn ? 42f : 32f) : (isEn ? 50f : 38f);
+		final float tbPadX = compact ? 6f : 10f;
+
+		final TextButton tbNormalBtn = makeToolboxModeButton(MenuI18n.t("rt.ui.tb.normal"), "RT_PRESET_IDENTITY", tbPadX, () -> {
+			rt.applyToolboxNormal(side);
+			controller.markDirty();
+		});
+		final TextButton tbMirrorBtn = makeToolboxModeButton(MenuI18n.t("rt.ui.tb.mirror"), "RT_PRESET_MIRROR", tbPadX, () -> {
+			rt.applyToolboxMirror(side);
+			controller.markDirty();
+		});
+		final TextButton tbRandomBtn = makeToolboxModeButton(MenuI18n.t("rt.ui.tb.random"), "RT_MODE_OFF", tbPadX, () -> {
+			rt.applyToolboxRandom(side);
+			controller.markDirty();
+		});
+		final TextButton tbGroupBtn = makeToolboxModeButton(MenuI18n.t("rt.ui.tb.group"), "RT_TB_GROUP", tbPadX, () -> {
+			rt.toggleToolboxGroup(side);
+			controller.markDirty();
+		});
+		final TextButton tbLockBtn = makeToolboxModeButton(MenuI18n.t("rt.ui.tb.lock"), "RT_TB_LOCK", tbPadX, () -> {
+			rt.toggleToolboxLockRandom(side);
+			controller.markDirty();
+		});
+
+		final boolean splitControls = !dp && contentW >= 790f
+				&& (activeMode == Mode.BEAT_7K || activeMode == Mode.BEAT_5K);
+		final Table tbHeader = new Table();
+		tbHeader.left();
+		final Label tbSideLbl = new Label(sideLabel, theme.accent);
+		if (splitControls && visualDeckSide == 1) {
+			tbHeader.add(truncate(MenuI18n.t("rt.page.tools"), theme.faint)).width(toolWidthFor(contentW)).left();
+		}
+		tbHeader.add(tbSideLbl).left().spaceRight(compact ? 5f : 8f);
+		if (is24k) tbHeader.add().growX();
+		else tbHeader.add(codeBox).growX().minWidth(0f).height(26f).spaceRight(compact ? 5f : 8f);
+		final Table toolbox = new Table();
+		final TextButton[] actions = {tbNormalBtn, tbMirrorBtn, tbRandomBtn, tbGroupBtn, tbLockBtn};
+		final Label[] captions = new Label[actions.length];
+		final float toolWidth = toolWidthFor(contentW);
+		for (int index = 0; index < actions.length; index++) {
+			final TextButton action = actions[index];
+			if (splitControls) {
+				final Label main = action.getLabel();
+				final Label caption = truncate(MenuI18n.t("rt.tool." + index), theme.secondary);
+				captions[index] = caption;
+				action.clearChildren();
+				action.pad(0f);
+				main.setFontScale(theme.small.getData().scaleX * 1.38f);
+				caption.setAlignment(Align.center);
+				action.add(main).center().minWidth(0f).padBottom(5f).row();
+				action.add(caption).center().minWidth(0f).growX();
+				toolbox.add(action).width((toolWidth-20f) / 5f).height(compact ? 55f : 82f).spaceRight(5f);
+			} else {
+				toolbox.add(action).size(tbBtnW, 29f).spaceRight(4f);
+			}
+		}
+		if (!splitControls) tbHeader.add(toolbox).right();
+		else if (visualDeckSide == 0) {
+			tbHeader.add(truncate(MenuI18n.t("rt.page.tools"), theme.faint)).width(toolWidth).left();
+		}
+		keyWell.add(tbHeader).growX().minWidth(0f).padBottom(8f).row();
+
+		final Label cueLbl = truncate("", theme.faint);
+		cueLbl.setAlignment(Align.left);
+
+
+		if (rt.isStoredFixedLanesLengthMismatch(side)) {
+			final Label mismatch = new Label(MenuI18n.t("rt.ui.mismatch"), theme.hint);
+			mismatch.setWrap(true);
+			keyWell.add(mismatch).growX().minWidth(0f).left().padBottom(4f).row();
+		}
+
+		final MenuWidgets.KeyDeckWidget deck = new MenuWidgets.KeyDeckWidget(
+				theme, activeMode, visualDeckSide, rtc.isIncludeScratch(), compact,
+				is24k ? Math.max(440f, contentW - (compact ? 24f : 44f)) : 0f,
+				slotIdx -> {
+					rt.clickLaneSlot(slotIdx);
+					controller.markDirty();
+				},
+				(fromSlot, toSlot) -> {
+					rt.dragMoveLaneSlot(side, fromSlot, toSlot);
+					controller.markDirty();
+				},
+				() -> {
+					rt.flipCurrentArrangement(side);
+					controller.markDirty();
+				});
+		activeKeyDeck = deck;
+		deck.showGroupLabels();
+		if (splitControls) {
+			final Table pair = new Table();
+			pair.setName("RT_SIDE_TOOLS");
+			final Table keys = new Table();
+			final RotatingTurntableActor idleDisc = new RotatingTurntableActor(theme, null, visualDeckSide, "SC");
+			idleDisc.setName("RT_SCRATCH_PREVIEW");
+			idleDisc.setTouchable(Touchable.disabled);
+			final float disc = Math.max(42f, Math.min(76f, contentW * .071f));
+			if (!rtc.isIncludeScratch() && visualDeckSide == 0) keys.add(idleDisc).size(disc).padRight(10f);
+			keys.add(deck).minWidth(0f).left();
+			if (!rtc.isIncludeScratch() && visualDeckSide == 1) keys.add(idleDisc).size(disc).padLeft(10f);
+			if (visualDeckSide == 1) pair.add(toolbox).width(toolWidth).left();
+			pair.add(keys).growX().minWidth(0f).align(visualDeckSide == 0 ? Align.left : Align.right);
+			if (visualDeckSide == 0) pair.add(toolbox).width(toolWidth).right();
+			keyWell.add(pair).growX().minWidth(0f).row();
+		} else {
+			keyWell.add(deck).growX().minWidth(0f).row();
+		}
+
+		// Prepare DP side selector buttons (compact TextButtons with clip=true for #792!)
+		final MenuWidgets.SegmentedBar<Integer> dpSideBar;
+		final TextButton dp1pBtn;
+		final TextButton dp2pBtn;
+		final Label dpOtherCodeLbl;
+		final Label dpOtherSummaryLbl;
+
+		if (dp && !is24k && wideSplit) {
+			dpSideBar = null;
+			dp1pBtn = makeDpSideHeaderButton(compactSideBarLabel(rt, 0), "RT_SIDE_1P", side == 0, () -> {
+				rt.setActiveSide(0);
+				controller.markDirty();
+			});
+			dp2pBtn = makeDpSideHeaderButton(compactSideBarLabel(rt, 1), "RT_SIDE_2P", side == 1, () -> {
+				rt.setActiveSide(1);
+				controller.markDirty();
+			});
+			dpOtherCodeLbl = truncate("", theme.emphasis);
+			dpOtherSummaryLbl = truncate("", theme.faint);
+		} else if (dp) {
+			dpSideBar = new MenuWidgets.SegmentedBar<>(
+					theme,
+					List.of(
+							new MenuWidgets.SegmentedBar.Option<>(0, compactSideBarLabel(rt, 0), "RT_SIDE_1P"),
+							new MenuWidgets.SegmentedBar.Option<>(1, compactSideBarLabel(rt, 1), "RT_SIDE_2P")),
+					side, btnH - 2f,
+					s -> {
+						rt.setActiveSide(s);
+						controller.markDirty();
+					});
+			dp1pBtn = null;
+			dp2pBtn = null;
+			dpOtherCodeLbl = null;
+			dpOtherSummaryLbl = null;
+		} else {
+			dpSideBar = null;
+			dp1pBtn = null;
+			dp2pBtn = null;
+			dpOtherCodeLbl = null;
+			dpOtherSummaryLbl = null;
+		}
+
+		// Constrained sample preview controls (always created when in CONSTRAINED_RANDOM!)
+		final Label previewLbl;
+		final TextButton rerollBtn;
+		final TextButton clearLocksBtn;
+		final Table previewHolder;
+		if (sideMode == RandomTrainerConfig.ArrangementMode.CONSTRAINED_RANDOM) {
+			previewLbl = truncate("", theme.accent);
+			rerollBtn = button(MenuI18n.t("rt.ui.reroll"), theme.quiet, () -> {
+				rt.rerollConstrainedPreview();
+				controller.markDirty();
+			}, true);
+			rerollBtn.setName("RT_REROLL_PREVIEW");
+			rerollBtn.getLabel().setEllipsis(true);
+			clearLocksBtn = button(MenuI18n.t("rt.ui.clearLocks"), theme.quiet, () -> {
+				rt.clearLockedPositions(side);
+				controller.markDirty();
+			}, true);
+			clearLocksBtn.setName("RT_CLEAR_LOCKS");
+			clearLocksBtn.getLabel().setEllipsis(true);
+			previewHolder = new Table();
+		} else {
+			previewLbl = null;
+			rerollBtn = null;
+			clearLocksBtn = null;
+			previewHolder = null;
+		}
+
+		// ---- BAND 1: Key-Deck Cards --------------------------------------------------------
+		final Table band1FocusContainer;
+		if (is24k || !wideSplit) {
+			final Table keyCard = new Table();
+			keyCard.setBackground(theme.transparentDrawable);
+			keyCard.pad(compact ? 7f : 10f);
+			if (dpSideBar != null) {
+				keyCard.add(dpSideBar).growX().minWidth(0f).padBottom(7f).row();
+			}
+			keyCard.add(keyWell).growX().minWidth(0f).row();
+			content.add(keyCard).growX().row();
+			band1FocusContainer = keyCard;
+		} else if (dp) {
+			// Wide DP: 1P Card Left | 2P Card Right (active side gets interactive keyWell, inactive gets summary)
+			final float activeW = Math.max(460f, Math.round((contentW - 10f) * .5f));
+			final float inactiveW = Math.max(320f, contentW - activeW - 10f);
+
+			final Table card1P = new Table();
+			card1P.setBackground(theme.transparentDrawable);
+			card1P.pad(9f);
+			card1P.top().left();
+			final Table head1P = new Table();
+			head1P.left();
+			head1P.add(dp1pBtn).height(26f).maxWidth(180f).left();
+			head1P.add().expandX();
+			card1P.add(head1P).growX().minWidth(0f).padBottom(6f).row();
+
+			final Table card2P = new Table();
+			card2P.setBackground(theme.transparentDrawable);
+			card2P.pad(9f);
+			card2P.top().left();
+			final Table head2P = new Table();
+			head2P.left();
+			head2P.add(dp2pBtn).height(26f).maxWidth(180f).left();
+			head2P.add().expandX();
+			card2P.add(head2P).growX().minWidth(0f).padBottom(6f).row();
+
+			final Table otherWell = new Table();
+			otherWell.setBackground(theme.subCardBg);
+			otherWell.pad(10f);
+			otherWell.left();
+			otherWell.add(dpOtherCodeLbl).growX().minWidth(0f).left().padBottom(4f).row();
+			otherWell.add(dpOtherSummaryLbl).growX().minWidth(0f).left().row();
+			otherWell.setTouchable(Touchable.enabled);
+			final int otherSideIdx = side == 0 ? 1 : 0;
+			final MenuWidgets.KeyDeckWidget secondDeck = new MenuWidgets.KeyDeckWidget(
+					theme, activeMode, otherSideIdx, rtc.isIncludeScratch(), false, inactiveW < 420f, ignored -> {});
+			secondDeck.showGroupLabels();
+			secondDeck.setTouchable(Touchable.disabled);
+			secondDeck.setName("RT_OTHER_SIDE");
+			for (int i = 0; i < secondDeck.getPadCount(); i++) secondDeck.getPad(i).setName("RT_OTHER_" + i);
+			otherWell.add(secondDeck).left().padTop(6f).row();
+			inPlaceUpdaters.add(() -> secondDeck.refreshToolbox(rt.getEffectiveFixedLanes(otherSideIdx),
+					rt.getEffectiveLockedPositions(otherSideIdx), rt.isToolboxGroupActive(otherSideIdx),
+					rt.isToolboxLockRandomActive(otherSideIdx), rt.isToolboxRandomActive(otherSideIdx),
+					-1, idx -> rt.getLaneLabel(otherSideIdx, idx)));
+			otherWell.addListener(new ClickListener() {
+				@Override
+				public void clicked(InputEvent event, float x, float y) {
+					rt.setActiveSide(otherSideIdx);
+					controller.markDirty();
+				}
+			});
+
+			if (side == 0) {
+				card1P.add(keyWell).growX().minWidth(0f).row();
+				card2P.add(otherWell).grow().minWidth(0f).row();
+			} else {
+				card1P.add(otherWell).grow().minWidth(0f).row();
+				card2P.add(keyWell).growX().minWidth(0f).row();
+			}
+
+			final Table band1 = new Table();
+			band1.add(card1P).width(side == 0 ? activeW : inactiveW).top().fillY().spaceRight(10f);
+			band1.add(card2P).width(side == 1 ? activeW : inactiveW).top().fillY();
+			content.add(band1).growX().row();
+			band1FocusContainer = side == 0 ? card1P : card2P;
+		} else {
+			content.add(keyWell).growX().minWidth(0f).row();
+			band1FocusContainer = keyWell;
+		}
+		content.add(cueLbl).growX().minWidth(0f).height(17f).row();
+		addHairline(content);
+
+		// Arrangement controls. The score rules and history are separate pages.
+		final TextButton shiftLeftBtn = button(MenuI18n.t("rt.ui.shiftLeft"), theme.link, () -> {
+			rt.applyShiftPreset(side, 1);
+			controller.markDirty();
+		}, true);
+		shiftLeftBtn.setName("RT_PRESET_SHIFT_LEFT");
+		shiftLeftBtn.getLabel().setEllipsis(true);
+
+		final TextButton shiftRightBtn = button(MenuI18n.t("rt.ui.shiftRight"), theme.link, () -> {
+			rt.applyShiftPreset(side, -1);
+			controller.markDirty();
+		}, true);
+		shiftRightBtn.setName("RT_PRESET_SHIFT_RIGHT");
+		shiftRightBtn.getLabel().setEllipsis(true);
+
+		final TextButton randomOnceBtn = button(MenuI18n.t("rt.ui.randomOnce"), theme.primarySmall, () -> {
+			rt.applyRandomPreset(side);
+			controller.markDirty();
+		}, true);
+		randomOnceBtn.setName("RT_PRESET_RANDOM");
+		randomOnceBtn.getLabel().setEllipsis(true);
+
+		final TextButton fromReplayBtn = button(MenuI18n.t("rt.ui.fromReplay"), theme.link, () -> {
+			rt.extractFromCurrentReplay(side);
+			controller.markDirty();
+		}, true);
+		fromReplayBtn.setName("RT_PRESET_FROM_REPLAY");
+		fromReplayBtn.getLabel().setEllipsis(true);
+
+		final TextButton resetSideBtn = button(MenuI18n.t("rt.ui.resetSide"), theme.link, () -> {
+			rt.resetSide(side);
+			controller.markDirty();
+		}, true);
+		resetSideBtn.setName("RT_RESET_SIDE");
+		resetSideBtn.getLabel().setEllipsis(true);
+		final TextButton enterCode = button(MenuI18n.t("rt.page.enter"), theme.link,
+				() -> openLaneEntry(rt, side), compact);
+		enterCode.setName("RT_ENTER_CODE");
+		final Table bar = new Table();
+		final TextButton[] steps = {randomOnceBtn, shiftLeftBtn, shiftRightBtn, enterCode, fromReplayBtn, resetSideBtn};
+		for (int i = 0; i < steps.length; i++) {
+			if (compact && i == 3) bar.row();
+			final TextButton action = steps[i];
+			action.pad(0f, compact ? 5f : 10f, 0f, compact ? 5f : 10f);
+			action.getLabel().setEllipsis(true);
+			action.getLabelCell().minWidth(0f);
+			final Cell<TextButton> cell = bar.add(action).minWidth(0f).height(btnH + 3f).spaceRight(5f);
+			if (compact) cell.uniformX().growX();
+			else if (i == steps.length-1) cell.expandX().right();
+		}
+		content.add(bar).growX().row();
+		addHairline(content);
+
+		final Table order = new Table(), rules = new Table();
+		order.top().left();
+		rules.top().left();
+		final float rowHeight = compact ? 37f : 46f;
+		addOverviewTitle(order, "01", MenuI18n.tf("rt.page.sideOrder", sideLabel),
+				clearLocksBtn, compact);
+		addOverviewTitle(rules, "02", MenuI18n.t("rt.page.rules"), null, compact);
+		final Table scratchWell = new Table();
+		scratchWell.setBackground(theme.row);
+		scratchWell.pad(5f, 8f, 5f, 8f);
+		final Label scratchLbl = truncate(MenuI18n.t("rt.ui.scratch"), theme.normal);
+		final MenuWidgets.ToggleSwitch scratchSwitch = new MenuWidgets.ToggleSwitch(
+				theme, rtc.isIncludeScratch(),
+				next -> {
+					rt.setIncludeScratch(next);
+					controller.markDirty();
+				});
+		scratchSwitch.setName("RT_INCLUDE_SCRATCH");
+		scratchWell.add(scratchLbl).growX().minWidth(0f).left().padRight(6f);
+		scratchWell.add(scratchSwitch).right();
+
+		final Table modeWell = new Table();
+		modeWell.setBackground(theme.row);
+		modeWell.pad(4f, 6f, 4f, 6f);
+		final TextButton manualModeBtn = button(MenuI18n.t(compact ? "rt.ui.modeManual" : "rt.ui.modeManualWide"), theme.link, () -> {
+			rt.setArrangementMode(side, RandomTrainerConfig.ArrangementMode.MANUAL_FIXED);
+			controller.markDirty();
+		}, true);
+		manualModeBtn.setName("RT_MODE_MANUAL_FIXED");
+		manualModeBtn.getLabel().setEllipsis(true);
+		final TextButton constrainedModeBtn = button(MenuI18n.t(compact ? "rt.ui.modeConstrained" : "rt.ui.modeConstrainedWide"), theme.link, () -> {
+			rt.setArrangementMode(side, RandomTrainerConfig.ArrangementMode.CONSTRAINED_RANDOM);
+			controller.markDirty();
+		}, true);
+		constrainedModeBtn.setName("RT_MODE_CONSTRAINED_RANDOM");
+		constrainedModeBtn.getLabel().setEllipsis(true);
+		modeWell.add(manualModeBtn).uniformX().growX().minWidth(0f).height(btnH - 2f).spaceRight(5f);
+		modeWell.add(constrainedModeBtn).uniformX().growX().minWidth(0f).height(btnH - 2f);
+		order.add(modeWell).growX().minHeight(rowHeight).row();
+		addHairline(order);
+		order.add(scratchWell).growX().minHeight(rowHeight).row();
+		addHairline(order);
+		final TextButton lockToggle = button(MenuI18n.t("rt.page.positions"), theme.link, () -> {
+			rt.toggleToolboxLockRandom(side);
+			controller.markDirty();
+		}, true);
+		lockToggle.setName("RT_LOCK_POSITIONS");
+		lockToggle.getLabel().setAlignment(Align.left);
+		lockToggle.getLabelCell().growX().minWidth(0f);
+		final Label lockedTotal = truncate("", theme.secondary);
+		lockToggle.add(lockedTotal).right();
+		order.add(lockToggle).growX().minHeight(rowHeight).row();
+		addHairline(order);
+
+		final Table sameColorRow;
+		final Label scLbl;
+		final MenuWidgets.ToggleSwitch scSwitch;
+		final Table maxOrigRow;
+		final Label moLbl;
+		final Label moVal;
+		final MenuWidgets.KeyDeckWidget lockDeck;
+		sameColorRow = new Table();
+		sameColorRow.setBackground(theme.row);
+		sameColorRow.pad(5f, 6f, 5f, 6f);
+		scLbl = truncate(MenuI18n.t("rt.ui.sameColor"), theme.normal);
+		scSwitch = new MenuWidgets.ToggleSwitch(theme, rtc.isSameColor(side), next -> {
+			rt.editColorRule(side, next);
+			controller.markDirty();
+		});
+		scSwitch.setName("RT_SAME_COLOR");
+		sameColorRow.add(scLbl).growX().minWidth(0f).left().padRight(8f);
+		sameColorRow.add(scSwitch).right();
+
+		maxOrigRow = new Table();
+		maxOrigRow.setBackground(theme.row);
+		maxOrigRow.pad(5f, 6f, 5f, 6f);
+		moLbl = truncate(MenuI18n.t("rt.ui.maxOrig"), theme.normal);
+		final Table moControls = new Table();
+		moControls.defaults().spaceRight(4f);
+		final TextButton moMinus = button("-", theme.miniIconBtn, () -> {
+			rt.stepPositionRule(side, -1);
+			controller.markDirty();
+		}, true);
+		moMinus.setName("RT_MAX_ORIG_MINUS");
+		moVal = truncate("", theme.normal);
+		moVal.setAlignment(Align.center);
+		final TextButton moPlus = button("+", theme.miniIconBtn, () -> {
+			rt.stepPositionRule(side, 1);
+			controller.markDirty();
+		}, true);
+		moPlus.setName("RT_MAX_ORIG_PLUS");
+		moControls.add(moMinus).size(26f, btnH - 2f);
+		moControls.add(moVal).width(compact ? 88f : 104f);
+		moControls.add(moPlus).size(26f, btnH - 2f).spaceRight(0f);
+		maxOrigRow.add(moLbl).growX().minWidth(0f).left().padRight(8f);
+		maxOrigRow.add(moControls).right();
+		rules.add(sameColorRow).growX().minHeight(rowHeight).row();
+		addHairline(rules);
+		rules.add(maxOrigRow).growX().minHeight(rowHeight).row();
+		addHairline(rules);
+		if (previewHolder != null) {
+			previewHolder.add(previewLbl).growX().minWidth(0f).left().spaceRight(5f);
+			previewHolder.add(rerollBtn).height(btnH).right();
+			final TextButton use = button(MenuI18n.t("rt.page.use"), theme.link, () -> {
+				final int[] sample = rt.previewConstrainedPermutation(side);
+				if (sample != null) rt.applyLaneDigits(side, RandomTrainerConfig.formatLaneDigits(sample));
+				controller.markDirty();
+			}, true);
+			use.setName("RT_USE_SAMPLE");
+			previewHolder.add(use).height(btnH).right();
+			inPlaceUpdaters.add(() -> use.setDisabled(rt.previewConstrainedPermutation(side) == null));
+			rules.add(previewHolder).growX().minWidth(0f).minHeight(rowHeight).row();
+		} else {
+			TextButton generate = button(MenuI18n.t("rt.page.generate"), theme.link, () -> {
+				if (rt.setArrangementMode(side, RandomTrainerConfig.ArrangementMode.CONSTRAINED_RANDOM)) {
+					rt.rerollConstrainedPreview();
+				}
+				controller.markDirty();
+			}, true);
+			generate.setName("RT_MAKE_SAMPLE");
+			rules.add(generate).growX().height(rowHeight).row();
+		}
+		addHairline(rules);
+		addTrainerColumns(content, contentW, order, rules);
+
+		if (legacyConstrained) {
+			lockDeck = new MenuWidgets.KeyDeckWidget(
+					theme, activeMode, visualDeckSide, rtc.isIncludeScratch(), true, compact,
+					slotIdx -> {
+						rt.cycleLockedPosition(side, slotIdx);
+						controller.markDirty();
+					});
+			final Table lockWell = new Table();
+			lockWell.add(truncate(MenuI18n.t("rt.page.positions"), theme.faint)).left().padRight(12f);
+			lockWell.add(lockDeck).growX().minWidth(0f);
+			content.add(lockWell).growX().padTop(5f).row();
+		} else {
+			lockDeck = null;
+		}
+		inPlaceUpdaters.add(() -> {
+			int count = 0;
+			for (int value : rt.getEffectiveLockedPositions(side)) if (value >= 0) count++;
+			lockedTotal.setText(count + " / " + laneCount);
+		});
 
 		// ---- Unified In-Place Updater for Random Trainer -----------------------------------
 		inPlaceUpdaters.add(() -> {
@@ -4636,6 +4820,11 @@ public final class InGameMenuOverlay implements Disposable {
 			tbRandomBtn.setStyle(randOn ? theme.tbModeActive : theme.tbModeIdle);
 			tbGroupBtn.setStyle(grpOn ? theme.tbModeActive : theme.tbModeIdle);
 			tbLockBtn.setStyle(lckOn ? theme.tbModeActive : theme.tbModeIdle);
+			if (splitControls) {
+				for (int i = 0; i < actions.length; i++) {
+					captions[i].setStyle(actions[i].getStyle() == theme.tbModeActive ? theme.onAccentSmall : theme.secondary);
+				}
+			}
 
 			final boolean needsRandomHint = (grpOn || lckOn) && !rt.isSideOptionRandom(side);
 			int lockCount = 0;
@@ -4671,28 +4860,25 @@ public final class InGameMenuOverlay implements Disposable {
 			deck.refreshToolbox(lanes, locks, grpOn, lckOn, randOn,
 					rt.getSelectedSwapSlot(), idx -> rt.getLaneLabel(side, idx));
 
-			shiftLeftBtn.setStyle(fId == RandomTrainerMenuController.RowId.PRESET_SHIFT_LEFT ? theme.focusAction : theme.quiet);
-			shiftRightBtn.setStyle(fId == RandomTrainerMenuController.RowId.PRESET_SHIFT_RIGHT ? theme.focusAction : theme.quiet);
+			shiftLeftBtn.setStyle(fId == RandomTrainerMenuController.RowId.PRESET_SHIFT_LEFT ? theme.focusAction : theme.link);
+			shiftRightBtn.setStyle(fId == RandomTrainerMenuController.RowId.PRESET_SHIFT_RIGHT ? theme.focusAction : theme.link);
 			randomOnceBtn.setStyle(theme.primarySmall);
-			fromReplayBtn.setStyle(fId == RandomTrainerMenuController.RowId.PRESET_FROM_REPLAY ? theme.focusAction : theme.quiet);
-			resetSideBtn.setStyle(fId == RandomTrainerMenuController.RowId.RESET_SIDE ? theme.focusAction : theme.quiet);
-			resetTrainBtn.setStyle(fId == RandomTrainerMenuController.RowId.RESET_TRAINING ? theme.focusAction : theme.quiet);
+			fromReplayBtn.setStyle(fId == RandomTrainerMenuController.RowId.PRESET_FROM_REPLAY ? theme.focusAction : theme.link);
+			resetSideBtn.setStyle(fId == RandomTrainerMenuController.RowId.RESET_SIDE ? theme.focusAction : theme.link);
 			if (fId == RandomTrainerMenuController.RowId.PRESET_SHIFT_LEFT) focusedScrollTarget = shiftLeftBtn;
 			else if (fId == RandomTrainerMenuController.RowId.PRESET_SHIFT_RIGHT) focusedScrollTarget = shiftRightBtn;
 			else if (fId == RandomTrainerMenuController.RowId.PRESET_RANDOM) focusedScrollTarget = randomOnceBtn;
 			else if (fId == RandomTrainerMenuController.RowId.PRESET_FROM_REPLAY) focusedScrollTarget = fromReplayBtn;
 			else if (fId == RandomTrainerMenuController.RowId.RESET_SIDE) focusedScrollTarget = resetSideBtn;
-			else if (fId == RandomTrainerMenuController.RowId.RESET_TRAINING
-					|| fId == RandomTrainerMenuController.RowId.RESET_ALL) focusedScrollTarget = trainingCard;
 
 			final boolean modeFoc = fId == RandomTrainerMenuController.RowId.ARRANGEMENT_MODE;
 			manualModeBtn.setStyle(curMode == RandomTrainerConfig.ArrangementMode.MANUAL_FIXED ? theme.focusAction : theme.quiet);
 			constrainedModeBtn.setStyle(curMode == RandomTrainerConfig.ArrangementMode.CONSTRAINED_RANDOM ? theme.focusAction : theme.quiet);
-			modeWell.setBackground(modeFoc ? theme.selected : theme.subCardBg);
+			modeWell.setBackground(modeFoc ? theme.selected : theme.row);
 			if (modeFoc) focusedScrollTarget = modeWell;
 
 			final boolean scFoc = fId == RandomTrainerMenuController.RowId.INCLUDE_SCRATCH;
-			scratchWell.setBackground(scFoc ? theme.selected : theme.subCardBg);
+			scratchWell.setBackground(scFoc ? theme.selected : theme.row);
 			scratchLbl.setStyle(scFoc ? theme.emphasis : theme.normal);
 			scratchSwitch.setChecked(curCfg.isIncludeScratch());
 			if (scFoc) focusedScrollTarget = scratchWell;
@@ -4708,7 +4894,7 @@ public final class InGameMenuOverlay implements Disposable {
 				final boolean moFoc = fId == RandomTrainerMenuController.RowId.MAX_ORIGINAL_POSITIONS;
 				maxOrigRow.setBackground(moFoc ? theme.selected : theme.row);
 				moLbl.setStyle(moFoc ? theme.emphasis : theme.normal);
-				moVal.setText(RandomTrainerMenuController.formatMaxOriginalPositions(curCfg.getMaxOriginalPositions()));
+				moVal.setText(grpOn ? MenuI18n.t("rt.page.noLimit") : RandomTrainerMenuController.formatMaxOriginalPositions(curCfg.getMaxOriginalPositions()));
 				moVal.setStyle(moFoc && controller.isAdjustMode() ? theme.accent : theme.normal);
 				if (moFoc) focusedScrollTarget = maxOrigRow;
 			}
@@ -4722,7 +4908,7 @@ public final class InGameMenuOverlay implements Disposable {
 					lockDeck.refreshLocked(effLocks, idx -> rt.getLaneLabel(side, idx));
 				}
 				final boolean clFoc = fId == RandomTrainerMenuController.RowId.CLEAR_LOCKS;
-				previewHolder.setBackground(clFoc ? theme.selected : theme.subCardBg);
+				previewHolder.setBackground(clFoc ? theme.selected : theme.row);
 				if (clFoc) focusedScrollTarget = previewHolder;
 				clearLocksBtn.setDisabled(lockedCount == 0);
 				final int[] sample = rt.previewConstrainedPermutation(side);
@@ -4736,23 +4922,6 @@ public final class InGameMenuOverlay implements Disposable {
 					rerollBtn.setDisabled(true);
 				}
 			}
-
-			final int pct = curCfg.getTrainingSpeedPercent();
-			final boolean speedMod = pct != RandomTrainerConfig.SPEED_DEFAULT;
-			final boolean spFoc = fId == RandomTrainerMenuController.RowId.TRAINING_SPEED;
-			speedRow.setBackground(spFoc ? theme.selected : theme.row);
-			speedLbl.setStyle(spFoc ? theme.emphasis : theme.normal);
-			speedSlider.updateState(pct, pct + "%", false, speedMod, spFoc && controller.isAdjustMode());
-			speedResetBtn.setDisabled(!speedMod);
-			if (spFoc) focusedScrollTarget = speedRow;
-
-			final int jRank = curCfg.getTrainingJudgeRank();
-			final boolean jFoc = fId == RandomTrainerMenuController.RowId.TRAINING_JUDGE_RANK;
-			judgeRow.setBackground(jFoc ? theme.selected : theme.row);
-			judgeLbl.setStyle(jFoc ? theme.emphasis : theme.normal);
-			judgeVal.setText(RandomTrainerMenuController.formatJudgeRank(jRank));
-			judgeVal.setStyle(jRank >= 0 ? theme.hint : (jFoc && controller.isAdjustMode() ? theme.accent : theme.normal));
-			if (jFoc) focusedScrollTarget = judgeRow;
 		});
 	}
 
@@ -4783,37 +4952,6 @@ public final class InGameMenuOverlay implements Disposable {
 			}
 		});
 		return btn;
-	}
-
-	private Table buildRecentPatternsGrid(
-			RandomTrainerMenuController rt, int side, int laneCount,
-			List<int[]> recent, int perRow, float h) {
-		if (recent == null || recent.isEmpty()) {
-			return null;
-		}
-		final Table grid = new Table();
-		for (int i = 0; i < recent.size(); i++) {
-			final int rIdx = i;
-			final int[] pat = recent.get(i);
-			final boolean matchLen = pat != null && pat.length == laneCount;
-			final String digits = RandomTrainerConfig.formatLaneDigits(pat);
-			final String text = matchLen ? digits : MenuI18n.tf("rt.ui.recentLanes", digits, pat != null ? pat.length : 0);
-			final TextButton recBtn = button(text, theme.quiet, () -> {
-				rt.lockRecentPattern(side, rIdx);
-				controller.markDirty();
-			}, true);
-			recBtn.setName("RT_RECENT_" + i);
-			recBtn.setDisabled(!matchLen);
-			recBtn.getLabel().setEllipsis(true);
-			final boolean endOfRow = ((i + 1) % perRow == 0) || (i + 1 == recent.size());
-			grid.add(recBtn).uniformX().fillX().minWidth(0f).height(h)
-					.spaceRight(endOfRow ? 0f : 5f)
-					.padBottom(i + perRow < recent.size() ? 4f : 0f);
-			if (endOfRow) {
-				grid.row();
-			}
-		}
-		return grid;
 	}
 
 	private Table createRtPolicyToggleRow(
@@ -4946,7 +5084,7 @@ public final class InGameMenuOverlay implements Disposable {
 	}
 
 	private RandomTrainerMenuController.RowId focusedRandomTrainerRowId(RandomTrainerMenuController rt) {
-		final List<RandomTrainerMenuController.NavRow> navRows = rt.getNavRows();
+		final List<RandomTrainerMenuController.NavRow> navRows = controller.trainerRows();
 		final int idx = controller.getFocusedIndex();
 		return (idx >= 0 && idx < navRows.size()) ? navRows.get(idx).id() : null;
 	}
@@ -6825,7 +6963,52 @@ public final class InGameMenuOverlay implements Disposable {
 		final List<KeyConfigMenuController.KeyItem> initialItems = kc.getKeyItems();
 		final List<KeyTileRef> tileRefs = new ArrayList<>(initialItems.size());
 
-		// 1. Top Control Bar: Mode Switcher + Side Pill | Target-Side 2P/1P (5K/7K/24K) or Swap 1P/2P Ctrl (DP) + Restore Default + Legacy
+		final List<KeyConfigMenuController.DeviceSlot> slots = new ArrayList<>(4);
+		slots.add(KeyConfigMenuController.DeviceSlot.KEYBOARD);
+		slots.add(KeyConfigMenuController.DeviceSlot.CONTROLLER_1);
+		if (hasCtrl2Initial) {
+			slots.add(KeyConfigMenuController.DeviceSlot.CONTROLLER_2);
+		}
+		slots.add(KeyConfigMenuController.DeviceSlot.MIDI);
+
+		if (kc.getActiveConflict() != null && slots.contains(kc.getActiveConflict().slot())) {
+			deviceTools = false;
+			deviceTab = kc.getActiveConflict().slot() == KeyConfigMenuController.DeviceSlot.CONTROLLER_2
+					? KeyConfigMenuController.DeviceSlot.CONTROLLER_1 : kc.getActiveConflict().slot();
+		}
+		if (!slots.contains(deviceTab)) deviceTab = KeyConfigMenuController.DeviceSlot.KEYBOARD;
+		final Table devices = new Table();
+		devices.left();
+		for (var choice : slots) {
+			if (choice == KeyConfigMenuController.DeviceSlot.CONTROLLER_2) continue;
+			final boolean selected = !deviceTools && choice == deviceTab;
+			final String deviceLabel = choice == KeyConfigMenuController.DeviceSlot.CONTROLLER_1
+					? MenuI18n.t("ui.home.controller") : choice.label();
+			final TextButton tab = button(deviceLabel, selected ? theme.primarySmall : theme.link, () -> {
+				if (!deviceTools && choice == deviceTab) return;
+				kc.cancelCapture();
+				deviceTools = false;
+				deviceTab = choice;
+				if (activeScrollPane != null) activeScrollPane.setScrollY(0f);
+				rebuildIfNeeded(true);
+			}, true);
+			tab.setName("KC_DEVICE_" + choice.name());
+			tab.pad(0f, compact ? 4f : 9f, 0f, compact ? 4f : 9f);
+			tab.getLabel().setEllipsis(true);
+			tab.getLabelCell().minWidth(0f);
+			devices.add(tab).minWidth(0f).height(btnH).spaceRight(5f);
+		}
+		final TextButton tools = button(MenuI18n.t("kc.tab.manage"), deviceTools ? theme.primarySmall : theme.link, () -> {
+			if (deviceTools) return;
+			kc.cancelCapture();
+			deviceTools = true;
+			if (activeScrollPane != null) activeScrollPane.setScrollY(0f);
+			rebuildIfNeeded(true);
+		}, true);
+		tools.setName("KC_DEVICE_TOOLS");
+		tools.setDisabled(kc.hasActiveConflict() || kc.getPendingEmptyProfileSlot() >= 0 || pendingDeleteProfileSlot != null);
+		tools.pad(0f, 7f, 0f, 7f);
+		devices.add(tools).height(btnH);
 		final Table topBar = new Table();
 		topBar.setBackground(theme.transparentDrawable);
 		topBar.pad(compact ? 6f : 8f, compact ? 8f : 12f, compact ? 6f : 8f, compact ? 8f : 12f);
@@ -6887,7 +7070,7 @@ public final class InGameMenuOverlay implements Disposable {
 			controller.markDirty();
 		}, true);
 		restoreDefaultBtn.setName("KC_RESTORE_DEFAULT");
-		topActions.add(restoreDefaultBtn).height(btnH).spaceRight(6f);
+		if (deviceTools) topActions.add(restoreDefaultBtn).height(btnH).spaceRight(6f);
 
 		final TextButton legacyBtn = button(MenuI18n.t("kc.ui.legacySkin"), theme.quiet, () -> {
 			kc.openLegacyKeyConfigScreen();
@@ -6895,7 +7078,7 @@ public final class InGameMenuOverlay implements Disposable {
 		}, true);
 		legacyBtn.setName("KC_OPEN_LEGACY");
 		legacyBtn.setDisabled(main.getCurrentState() instanceof BMSPlayer);
-		topActions.add(legacyBtn).height(btnH);
+		if (deviceTools) topActions.add(legacyBtn).height(btnH);
 
 		if (compact || contentW < 640f) {
 			topBar.add(modeControls).growX().minWidth(0f).left().padBottom(5f).row();
@@ -6908,7 +7091,19 @@ public final class InGameMenuOverlay implements Disposable {
 			topBar.add().growX().minWidth(6f);
 			topBar.add(topActions).right();
 		}
-		content.add(topBar).growX().minWidth(0f).padBottom(compact ? 7f : 8f).row();
+		final Table deviceHeading = new Table();
+		final Label deviceTitle = truncate(MenuI18n.t("menu.view.keyConfig"), theme.title);
+		deviceTitle.setFontScale(theme.headline.getData().scaleX * (compact ? 1f : 1.35f));
+		if (contentW < devices.getPrefWidth() + 180f) {
+			deviceHeading.add(deviceTitle).left().row();
+			deviceHeading.add(devices).left().padTop(5f);
+		} else {
+			deviceHeading.add(deviceTitle).left().minWidth(0f).growX();
+			deviceHeading.add(devices).right();
+		}
+		content.add(deviceHeading).growX().padTop(5f).padBottom(7f).row();
+		addHairline(content);
+		content.add(topBar).growX().minWidth(0f).row();
 
 		// 2. Full-Width Visual Hardware Deck Card (Profile Slots 1..8 + Legend + Shared System Group + Deck + Prompts/Conflict)
 		final Table deckCard = new Table();
@@ -7173,7 +7368,7 @@ public final class InGameMenuOverlay implements Disposable {
 		} else {
 			conflictBarMsgLbl = null;
 		}
-		content.add(deckCard).growX().minWidth(0f).padBottom(compact ? 7f : 9f).row();
+		if (!deviceTools) content.add(deckCard).growX().minWidth(0f).row();
 
 		// 3. Bottom Selected Key Multi-Device Detail Card (D9 v8 full-width primary card + compact utility strip below)
 		final Table slotsCard = new Table();
@@ -7245,39 +7440,6 @@ public final class InGameMenuOverlay implements Disposable {
 		slotsCard.add(slotsHead).growX().minWidth(0f).padBottom(5f).row();
 		addHairline(slotsCard);
 
-		final List<KeyConfigMenuController.DeviceSlot> slots = new ArrayList<>(4);
-		slots.add(KeyConfigMenuController.DeviceSlot.KEYBOARD);
-		slots.add(KeyConfigMenuController.DeviceSlot.CONTROLLER_1);
-		if (hasCtrl2Initial) {
-			slots.add(KeyConfigMenuController.DeviceSlot.CONTROLLER_2);
-		}
-		slots.add(KeyConfigMenuController.DeviceSlot.MIDI);
-
-		if (kc.getActiveConflict() != null && slots.contains(kc.getActiveConflict().slot())) {
-			deviceTab = kc.getActiveConflict().slot() == KeyConfigMenuController.DeviceSlot.CONTROLLER_2
-					? KeyConfigMenuController.DeviceSlot.CONTROLLER_1 : kc.getActiveConflict().slot();
-		}
-		if (!slots.contains(deviceTab)) deviceTab = KeyConfigMenuController.DeviceSlot.KEYBOARD;
-		final Table devices = new Table();
-		devices.left();
-		for (var choice : slots) {
-			if (choice == KeyConfigMenuController.DeviceSlot.CONTROLLER_2) continue;
-			final boolean selected = choice == deviceTab;
-			final String deviceLabel = choice == KeyConfigMenuController.DeviceSlot.CONTROLLER_1
-					? MenuI18n.t("ui.home.controller") : choice.label();
-			final TextButton tab = button(deviceLabel, selected ? theme.primarySmall : theme.link, () -> {
-				if (choice == deviceTab) return;
-				kc.cancelCapture();
-				deviceTab = choice;
-				rebuildIfNeeded(true);
-			}, true);
-			tab.setName("KC_DEVICE_" + choice.name());
-			tab.pad(0f, compact ? 4f : 9f, 0f, compact ? 4f : 9f);
-			tab.getLabel().setEllipsis(true);
-			tab.getLabelCell().minWidth(0f);
-			devices.add(tab).minWidth(0f).height(btnH).spaceRight(5f);
-		}
-		slotsCard.add(devices).growX().padBottom(6f).row();
 		final boolean condInline = !compact && contentW >= 920f;
 		final List<SlotRowRef> slotRows = new ArrayList<>(1);
 		for (var slot : slots) {
@@ -7385,7 +7547,7 @@ public final class InGameMenuOverlay implements Disposable {
 		final Label lastCapLbl = truncate("", theme.secondary);
 		lastCapLbl.setVisible(false);
 		final Cell<Label> lastCapCell = slotsCard.add(lastCapLbl).growX().minWidth(0f).left().height(0f).padTop(0f);
-		content.add(slotsCard).growX().minWidth(0f).padBottom(compact ? 7f : 9f).row();
+		if (!deviceTools) content.add(slotsCard).growX().minWidth(0f).row();
 
 		// 4. Compact Bottom Utilities Row: Controller Device Selector & Detect | Music Select Input & Per-Device Quick Reset
 		final Table ctrlCard = new Table();
@@ -7500,17 +7662,8 @@ public final class InGameMenuOverlay implements Disposable {
 		resetBtnsRow.add(resetMidiBtn).uniformX().growX().minWidth(0f).height(btnH - 1f);
 		selectDefaultsCard.add(resetBtnsRow).growX().minWidth(0f).padTop(4f).row();
 
-		if (deviceTab != KeyConfigMenuController.DeviceSlot.CONTROLLER_1) {
-			content.add(selectDefaultsCard).growX().minWidth(0f).row();
-		} else if (!compact && contentW >= 660f) {
-			final Table utilRow = new Table();
-			utilRow.top().left();
-			utilRow.add(ctrlCard).uniformX().growX().minWidth(0f).top().spaceRight(10f);
-			utilRow.add(selectDefaultsCard).uniformX().growX().minWidth(0f).top();
-			content.add(utilRow).growX().minWidth(0f).row();
-		} else {
-			content.add(ctrlCard).growX().minWidth(0f).padBottom(7f).row();
-			content.add(selectDefaultsCard).growX().minWidth(0f).row();
+		if (deviceTools) {
+			addTrainerColumns(content, contentW, ctrlCard, selectDefaultsCard);
 		}
 
 		// Unified In-Place Updater (zero scroll jump on selection, column toggle, live press, capture, conflict, or device change)

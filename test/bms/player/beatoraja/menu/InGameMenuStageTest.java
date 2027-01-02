@@ -576,6 +576,13 @@ public final class InGameMenuStageTest extends ApplicationAdapter {
 		check(findVisibleByName("KC_BIND_MIDI") != null && findVisibleByName("KC_BIND_CONTROLLER_1") == null,
 				"MIDI tab isolates bindings");
 		clickByNameScrolled("KC_DEVICE_KEYBOARD");
+		check(findVisibleByName("KC_CTRL_CYCLE_0") == null && findVisibleByName("KC_OPEN_LEGACY") == null,
+				"device tools are not mixed with the binding list");
+		clickByNameScrolled("KC_DEVICE_TOOLS");
+		check(findVisibleByName("KC_OPEN_LEGACY") != null && findVisibleByName("KC_CTRL_CYCLE_0") != null
+				&& findVisibleByName("KC_SELECT_PREV") != null && findVisibleByName("KC_KEY_0") == null,
+				"device and reset controls have their own tab");
+		clickByNameScrolled("KC_DEVICE_KEYBOARD");
 		checkNoClippedButtonsOrMissingGlyphs("KEY_CONFIG:DARK_PLAY_KEYS");
 		captureScreenshot("en-dark-11-key-config-play.png");
 		captureScreenshot("en-dark-09-key-config.png");
@@ -890,7 +897,12 @@ public final class InGameMenuStageTest extends ApplicationAdapter {
 		controller.setMenuLanguage("EN");
 		overlay.draw();
 
-		// At 1280x720 wide mode, verify 7K Random Trainer fits cleanly with zero vertical scrollbar overflow!
+		check(findVisibleByName("RT_SPEED_TRACK") == null && findVisibleByName("RT_RESET_ALL") == null,
+				"training controls must not crowd arrangement");
+		clickByNameScrolled("RT_TAB_TRAINING");
+		check(findVisibleByName("RT_LANE_0") == null && findVisibleByName("RT_SPEED_TRACK") != null,
+				"training tab isolates score and speed controls");
+		// At 1280x720, the training reset must be reachable without scrolling.
 		if (targetWidth >= 1200 && targetHeight >= 700) {
 			Actor rtScrollActor = stage.getScrollFocus();
 			check(rtScrollActor instanceof ScrollPane, "RANDOM_TRAINER scrollFocus must be ScrollPane");
@@ -908,6 +920,22 @@ public final class InGameMenuStageTest extends ApplicationAdapter {
 		}
 
 		RandomTrainerMenuController rt = controller.getRandomTrainerMenuController();
+
+		clickByNameScrolled("RT_TAB_RECENT");
+		check(findVisibleByName("RT_HISTORY_EMPTY") != null && findVisibleByName("RT_INPUT_SPEED") == null,
+				"only recent orders appear in history");
+		clickByNameScrolled("RT_TAB_ORDER");
+		clickByNameScrolled("RT_ENTER_CODE");
+		final var field = (com.badlogic.gdx.scenes.scene2d.ui.TextField) findVisibleByName("RT_CODE_FIELD");
+		check(field != null && state.isTextInputActive(), "typing an order owns keyboard focus");
+		field.setText("1123456");
+		clickByName("RT_CODE_APPLY");
+		check(findVisibleByName("RT_CODE_FIELD") == field && rt.isStatusError(), "reject duplicate lanes");
+		field.setText("1,2,3,4,5,6,7");
+		clickByName("RT_CODE_APPLY");
+		check(findVisibleByName("RT_CODE_FIELD") == null && !state.isTextInputActive()
+				&& "1234567".equals(RandomTrainerConfig.formatLaneDigits(rt.getEffectiveFixedLanes(0))),
+				"apply a valid order and release focus");
 
 		// 1) SP MANUAL_FIXED + #792 KeyDeckCanvas.isTransform() & pads inside keyWell + 3617425 Dark PNG
 		clickByNameScrolled("RT_MODE_MANUAL_FIXED");
@@ -1062,6 +1090,7 @@ public final class InGameMenuStageTest extends ApplicationAdapter {
 		checkNoClippedButtonsOrMissingGlyphs("RANDOM_TRAINER:SP_CONSTRAINED");
 
 		// 3) Training isolation banner & recovery + RT_SPEED_TRACK continuous drag + 7F.3 RT_INPUT_SPEED click-to-type
+		clickByNameScrolled("RT_TAB_TRAINING");
 		clickByNameScrolled("RT_SPEED_MINUS");
 		check(main.getPlayerConfig().getRandomTrainer().getTrainingSpeedPercent() == 99,
 				"7F.3 stage speed fine-stepped to 99%, got " + main.getPlayerConfig().getRandomTrainer().getTrainingSpeedPercent());
@@ -1096,6 +1125,7 @@ public final class InGameMenuStageTest extends ApplicationAdapter {
 		clickByNameScrolled("RT_BANNER_RESET_TRAINING");
 		check(findVisibleByName("RT_BANNER_RESET_TRAINING") == null, "training banner dismissed after clearing constrainedAsTraining");
 
+		clickByNameScrolled("RT_TAB_ORDER");
 		// 4) DP (BEAT_14K) 2P + #792 compact non-overlapping DP sideBar + D2 #690 zero-jump consecutive speed-down!
 		stageModel.setMode(Mode.BEAT_14K);
 		overlay.draw();
@@ -1120,6 +1150,7 @@ public final class InGameMenuStageTest extends ApplicationAdapter {
 		check(side1PBtn.getClip() && side2PBtn.getClip(), "#792 SegmentedBar buttons clip text cleanly");
 		checkNoClippedButtonsOrMissingGlyphs("RANDOM_TRAINER:DP_2P_CONSTRAINED");
 
+		clickByNameScrolled("RT_TAB_TRAINING");
 		// D2 #690: scroll RT_SPEED_MINUS into view ONCE, then click TWICE at the EXACT SAME screen coordinates!
 		Actor speedMinusBefore = scrollIntoView("RT_SPEED_MINUS");
 		ScrollPane rtScroll = findEnclosingScrollPane(speedMinusBefore);
@@ -1155,7 +1186,7 @@ public final class InGameMenuStageTest extends ApplicationAdapter {
 		check(findVisibleByName("RT_SPEED_MINUS") == speedMinusBefore,
 				"#690 click 2 kept exact same RT_SPEED_MINUS actor instance");
 		clickByNameScrolled("RT_BANNER_RESET_TRAINING");
-
+		clickByNameScrolled("RT_TAB_ORDER");
 		clickByNameScrolled("RT_MODE_MANUAL_FIXED");
 		checkNoClippedButtonsOrMissingGlyphs("RANDOM_TRAINER:DP_2P_MANUAL");
 
@@ -1187,6 +1218,7 @@ public final class InGameMenuStageTest extends ApplicationAdapter {
 		// Restore BEAT_7K & reset all defaults
 		stageModel.setMode(Mode.BEAT_7K);
 		overlay.draw();
+		clickByNameScrolled("RT_TAB_TRAINING");
 		clickByNameScrolled("RT_RESET_ALL");
 		check(main.getPlayerConfig().getRandomTrainer().isDefaultInactive(), "RT_RESET_ALL restored default inactive");
 		checkNoClippedButtonsOrMissingGlyphs("RANDOM_TRAINER:RESET_ALL");
@@ -1500,6 +1532,7 @@ public final class InGameMenuStageTest extends ApplicationAdapter {
 
 		stageModel.setMode(Mode.BEAT_7K);
 		overlay.draw();
+		clickByNameScrolled("RT_TAB_TRAINING");
 		clickByNameScrolled("RT_RESET_ALL");
 
 		// EN Light MODS list + detail, System Settings, Floating Skin Panel
@@ -1567,6 +1600,7 @@ public final class InGameMenuStageTest extends ApplicationAdapter {
 		checkNoClippedButtonsOrMissingGlyphs("JA_DARK:RT_7K_LOCK_GROUP");
 		captureScreenshot("ja-dark-04-rt-7k-lock-group.png");
 		main.getPlayerConfig().setRandom(prevLightRandom);
+		clickByNameScrolled("RT_TAB_TRAINING");
 		clickByNameScrolled("RT_RESET_ALL");
 
 		clickByName("PLAY_SETTINGS");
@@ -1732,6 +1766,7 @@ public final class InGameMenuStageTest extends ApplicationAdapter {
 
 		stageModel.setMode(Mode.BEAT_7K);
 		overlay.draw();
+		clickByNameScrolled("RT_TAB_TRAINING");
 		clickByNameScrolled("RT_RESET_ALL");
 
 		// 07-10 System Settings (Display, Audio, Input, Performance)
@@ -1880,6 +1915,7 @@ public final class InGameMenuStageTest extends ApplicationAdapter {
 
 		stageModel.setMode(Mode.BEAT_7K);
 		overlay.draw();
+		clickByNameScrolled("RT_TAB_TRAINING");
 		clickByNameScrolled("RT_RESET_ALL");
 
 		// 07 System Display (Dark)

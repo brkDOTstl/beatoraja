@@ -1179,6 +1179,33 @@ public final class RandomTrainerMenuController {
 		return setSameColor(s, !getConfig().isSameColor(s));
 	}
 
+	/** The visible rule and its required strategy change in the same rollback-safe write. */
+	private static void enableConstraints(RandomTrainerConfig config, int side) {
+		ensureExplicitSideModes(config);
+		config.setArrangementMode(side, ArrangementMode.CONSTRAINED_RANDOM);
+		config.setGroupColor(side, false);
+		config.setPendingManualOnce(side, false);
+	}
+
+	boolean editColorRule(int side, boolean enabled) {
+		final int s = normalizeSide(side);
+		return mutateAndPersist(config -> {
+			enableConstraints(config, s);
+			config.setSameColor(s, enabled);
+		}, MenuI18n.tf(enabled ? "rt.status.sameColorOn" : "rt.status.sameColorOff", sideLabel(s)));
+	}
+
+	boolean stepPositionRule(int side, int delta) {
+		final int s = normalizeSide(side);
+		final int upper = Math.max(1, getMaxLaneCountForActiveMode());
+		final int current = Math.min(upper, getConfig().getMaxOriginalPositions());
+		final int next = Math.floorMod(current + 1 + Integer.signum(delta), upper + 2) - 1;
+		return mutateAndPersist(config -> {
+			enableConstraints(config, s);
+			config.setMaxOriginalPositions(next);
+		}, MenuI18n.tf("rt.status.maxOrigSet", formatMaxOriginalPositions(next)));
+	}
+
 	public boolean setSameColor(int side, boolean enabled) {
 		final int s = normalizeSide(side);
 		return mutateAndPersist(

@@ -151,16 +151,16 @@ public final class InGameMenuController {
 				PlaySettingKey.DURATION,
 				PlaySettingKey.FIX_HISPEED,
 				PlaySettingKey.HISPEED_MARGIN,
+				PlaySettingKey.HISPEED_AUTO_ADJUST,
+				PlaySettingKey.CONSTANT,
+				PlaySettingKey.CONSTANT_FADEIN_TIME,
 				PlaySettingKey.LANECOVER,
 				PlaySettingKey.ENABLE_LANECOVER,
 				PlaySettingKey.LIFT,
 				PlaySettingKey.ENABLE_LIFT,
 				PlaySettingKey.HIDDEN,
 				PlaySettingKey.ENABLE_HIDDEN,
-				PlaySettingKey.CONSTANT,
-				PlaySettingKey.CONSTANT_FADEIN_TIME,
-				PlaySettingKey.NOTE_VISIBILITY,
-				PlaySettingKey.HISPEED_AUTO_ADJUST)),
+				PlaySettingKey.NOTE_VISIBILITY)),
 		JUDGE_AND_TIMING("menu.play.group.judgeTiming", List.of(
 				PlaySettingKey.JUDGETIMING,
 				PlaySettingKey.AUTO_JUDGETIMING)),
@@ -734,6 +734,7 @@ public final class InGameMenuController {
 					playSettingsPage = PlaySettingsPage.SPEED_AND_COVER;
 					syncInitialMode();
 				} else if (resolved == View.RANDOM_TRAINER) {
+					trainerPage = TrainerPage.ORDER;
 					randomTrainerMenuController.onOpened();
 				} else if (resolved == View.SYSTEM_SETTINGS) {
 					main.getSystemSettingsController().onOpened();
@@ -2315,8 +2316,81 @@ public final class InGameMenuController {
 		}
 	}
 
+	enum TrainerPage {
+		ORDER("rt.page.order"), TRAINING("rt.page.training"), RECENT("rt.page.recent");
+
+		final String labelKey;
+		TrainerPage(String labelKey) { this.labelKey = labelKey; }
+	}
+
+	private TrainerPage trainerPage = TrainerPage.ORDER;
+
+	TrainerPage getTrainerPage() { return trainerPage; }
+
+	void setTrainerPage(TrainerPage page) {
+		if (currentView != View.RANDOM_TRAINER || page == null || trainerPage == page) return;
+		setAdjustMode(false);
+		trainerPage = page;
+		focusedIndex = 0;
+		focusChanged = true;
+		dirty = true;
+	}
+
+	List<RandomTrainerMenuController.NavRow> trainerRows() {
+		if (trainerPage == TrainerPage.RECENT) return List.of();
+		return randomTrainerMenuController.getNavRows().stream().filter(row -> {
+			final boolean training = switch (row.id()) {
+				case TRAINING_SPEED, TRAINING_JUDGE_RANK, MANUAL_IR_POLICY, CONSTRAINED_IR_POLICY,
+						CONSTRAINED_AS_TRAINING, RESET_TRAINING, RESET_ALL -> true;
+				default -> false;
+			};
+			return training == (trainerPage == TrainerPage.TRAINING);
+		}).toList();
+	}
+
+	private void handleRecentNav(InGameMenuState.PrePlayNavAction action) {
+		final var rt = randomTrainerMenuController;
+		if (action == InGameMenuState.PrePlayNavAction.LEFT || action == InGameMenuState.PrePlayNavAction.RIGHT) {
+			if (rt.isDoublePlayMode()) {
+				rt.setActiveSide(1 - rt.getActiveSide());
+				focusedIndex = 0;
+				focusChanged = true;
+				dirty = true;
+			}
+			return;
+		}
+		final int side = rt.getActiveSide();
+		final int count = rt.getRecentPatterns(side).size();
+		if (count == 0) return;
+		clampFocus(count);
+		switch (action) {
+			case UP, DOWN -> {
+				focusedIndex = Math.floorMod(focusedIndex + (action == InGameMenuState.PrePlayNavAction.UP ? -1 : 1), count);
+				focusChanged = true;
+			}
+			case CONFIRM -> {
+				if (rt.lockRecentPattern(side, focusedIndex)) setTrainerPage(TrainerPage.ORDER);
+			}
+			default -> {}
+		}
+	}
+
+	private void adjustTrainerRow(RandomTrainerMenuController.RowId id, int direction) {
+		final var rt = randomTrainerMenuController;
+		final int side = rt.getActiveSide();
+		switch (id) {
+			case SAME_COLOR -> rt.editColorRule(side, !rt.getConfig().isSameColor(side));
+			case MAX_ORIGINAL_POSITIONS -> rt.stepPositionRule(side, direction);
+			default -> rt.stepRow(id, direction);
+		}
+	}
+
 	private void handleRandomTrainerNav(InGameMenuState.PrePlayNavAction action) {
-		final List<RandomTrainerMenuController.NavRow> rows = randomTrainerMenuController.getNavRows();
+		if (trainerPage == TrainerPage.RECENT) {
+			handleRecentNav(action);
+			return;
+		}
+		final List<RandomTrainerMenuController.NavRow> rows = trainerRows();
 		if (rows.isEmpty()) {
 			return;
 		}
@@ -2335,12 +2409,12 @@ public final class InGameMenuController {
 			}
 			case LEFT -> {
 				if (focused.enabled() && focused.steppable()) {
-					randomTrainerMenuController.stepRow(focused.id(), -1);
+					adjustTrainerRow(focused.id(), -1);
 				}
 			}
 			case RIGHT -> {
 				if (focused.enabled() && focused.steppable()) {
-					randomTrainerMenuController.stepRow(focused.id(), 1);
+					adjustTrainerRow(focused.id(), 1);
 				}
 			}
 			case CONFIRM -> {
@@ -2353,7 +2427,8 @@ public final class InGameMenuController {
 						|| focused.id() == RandomTrainerMenuController.RowId.TRAINING_JUDGE_RANK)) {
 					setAdjustMode(!adjustMode);
 				} else {
-					randomTrainerMenuController.activateRow(focused.id());
+					if (focused.id() == RandomTrainerMenuController.RowId.SAME_COLOR) adjustTrainerRow(focused.id(), 1);
+					else randomTrainerMenuController.activateRow(focused.id());
 				}
 			}
 			default -> {

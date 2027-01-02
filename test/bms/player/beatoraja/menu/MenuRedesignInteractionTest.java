@@ -983,7 +983,7 @@ public final class MenuRedesignInteractionTest {
 			checkEq(enKeys, jaKeys, "EN and JA resource bundles must have 100% key parity");
 			checkEq(enKeys, zhKeys, "EN and ZH resource bundles must have 100% key parity");
 			checkEq(enKeys, MenuI18n.keys(MenuI18n.UiLanguage.ZH), "MenuI18n.keys(ZH) matches ZH bundle");
-			check(enKeys.size() == 1105, "expected 1105 i18n keys in all 3 bundles, got " + enKeys.size());
+			check(enKeys.size() == 1107, "expected 1107 i18n keys in all 3 bundles, got " + enKeys.size());
 			check(enKeys.contains("floating.ui.resetLayout") && enKeys.contains("floating.status.layoutReset"),
 					"Phase 7J floating layout reset i18n keys must exist in EN/ZH/JA");
 			check(enKeys.contains("skin.ui.drawerTag") && enKeys.contains("skin.ui.floatingTag")
@@ -2276,7 +2276,12 @@ public final class MenuRedesignInteractionTest {
 			Files.createFile(dir.resolve("b.png"));
 			a.setCustomFiles(new SkinHeader.CustomFile[] {
 					new SkinHeader.CustomFile("Note", dir.toString().replace('\\', '/') + "/*.png", "a.png") });
+			a.setCustomCategories(new SkinHeader.CustomCategory[] {
+					new SkinHeader.CustomCategory("Mixed", new SkinHeader.CustomItem[]{
+							a.getCustomFiles()[0], a.getCustomOptions()[0], a.getCustomNumbers()[0] }),
+					new SkinHeader.CustomCategory("Skip", new SkinHeader.CustomItem[0]) });
 			final SkinHeader b = a.copy();
+			b.setCustomCategories(new SkinHeader.CustomCategory[0]);
 			b.setName("B");
 			b.setPath(dir.resolve("b.json"));
 
@@ -2299,6 +2304,14 @@ public final class MenuRedesignInteractionTest {
 			final SkinSettingsController ui = new SkinSettingsController(() -> screen, () -> profiles[0],
 					() -> List.of(a, b), id -> screen.live);
 			ui.refresh();
+			final var groups = ui.getAuthorGroups();
+			check(groups.size() == 2 && "Mixed".equals(groups.get(0).name()) && groups.get(1).name() == null,
+					"skip empty categories and append uncategorized settings");
+			check(groups.get(0).rows().stream().map(SkinSettingsController.RowRef::kind).toList().equals(List.of(
+					SkinSettingsController.RowKind.FILE, SkinSettingsController.RowKind.OPTION,
+					SkinSettingsController.RowKind.NUMBER)), "category order preserved through header copy");
+			check(groups.get(1).rows().size() == 1 && groups.get(1).rows().get(0).kind()
+					== SkinSettingsController.RowKind.OFFSET, "unlisted offset remains editable");
 			check(ui.getNumberRows().get(0).value() == 30, "author numeric default");
 			check(!ui.previewOffset(0, 1, 9) && ui.previewOffset(0, 0, 23), "enabled axes only");
 			check(screen.live.x == 23 && screen.previews == 0, "offset updates in place");
@@ -2313,7 +2326,9 @@ public final class MenuRedesignInteractionTest {
 					&& ui.hasPendingChanges() && screen.live.x == 23, "failed swap keeps last valid preview");
 			screen.failPreview = false;
 			check(ui.previewSkin(1) && "B".equals(ui.getActiveSkinName()) && screen.live.x == 0, "new skin defaults");
+			check(ui.getAuthorGroups().isEmpty(), "uncategorized skin keeps type tabs");
 			check(ui.previewSkin(0) && screen.live.x == 23, "return to previously tuned skin");
+			check(groups.equals(ui.getAuthorGroups()), "switching back restores real category associations");
 
 			screen.side = PlaySide.P2;
 			screen.display(a, new SkinConfig.Property());

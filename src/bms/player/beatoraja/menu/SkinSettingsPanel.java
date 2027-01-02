@@ -395,6 +395,7 @@ public final class SkinSettingsPanel {
 
 	public void onPanelOpened() {
 		page = null;
+		groupIndex = 0;
 		resetScroll = true;
 		drawerExpanded = true;
 		drawerSlideT = 1f;
@@ -951,6 +952,12 @@ public final class SkinSettingsPanel {
 		closeDropdown();
 		MenuWidgets.cancelAllNumericEdits();
 		this.smallTextStyle = new Label.LabelStyle(theme.small, theme.cText);
+		if (!Objects.equals(boundPath, controller.getDisplayedPath())) {
+			boundPath = controller.getDisplayedPath();
+			groupIndex = 0;
+			page = null;
+			resetScroll = true;
+		}
 		final float savedScrollY = !resetScroll && activeScrollPane != null ? activeScrollPane.getScrollY() : 0f;
 		resetScroll = false;
 		final boolean docked = isDockedDrawer();
@@ -1264,11 +1271,71 @@ public final class SkinSettingsPanel {
 		}
 	}
 
+	private int groupIndex;
+	private String boundPath;
+
+	private void changeGroup(int next) {
+		groupIndex = next;
+		resetScroll = true;
+		rebuild();
+	}
+
+	private void addGroupSelector(Table toolbar, List<SkinSettingsController.AuthorGroup> groups) {
+		groupIndex = Math.min(groupIndex, groups.size() - 1);
+		final var labels = new java.util.ArrayList<String>(groups.size());
+		for (var group : groups) labels.add(group.name() == null || group.name().isBlank()
+				? MenuI18n.t("skin.group.other") : group.name());
+		final Table row = new Table();
+		final TextButton selector = dropdownTriggerButton("SKIN_GROUP_SELECT", labels.get(groupIndex),
+				false, labels, groupIndex, index -> {
+					groupIndex = index;
+					resetScroll = true;
+				});
+		selector.getLabel().setAlignment(Align.left);
+		selector.getLabel().setEllipsis(false);
+		selector.getLabel().setWrap(true);
+		selector.getLabelCell().minWidth(0f);
+		selector.pad(4f, 7f, 4f, 6f);
+		final Table groupInfo = new Table();
+		groupInfo.add(new Label(MenuI18n.t("skin.group.title"), theme.faint)).left();
+		groupInfo.add(new Image(theme.hairlineBg)).growX().height(1f).padLeft(9f).padRight(9f);
+		groupInfo.add(new Label((groupIndex+1) + " / " + groups.size(), theme.faint)).right();
+		toolbar.add(groupInfo).growX().padTop(11f).padBottom(3f).row();
+		row.add(selector).growX().minWidth(0f).minHeight(37f);
+		if (groups.size() > 1) {
+			final TextButton back = iconActionButton(Symbol.BACK, theme.miniIconBtn, theme.cSoft,
+					() -> changeGroup(Math.floorMod(groupIndex - 1, groups.size())));
+			final TextButton next = iconActionButton(Symbol.NEXT, theme.miniIconBtn, theme.cSoft,
+					() -> changeGroup((groupIndex + 1) % groups.size()));
+			back.setName("SKIN_GROUP_PREV");
+			next.setName("SKIN_GROUP_NEXT");
+			row.add(back).size(28f).padLeft(6f);
+			row.add(next).size(28f);
+		}
+		toolbar.add(row).growX().padBottom(8f).row();
+	}
+
 	private void buildPage(Table body, Table toolbar) {
 		final var options = controller.getOptionRows();
 		final var files = controller.getFileRows();
 		final var offsets = controller.getOffsetRows();
 		final var numbers = controller.getNumberRows();
+		final var groups = controller.getAuthorGroups();
+		if (!groups.isEmpty()) {
+			addGroupSelector(toolbar, groups);
+			boolean first = true;
+			for (var item : groups.get(groupIndex).rows()) {
+				final int i = item.index();
+				switch (item.kind()) {
+					case OPTION -> addOption(body, i, options.get(i));
+					case FILE -> addFile(body, i, files.get(i));
+					case NUMBER -> addNumber(body, i, numbers.get(i));
+					case OFFSET -> addOffset(body, i, offsets.get(i), first);
+				}
+				first = false;
+			}
+			return;
+		}
 		final var counts = new java.util.EnumMap<Page, Integer>(Page.class);
 		if (!options.isEmpty() || !numbers.isEmpty()) counts.put(Page.OPTIONS, options.size() + numbers.size());
 		if (!files.isEmpty()) counts.put(Page.FILES, files.size());
@@ -1308,55 +1375,58 @@ public final class SkinSettingsPanel {
 		toolbar.add(tabs).growX().padBottom(toolbar == body ? 12f : 16f).row();
 		switch (page) {
 			case OPTIONS -> {
-				for (int i = 0; i < options.size(); i++) {
-					final int index = i;
-					final var option = options.get(i);
-					addChoice(body, option.name(), "SKIN_OPT_DROPDOWN_" + i, option.currentLabel(),
-							option.labels(), option.selectedIndex(), value -> controller.previewOption(index, value));
-				}
-				for (int i = 0; i < numbers.size(); i++) {
-					final int index = i;
-					final var number = numbers.get(i);
-					addSlider(body, number.name(), "SKIN_NUMBER_" + i, number.value(), number.min(), number.max(),
-							number.min(), number.max(), value -> controller.previewNumber(index, value));
-				}
+				for (int i = 0; i < options.size(); i++) addOption(body, i, options.get(i));
+				for (int i = 0; i < numbers.size(); i++) addNumber(body, i, numbers.get(i));
 			}
 			case FILES -> {
-				for (int i = 0; i < files.size(); i++) {
-					final int index = i;
-					final var file = files.get(i);
-					addChoice(body, file.name(), "SKIN_FILE_DROPDOWN_" + i, file.currentChoice(),
-							file.choices(), file.selectedIndex(), value -> controller.previewFile(index, value));
-				}
+				for (int i = 0; i < files.size(); i++) addFile(body, i, files.get(i));
 			}
 			case OFFSETS -> {
-				for (int i = 0; i < offsets.size(); i++) {
-					final int index = i;
-					final var row = offsets.get(i);
-					final Table heading = new Table();
-					heading.add(truncate(row.name(), theme.emphasis)).minWidth(0f).left().spaceRight(12f);
-					heading.add(new Image(theme.hairlineBg)).height(1f).growX();
-					body.add(heading).growX().padTop(i == 0 ? 2f : 16f).padBottom(4f).row();
-					for (int a = 0; a < SkinSettingsController.AXIS_COUNT; a++) {
-						if (!row.isAxisEnabled(a)) continue;
-						final int axis = a;
-						final int limit = a == SkinSettingsController.AXIS_A ? 255 : 360;
-						addSlider(body, MenuI18n.t(AXIS_KEYS[a]), "SKIN_OFFSET_" + index + "_" + a,
-								row.value(a), -limit, limit, SkinSettingsController.OFFSET_MIN,
-								SkinSettingsController.OFFSET_MAX, value -> controller.previewOffset(index, axis, value));
-					}
-				}
+				for (int i = 0; i < offsets.size(); i++) addOffset(body, i, offsets.get(i), i == 0);
 			}
+		}
+	}
+
+	private void addOption(Table body, int i, SkinSettingsController.OptionRow option) {
+		addChoice(body, option.name(), "SKIN_OPT_DROPDOWN_" + i, option.currentLabel(),
+				option.labels(), option.selectedIndex(), value -> controller.previewOption(i, value));
+	}
+
+	private void addFile(Table body, int i, SkinSettingsController.FileRow file) {
+		addChoice(body, file.name(), "SKIN_FILE_DROPDOWN_" + i, file.currentChoice(),
+				file.choices(), file.selectedIndex(), value -> controller.previewFile(i, value));
+	}
+
+	private void addNumber(Table body, int i, SkinSettingsController.NumberRow number) {
+		addSlider(body, number.name(), "SKIN_NUMBER_" + i, number.value(), number.min(), number.max(),
+				number.min(), number.max(), value -> controller.previewNumber(i, value));
+	}
+
+	private void addOffset(Table body, int index, SkinSettingsController.OffsetRow row, boolean first) {
+		final Table heading = new Table();
+		final Label label = new Label(row.name(), theme.emphasis);
+		label.setWrap(true);
+		heading.add(label).minWidth(0f).growX().left().spaceRight(12f);
+		heading.add(new Image(theme.hairlineBg)).width(30f).height(1f);
+		body.add(heading).growX().padTop(first ? 2f : 16f).padBottom(4f).row();
+		for (int axis = 0; axis < SkinSettingsController.AXIS_COUNT; axis++) {
+			if (!row.isAxisEnabled(axis)) continue;
+			final int current = axis;
+			final int limit = axis == SkinSettingsController.AXIS_A ? 255 : 360;
+			addSlider(body, MenuI18n.t(AXIS_KEYS[axis]), "SKIN_OFFSET_" + index + "_" + axis,
+					row.value(axis), -limit, limit, SkinSettingsController.OFFSET_MIN,
+					SkinSettingsController.OFFSET_MAX, value -> controller.previewOffset(index, current, value));
 		}
 	}
 
 	private void addChoice(Table body, String name, String id, String current, List<String> items,
 			int selected, IntConsumer choose) {
 		final Table line = new Table();
-		final Label label = truncate(name, smallTextStyle);
-		line.add(label).minWidth(0f).width(Math.max(70f, (controller.getPanelWidth() - 48f) * 0.42f)).left();
+		final Label label = new Label(name, drawerTextStyle());
+		label.setWrap(true);
+		line.add(label).width(Math.max(70f, (controller.getPanelWidth() - 56f) * .44f)).left().pad(7f, 0f, 7f, 0f);
 		final TextButton trigger = dropdownTriggerButton(id, current, false, items, selected, choose);
-		line.add(trigger).growX().minWidth(0f).height(38f).spaceLeft(6f);
+		line.add(trigger).growX().minWidth(0f).minHeight(40f).spaceLeft(6f);
 		body.add(line).growX().row();
 		addHairline(body, 0f, 0f);
 	}
@@ -1390,6 +1460,10 @@ public final class SkinSettingsPanel {
 
 	// ---- Clickable Scrollable Dropdown Popover -------------------------------------------------
 
+	private Label.LabelStyle drawerTextStyle() {
+		return controller.getPanelWidth() >= 370f ? theme.normal : smallTextStyle;
+	}
+
 	private TextButton dropdownTriggerButton(
 			String triggerName,
 			String currentText,
@@ -1400,7 +1474,9 @@ public final class SkinSettingsPanel {
 		final String safeText = (currentText != null && !currentText.isEmpty()) ? currentText : "-";
 		final TextButton.TextButtonStyle baseStyle = new TextButton.TextButtonStyle(
 				highlighted ? theme.focusAction : theme.link);
-		baseStyle.font = theme.small;
+		boolean large = controller.getPanelWidth() >= 370f;
+		final boolean title = "SKIN_GROUP_SELECT".equals(triggerName) || "SKIN_SELECT_DROPDOWN".equals(triggerName);
+		baseStyle.font = title ? (large ? theme.bodyBold : theme.smallBold) : drawerTextStyle().font;
 		baseStyle.fontColor = theme.cText;
 		final TextButton trigger = new TextButton(safeText, baseStyle);
 		trigger.setName(triggerName);
@@ -1459,15 +1535,19 @@ public final class SkinSettingsPanel {
 		final Vector2 triggerOrigin = trigger.localToStageCoordinates(new Vector2(0f, 0f));
 		final float triggerW = Math.max(80f, trigger.getWidth());
 		final float triggerH = Math.max(24f, trigger.getHeight());
-		final float popW = Math.min(Math.max(300f, triggerW + 120f), Math.max(220f, vpW - 16f));
-		final float maxH = Math.max(80f, Math.min(DROPDOWN_MAX_HEIGHT, vpH - 40f));
+		final boolean groupSelector = "SKIN_GROUP_SELECT".equals(triggerName);
+		final float idealWidth = groupSelector ? Math.max(218f, root.getWidth() - 32f) : Math.max(300f, triggerW + 120f);
+		final float popW = Math.min(idealWidth, Math.max(220f, vpW - 16f));
+		final float maxH = Math.max(80f, Math.min(groupSelector ? 390f : DROPDOWN_MAX_HEIGHT, vpH - 40f));
 
 		final TextButton.TextButtonStyle itemStyle = new TextButton.TextButtonStyle(theme.link);
-		itemStyle.font = theme.small;
+		itemStyle.font = drawerTextStyle().font;
 		itemStyle.fontColor = theme.cText;
 		itemStyle.overFontColor = theme.cText;
 		itemStyle.downFontColor = theme.cAccent;
 
+		final var selectedStyle = new TextButton.TextButtonStyle(theme.focusAction);
+		selectedStyle.font = controller.getPanelWidth() >= 370f ? theme.bodyBold : theme.smallBold;
 		final Table listTable = new Table();
 		listTable.top().left().pad(4f);
 		listTable.defaults().growX().spaceBottom(2f);
@@ -1476,7 +1556,7 @@ public final class SkinSettingsPanel {
 			final int itemIdx = i;
 			final String itemLabel = items.get(i) != null && !items.get(i).isEmpty() ? items.get(i) : "-";
 			final boolean isSelected = itemIdx == selectedIndex;
-			final TextButton itemBtn = button(itemLabel, isSelected ? theme.focusAction : itemStyle, () -> {
+			final TextButton itemBtn = button(itemLabel, isSelected ? selectedStyle : itemStyle, () -> {
 				closeDropdown();
 				if (onSelect != null) {
 					onSelect.accept(itemIdx);
@@ -1511,7 +1591,8 @@ public final class SkinSettingsPanel {
 				listTable.getPrefHeight() + 18f);
 		final float popH = Math.min(maxH, Math.max(48f, contentH));
 
-		float popX = triggerOrigin.x + (triggerW - popW) * 0.5f;
+		float popX = groupSelector ? root.getX() + (root.getWidth() - popW) * .5f
+				: triggerOrigin.x + (triggerW - popW) * 0.5f;
 		final float maxPopX = Math.max(DROPDOWN_MARGIN, vpW - DROPDOWN_MARGIN - popW);
 		popX = Math.max(DROPDOWN_MARGIN, Math.min(maxPopX, popX));
 
@@ -1543,7 +1624,9 @@ public final class SkinSettingsPanel {
 		}
 		stage.setScrollFocus(popScroll);
 
-		trigger.setStyle(theme.focusAction);
+		final var openStyle = new TextButton.TextButtonStyle(theme.focusAction);
+		openStyle.font = trigger.getStyle().font;
+		trigger.setStyle(openStyle);
 		this.dropdownBackdrop = backdrop;
 		this.dropdownPopover = popover;
 		this.dropdownTriggerButton = trigger;

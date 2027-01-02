@@ -107,15 +107,71 @@ public final class SkinSettingsController {
 		}
 	}
 
+	enum RowKind { OPTION, FILE, NUMBER, OFFSET }
+	record RowRef(RowKind kind, int index) {}
+	record AuthorGroup(String name, List<RowRef> rows) {}
+
+	private List<AuthorGroup> authorGroups = List.of();
+
+	List<AuthorGroup> getAuthorGroups() { return authorGroups; }
+	String getDisplayedPath() { return activeSkinPath; }
+
+	/** CustomCategory items refer to objects in the header arrays. Match by identity
+	 * after hidden/invalid rows have been filtered, never by display text or ordinal. */
+	private List<AuthorGroup> collectAuthorGroups(SkinHeader header) {
+		if (header.getCustomCategories() == null || header.getCustomCategories().length == 0) return List.of();
+		final var byItem = new java.util.IdentityHashMap<SkinHeader.CustomItem, RowRef>();
+		final List<RowRef> all = new ArrayList<>();
+		for (int i = 0; i < options.size(); i++) {
+			final RowRef ref = new RowRef(RowKind.OPTION, i);
+			byItem.put(options.get(i).definition, ref);
+			all.add(ref);
+		}
+		for (int i = 0; i < files.size(); i++) {
+			final RowRef ref = new RowRef(RowKind.FILE, i);
+			byItem.put(files.get(i).definition, ref);
+			all.add(ref);
+		}
+		for (int i = 0; i < numbers.size(); i++) {
+			final RowRef ref = new RowRef(RowKind.NUMBER, i);
+			byItem.put(numbers.get(i).definition, ref);
+			all.add(ref);
+		}
+		for (int i = 0; i < offsets.size(); i++) {
+			final RowRef ref = new RowRef(RowKind.OFFSET, i);
+			byItem.put(offsets.get(i).definition, ref);
+			all.add(ref);
+		}
+		final List<AuthorGroup> result = new ArrayList<>();
+		final var remaining = new java.util.LinkedHashSet<>(all);
+		for (var category : header.getCustomCategories()) {
+			if (category == null || category.items == null) continue;
+			final var group = new java.util.LinkedHashSet<RowRef>();
+			for (var item : category.items) {
+				final RowRef ref = byItem.get(item);
+				if (ref != null) {
+					group.add(ref);
+					remaining.remove(ref);
+				}
+			}
+			if (!group.isEmpty()) result.add(new AuthorGroup(category.name, List.copyOf(group)));
+		}
+		if (result.isEmpty()) return List.of();
+		if (!remaining.isEmpty()) result.add(new AuthorGroup(null, List.copyOf(remaining)));
+		return List.copyOf(result);
+	}
+
 	private static final class MutableOption {
+		final SkinHeader.CustomOption definition;
 		final String name;
 		final List<String> labels;
 		final int[] values;
 		final int initialIndex;
 		int selectedIndex;
 
-		MutableOption(String name, List<String> labels, int[] values, int selectedIndex) {
-			this.name = name;
+		MutableOption(SkinHeader.CustomOption definition, List<String> labels, int[] values, int selectedIndex) {
+			this.definition = definition;
+			this.name = definition.name;
 			this.labels = List.copyOf(labels);
 			this.values = values;
 			this.initialIndex = selectedIndex;
@@ -140,13 +196,15 @@ public final class SkinSettingsController {
 	}
 
 	private static final class MutableFile {
+		final SkinHeader.CustomFile definition;
 		final String name;
 		final List<String> choices;
 		final int initialIndex;
 		int selectedIndex;
 
-		MutableFile(String name, List<String> choices, int selectedIndex) {
-			this.name = name;
+		MutableFile(SkinHeader.CustomFile definition, List<String> choices, int selectedIndex) {
+			this.definition = definition;
+			this.name = definition.name;
 			this.choices = List.copyOf(choices);
 			this.initialIndex = selectedIndex;
 			this.selectedIndex = selectedIndex;
@@ -494,6 +552,7 @@ public final class SkinSettingsController {
 		if (revertPendingLiveOffsets && currentBinding()) {
 			revertLiveOffsetsOnly();
 		}
+		authorGroups = List.of();
 		options.clear();
 		files.clear();
 		numbers.clear();
@@ -540,6 +599,7 @@ public final class SkinSettingsController {
 			populateFiles(activeHeader, baseProperty);
 			populateNumbers(activeHeader, baseProperty);
 			populateOffsets(activeHeader, boundSkin, baseProperty);
+			authorGroups = collectAuthorGroups(activeHeader);
 		}
 	}
 
@@ -1376,7 +1436,7 @@ public final class SkinSettingsController {
 			if (current == OPTION_RANDOM_VALUE) {
 				selected = length;
 			}
-			options.add(new MutableOption(co.name, labels, values, selected));
+			options.add(new MutableOption(co, labels, values, selected));
 		}
 	}
 
@@ -1404,7 +1464,7 @@ public final class SkinSettingsController {
 							: SkinCustomization.defaultFile(cf, choices));
 			choices.add(SkinCustomization.RANDOM_FILE);
 			final int selected = current != null ? choices.indexOf(current) : -1;
-			files.add(new MutableFile(cf.name, choices, selected));
+			files.add(new MutableFile(cf, choices, selected));
 		}
 	}
 

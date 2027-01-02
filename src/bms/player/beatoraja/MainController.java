@@ -128,6 +128,7 @@ public final class MainController {
 	private PendingSystemConfig pendingSystemConfig;
 	private SystemSettingsController systemSettingsController;
 	private boolean hotkeyMenuOpen;
+	private boolean persistentSkinDrawerActive;
 	private InputProcessor inGameMenuInputDelegate;
 	private Runnable inGameMenuRenderer;
 	private Consumer<InGameMenuState.PrePlayNavAction> inGameMenuNavListener;
@@ -644,6 +645,9 @@ public final class MainController {
 				timer.setMainState(newState);
 				current.prepare();
 				updateMainStateListener(0);
+				if (persistentSkinDrawerActive && inGameMenuOverlay != null) {
+					inGameMenuOverlay.onPersistentSkinStageChanged();
+				}
 				if (modRuntime != null) {
 					modRuntime.notifyStateChanged(previousType, current.type, current);
 				}
@@ -726,6 +730,18 @@ public final class MainController {
 			} else {
 				Gdx.input.setInputProcessor(new InputMultiplexer(hotkeyMenuOverlay.stage(), input.getKeyBoardInputProcesseor()));
 			}
+		} else if (persistentSkinDrawerActive && inGameMenuOverlay != null && input != null) {
+			final InputProcessor drawerFilter = inGameMenuOverlay.createPersistentSkinDrawerInputFilter(
+					input,
+					this::isPersistentSkinDrawerVisibleOnCurrentState,
+					() -> current instanceof BMSPlayer play && play.getState() == BMSPlayer.STATE_PLAY,
+					input::isReplaySpeedKeysActive,
+					this::consumeEscAfterModalClose);
+			if (current != null && current.getStage() != null) {
+				Gdx.input.setInputProcessor(new InputMultiplexer(drawerFilter, input.getSkinMouseInput(), current.getStage(), input.getKeyBoardInputProcesseor()));
+			} else {
+				Gdx.input.setInputProcessor(new InputMultiplexer(drawerFilter, input.getSkinMouseInput(), input.getKeyBoardInputProcesseor()));
+			}
 		} else if (current != null && current.getStage() != null) {
 			Gdx.input.setInputProcessor(new InputMultiplexer(input.getSkinMouseInput(), current.getStage(), input.getKeyBoardInputProcesseor()));
 		} else if (input != null) {
@@ -778,6 +794,9 @@ public final class MainController {
 		if (inGameMenuState != null && inGameMenuState.isTextInputActive()) {
 			return true;
 		}
+		if (isPersistentSkinDrawerNumericEditingActive()) {
+			return true;
+		}
 		if (current != null && current.getSkin() != null && current.getSkin().isTextInputActive()) {
 			return true;
 		}
@@ -823,6 +842,16 @@ public final class MainController {
 				&& inGameMenuAdjustMode
 				&& inGameMenuNavListener != null) {
 			inGameMenuNavListener.accept(InGameMenuState.PrePlayNavAction.BACK);
+			return InGameMenuState.EscLayerResult.NONE;
+		}
+		if (!isAnyTextInputActive()
+				&& favoriteOverlay == null
+				&& skinAdjustment == null
+				&& !hasSelectClickPanel
+				&& isPersistentSkinDrawerVisibleOnCurrentState()
+				&& inGameMenuOverlay != null
+				&& inGameMenuOverlay.consumePersistentSkinDrawerEscape()) {
+			consumeEscAfterModalClose();
 			return InGameMenuState.EscLayerResult.NONE;
 		}
 		return getInGameMenuState().resolveEscPress(
@@ -878,6 +907,82 @@ public final class MainController {
 
 	public boolean isHotkeyMenuOpen() {
 		return hotkeyMenuOpen;
+	}
+
+	/**
+	 * Attaches the {@link InGameMenuOverlay} host used to render standalone persistent overlays
+	 * (such as the cross-stage skin edit drawer) when the modal/live ESC menu is closed.
+	 */
+	public void attachInGameMenuOverlay(InGameMenuOverlay overlay) {
+		this.inGameMenuOverlay = overlay;
+	}
+
+	public boolean hasPersistentSkinDrawerHost() {
+		return inGameMenuOverlay != null;
+	}
+
+	public boolean isPersistentSkinDrawerActive() {
+		return persistentSkinDrawerActive;
+	}
+
+	public boolean isPersistentSkinDrawerVisibleOnCurrentState() {
+		return persistentSkinDrawerActive
+				&& current != null
+				&& current.canSwitchSkinFromMenu()
+				&& favoriteOverlay == null
+				&& skinAdjustment == null
+				&& (modRuntime == null || !modRuntime.isShortTextInputActive())
+				&& !hotkeyMenuOpen
+				&& (inGameMenuState == null || !inGameMenuState.isOpen());
+	}
+
+	/**
+	 * True strictly while the standalone persistent skin edit drawer is visible on the active screen
+	 * AND a drawer numeric input field is currently capturing digits.
+	 */
+	public boolean isPersistentSkinDrawerNumericEditingActive() {
+		return isPersistentSkinDrawerVisibleOnCurrentState()
+				&& inGameMenuOverlay != null
+				&& inGameMenuOverlay.isPersistentSkinDrawerNumericEditing();
+	}
+
+	public void setPersistentSkinDrawerActive(boolean active) {
+		if (active) {
+			final boolean alreadyActive = persistentSkinDrawerActive;
+			// Set before closing ESC menu so InGameMenuController keeps live skin drafts intact.
+			persistentSkinDrawerActive = true;
+			if (hotkeyMenuOpen) {
+				closeHotkeyMenu();
+			}
+			if (inGameMenuState != null && inGameMenuState.isOpen()) {
+				inGameMenuState.close();
+			}
+			if (inGameMenuOverlay != null) {
+				inGameMenuOverlay.onPersistentSkinDrawerActivated(alreadyActive);
+			}
+			if (Gdx.input != null && Gdx.input.isCursorCatched()) {
+				Gdx.input.setCursorCatched(false);
+			}
+			updateInputProcessor();
+			return;
+		}
+		if (!persistentSkinDrawerActive) {
+			return;
+		}
+		persistentSkinDrawerActive = false;
+		if (inGameMenuOverlay != null) {
+			inGameMenuOverlay.onPersistentSkinDrawerDeactivated();
+		}
+		if (input != null && !isHotkeyMenuLivePlay()
+				&& (inGameMenuState == null || !inGameMenuState.isLivePlayMenu())) {
+			input.setLiveMenuInput(false);
+		}
+		mouseMovedTime = System.currentTimeMillis();
+		updateInputProcessor();
+	}
+
+	public void togglePersistentSkinDrawer() {
+		setPersistentSkinDrawerActive(!persistentSkinDrawerActive);
 	}
 
 	private boolean isHotkeyMenuLivePlay() {
@@ -978,6 +1083,7 @@ public final class MainController {
 	 * Explicit quit action invoked only from inside the unified in-game menu.
 	 */
 	public void requestExitFromInGameMenu() {
+		persistentSkinDrawerActive = false;
 		closeHotkeyMenu();
 		if (inGameMenuState != null) {
 			inGameMenuState.close();
@@ -1206,7 +1312,7 @@ public final class MainController {
 		});
 		modRuntime.loadFromDirectory(ModJarLoader.resolveModsDirectory());
 		if (Gdx.graphics != null) {
-			inGameMenuOverlay = new InGameMenuOverlay(this, inGameMenuController);
+			attachInGameMenuOverlay(new InGameMenuOverlay(this, inGameMenuController));
 			setInGameMenuHooks(inGameMenuOverlay.stage(), inGameMenuOverlay::draw, inGameMenuController::handleNavAction);
 			hotkeyMenuOverlay = new HotkeyMenuOverlay(this, hotkeyMenuController, inGameMenuOverlay);
 		}
@@ -1534,6 +1640,9 @@ public final class MainController {
 				return;
 			}
 		}
+		if (isPersistentSkinDrawerVisibleOnCurrentState() && inGameMenuOverlay != null) {
+			inGameMenuOverlay.drawPersistentSkinDrawer();
+		}
 		if (!hotkeyMenuOpen && !menuOpen && hotkeyMenuOverlay != null
 				&& current instanceof BMSPlayer playing
 				&& playing.acceptsPlayHotkeys()
@@ -1600,7 +1709,8 @@ public final class MainController {
 			}
 			var window = ((Lwjgl3Graphics) Gdx.graphics).getWindow();
 			boolean scratchCapture = Gdx.input instanceof PollingLwjgl3Input polling && polling.requiresMouseScratchCapture();
-			boolean catchCursor = current == bmsplayer && !menuStillOpen && (scratchCapture || time > mouseMovedTime + 5000) && window.isFocused()
+			final boolean keepCursorVisible = menuStillOpen || isPersistentSkinDrawerVisibleOnCurrentState();
+			boolean catchCursor = current == bmsplayer && !keepCursorVisible && (scratchCapture || time > mouseMovedTime + 5000) && window.isFocused()
 					&& (Gdx.input.isCursorCatched() || GLFW.glfwGetWindowAttrib(window.getWindowHandle(), GLFW.GLFW_HOVERED) == GLFW.GLFW_TRUE);
 			if (Gdx.input.isCursorCatched() != catchCursor) Gdx.input.setCursorCatched(catchCursor);
 
@@ -1697,6 +1807,7 @@ public final class MainController {
 		closeFavoriteReview();
 		if (favoriteSync != null) favoriteSync.close();
 		finishSkinAdjustment(false);
+		persistentSkinDrawerActive = false;
 		closeHotkeyMenu();
 		if (inGameMenuState != null) {
 			inGameMenuState.close();

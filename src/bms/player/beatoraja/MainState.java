@@ -12,7 +12,10 @@ import com.badlogic.gdx.utils.IntMap;
 import static bms.player.beatoraja.skin.SkinProperty.*;
 
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.function.BiFunction;
 
@@ -223,6 +226,34 @@ public abstract class MainState {
 
 	// ---- In-game menu skin switching (ESC -> 皮肤设置) ------------------------------------------------
 
+	/**
+	 * Pending unsaved skin edit for another stage ({@link SkinType} + {@link PlaySide}) to be merged
+	 * and persisted atomically alongside the active stage in a single
+	 * {@link #commitInGameMenuSkinPreview(SkinHeader, SkinConfig.Property, List)} call.
+	 */
+	public record PendingSkinStageCommit(
+			SkinType skinType,
+			PlaySide playSide,
+			String skinPath,
+			SkinConfig.Property properties) {
+		public PendingSkinStageCommit {
+			Objects.requireNonNull(skinType, "skinType");
+			playSide = playSide != null ? playSide : PlaySide.P1;
+			properties = deepCopyMenuSkinProperty(properties);
+		}
+	}
+
+	private record StageKey(SkinType type, PlaySide side) {
+	}
+
+	private record SkinConfigSnapshot(
+			SkinType type,
+			PlaySide side,
+			SkinConfig originalConfig,
+			String originalPath,
+			SkinConfig.Property originalPropsCopy) {
+	}
+
 	/** Skin type of this screen that the in-game menu may switch, or {@code null} if not supported. */
 	public SkinType getActiveSkinType() {
 		return null;
@@ -238,6 +269,25 @@ public abstract class MainState {
 		return getActiveSkinType() != null && getSkin() != null && !getSkin().isTextInputActive();
 	}
 
+	/**
+	 * Path of the skin currently displayed on this screen (prefers live {@code getSkin().header.getPath()}
+	 * so in-memory unsaved preview switches are reflected accurately before falling back to saved/default).
+	 */
+	public String getCurrentDisplayedMenuSkinPath() {
+		if (getSkin() != null && getSkin().header != null && getSkin().header.getPath() != null) {
+			return getSkin().header.getPath().toString();
+		}
+		final SkinType type = getActiveSkinType();
+		if (type == null) {
+			return null;
+		}
+		final PlaySide side = getActiveSkinPlaySide() != null ? getActiveSkinPlaySide() : PlaySide.P1;
+		final SkinConfig configured = (resource != null && resource.getPlayerConfig() != null)
+				? resource.getPlayerConfig().getSkinConfig(type, side)
+				: null;
+		return currentMenuSkinPath(configured, type);
+	}
+
 	/** Installed skins compatible with {@link #getActiveSkinType()} (native {@link SkinCatalog}). */
 	public List<SkinHeader> menuSkinChoices() {
 		if (!canSwitchSkinFromMenu() || resource == null || resource.getConfig() == null) {
@@ -245,6 +295,381 @@ public abstract class MainState {
 		}
 		return SkinCatalog.discover(resource.getConfig(), java.nio.file.Path.of(resource.getConfig().getSkinpath()),
 				getActiveSkinType());
+	}
+
+	/**
+	 * In-memory live skin preview requested by the skin edit drawer without mutating
+	 * {@link PlayerConfig} or writing {@code config_player.json}.
+	 *
+	 * <ul>
+	 *   <li>{@code target == null}: hot-reloads the currently displayed skin (including an unsaved
+	 *       preview skin) using {@code draft}.</li>
+	 *   <li>{@code target != null && draft == null}: switches preview to {@code target} using its
+	 *       saved/historical properties.</li>
+	 *   <li>{@code target != null && draft != null}: switches preview to {@code target} using explicit
+	 *       {@code draft} (supports atomic Reset across skin switches).</li>
+	 * </ul>
+	 */
+	public boolean previewInGameMenuSkinChange(SkinHeader target, SkinConfig.Property draft) {
+		final boolean replaced = previewInGameMenuSkinChange(target, draft,
+				(type, candidate) -> SkinLoader.loadLiveReload(this, type, candidate));
+		if (replaced) {
+			SkinLoader.ageLiveReloadCaches();
+		}
+		return replaced;
+	}
+
+	/** Test seam of {@link #previewInGameMenuSkinChange(SkinHeader, SkinConfig.Property)} with an injected loader. */
+	protected boolean previewInGameMenuSkinChange(SkinHeader target, SkinConfig.Property draft,
+			BiFunction<SkinType, SkinConfig, Skin> loader) {
+		setLastMenuSkinPersistFailed(false);
+		setLastMenuSkinTimingMs(0L, 0L, 0L);
+		if (loader == null || !canSwitchSkinFromMenu() || resource == null || resource.getPlayerConfig() == null) {
+			return false;
+		}
+		final SkinType type = getActiveSkinType();
+		final PlaySide side = getActiveSkinPlaySide() != null ? getActiveSkinPlaySide() : PlaySide.P1;
+		final PlayerConfig profile = resource.getPlayerConfig();
+		final SkinConfig configured = profile.getSkinConfig(type, side);
+		if (target != null && (!SkinCatalog.supports(target, type) || target.getPath() == null)) {
+			return false;
+		}
+		final String displayedPath = getCurrentDisplayedMenuSkinPath();
+		final String path = target == null ? displayedPath : target.getPath().toString();
+		if (path == null || path.isBlank()) {
+			return false;
+		}
+		final boolean switchingFromDisplayed = displayedPath == null || !SkinCatalog.samePath(path, displayedPath);
+		final SkinConfig.Property properties = resolvePreviewMenuSkinProperties(profile, side, configured, path, draft);
+		final SkinConfig candidateConfig = new SkinConfig(path);
+		candidateConfig.setProperties(properties);
+		Skin loaded;
+		final long loadStartNs = System.nanoTime();
+		try {
+			loaded = loader.apply(type, candidateConfig);
+		} catch (RuntimeException | LinkageError failure) {
+			lastMenuSkinLoadMs = Math.max(0L, (System.nanoTime() - loadStartNs) / 1_000_000L);
+			java.util.logging.Logger.getGlobal().log(java.util.logging.Level.WARNING, "In-game menu skin preview load failed: " + path, failure);
+			return false;
+		}
+		lastMenuSkinLoadMs = Math.max(0L, (System.nanoTime() - loadStartNs) / 1_000_000L);
+		if (loaded == null || !acceptsMenuSkin(loaded) || (switchingFromDisplayed && !SkinCatalog.supports(loaded.header, type))) {
+			if (loaded != null) disposeMenuCandidate(loaded);
+			java.util.logging.Logger.getGlobal().warning("In-game menu skin preview could not load: " + path);
+			return false;
+		}
+		final long replaceStartNs = System.nanoTime();
+		final boolean replaced = tryReplaceSkin(loaded);
+		lastMenuSkinReplaceMs = Math.max(0L, (System.nanoTime() - replaceStartNs) / 1_000_000L);
+		return replaced;
+	}
+
+	/**
+	 * Persists the currently active previewed skin &amp; properties to {@link PlayerConfig} and disk
+	 * without redundantly reloading the live skin.
+	 */
+	public boolean commitInGameMenuSkinPreview(SkinHeader activeHeader, SkinConfig.Property committedProps) {
+		return commitInGameMenuSkinPreview(activeHeader, committedProps, List.of());
+	}
+
+	/**
+	 * Atomically merges and persists both the active stage preview (when {@code activeHeader != null}
+	 * or {@code committedProps != null}) and any pending edits from other stages ({@code otherStageCommits})
+	 * into {@link PlayerConfig} with a single disk write and zero redundant skin reload.
+	 *
+	 * <p>Calling {@code commitInGameMenuSkinPreview(null, null, others)} commits ONLY {@code others}
+	 * without touching or overwriting the active stage's untouched config.
+	 *
+	 * <p>If disk persistence fails, all modified {@link SkinConfig} entries and skin histories in
+	 * {@link PlayerConfig} are rolled back atomically in memory while keeping the live preview skin
+	 * rendered on screen so the user can retry.
+	 */
+	public boolean commitInGameMenuSkinPreview(
+			SkinHeader activeHeader,
+			SkinConfig.Property committedProps,
+			List<PendingSkinStageCommit> otherStageCommits) {
+		setLastMenuSkinPersistFailed(false);
+		setLastMenuSkinTimingMs(0L, 0L, 0L);
+		if (resource == null || resource.getPlayerConfig() == null) {
+			return false;
+		}
+		final PlayerConfig profile = resource.getPlayerConfig();
+		final boolean commitActive = activeHeader != null || committedProps != null;
+		final SkinType activeType = commitActive ? getActiveSkinType() : null;
+		final PlaySide activeSide = getActiveSkinPlaySide() != null ? getActiveSkinPlaySide() : PlaySide.P1;
+		String activePath = null;
+		if (commitActive) {
+			if (activeType == null) {
+				return false;
+			}
+			if (activeHeader != null && (!SkinCatalog.supports(activeHeader, activeType) || activeHeader.getPath() == null)) {
+				return false;
+			}
+			activePath = activeHeader != null ? activeHeader.getPath().toString() : getCurrentDisplayedMenuSkinPath();
+			if (activePath == null || activePath.isBlank()) {
+				return false;
+			}
+		}
+
+		final Map<StageKey, PendingSkinStageCommit> validatedOthers = new LinkedHashMap<>();
+		if (otherStageCommits != null) {
+			for (PendingSkinStageCommit entry : otherStageCommits) {
+				if (entry == null || entry.skinPath() == null || entry.skinPath().isBlank()) {
+					return false;
+				}
+				final StageKey key = new StageKey(entry.skinType(), entry.playSide());
+				if (commitActive && key.type() == activeType && key.side() == activeSide) {
+					continue;
+				}
+				validatedOthers.put(key, entry);
+			}
+		}
+		if (!commitActive && validatedOthers.isEmpty()) {
+			return false;
+		}
+
+		// Snapshot all touched (SkinType, PlaySide) SkinConfigs and PlaySide histories before mutating PlayerConfig.
+		final Map<StageKey, SkinConfigSnapshot> configSnapshots = new LinkedHashMap<>();
+		final Map<PlaySide, SkinConfig[]> historySnapshots = new LinkedHashMap<>();
+		for (PendingSkinStageCommit entry : validatedOthers.values()) {
+			snapshotStageForCommit(profile, entry.skinType(), entry.playSide(), configSnapshots, historySnapshots);
+		}
+		if (commitActive) {
+			snapshotStageForCommit(profile, activeType, activeSide, configSnapshots, historySnapshots);
+		}
+
+		// Apply pending commits in memory (zero skin reload).
+		for (PendingSkinStageCommit entry : validatedOthers.values()) {
+			final SkinConfig configured = profile.getSkinConfig(entry.skinType(), entry.playSide());
+			final String currentPath = configured != null && configured.getPath() != null && !configured.getPath().isBlank()
+					? configured.getPath() : null;
+			final boolean switching = currentPath == null || !SkinCatalog.samePath(entry.skinPath(), currentPath);
+			final SkinConfig.Property saved = configured != null ? configured.getProperties() : null;
+			storeMenuSkinSelection(profile, entry.skinType(), entry.playSide(), configured, entry.skinPath(),
+					switching, saved, deepCopyMenuSkinProperty(entry.properties()));
+		}
+
+		boolean activeSwitching = false;
+		SkinConfig.Property storedActiveProps = null;
+		if (commitActive) {
+			final SkinConfig configured = profile.getSkinConfig(activeType, activeSide);
+			final String currentPath = configured != null && configured.getPath() != null && !configured.getPath().isBlank()
+					? configured.getPath() : null;
+			activeSwitching = currentPath == null || !SkinCatalog.samePath(activePath, currentPath);
+			final SkinConfig.Property saved = configured != null ? configured.getProperties() : null;
+			final SkinConfig.Property propsToStore = committedProps != null
+					? deepCopyMenuSkinProperty(committedProps)
+					: resolvePreviewMenuSkinProperties(profile, activeSide, configured, activePath, null);
+			storedActiveProps = storeMenuSkinSelection(profile, activeType, activeSide, configured, activePath,
+					activeSwitching, saved, propsToStore);
+		}
+
+		// Single atomic disk persist; on failure roll back ALL in-memory PlayerConfig mutations.
+		final boolean persisted;
+		final long persistStartNs = System.nanoTime();
+		try {
+			persisted = persistMenuSkinProfile(profile);
+		} catch (RuntimeException | Error failure) {
+			lastMenuSkinPersistMs = Math.max(0L, (System.nanoTime() - persistStartNs) / 1_000_000L);
+			restoreMenuSkinCommitSnapshot(profile, configSnapshots, historySnapshots);
+			setLastMenuSkinPersistFailed(true);
+			throw failure;
+		}
+		lastMenuSkinPersistMs = Math.max(0L, (System.nanoTime() - persistStartNs) / 1_000_000L);
+		if (!persisted) {
+			restoreMenuSkinCommitSnapshot(profile, configSnapshots, historySnapshots);
+			setLastMenuSkinPersistFailed(true);
+			return false;
+		}
+		setLastMenuSkinPersistFailed(false);
+		if (commitActive) {
+			onMenuSkinPreviewCommitted(activeType, activeSide, activeSwitching, storedActiveProps);
+		}
+		return true;
+	}
+
+	/**
+	 * Persistence seam for {@link #commitInGameMenuSkinPreview(SkinHeader, SkinConfig.Property, List)}.
+	 * Subclasses (e.g. {@code BMSPlayer} isolation policy) or tests may override.
+	 */
+	protected boolean persistMenuSkinProfile(PlayerConfig profile) {
+		if (resource == null || resource.getConfig() == null
+				|| bms.player.beatoraja.preview.PreviewGuard.blocks("player config write")) {
+			return true;
+		}
+		return PlayerConfig.writeWithResult(resource.getConfig().getPlayerpath(), profile);
+	}
+
+	/**
+	 * Post-commit hook invoked only after {@link #persistMenuSkinProfile(PlayerConfig)} succeeds
+	 * and the active stage was committed.
+	 */
+	protected void onMenuSkinPreviewCommitted(
+			SkinType type, PlaySide side, boolean switching, SkinConfig.Property storedProps) {
+	}
+
+	private static void snapshotStageForCommit(
+			PlayerConfig profile,
+			SkinType type,
+			PlaySide side,
+			Map<StageKey, SkinConfigSnapshot> configSnapshots,
+			Map<PlaySide, SkinConfig[]> historySnapshots) {
+		final StageKey key = new StageKey(type, side);
+		if (!configSnapshots.containsKey(key)) {
+			final SkinConfig orig = profile.getSkinConfig(type, side);
+			final String origPath = orig != null ? orig.getPath() : null;
+			final SkinConfig.Property origProps = (orig != null && orig.getProperties() != null)
+					? deepCopyMenuSkinProperty(orig.getProperties()) : null;
+			configSnapshots.put(key, new SkinConfigSnapshot(type, side, orig, origPath, origProps));
+		}
+		if (!historySnapshots.containsKey(side)) {
+			final SkinConfig[] hist = profile.getSkinHistory(side);
+			historySnapshots.put(side, hist != null ? hist.clone() : null);
+		}
+	}
+
+	private static void restoreMenuSkinCommitSnapshot(
+			PlayerConfig profile,
+			Map<StageKey, SkinConfigSnapshot> configSnapshots,
+			Map<PlaySide, SkinConfig[]> historySnapshots) {
+		for (SkinConfigSnapshot snap : configSnapshots.values()) {
+			final SkinConfig orig = snap.originalConfig();
+			if (orig != null) {
+				orig.setPath(snap.originalPath());
+				if (snap.originalPropsCopy() != null) {
+					if (orig.getProperties() != null) {
+						copyPropertyInto(orig.getProperties(), snap.originalPropsCopy());
+					} else {
+						orig.setProperties(deepCopyMenuSkinProperty(snap.originalPropsCopy()));
+					}
+				} else {
+					orig.setProperties(null);
+				}
+			}
+			profile.setSkinConfig(snap.type(), snap.side(), orig);
+		}
+		for (Map.Entry<PlaySide, SkinConfig[]> entry : historySnapshots.entrySet()) {
+			profile.setSkinHistory(entry.getKey(), entry.getValue());
+		}
+	}
+
+	protected static SkinConfig.Property resolvePreviewMenuSkinProperties(
+			PlayerConfig profile, PlaySide side, SkinConfig configured, String path, SkinConfig.Property draft) {
+		if (draft != null) {
+			return deepCopyMenuSkinProperty(draft);
+		}
+		if (configured != null && configured.getPath() != null && SkinCatalog.samePath(path, configured.getPath())
+				&& configured.getProperties() != null) {
+			return deepCopyMenuSkinProperty(configured.getProperties().candidateFor(null));
+		}
+		final SkinConfig.Property settings = historicalMenuSkinProperties(profile, side, path);
+		return deepCopyMenuSkinProperty(settings.candidateFor(settings.getPendingSelection()));
+	}
+
+	protected static SkinConfig.Property deepCopyMenuSkinProperty(SkinConfig.Property source) {
+		final SkinConfig.Property copy = new SkinConfig.Property();
+		if (source == null) {
+			return copy;
+		}
+		final SkinConfig.Option[] srcOpts = source.getOption();
+		if (srcOpts != null) {
+			final SkinConfig.Option[] opts = new SkinConfig.Option[srcOpts.length];
+			for (int i = 0; i < srcOpts.length; i++) {
+				if (srcOpts[i] != null) {
+					final SkinConfig.Option o = new SkinConfig.Option();
+					o.name = srcOpts[i].name;
+					o.value = srcOpts[i].value;
+					opts[i] = o;
+				}
+			}
+			copy.setOption(opts);
+		}
+		final SkinConfig.FilePath[] srcFiles = source.getFile();
+		if (srcFiles != null) {
+			final SkinConfig.FilePath[] files = new SkinConfig.FilePath[srcFiles.length];
+			for (int i = 0; i < srcFiles.length; i++) {
+				if (srcFiles[i] != null) {
+					final SkinConfig.FilePath f = new SkinConfig.FilePath();
+					f.name = srcFiles[i].name;
+					f.path = srcFiles[i].path;
+					files[i] = f;
+				}
+			}
+			copy.setFile(files);
+		}
+		final SkinConfig.Offset[] srcOffsets = source.getOffset();
+		if (srcOffsets != null) {
+			final SkinConfig.Offset[] offsets = new SkinConfig.Offset[srcOffsets.length];
+			for (int i = 0; i < srcOffsets.length; i++) {
+				if (srcOffsets[i] != null) {
+					final SkinConfig.Offset off = new SkinConfig.Offset();
+					off.name = srcOffsets[i].name;
+					off.x = srcOffsets[i].x;
+					off.y = srcOffsets[i].y;
+					off.w = srcOffsets[i].w;
+					off.h = srcOffsets[i].h;
+					off.r = srcOffsets[i].r;
+					off.a = srcOffsets[i].a;
+					offsets[i] = off;
+				}
+			}
+			copy.setOffset(offsets);
+		}
+		final SkinConfig.NumberValue[] srcNums = source.getNumber();
+		if (srcNums != null) {
+			final SkinConfig.NumberValue[] nums = new SkinConfig.NumberValue[srcNums.length];
+			for (int i = 0; i < srcNums.length; i++) {
+				if (srcNums[i] != null) {
+					final SkinConfig.NumberValue n = new SkinConfig.NumberValue();
+					n.name = srcNums[i].name;
+					n.value = srcNums[i].value;
+					nums[i] = n;
+				}
+			}
+			copy.setNumber(nums);
+		}
+		copy.setNotesOffsetCenter(source.getNotesOffsetCenter());
+		copy.setNoteAdjustment(source.hasLegacyNoteAdjustment() ? source.getNoteAdjustment() : null);
+		final SkinConfig.Selection pending = source.getPendingSelection();
+		if (pending != null) {
+			final SkinConfig.Option[] pOpts = pending.options();
+			final SkinConfig.Option[] cOpts = pOpts != null ? new SkinConfig.Option[pOpts.length] : new SkinConfig.Option[0];
+			if (pOpts != null) {
+				for (int i = 0; i < pOpts.length; i++) {
+					if (pOpts[i] != null) {
+						final SkinConfig.Option o = new SkinConfig.Option();
+						o.name = pOpts[i].name;
+						o.value = pOpts[i].value;
+						cOpts[i] = o;
+					}
+				}
+			}
+			final SkinConfig.FilePath[] pFiles = pending.files();
+			final SkinConfig.FilePath[] cFiles = pFiles != null ? new SkinConfig.FilePath[pFiles.length] : new SkinConfig.FilePath[0];
+			if (pFiles != null) {
+				for (int i = 0; i < pFiles.length; i++) {
+					if (pFiles[i] != null) {
+						final SkinConfig.FilePath f = new SkinConfig.FilePath();
+						f.name = pFiles[i].name;
+						f.path = pFiles[i].path;
+						cFiles[i] = f;
+					}
+				}
+			}
+			copy.setPendingSelection(new SkinConfig.Selection(cOpts, cFiles));
+		}
+		return copy;
+	}
+
+	private static void copyPropertyInto(SkinConfig.Property target, SkinConfig.Property snapshot) {
+		final SkinConfig.Property fresh = deepCopyMenuSkinProperty(snapshot);
+		target.setOption(fresh.getOption());
+		target.setFile(fresh.getFile());
+		target.setOffset(fresh.getOffset());
+		target.setNumber(fresh.getNumber());
+		target.setNotesOffsetCenter(fresh.getNotesOffsetCenter());
+		target.setNoteAdjustment(fresh.hasLegacyNoteAdjustment() ? fresh.getNoteAdjustment() : null);
+		target.setPendingSelection(fresh.getPendingSelection());
 	}
 
 	/**

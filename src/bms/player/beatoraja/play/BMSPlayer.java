@@ -2015,6 +2015,130 @@ public class BMSPlayer extends MainState {
 	}
 
 	@Override
+	public boolean previewInGameMenuSkinChange(SkinHeader target, SkinConfig.Property draft) {
+		final boolean replaced = previewInGameMenuSkinChange(target, draft,
+				(type, candidate) -> SkinLoader.loadLiveReload(this, type, candidate));
+		if (replaced) {
+			SkinLoader.ageLiveReloadCaches();
+		}
+		return replaced;
+	}
+
+	@Override
+	protected boolean previewInGameMenuSkinChange(
+			SkinHeader target, SkinConfig.Property draft, BiFunction<SkinType, SkinConfig, Skin> loader) {
+		setLastMenuSkinPersistFailed(false);
+		setLastMenuSkinTimingMs(0L, 0L, 0L);
+		if (preparingSkinPreview || !canSwitchSkinFromMenu() || loader == null) {
+			return false;
+		}
+		preparingSkinPreview = true;
+		try {
+			return previewPlaySkinFromMenu(target, draft, loader);
+		} finally {
+			preparingSkinPreview = false;
+		}
+	}
+
+	private boolean previewPlaySkinFromMenu(
+			SkinHeader target, SkinConfig.Property draft, BiFunction<SkinType, SkinConfig, Skin> loader) {
+		final PlaySkin previous = (PlaySkin) getSkin();
+		final SkinType type = getSkinType();
+		if (type == null) {
+			return false;
+		}
+		final PlayerConfig profile = resource.getPlayerConfig();
+		final PlaySide side = resource.getPlaySide();
+		final SkinConfig configured = profile.getSkinConfig(type, side);
+		if (target != null && (!SkinCatalog.supports(target, type) || target.getPath() == null)) {
+			return false;
+		}
+		final String displayedPath = getCurrentDisplayedMenuSkinPath();
+		final String path = target != null ? target.getPath().toString() : displayedPath;
+		if (path == null || path.isBlank()) {
+			return false;
+		}
+		final boolean switchingFromDisplayed = displayedPath == null || !SkinCatalog.samePath(path, displayedPath);
+		final SkinConfig.Property candidateProps = resolvePreviewMenuSkinProperties(profile, side, configured, path, draft);
+		final SkinConfig candidateConfig = new SkinConfig(path);
+		candidateConfig.setProperties(candidateProps);
+		final long loadStartNs = System.nanoTime();
+		final Skin loaded;
+		try {
+			loaded = loader.apply(type, candidateConfig);
+		} catch (RuntimeException | LinkageError failure) {
+			final long loadMs = Math.max(0L, (System.nanoTime() - loadStartNs) / 1_000_000L);
+			setLastMenuSkinTimingMs(loadMs, 0L, 0L);
+			Logger.getGlobal().log(java.util.logging.Level.WARNING, "In-game menu play skin preview load failed: " + path, failure);
+			return false;
+		}
+		final long loadMs = Math.max(0L, (System.nanoTime() - loadStartNs) / 1_000_000L);
+		if (!(loaded instanceof PlaySkin candidate) || (switchingFromDisplayed && !SkinCatalog.supports(candidate.header, type))) {
+			setLastMenuSkinTimingMs(loadMs, 0L, 0L);
+			disposeMenuCandidate(loaded);
+			Logger.getGlobal().warning("In-game menu play skin preview could not load: " + path);
+			return false;
+		}
+		final RhythmTimerProcessor nextRhythm;
+		try {
+			final int[] expansion = candidate.getNoteExpansionRate();
+			nextRhythm = new RhythmTimerProcessor(model, expansion[0] != 100 || expansion[1] != 100);
+		} catch (RuntimeException failure) {
+			setLastMenuSkinTimingMs(loadMs, 0L, 0L);
+			disposeMenuCandidate(candidate);
+			Logger.getGlobal().log(java.util.logging.Level.WARNING, "In-game menu play skin preview rhythm preparation failed", failure);
+			return false;
+		}
+		final long replaceStartNs = System.nanoTime();
+		final boolean replaced = tryReplaceSkin(candidate);
+		final long replaceMs = Math.max(0L, (System.nanoTime() - replaceStartNs) / 1_000_000L);
+		if (!replaced) {
+			setLastMenuSkinTimingMs(loadMs, replaceMs, 0L);
+			return false;
+		}
+
+		rhythm = nextRhythm;
+		if (isBattlePlay() && laneProperty != null && previous.isFlipSide() != candidate.isFlipSide()) {
+			laneProperty.swapPlayerSides();
+		}
+		// Keep a detached property copy on the preview PlaySkin so PlayerConfig remains 100% untouched.
+		candidate.setEditableNoteProperties(deepCopyMenuSkinProperty(candidateProps));
+		setLastMenuSkinTimingMs(loadMs, replaceMs, 0L);
+		return true;
+	}
+
+	@Override
+	protected boolean persistMenuSkinProfile(PlayerConfig profile) {
+		if (getModPlayIsolationPolicy().isolatesConfigWriteback()) {
+			return true;
+		}
+		return super.persistMenuSkinProfile(profile);
+	}
+
+	@Override
+	protected void onMenuSkinPreviewCommitted(
+			SkinType type, PlaySide side, boolean switching, SkinConfig.Property storedProps) {
+		final boolean shouldFlushPlayDiffs = switching
+				&& restoredHSReplayConfig == null
+				&& resource != null
+				&& resource.getPlayMode() != null
+				&& (resource.getPlayMode().mode == BMSPlayerMode.Mode.PLAY
+					|| resource.getPlayMode().mode == BMSPlayerMode.Mode.PRACTICE);
+		if (shouldFlushPlayDiffs) {
+			saveConfig(0);
+		}
+		if (getSkin() instanceof PlaySkin candidate && storedProps != null) {
+			candidate.setEditableNoteProperties(storedProps);
+		}
+		if (resource != null && resource.getPlayerConfig() != null && type != null) {
+			activeSkinKey = SettingsResolver.skinPathFor(resource.getPlayerConfig(), type, side);
+		}
+		if (switching && restoredHSReplayConfig == null) {
+			refreshAllLivePlaySettingsFromMenu();
+		}
+	}
+
+	@Override
 	public boolean applyInGameMenuSkinChange(SkinHeader target, SkinConfig.Property draft) {
 		final boolean replaced = applyInGameMenuSkinChange(target, draft,
 				(type, candidate) -> SkinLoader.loadLiveReload(this, type, candidate));
@@ -2211,6 +2335,7 @@ public class BMSPlayer extends MainState {
 
     public LaneRenderer getLanerender(int player) {
         if (player == 1 && battleLaneRenderer != null) return battleLaneRenderer;
+        if (players == null || players.length == 0) return null;
         final int index = player >= 0 && player < players.length ? player : 0;
         return players[index] != null ? players[index].lanerender : null;
     }
@@ -2308,7 +2433,8 @@ public class BMSPlayer extends MainState {
 
 	/** The play screen accepts number-row controls before the chart clock starts. */
 	public boolean acceptsPlayHotkeys() {
-		return state == STATE_PRELOAD || state == STATE_READY || state == STATE_PLAY;
+		return (state == STATE_PRELOAD || state == STATE_READY || state == STATE_PLAY)
+				&& (main == null || !main.isPersistentSkinDrawerNumericEditingActive());
 	}
 
 	public boolean executePlayHotkey(PlayHotkeyAction action) {

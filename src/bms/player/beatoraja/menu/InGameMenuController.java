@@ -491,7 +491,7 @@ public final class InGameMenuController {
 			syncInitialMode();
 			clearStatus();
 		} else {
-			if (skinSettingsController.hasUnsavedOffsetEdits()) {
+			if (!main.isPersistentSkinDrawerActive() && skinSettingsController.hasUnsavedOffsetEdits()) {
 				skinSettingsController.cancel();
 			}
 			if (currentView == View.KEY_CONFIG || keyConfigMenuController.isCapturingAny()
@@ -504,7 +504,8 @@ public final class InGameMenuController {
 	}
 
 	private void onSubLayerPopped(String popped) {
-		if (SUBLAYER_SKIN_SETTINGS.equals(popped) && skinSettingsController.hasUnsavedOffsetEdits()) {
+		if (SUBLAYER_SKIN_SETTINGS.equals(popped) && !main.isPersistentSkinDrawerActive()
+				&& skinSettingsController.hasUnsavedOffsetEdits()) {
 			skinSettingsController.cancel();
 		}
 		if (SUBLAYER_RANDOM_TRAINER.equals(popped)) {
@@ -568,7 +569,12 @@ public final class InGameMenuController {
 			return;
 		}
 		MenuI18n.syncActive(getEffectiveUiLanguage());
+		if (resolved == View.SKIN_SETTINGS && main.isPersistentSkinDrawerActive()) {
+			main.setPersistentSkinDrawerActive(true);
+			return;
+		}
 		if (currentView == View.SKIN_SETTINGS && resolved != View.SKIN_SETTINGS
+				&& !main.isPersistentSkinDrawerActive()
 				&& skinSettingsController.hasUnsavedOffsetEdits()) {
 			skinSettingsController.cancel();
 		}
@@ -621,6 +627,20 @@ public final class InGameMenuController {
 
 	public void openSkinSettings() {
 		openView(View.SKIN_SETTINGS);
+	}
+
+	/**
+	 * Enters the persistent cross-stage skin edit drawer mode from the real "皮肤设置" menu entry,
+	 * closing the ESC main menu so the player can navigate across stages while adjusting skins.
+	 */
+	public boolean enterPersistentSkinDrawer() {
+		final MainState current = main.getCurrentState();
+		if (current == null || !current.canSwitchSkinFromMenu()) {
+			setStatus(MenuI18n.t("menu.root.skinOpenFailed"), true);
+			return false;
+		}
+		main.setPersistentSkinDrawerActive(true);
+		return true;
 	}
 
 	public PlaySettingsPage getPlaySettingsPage() {
@@ -738,7 +758,8 @@ public final class InGameMenuController {
 		if (consumePendingBackInteraction()) {
 			return InGameMenuState.EscLayerResult.NONE;
 		}
-		if (currentView == View.SKIN_SETTINGS && skinSettingsController.hasUnsavedOffsetEdits()) {
+		if (currentView == View.SKIN_SETTINGS && !main.isPersistentSkinDrawerActive()
+				&& skinSettingsController.hasUnsavedOffsetEdits()) {
 			skinSettingsController.cancel();
 		}
 		final InGameMenuState state = main.getInGameMenuState();
@@ -758,7 +779,7 @@ public final class InGameMenuController {
 	}
 
 	public void closeMenu() {
-		if (skinSettingsController.hasUnsavedOffsetEdits()) {
+		if (!main.isPersistentSkinDrawerActive() && skinSettingsController.hasUnsavedOffsetEdits()) {
 			skinSettingsController.cancel();
 		}
 		if (currentView == View.KEY_CONFIG || keyConfigMenuController.isCapturingAny()
@@ -921,6 +942,9 @@ public final class InGameMenuController {
 				if (current == null || !current.canSwitchSkinFromMenu()) {
 					setStatus(MenuI18n.t("menu.root.skinOpenFailed"), true);
 					return false;
+				}
+				if (main.hasPersistentSkinDrawerHost()) {
+					return enterPersistentSkinDrawer();
 				}
 				openView(View.SKIN_SETTINGS);
 				return true;

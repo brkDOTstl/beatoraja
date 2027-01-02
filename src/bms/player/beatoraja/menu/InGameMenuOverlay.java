@@ -4,14 +4,18 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
+import java.util.function.BooleanSupplier;
 
 import com.badlogic.gdx.Gdx;
 import com.badlogic.gdx.Input;
+import com.badlogic.gdx.InputProcessor;
 import com.badlogic.gdx.graphics.Color;
 import com.badlogic.gdx.graphics.g2d.Batch;
 import com.badlogic.gdx.graphics.g2d.BitmapFont;
@@ -241,6 +245,7 @@ public final class InGameMenuOverlay implements Disposable {
 	private String pendingConfirmActionKey;
 	private StructuralKey lastStructuralKey;
 	private MainState lastBuiltScreen;
+	private MainState lastPersistentDrawerScreen;
 	private int lastViewportWidth;
 	private int lastViewportHeight;
 	private float activeViewportScale = 1f;
@@ -277,6 +282,11 @@ public final class InGameMenuOverlay implements Disposable {
 		stage.addActor(centeredWrapper);
 		applyActiveTheme(controller.isLightMenuTheme());
 		skinSettingsPanel = new SkinSettingsPanel(controller.getSkinSettingsController(), theme, () -> {
+			if (main.isPersistentSkinDrawerActive()
+					&& (main.getInGameMenuState() == null || !main.getInGameMenuState().isOpen())) {
+				main.toggleInGameMenu();
+				return;
+			}
 			controller.handleBackAction();
 			rebuildIfNeeded(true);
 		}, this::closeSkinSettingsPanelAndMenu);
@@ -288,11 +298,15 @@ public final class InGameMenuOverlay implements Disposable {
 	}
 
 	private void closeSkinSettingsPanelAndMenu() {
-		if (skinSettingsPanel != null) {
+		if (main.isPersistentSkinDrawerActive()) {
+			main.setPersistentSkinDrawerActive(false);
+		} else if (skinSettingsPanel != null) {
 			skinSettingsPanel.onPanelClosed();
 			skinSettingsPanel.getRootActor().setVisible(false);
 		}
-		controller.closeMenu();
+		if (main.getInGameMenuState() != null && main.getInGameMenuState().isOpen()) {
+			controller.closeMenu();
+		}
 	}
 
 	private void applyActiveTheme(boolean light) {
@@ -652,7 +666,8 @@ public final class InGameMenuOverlay implements Disposable {
 		}
 		final int bbW = Gdx.graphics != null ? Gdx.graphics.getBackBufferWidth() : width;
 		final int bbH = Gdx.graphics != null ? Gdx.graphics.getBackBufferHeight() : height;
-		final boolean draggable = main.getInGameMenuState() != null && main.getInGameMenuState().isDraggablePanelActive();
+		final boolean draggable = (main.getInGameMenuState() != null && main.getInGameMenuState().isDraggablePanelActive())
+				|| main.isPersistentSkinDrawerVisibleOnCurrentState();
 		syncViewportAndTheme(width, height, bbW, bbH, draggable, !skinSettingsPanel.isCornerScaling());
 		final ScreenViewport viewport = (ScreenViewport) stage.getViewport();
 		skinSettingsPanel.clampToViewport(viewport.getWorldWidth(), viewport.getWorldHeight());
@@ -665,10 +680,12 @@ public final class InGameMenuOverlay implements Disposable {
 		}
 		final InGameMenuState menuState = main.getInGameMenuState();
 		if (menuState == null || !menuState.isOpen()) {
-			final Actor skinActor = skinSettingsPanel.getRootActor();
-			if (skinActor != null && skinActor.isVisible()) {
-				skinSettingsPanel.onPanelClosed();
-				skinActor.setVisible(false);
+			if (!main.isPersistentSkinDrawerActive()) {
+				final Actor skinActor = skinSettingsPanel.getRootActor();
+				if (skinActor != null && skinActor.isVisible()) {
+					skinSettingsPanel.onPanelClosed();
+					skinActor.setVisible(false);
+				}
 			}
 			return;
 		}
@@ -857,10 +874,12 @@ public final class InGameMenuOverlay implements Disposable {
 	private void rebuildIfNeeded(boolean force) {
 		final InGameMenuState menuState = main.getInGameMenuState();
 		if (menuState == null || !menuState.isOpen()) {
-			final Actor skinActor = skinSettingsPanel.getRootActor();
-			if (skinActor != null && skinActor.isVisible()) {
-				skinSettingsPanel.onPanelClosed();
-				skinActor.setVisible(false);
+			if (!main.isPersistentSkinDrawerActive()) {
+				final Actor skinActor = skinSettingsPanel.getRootActor();
+				if (skinActor != null && skinActor.isVisible()) {
+					skinSettingsPanel.onPanelClosed();
+					skinActor.setVisible(false);
+				}
 			}
 			return;
 		}
@@ -1026,12 +1045,423 @@ public final class InGameMenuOverlay implements Disposable {
 		}
 
 		if (skinActor != null && skinActor.isVisible()) {
-			skinSettingsPanel.onPanelClosed();
-			skinActor.setVisible(false);
+			if (main.isPersistentSkinDrawerActive()) {
+				skinSettingsPanel.closeDropdown();
+				skinActor.setVisible(false);
+			} else {
+				skinSettingsPanel.onPanelClosed();
+				skinActor.setVisible(false);
+			}
 		} else if (skinActor != null) {
 			skinActor.setVisible(false);
 		}
 		rebuildDualColumnShell(key, savedScrollY, focusChanged);
+	}
+
+	// ---- Persistent Cross-Stage Skin Edit Drawer Wiring ---------------------------------------
+
+	public void onPersistentSkinDrawerActivated(boolean alreadyActive) {
+		if (disposed) {
+			return;
+		}
+		MenuWidgets.cancelAllNumericEdits();
+		onNumericEditStateChanged(false);
+		MenuWidgets.resetSliderDrags();
+		MenuWidgets.resetKeyDrags();
+		centeredWrapper.setVisible(false);
+		MenuI18n.syncActive(controller.getEffectiveUiLanguage());
+		applyActiveTheme(controller.isLightMenuTheme());
+		if (Gdx.graphics != null && Gdx.graphics.getWidth() > 0 && Gdx.graphics.getHeight() > 0) {
+			syncViewportAndTheme(
+					Gdx.graphics.getWidth(),
+					Gdx.graphics.getHeight(),
+					Gdx.graphics.getBackBufferWidth(),
+					Gdx.graphics.getBackBufferHeight(),
+					true,
+					!skinSettingsPanel.isCornerScaling());
+		}
+		final MainState current = main.getCurrentState();
+		lastPersistentDrawerScreen = current;
+		final Actor skinActor = skinSettingsPanel.getRootActor();
+		if (current == null || !current.canSwitchSkinFromMenu()) {
+			if (skinActor != null) {
+				skinActor.setVisible(false);
+			}
+			return;
+		}
+		controller.getSkinSettingsController().refresh();
+		if (skinActor != null) {
+			skinActor.setVisible(true);
+			skinActor.toFront();
+		}
+		if (!alreadyActive) {
+			skinSettingsPanel.onPanelOpened();
+		} else {
+			skinSettingsPanel.expandDrawer();
+		}
+		skinSettingsPanel.rebuild();
+		skinSettingsPanel.clampToViewport(stage.getWidth(), stage.getHeight());
+	}
+
+	public void onPersistentSkinDrawerDeactivated() {
+		if (disposed) {
+			return;
+		}
+		MenuWidgets.cancelAllNumericEdits();
+		onNumericEditStateChanged(false);
+		lastPersistentDrawerScreen = null;
+		skinSettingsPanel.closeDropdown();
+		skinSettingsPanel.onPanelClosed();
+		final Actor skinActor = skinSettingsPanel.getRootActor();
+		if (skinActor != null) {
+			skinActor.setVisible(false);
+		}
+	}
+
+	public void onPersistentSkinStageChanged() {
+		if (disposed || !main.isPersistentSkinDrawerActive()) {
+			return;
+		}
+		MenuWidgets.cancelAllNumericEdits();
+		onNumericEditStateChanged(false);
+		skinSettingsPanel.closeDropdown();
+		final MainState current = main.getCurrentState();
+		lastPersistentDrawerScreen = current;
+		final Actor skinActor = skinSettingsPanel.getRootActor();
+		if (current == null || !current.canSwitchSkinFromMenu()) {
+			if (skinActor != null) {
+				skinActor.setVisible(false);
+			}
+			return;
+		}
+		MenuI18n.syncActive(controller.getEffectiveUiLanguage());
+		applyActiveTheme(controller.isLightMenuTheme());
+		controller.getSkinSettingsController().refresh();
+		if (main.getInGameMenuState() == null || !main.getInGameMenuState().isOpen()) {
+			centeredWrapper.setVisible(false);
+			if (skinActor != null) {
+				skinActor.setVisible(true);
+				skinActor.toFront();
+			}
+		}
+		skinSettingsPanel.rebuild();
+		skinSettingsPanel.clampToViewport(stage.getWidth(), stage.getHeight());
+	}
+
+	public void drawPersistentSkinDrawer() {
+		if (disposed || Gdx.graphics == null || !main.isPersistentSkinDrawerVisibleOnCurrentState()) {
+			return;
+		}
+		final int w = Gdx.graphics.getWidth();
+		final int h = Gdx.graphics.getHeight();
+		final int bbW = Gdx.graphics.getBackBufferWidth();
+		final int bbH = Gdx.graphics.getBackBufferHeight();
+		if (w <= 0 || h <= 0) {
+			return;
+		}
+		final float expectedScale = targetStageScale(w, h, true);
+		if (w != lastViewportWidth || h != lastViewportHeight
+				|| bbW != lastBackBufferWidth || bbH != lastBackBufferHeight
+				|| !lastDraggableViewportMode
+				|| (!skinSettingsPanel.isCornerScaling() && Math.abs(expectedScale - activeViewportScale) > 0.002f)) {
+			syncViewportAndTheme(w, h, bbW, bbH, true, !skinSettingsPanel.isCornerScaling());
+			final ScreenViewport viewport = (ScreenViewport) stage.getViewport();
+			skinSettingsPanel.clampToViewport(viewport.getWorldWidth(), viewport.getWorldHeight());
+		}
+		MenuI18n.syncActive(controller.getEffectiveUiLanguage());
+		applyActiveTheme(controller.isLightMenuTheme());
+		centeredWrapper.setVisible(false);
+		final MainState current = main.getCurrentState();
+		final Actor skinActor = skinSettingsPanel.getRootActor();
+		final boolean stageChanged = current != lastPersistentDrawerScreen;
+		if (stageChanged) {
+			onPersistentSkinStageChanged();
+		} else if (skinActor != null && !skinActor.isVisible()) {
+			skinActor.setVisible(true);
+			skinActor.toFront();
+			skinSettingsPanel.rebuild();
+			skinSettingsPanel.clampToViewport(stage.getWidth(), stage.getHeight());
+		}
+		stage.getViewport().apply();
+		stage.act(Math.min(Gdx.graphics.getDeltaTime(), 1f / 30f));
+		stage.draw();
+	}
+
+	public boolean isPersistentSkinDrawerHit(int screenX, int screenY) {
+		if (disposed || !main.isPersistentSkinDrawerVisibleOnCurrentState()) {
+			return false;
+		}
+		if (skinSettingsPanel.isDropdownOpen()) {
+			return true;
+		}
+		final Vector2 stageCoords = stage.screenToStageCoordinates(new Vector2(screenX, screenY));
+		final Actor hit = stage.hit(stageCoords.x, stageCoords.y, true);
+		return hit != null && hit != centeredWrapper && !hit.isDescendantOf(centeredWrapper);
+	}
+
+	public boolean isPersistentSkinDrawerExpanded() {
+		return skinSettingsPanel != null && skinSettingsPanel.isDrawerExpanded();
+	}
+
+	public boolean isPersistentSkinDrawerNumericEditing() {
+		return MenuWidgets.isAnyNumericEditing();
+	}
+
+	public boolean consumePersistentSkinDrawerEscape() {
+		if (disposed || !main.isPersistentSkinDrawerVisibleOnCurrentState()) {
+			return false;
+		}
+		if (skinSettingsPanel != null && skinSettingsPanel.isDropdownOpen()) {
+			return skinSettingsPanel.closeDropdown();
+		}
+		if (MenuWidgets.isAnyNumericEditing()) {
+			MenuWidgets.cancelAllNumericEdits();
+			onNumericEditStateChanged(false);
+			return true;
+		}
+		return false;
+	}
+
+	public InputProcessor createPersistentSkinDrawerInputFilter(
+			BMSPlayerInputProcessor input,
+			BooleanSupplier visibleSupplier,
+			BooleanSupplier livePlaySupplier,
+			BooleanSupplier replayOrAutoplaySupplier) {
+		return createPersistentSkinDrawerInputFilter(
+				input, visibleSupplier, livePlaySupplier, replayOrAutoplaySupplier, null);
+	}
+
+	public InputProcessor createPersistentSkinDrawerInputFilter(
+			BMSPlayerInputProcessor input,
+			BooleanSupplier visibleSupplier,
+			BooleanSupplier livePlaySupplier,
+			BooleanSupplier replayOrAutoplaySupplier,
+			Runnable onEscapeConsumed) {
+		return new PersistentSkinDrawerInputFilter(
+				stage,
+				input,
+				visibleSupplier,
+				this::isPersistentSkinDrawerHit,
+				skinSettingsPanel::isDropdownOpen,
+				MenuWidgets::isAnyNumericEditing,
+				() -> {
+					MenuWidgets.cancelAllNumericEdits();
+					onNumericEditStateChanged(false);
+				},
+				onEscapeConsumed,
+				livePlaySupplier,
+				replayOrAutoplaySupplier);
+	}
+
+	@FunctionalInterface
+	public interface ScreenHitTester {
+		boolean isHit(int screenX, int screenY);
+	}
+
+	/**
+	 * Non-blocking {@link InputProcessor} filter for the persistent cross-stage skin edit drawer.
+	 *
+	 * <p>NEVER calls {@code input.setOverlayInput(true)}. When collapsed, 100% of gameplay/select
+	 * keyboard, controller, mouse clicks outside the right-edge handle, scroll, and ESC pass straight
+	 * through. When expanded, only pointer/scroll events inside the drawer/handle/dropdown are
+	 * consumed, and keyboard events are consumed strictly for active numeric text editing (still
+	 * yielding active play lane keys in {@code STATE_PLAY} so LNs never drop) or closing an open
+	 * dropdown on ESC.
+	 */
+	public static final class PersistentSkinDrawerInputFilter implements InputProcessor {
+		private final InputProcessor drawerStage;
+		private final BMSPlayerInputProcessor input;
+		private final BooleanSupplier visibleSupplier;
+		private final ScreenHitTester hitTester;
+		private final BooleanSupplier dropdownOpenSupplier;
+		private final BooleanSupplier numericEditingSupplier;
+		private final Runnable onOutsideTouchDown;
+		private final Runnable onEscapeConsumed;
+		private final BooleanSupplier livePlaySupplier;
+		private final BooleanSupplier replayOrAutoplaySupplier;
+		private final Set<Integer> capturedPointers = new HashSet<>();
+		private int lastPointerX = Integer.MIN_VALUE;
+		private int lastPointerY = Integer.MIN_VALUE;
+		private boolean suppressNextKeyTyped;
+
+		public PersistentSkinDrawerInputFilter(
+				InputProcessor drawerStage,
+				BMSPlayerInputProcessor input,
+				BooleanSupplier visibleSupplier,
+				ScreenHitTester hitTester,
+				BooleanSupplier dropdownOpenSupplier,
+				BooleanSupplier numericEditingSupplier,
+				Runnable onOutsideTouchDown,
+				BooleanSupplier livePlaySupplier,
+				BooleanSupplier replayOrAutoplaySupplier) {
+			this(drawerStage, input, visibleSupplier, hitTester, dropdownOpenSupplier,
+					numericEditingSupplier, onOutsideTouchDown, null, livePlaySupplier, replayOrAutoplaySupplier);
+		}
+
+		public PersistentSkinDrawerInputFilter(
+				InputProcessor drawerStage,
+				BMSPlayerInputProcessor input,
+				BooleanSupplier visibleSupplier,
+				ScreenHitTester hitTester,
+				BooleanSupplier dropdownOpenSupplier,
+				BooleanSupplier numericEditingSupplier,
+				Runnable onOutsideTouchDown,
+				Runnable onEscapeConsumed,
+				BooleanSupplier livePlaySupplier,
+				BooleanSupplier replayOrAutoplaySupplier) {
+			this.drawerStage = Objects.requireNonNull(drawerStage, "drawerStage");
+			this.input = input;
+			this.visibleSupplier = Objects.requireNonNull(visibleSupplier, "visibleSupplier");
+			this.hitTester = Objects.requireNonNull(hitTester, "hitTester");
+			this.dropdownOpenSupplier = dropdownOpenSupplier != null ? dropdownOpenSupplier : () -> false;
+			this.numericEditingSupplier = numericEditingSupplier != null ? numericEditingSupplier : () -> false;
+			this.onOutsideTouchDown = onOutsideTouchDown;
+			this.onEscapeConsumed = onEscapeConsumed;
+			this.livePlaySupplier = livePlaySupplier != null ? livePlaySupplier : () -> false;
+			this.replayOrAutoplaySupplier = replayOrAutoplaySupplier != null ? replayOrAutoplaySupplier : () -> false;
+		}
+
+		private boolean isProtectedPlayKey(int keycode) {
+			return livePlaySupplier.getAsBoolean()
+					&& input != null
+					&& input.isActivePlayKey(keycode, replayOrAutoplaySupplier.getAsBoolean());
+		}
+
+		private void notifyEscapeConsumed() {
+			if (onEscapeConsumed != null) {
+				onEscapeConsumed.run();
+			} else if (input != null) {
+				input.consumeEscapeTapThisFrame();
+			}
+		}
+
+		@Override
+		public boolean keyDown(int keycode) {
+			if (!visibleSupplier.getAsBoolean()) {
+				suppressNextKeyTyped = false;
+				return false;
+			}
+			if (keycode == Input.Keys.ESCAPE && dropdownOpenSupplier.getAsBoolean()) {
+				suppressNextKeyTyped = true;
+				drawerStage.keyDown(keycode);
+				notifyEscapeConsumed();
+				return true;
+			}
+			if (!numericEditingSupplier.getAsBoolean()) {
+				suppressNextKeyTyped = false;
+				return false;
+			}
+			if (isProtectedPlayKey(keycode)) {
+				suppressNextKeyTyped = true;
+				return false;
+			}
+			suppressNextKeyTyped = false;
+			final boolean handled = drawerStage.keyDown(keycode);
+			if (handled && keycode == Input.Keys.ESCAPE) {
+				notifyEscapeConsumed();
+			}
+			return handled;
+		}
+
+		@Override
+		public boolean keyUp(int keycode) {
+			if (!visibleSupplier.getAsBoolean() || !numericEditingSupplier.getAsBoolean()) {
+				return false;
+			}
+			if (isProtectedPlayKey(keycode)) {
+				return false;
+			}
+			return drawerStage.keyUp(keycode);
+		}
+
+		@Override
+		public boolean keyTyped(char character) {
+			if (!visibleSupplier.getAsBoolean() || suppressNextKeyTyped || !numericEditingSupplier.getAsBoolean()) {
+				return false;
+			}
+			return drawerStage.keyTyped(character);
+		}
+
+		@Override
+		public boolean touchDown(int screenX, int screenY, int pointer, int button) {
+			lastPointerX = screenX;
+			lastPointerY = screenY;
+			if (!visibleSupplier.getAsBoolean()) {
+				capturedPointers.remove(pointer);
+				return false;
+			}
+			if (!hitTester.isHit(screenX, screenY)) {
+				capturedPointers.remove(pointer);
+				if (numericEditingSupplier.getAsBoolean() && onOutsideTouchDown != null) {
+					onOutsideTouchDown.run();
+				}
+				return false;
+			}
+			capturedPointers.add(pointer);
+			drawerStage.touchDown(screenX, screenY, pointer, button);
+			return true;
+		}
+
+		@Override
+		public boolean touchUp(int screenX, int screenY, int pointer, int button) {
+			lastPointerX = screenX;
+			lastPointerY = screenY;
+			if (!capturedPointers.remove(pointer)) {
+				return false;
+			}
+			drawerStage.touchUp(screenX, screenY, pointer, button);
+			return true;
+		}
+
+		@Override
+		public boolean touchCancelled(int screenX, int screenY, int pointer, int button) {
+			if (!capturedPointers.remove(pointer)) {
+				return false;
+			}
+			drawerStage.touchCancelled(screenX, screenY, pointer, button);
+			return true;
+		}
+
+		@Override
+		public boolean touchDragged(int screenX, int screenY, int pointer) {
+			lastPointerX = screenX;
+			lastPointerY = screenY;
+			if (!capturedPointers.contains(pointer)) {
+				return false;
+			}
+			if (!visibleSupplier.getAsBoolean()) {
+				capturedPointers.remove(pointer);
+				return false;
+			}
+			drawerStage.touchDragged(screenX, screenY, pointer);
+			return true;
+		}
+
+		@Override
+		public boolean mouseMoved(int screenX, int screenY) {
+			lastPointerX = screenX;
+			lastPointerY = screenY;
+			if (visibleSupplier.getAsBoolean()) {
+				drawerStage.mouseMoved(screenX, screenY);
+			}
+			return false;
+		}
+
+		@Override
+		public boolean scrolled(float amountX, float amountY) {
+			if (!visibleSupplier.getAsBoolean()) {
+				return false;
+			}
+			final int px = lastPointerX != Integer.MIN_VALUE
+					? lastPointerX : (Gdx.input != null ? Gdx.input.getX() : -1);
+			final int py = lastPointerY != Integer.MIN_VALUE
+					? lastPointerY : (Gdx.input != null ? Gdx.input.getY() : -1);
+			if (px < 0 || py < 0 || !hitTester.isHit(px, py)) {
+				return false;
+			}
+			drawerStage.scrolled(amountX, amountY);
+			return true;
+		}
 	}
 
 	private void refreshInPlace(boolean scrollToFocus) {

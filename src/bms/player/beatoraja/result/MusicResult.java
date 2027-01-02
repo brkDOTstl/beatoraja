@@ -140,6 +140,22 @@ public class MusicResult extends AbstractResult {
 		});
 	}
 
+	@Override
+	protected boolean previewInGameMenuSkinChange(SkinHeader target, SkinConfig.Property draft,
+			BiFunction<SkinType, SkinConfig, Skin> loader) {
+		if (loader == null || !hasLocalOfflineRanking()) {
+			return super.previewInGameMenuSkinChange(target, draft, loader);
+		}
+		return super.previewInGameMenuSkinChange(target, draft, (type, candidateConfig) -> {
+			localRankingLoadGate = true;
+			try {
+				return loader.apply(type, candidateConfig);
+			} finally {
+				localRankingLoadGate = false;
+			}
+		});
+	}
+
 	public boolean hasLocalOfflineRanking() {
 		return localOfflineRanking != null
 				&& localOfflineRanking.isLocalOnly()

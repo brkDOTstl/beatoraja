@@ -40,6 +40,16 @@ public class MusicDecide extends MainState {
 		super(main, MainStateType.DECIDE, timer, resource);
 	}
 
+	@Override
+	public SkinType getActiveSkinType() {
+		return SkinType.DECIDE;
+	}
+
+	@Override
+	protected boolean acceptsMenuSkin(Skin candidate) {
+		return candidate instanceof MusicDecideSkin;
+	}
+
 	public void create() {
 		cancel = false;
 		

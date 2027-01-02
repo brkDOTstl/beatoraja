@@ -111,6 +111,7 @@ public final class InGameMenuWave2UiAndSkinSwitchTest {
 		testSection10LiveSkinSwitchOffsetsSameSkinOmittedRollbackAndCrossScreen();
 		testSection11PersistenceFailureVisibility();
 		testSection12RealEscExitsAdjustModeFirstAndFocusChangedAndCjkFonts();
+		LiveSkinHotSwapEngineTest.runAll();
 		System.out.println("InGameMenuWave2UiAndSkinSwitchTest PASSED (" + passedSections
 				+ "/12 sections: root actions & layout separation, 4-tier editor/scoped reset/live sync, "
 				+ "3 presets UI flow, PENDING_RESTART player switch & failure safety, modal controller nav, "

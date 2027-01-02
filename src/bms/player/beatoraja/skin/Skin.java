@@ -731,6 +731,17 @@ public class Skin {
 		this.option = option;
 	}
 
+	private Map<Integer, Integer> loadTimeOffsetAxes = Map.of();
+
+	/** Axes, in x/y/w/h/r/a bit order, read by this specific Lua skin during loading. */
+	public void setLoadTimeOffsetAxes(Map<Integer, Integer> axes) {
+		loadTimeOffsetAxes = Map.copyOf(axes);
+	}
+
+	public boolean readsOffsetAtLoad(int id, int axis) {
+		return axis >= 0 && axis < 6 && (loadTimeOffsetAxes.getOrDefault(id, 0) & (1 << axis)) != 0;
+	}
+
 	public IntMap<Offset> getOffset() {
 		return offset;
 	}

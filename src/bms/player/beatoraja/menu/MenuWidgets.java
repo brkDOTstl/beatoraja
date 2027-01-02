@@ -920,6 +920,10 @@ final class MenuWidgets {
 		private final TrackActor trackActor;
 		private final NumericInput valueInput;
 		private final Consumer<Float> onDragCommit;
+		private Consumer<Boolean> dragFinished;
+
+		void onDragFinished(Consumer<Boolean> listener) { dragFinished = listener; }
+		boolean isDragging() { return trackActor.dragging; }
 
 		private float value;
 		private float lastCommittedValue;
@@ -1107,6 +1111,12 @@ final class MenuWidgets {
 			return valueInput;
 		}
 
+		private Label.LabelStyle valueEmphasis;
+
+		void emphasizeValue() {
+			valueEmphasis = theme.emphasis;
+		}
+
 		void setValueInputName(String name) {
 			valueInput.setName(name);
 		}
@@ -1142,7 +1152,7 @@ final class MenuWidgets {
 			} else if (highlightValue) {
 				style = theme.accent;
 			} else {
-				style = theme.secondary;
+				style = valueEmphasis != null ? valueEmphasis : theme.secondary;
 			}
 			valueInput.updateDisplay(formattedText, disabled, style);
 		}
@@ -1216,10 +1226,11 @@ final class MenuWidgets {
 
 					@Override
 					public void touchUp(InputEvent event, float x, float y, int pointer, int button) {
-						if (dragging && !disabled && x > -10000f) {
-							commitFromLocalX(x, getWidth());
-						}
+						if (!dragging) return;
+						final boolean accept = !disabled && !event.isTouchFocusCancel() && x > -10000f;
+						if (accept) commitFromLocalX(x, getWidth());
 						endDrag();
+						if (dragFinished != null) dragFinished.accept(accept);
 					}
 				});
 			}

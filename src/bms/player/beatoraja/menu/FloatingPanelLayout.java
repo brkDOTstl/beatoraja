@@ -58,6 +58,13 @@ public final class FloatingPanelLayout {
 		private float width;
 		private float height;
 		private float scale = DEFAULT_USER_SCALE;
+		private float dockedWidth;
+
+		public float getDockedWidth() { return dockedWidth; }
+
+		public void setDockedWidth(float value) {
+			dockedWidth = Float.isFinite(value) && value >= MIN_PANEL_WIDTH ? Math.min(value, MAX_PANEL_WIDTH) : 0f;
+		}
 		private boolean hasPosition;
 		private boolean hasSize;
 
@@ -154,6 +161,7 @@ public final class FloatingPanelLayout {
 				}
 			}
 			scale = clampUserScale(scale);
+			setDockedWidth(dockedWidth);
 		}
 
 		public void reset() {
@@ -161,6 +169,7 @@ public final class FloatingPanelLayout {
 			y = 0f;
 			width = 0f;
 			height = 0f;
+			dockedWidth = 0f;
 			scale = DEFAULT_USER_SCALE;
 			hasPosition = false;
 			hasSize = false;
@@ -175,6 +184,7 @@ public final class FloatingPanelLayout {
 			this.y = other.y;
 			this.width = other.width;
 			this.height = other.height;
+			this.dockedWidth = other.dockedWidth;
 			this.scale = other.scale;
 			this.hasPosition = other.hasPosition;
 			this.hasSize = other.hasSize;
@@ -199,11 +209,17 @@ public final class FloatingPanelLayout {
 
 		boolean isProtectedTarget(Actor target);
 
+		default boolean resizeFromLeftOnly() { return false; }
+
 		void onGestureStart(Handle handle);
 
 		void onEdgeResized(float newX, float newY, float newW, float newH, float worldW, float worldH);
 
 		void onLiveScaled(float newUserScale, float newEffScale, float newX, float newY, float newWorldW, float newWorldH);
+
+		default void onGestureCancelled(Handle handle, boolean scaleChanged) {
+			onGestureEnd(handle, scaleChanged);
+		}
 
 		void onGestureEnd(Handle handle, boolean scaleChanged);
 	}
@@ -344,7 +360,9 @@ public final class FloatingPanelLayout {
 				if (pointer != 0 || button != 0) {
 					return false;
 				}
-				final Handle handle = detectHandle(x, y, root.getWidth(), root.getHeight());
+				final Handle handle = host.resizeFromLeftOnly()
+						? (x >= 0f && x <= 12f ? Handle.LEFT : Handle.NONE)
+						: detectHandle(x, y, root.getWidth(), root.getHeight());
 				if (handle == Handle.NONE || host.isProtectedTarget(event.getTarget())) {
 					return false;
 				}
@@ -474,7 +492,8 @@ public final class FloatingPanelLayout {
 				final boolean changed = scaleChanged;
 				activeHandle = Handle.NONE;
 				scaleChanged = false;
-				host.onGestureEnd(finished, changed);
+				if (event.isTouchFocusCancel()) host.onGestureCancelled(finished, changed);
+				else host.onGestureEnd(finished, changed);
 				event.stop();
 			}
 		};

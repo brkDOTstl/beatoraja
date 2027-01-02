@@ -123,13 +123,19 @@ public class LuaSkinLoader extends JSONSkinLoader {
 			lua.exportSkinProperty(header, property, (String path) -> {
 				return getPath(p.getParent().toString() + "/" + path, filemap).getPath();
 			});
-			var exec = SkinLoadEvents.begin("lua-exec");
-			LuaValue value = lua.execFile(p);
-			SkinLoadEvents.end(exec, p.toString());
-			var convert = SkinLoadEvents.begin("lua-convert");
-			sk = fromLuaValue(JsonSkin.Skin.class, value);
-			SkinLoadEvents.end(convert, null);
-			skin = loadJsonSkin(header, sk, type, property, p);
+			lua.beginOffsetObservation();
+			try {
+				var exec = SkinLoadEvents.begin("lua-exec");
+				LuaValue value = lua.execFile(p);
+				SkinLoadEvents.end(exec, p.toString());
+				var convert = SkinLoadEvents.begin("lua-convert");
+				sk = fromLuaValue(JsonSkin.Skin.class, value);
+				SkinLoadEvents.end(convert, null);
+				skin = loadJsonSkin(header, sk, type, property, p);
+			} finally {
+				final var reads = lua.endOffsetObservation();
+				if (skin != null) skin.setLoadTimeOffsetAxes(reads);
+			}
 		} catch (Throwable e) {
 			e.printStackTrace();
 		}

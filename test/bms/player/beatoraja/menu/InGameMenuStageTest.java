@@ -350,6 +350,27 @@ public final class InGameMenuStageTest extends ApplicationAdapter {
 			check(layout.isHasPosition() && layout.isHasSize() && layout.getX() == 100f && layout.getScale() == 1.15f,
 					"opening the drawer must preserve saved legacy layout");
 			check(!overlay.isPersistentSkinDrawerHit(12, 12), "outside drawer remains gameplay");
+			final float startWidth = drawer.getWidth();
+			final Vector2 edgePoint = drawer.localToScreenCoordinates(new Vector2(4f, drawer.getHeight() * .5f));
+			final int edgeX = Math.round(edgePoint.x), edgeY = Math.round(edgePoint.y);
+			check(stage.touchDown(edgeX, edgeY, 0, 0), "drawer left grip captures press");
+			stage.touchDragged(edgeX - 45, edgeY, 0);
+			check(drawer.getWidth() > startWidth + 10f && layout.getDockedWidth() == 0f,
+					"drag updates width without writing layout");
+			stage.cancelTouchFocus();
+			check(Math.abs(startWidth - drawer.getWidth()) < 1f && layout.getDockedWidth() == 0f,
+					"cancelled drag restores width without saving");
+			check(stage.touchDown(edgeX, edgeY, 0, 0), "drawer accepts drag after cancellation");
+			stage.touchDragged(edgeX - 45, edgeY, 0);
+			stage.touchUp(edgeX - 45, edgeY, 0, 0);
+			overlay.drawPersistentSkinDrawer();
+			final float resized = drawer.getWidth();
+			check(resized > startWidth + 10f && Math.abs(layout.getDockedWidth() - resized) < 1f
+					&& Math.abs(stage.getWidth() - drawer.getX() - resized) < 1f
+					&& Math.abs(drawer.getHeight() - stage.getHeight()) < 1f && overlay.skinSettingsPanel().isDockedDrawer(),
+					"resize commits only the docked width and stays flush right");
+			check(layout.getWidth() == 320f && layout.getHeight() == 265f && layout.getX() == 100f
+					&& layout.getScale() == 1.15f, "docked width must not change old floating geometry");
 			check(skins.previewOffset(0, 0, 21), "in-place edit");
 			overlay.skinSettingsPanel().collapseDrawer();
 			overlay.skinSettingsPanel().actDrawer(.4f);
@@ -367,6 +388,7 @@ public final class InGameMenuStageTest extends ApplicationAdapter {
 			check(findVisibleByName("NAV_ROOT") != null, "discard returns to visible menu on next ESC");
 			check(controller.executeRootAction(InGameMenuController.RootActionId.SKIN_SETTINGS), "reopen drawer");
 			overlay.drawPersistentSkinDrawer();
+			check(Math.abs(drawer.getWidth() - resized) < 1f, "restore docked width on reopen");
 			skins.setUserPanelBounds(55f, 40f, 358f, 318f, stage.getWidth(), stage.getHeight());
 			overlay.skinSettingsPanel().rebuild();
 			overlay.drawPersistentSkinDrawer();

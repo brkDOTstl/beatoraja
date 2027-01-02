@@ -130,6 +130,11 @@ public final class SkinSettingsPanel {
 				// Crisp 1px left architectural hairline separating drawer from unobstructed playfield
 				batch.setColor(theme.cRule.r, theme.cRule.g, theme.cRule.b, alpha);
 				theme.solid.draw(batch, getX(), getY(), 1f, getHeight());
+				if (controller.isPersistent()) {
+					final Color grip = edgeResizingActive ? theme.cAccent : theme.cMuted;
+					batch.setColor(grip.r, grip.g, grip.b, alpha * (edgeResizingActive ? 1f : .6f));
+					theme.solid.draw(batch, getX() + 4f, getY() + getHeight() / 2 - 23f, 2f, 46f);
+				}
 				batch.setColor(Color.WHITE);
 			} else if (theme.resizeCornerGrip != null) {
 				batch.setColor(theme.cMuted.r, theme.cMuted.g, theme.cMuted.b, 0.72f * alpha);
@@ -260,6 +265,11 @@ public final class SkinSettingsPanel {
 			}
 
 			@Override
+			public boolean resizeFromLeftOnly() {
+				return controller.isPersistent() && isDockedDrawer();
+			}
+
+			@Override
 			public boolean isProtectedTarget(Actor target) {
 				return isDescendant(target, activeCloseButton)
 						|| isDescendant(target, activeResetLayoutButton)
@@ -280,6 +290,13 @@ public final class SkinSettingsPanel {
 
 			@Override
 			public void onEdgeResized(float newX, float newY, float newW, float newH, float worldW, float worldH) {
+				if (resizeFromLeftOnly()) {
+					controller.resizeDockedWidth(newW, worldW, worldH);
+					root.setBounds(controller.getPanelX(), 0f, controller.getPanelWidth(), worldH);
+					root.invalidateHierarchy();
+					root.validate();
+					return;
+				}
 				controller.setUserPanelBounds(newX, newY, newW, newH, worldW, worldH);
 				updateRootSurfaceBackground();
 				detachDrawerHandleOnly();
@@ -308,9 +325,25 @@ public final class SkinSettingsPanel {
 			}
 
 			@Override
+			public void onGestureCancelled(FloatingPanelLayout.Handle handle, boolean scaleChanged) {
+				if (handle != FloatingPanelLayout.Handle.LEFT || !resizeFromLeftOnly()) {
+					onGestureEnd(handle, scaleChanged);
+					return;
+				}
+				edgeResizingActive = false;
+				controller.cancelDockedWidth(resolveViewportWidth(), resolveViewportHeight());
+				root.setBounds(controller.getPanelX(), 0f, controller.getPanelWidth(), controller.getPanelHeight());
+			}
+
+			@Override
 			public void onGestureEnd(FloatingPanelLayout.Handle handle, boolean scaleChanged) {
 				cornerScalingActive = false;
 				edgeResizingActive = false;
+				if (handle == FloatingPanelLayout.Handle.LEFT && resizeFromLeftOnly()) {
+					controller.commitDockedWidth();
+					rebuild();
+					return;
+				}
 				controller.commitPanelLayout();
 				if (handle.isCorner() && scaleChanged) {
 					if (scaleCommittedListener != null) {
@@ -685,7 +718,8 @@ public final class SkinSettingsPanel {
 		if (theme == null) {
 			return;
 		}
-		root.setBackground(isDockedDrawer() ? theme.solid.tint(theme.cSurface) : theme.cardBg);
+		Color surface = theme.mode == MenuTheme.PaletteMode.DARK ? Color.valueOf("0D0D0FFA") : theme.cSurface;
+		root.setBackground(isDockedDrawer() ? theme.solid.tint(surface) : theme.cardBg);
 	}
 
 	private void syncDrawerPositionImmediate() {
@@ -973,13 +1007,15 @@ public final class SkinSettingsPanel {
 		updateRootSurfaceBackground();
 		contentFrame.clearChildren();
 		final boolean pinnedLayout = docked && controller.isPersistent() && controller.getPanelHeight() >= 400f;
-		if (pinnedLayout) contentFrame.pad(25f, 22f, 20f, 22f);
+		final boolean spacious = pinnedLayout && vpHNow >= 670f && !narrow;
+		final float inset = spacious ? Math.min(28f, controller.getPanelWidth() * .063f) : narrow ? 14f : 21f;
+		if (pinnedLayout) contentFrame.pad(spacious ? 36f : 18f, inset, spacious ? 29f : 16f, inset);
 		else contentFrame.pad(shortPanel ? 8f : 12f, narrow ? 10f : 14f, shortPanel ? 8f : 12f, narrow ? 10f : 14f);
 		contentFrame.defaults().growX().spaceBottom(shortPanel ? 4f : 8f);
 
 		// Keep drag, pin and window controls outside the scrollable rows.
 		final Table titleBar = new Table();
-		titleBar.pad(0f, 0f, shortPanel ? 4f : 8f, 0f);
+		titleBar.pad(0f, 0f, spacious ? 18f : shortPanel ? 4f : 8f, 0f);
 		titleBar.setTouchable(Touchable.enabled);
 
 		final Table headerLeft = new Table();
@@ -987,16 +1023,19 @@ public final class SkinSettingsPanel {
 		headerLeft.setTouchable(Touchable.disabled);
 
 		if (!shortPanel) {
-			final Label screenInfo = truncate(controller.getScreenLabel() + "  /  " + controller.getSideLabel(), theme.faint);
-			headerLeft.add(screenInfo).growX().minWidth(0f).left().spaceBottom(4f).row();
+			final Label screenInfo = truncate(controller.drawerContext(),
+					spacious ? new Label.LabelStyle(theme.smallBold, theme.cSoft) : theme.faint);
+			if (spacious) screenInfo.setFontScale(theme.smallBold.getData().scaleX * 1.1f);
+			headerLeft.add(screenInfo).growX().minWidth(0f).left().spaceBottom(spacious ? 8f : 4f).row();
 		}
-		headerLeft.add(truncate(MenuI18n.t("skin.live.title"), narrow ? theme.emphasis : theme.title))
-				.minWidth(0f).growX().left();
+		final Label heading = truncate(MenuI18n.t("skin.live.title"), narrow ? theme.emphasis : theme.title);
+		if (spacious) heading.setFontScale(theme.headline.getData().scaleX * 1.3f);
+		headerLeft.add(heading).minWidth(0f).growX().left();
 
 		final TextButton pinBtn = iconActionButton(
 				Symbol.PIN,
-				drawerPinned ? theme.primarySmall : theme.miniIconBtn,
-				drawerPinned ? theme.cOnAccent : theme.cSoft,
+				drawerPinned ? squareAction(theme.miniIconBtn, theme.cHover, theme.cText) : theme.miniIconBtn,
+				drawerPinned ? theme.cText : theme.cSoft,
 				() -> setDrawerPinned(!drawerPinned));
 		pinBtn.setName("SKIN_DRAWER_PIN");
 
@@ -1057,8 +1096,9 @@ public final class SkinSettingsPanel {
 
 		titleBar.add(headerLeft).growX().minWidth(0f).left().spaceRight(6f);
 		if (docked) {
-			titleBar.add(pinBtn).size(26f, 26f).top().right().spaceRight(4f);
-			titleBar.add(collapseBtn).size(26f, 26f).top().right().spaceRight(4f);
+			final float size = spacious ? 41f : 26f;
+			titleBar.add(pinBtn).size(size).right().spaceRight(4f);
+			titleBar.add(collapseBtn).size(size).right();
 		}
 		if (!pinnedLayout) titleBar.add(resetLayoutBtn).size(26f, 26f).top().right();
 		if (!docked) titleBar.add(closeButton).size(26f, 26f).top().right().spaceLeft(4f);
@@ -1153,7 +1193,7 @@ public final class SkinSettingsPanel {
 		body.top().left().pad(0f, 0f, 0f, 6f);
 		body.defaults().growX().spaceBottom(0f);
 		addChoice(pinnedLayout ? toolbar : body, MenuI18n.t("skin.ui.currentSkin"), "SKIN_SELECT_DROPDOWN",
-				controller.getSelectedSkinName(), controller.getAvailableSkinNames(), controller.getSelectedSkinIndex(),
+				controller.drawerSkinName(), controller.getAvailableSkinNames(), controller.getSelectedSkinIndex(),
 				index -> {
 					if (controller.previewSkin(index)) {
 						page = null;
@@ -1171,7 +1211,7 @@ public final class SkinSettingsPanel {
 		activeScrollPane = scroll;
 
 		// Keep reset and save reachable even in a detached 280 x 220 panel.
-		addHairline(contentFrame, shortPanel ? 2f : 8f, shortPanel ? 2f : 8f);
+		addHairline(contentFrame, shortPanel ? 2f : 8f, spacious ? 17f : shortPanel ? 2f : 8f);
 		final Table footer = new Table();
 		liveStatus = truncate("", theme.faint);
 		liveStatus.setName("SKIN_LIVE_STATUS");
@@ -1196,6 +1236,12 @@ public final class SkinSettingsPanel {
 			rebuild();
 		});
 		revertBtn.setName("SKIN_REVERT");
+		if (pinnedLayout) {
+			var resetStyle = squareAction(theme.quiet, Color.CLEAR, theme.cText);
+			resetStyle.up = theme.sharpBordered(Color.CLEAR, theme.cRule);
+			resetStyle.font = narrow ? theme.small : theme.body;
+			revertBtn.setStyle(resetStyle);
+		}
 		final TextButton applyBtn = button(MenuI18n.t("skin.live.save"), theme.primarySmall, () -> {
 			closeDropdown();
 			cancelTransition();
@@ -1203,10 +1249,15 @@ public final class SkinSettingsPanel {
 			else rebuild();
 		});
 		applyBtn.setName("SKIN_APPLY");
-		final float btnH = shortPanel ? 26f : pinnedLayout ? 39f : 35f;
+		if (pinnedLayout) {
+			var saveStyle = squareAction(theme.primarySmall, theme.cAccent, theme.cOnAccent);
+			saveStyle.font = narrow ? theme.smallBold : theme.bodyBold;
+			applyBtn.setStyle(saveStyle);
+		}
+		final float btnH = shortPanel ? 26f : spacious ? 44f : 35f;
 		actions.add(revertBtn).height(btnH).width(pinnedLayout ? controller.getPanelWidth() * .322f : narrow ? 76f : 104f).spaceRight(10f);
 		actions.add(applyBtn).height(btnH).growX();
-		footer.add(actions).colspan(2).growX().padTop(shortPanel ? 3f : pinnedLayout ? 18f : 10f);
+		footer.add(actions).colspan(2).growX().padTop(shortPanel ? 3f : spacious ? 27f : 10f);
 		contentFrame.add(footer).growX().spaceBottom(0f);
 
 		// Short skins and the switch preview do not need a full-height empty panel in detached mode;
@@ -1244,8 +1295,22 @@ public final class SkinSettingsPanel {
 		}
 	}
 
+	private TextButton.TextButtonStyle squareAction(TextButton.TextButtonStyle template, Color fill, Color ink) {
+		var style = new TextButton.TextButtonStyle(template);
+		style.up = theme.solid.tint(fill);
+		style.over = theme.solid.tint(new Color(fill).lerp(ink, .12f));
+		style.down = theme.solid.tint(new Color(fill).lerp(ink, .22f));
+		style.fontColor = style.overFontColor = style.downFontColor = ink;
+		return style;
+	}
+
+	private float rowHeight() {
+		return controller.isPersistent() && isDockedDrawer()
+				? Math.max(40f, Math.min(72f, controller.getPanelHeight() * .058f - 1f)) : 40f;
+	}
+
 	private enum Page {
-		OPTIONS("skin.live.options"), FILES("skin.live.files"), OFFSETS("skin.live.offsets");
+		OPTIONS("skin.live.options"), FILES("skin.live.files"), OFFSETS("skin.live.offsets"), GENERAL("skin.live.general");
 
 		final String key;
 
@@ -1264,10 +1329,10 @@ public final class SkinSettingsPanel {
 			liveStatus.setStyle(theme.error);
 			liveStatus.setText(controller.getStatusMessage());
 		} else {
-			liveStatus.setStyle(theme.faint);
+			liveStatus.setStyle(new Label.LabelStyle(theme.small, theme.cSoft));
 			final String mode = MenuI18n.t(drawerPinned ? "skin.ui.pinned" : "skin.live.auto");
 			final String state = MenuI18n.t(controller.hasPendingChanges() ? "skin.live.dirty" : "skin.live.now");
-			liveStatus.setText(mode + "  /  " + state);
+			liveStatus.setText(mode + " · " + state);
 		}
 	}
 
@@ -1297,11 +1362,18 @@ public final class SkinSettingsPanel {
 		selector.getLabelCell().minWidth(0f);
 		selector.pad(4f, 7f, 4f, 6f);
 		final Table groupInfo = new Table();
-		groupInfo.add(new Label(MenuI18n.t("skin.group.title"), theme.faint)).left();
+		groupInfo.add(new Label(String.format(java.util.Locale.ROOT, "%02d", groupIndex + 1),
+				new Label.LabelStyle(theme.smallBold, theme.cDanger))).padRight(10f);
+		groupInfo.add(new Label(MenuI18n.t("skin.group.title"), theme.secondary)).left();
 		groupInfo.add(new Image(theme.hairlineBg)).growX().height(1f).padLeft(9f).padRight(9f);
 		groupInfo.add(new Label((groupIndex+1) + " / " + groups.size(), theme.faint)).right();
-		toolbar.add(groupInfo).growX().padTop(11f).padBottom(3f).row();
-		row.add(selector).growX().minWidth(0f).minHeight(37f);
+		if (controller.isPersistent() && isDockedDrawer()) {
+			final TextButton resetWidth = button(MenuI18n.t("skin.live.defaultWidth"), theme.link, this::resetWidth);
+			resetWidth.setName("SKIN_WIDTH_RESET");
+			groupInfo.add(resetWidth).padLeft(10f).height(27f);
+		}
+		toolbar.add(groupInfo).growX().padTop(rowHeight() * .42f).padBottom(6f).row();
+		row.add(selector).growX().minWidth(0f).minHeight(rowHeight() * .92f);
 		if (groups.size() > 1) {
 			final TextButton back = iconActionButton(Symbol.BACK, theme.miniIconBtn, theme.cSoft,
 					() -> changeGroup(Math.floorMod(groupIndex - 1, groups.size())));
@@ -1313,6 +1385,11 @@ public final class SkinSettingsPanel {
 			row.add(next).size(28f);
 		}
 		toolbar.add(row).growX().padBottom(8f).row();
+	}
+
+	private void resetWidth() {
+		controller.restoreDefaultWidth(resolveViewportWidth(), resolveViewportHeight());
+		rebuild();
 	}
 
 	private void buildPage(Table body, Table toolbar) {
@@ -1340,6 +1417,7 @@ public final class SkinSettingsPanel {
 		if (!options.isEmpty() || !numbers.isEmpty()) counts.put(Page.OPTIONS, options.size() + numbers.size());
 		if (!files.isEmpty()) counts.put(Page.FILES, files.size());
 		if (!offsets.isEmpty()) counts.put(Page.OFFSETS, offsets.size());
+		if (controller.isPersistent() && isDockedDrawer()) counts.put(Page.GENERAL, 0);
 		if (counts.isEmpty()) {
 			final Label empty = new Label(MenuI18n.t("skin.ui.noOptions"), theme.secondary);
 			empty.setWrap(true);
@@ -1348,14 +1426,15 @@ public final class SkinSettingsPanel {
 		}
 		if (!counts.containsKey(page)) page = counts.keySet().iterator().next();
 		final Table tabs = new Table();
-		tabs.left().padTop(8f);
+		final boolean roomy = controller.getPanelWidth() >= 370f && controller.getPanelHeight() >= 670f;
+		tabs.left().padTop(roomy ? 21f : 8f);
 		for (var entry : counts.entrySet()) {
 			final Page target = entry.getKey();
 			final boolean selected = target == page;
 			final var style = new TextButton.TextButtonStyle(theme.link);
-			style.font = selected ? theme.smallBold : theme.small;
-			style.fontColor = selected ? theme.cText : theme.cMuted;
-			final TextButton tab = button(MenuI18n.t(target.key) + " " + entry.getValue(), style, () -> {
+			style.font = roomy ? (selected ? theme.bodyBold : theme.body) : (selected ? theme.smallBold : theme.small);
+			style.fontColor = selected ? theme.cText : theme.cSoft;
+			final TextButton tab = button(MenuI18n.t(target.key) + (target == Page.GENERAL ? "" : " " + entry.getValue()), style, () -> {
 				if (target != page) {
 					page = target;
 					resetScroll = true;
@@ -1367,13 +1446,27 @@ public final class SkinSettingsPanel {
 			tab.getLabel().setEllipsis(true);
 			tab.getLabelCell().minWidth(0f);
 			final Table column = new Table();
-			column.add(tab).minWidth(0f).growX().height(30f).row();
+			column.add(tab).minWidth(0f).growX().height(roomy ? 44f : 30f).row();
 			if (selected) column.add(new Image(theme.solid.tint(theme.cText))).height(2f).growX();
 			else column.add().height(2f);
-			tabs.add(column).minWidth(0f).spaceRight(14f);
+			tabs.add(column).minWidth(0f).spaceRight(roomy ? 23f : 12f);
 		}
-		toolbar.add(tabs).growX().padBottom(toolbar == body ? 12f : 16f).row();
+		toolbar.add(tabs).growX().padBottom(roomy ? 34f : 10f).row();
+		final Table section = new Table();
+		section.add(new Label("01", new Label.LabelStyle(theme.smallBold, theme.cDanger))).padRight(11f);
+		section.add(new Label(MenuI18n.t(page == Page.GENERAL ? "skin.live.drawerWidth" : "skin.live.customize"),
+				new Label.LabelStyle(roomy ? theme.body : theme.small, theme.cSoft))).padRight(12f);
+		section.add(new Image(theme.hairlineBg)).growX().height(1f);
+		body.add(section).growX().padBottom(roomy ? 9f : 4f).row();
 		switch (page) {
+			case GENERAL -> {
+				final Label help = new Label(MenuI18n.t("skin.live.widthHelp"), theme.secondary);
+				help.setWrap(true);
+				body.add(help).growX().padTop(10f).padBottom(18f).row();
+				final TextButton reset = button(MenuI18n.t("skin.live.defaultWidth"), theme.quiet, this::resetWidth);
+				reset.setName("SKIN_WIDTH_RESET");
+				body.add(reset).growX().height(rowHeight()).row();
+			}
 			case OPTIONS -> {
 				for (int i = 0; i < options.size(); i++) addOption(body, i, options.get(i));
 				for (int i = 0; i < numbers.size(); i++) addNumber(body, i, numbers.get(i));
@@ -1399,7 +1492,7 @@ public final class SkinSettingsPanel {
 
 	private void addNumber(Table body, int i, SkinSettingsController.NumberRow number) {
 		addSlider(body, number.name(), "SKIN_NUMBER_" + i, number.value(), number.min(), number.max(),
-				number.min(), number.max(), value -> controller.previewNumber(i, value));
+				number.min(), number.max(), true, false, false, value -> controller.previewNumber(i, value));
 	}
 
 	private void addOffset(Table body, int index, SkinSettingsController.OffsetRow row, boolean first) {
@@ -1409,56 +1502,95 @@ public final class SkinSettingsPanel {
 		heading.add(label).minWidth(0f).growX().left().spaceRight(12f);
 		heading.add(new Image(theme.hairlineBg)).width(30f).height(1f);
 		body.add(heading).growX().padTop(first ? 2f : 16f).padBottom(4f).row();
+		final String required = controller.requiredCustomChoice(index);
+		if (required != null) {
+			final Label hint = new Label(MenuI18n.tf("skin.live.customOnly", required), theme.hint);
+			hint.setWrap(true);
+			body.add(hint).growX().minWidth(0f).padBottom(4f).row();
+		}
 		for (int axis = 0; axis < SkinSettingsController.AXIS_COUNT; axis++) {
 			if (!row.isAxisEnabled(axis)) continue;
 			final int current = axis;
 			final int limit = axis == SkinSettingsController.AXIS_A ? 255 : 360;
-			addSlider(body, MenuI18n.t(AXIS_KEYS[axis]), "SKIN_OFFSET_" + index + "_" + axis,
-					row.value(axis), -limit, limit, SkinSettingsController.OFFSET_MIN,
-					SkinSettingsController.OFFSET_MAX, value -> controller.previewOffset(index, current, value));
+			final boolean percent = controller.percentAxis(index, axis);
+			addSlider(body, percent ? MenuI18n.t("skin.live.percent") : MenuI18n.t(AXIS_KEYS[axis]),
+					"SKIN_OFFSET_" + index + "_" + axis, row.value(axis), percent ? 0 : -limit, percent ? 100 : limit,
+					percent ? 0 : SkinSettingsController.OFFSET_MIN, percent ? 100 : SkinSettingsController.OFFSET_MAX,
+					controller.reloadForOffset(index, axis), percent, required != null,
+					value -> controller.previewOffset(index, current, value));
 		}
 	}
 
 	private void addChoice(Table body, String name, String id, String current, List<String> items,
 			int selected, IntConsumer choose) {
 		final Table line = new Table();
-		final Label label = new Label(name, drawerTextStyle());
+		final boolean currentSkin = id.equals("SKIN_SELECT_DROPDOWN");
+		final Label label = new Label(name, currentSkin ? new Label.LabelStyle(theme.small, theme.cSoft) : rowStyle(name));
+		if (currentSkin && controller.getPanelWidth() >= 370f) label.setFontScale(theme.small.getData().scaleX * 1.13f);
 		label.setWrap(true);
-		line.add(label).width(Math.max(70f, (controller.getPanelWidth() - 56f) * .44f)).left().pad(7f, 0f, 7f, 0f);
+		line.add(label).width(Math.max(70f, (controller.getPanelWidth() - 56f) * (currentSkin ? .28f : .44f))).left().pad(7f, 0f, 7f, 0f);
 		final TextButton trigger = dropdownTriggerButton(id, current, false, items, selected, choose);
-		line.add(trigger).growX().minWidth(0f).minHeight(40f).spaceLeft(6f);
+		line.add(trigger).growX().minWidth(0f).minHeight(rowHeight() * (currentSkin ? 1.17f : 1f)).spaceLeft(8f);
 		body.add(line).growX().row();
 		addHairline(body, 0f, 0f);
 	}
 
 	private void addSlider(Table body, String name, String id, int initial, int min, int max,
-			int inputMin, int inputMax, java.util.function.IntPredicate preview) {
+			int inputMin, int inputMax, boolean onRelease, boolean percent, boolean disabled,
+			java.util.function.IntPredicate preview) {
 		final Table line = new Table();
 		line.add(truncate(name, smallTextStyle)).left().growX().minWidth(0f).spaceRight(6f);
 		// Updating just this row keeps Scene2D touch focus for the entire drag.
 		final class Binding {
 			int value = initial;
+			int pending = initial;
+
+			String formatted(int number) {
+				return percent ? Math.max(0, Math.min(100, number)) + "%" : Integer.toString(number);
+			}
+
 			final MenuWidgets.SmoothSlider slider = new MenuWidgets.SmoothSlider(
 					theme, min, max, 1f, initial, Integer.toString(initial), 58f, null, null, null, null,
 					this::commit, inputMin, inputMax, false, inputMin < 0, 1.0,
-					() -> Integer.toString(value), numericEditStateListener, id);
+					() -> Integer.toString(percent ? Math.max(0, Math.min(100, value)) : value), numericEditStateListener, id);
+
+			Binding() {
+				slider.updateState(value, formatted(value), disabled, false, false);
+				if (onRelease) slider.onDragFinished(accept -> {
+					if (accept) apply(pending);
+					else slider.updateState(value, formatted(value), disabled, false, false);
+				});
+			}
 
 			void commit(float next) {
-				final int requested = Math.round(next);
-				if (requested != value && preview.test(requested)) value = requested;
-				slider.updateState(value, Integer.toString(value), false, false, false);
+				pending = Math.round(next);
+				if (onRelease && slider.isDragging()) {
+					slider.updateState(pending, formatted(pending), false, false, false);
+					return;
+				}
+				apply(pending);
+			}
+
+			void apply(int requested) {
+				if (!disabled && requested != value && preview.test(requested)) value = requested;
+				pending = value;
+				slider.updateState(value, formatted(value), disabled, false, false);
 				updateLiveStatus();
 				refreshDrawerHandleState();
 			}
 		}
 		final MenuWidgets.SmoothSlider slider = new Binding().slider;
 		slider.setTrackName(id + "_TRACK");
-		line.add(slider).width(Math.max(155f, controller.getPanelWidth() * 0.56f)).height(36f).right();
+		line.add(slider).width(Math.max(155f, controller.getPanelWidth() * 0.56f)).height(Math.max(36f, rowHeight() * .88f)).right();
 		body.add(line).growX().row();
 		addHairline(body, 0f, 0f);
 	}
 
 	// ---- Clickable Scrollable Dropdown Popover -------------------------------------------------
+
+	private Label.LabelStyle rowStyle(String value) {
+		return controller.getPanelWidth() >= 370f ? new Label.LabelStyle(theme.rowFont(value), theme.cText) : smallTextStyle;
+	}
 
 	private Label.LabelStyle drawerTextStyle() {
 		return controller.getPanelWidth() >= 370f ? theme.normal : smallTextStyle;
@@ -1476,18 +1608,18 @@ public final class SkinSettingsPanel {
 				highlighted ? theme.focusAction : theme.link);
 		boolean large = controller.getPanelWidth() >= 370f;
 		final boolean title = "SKIN_GROUP_SELECT".equals(triggerName) || "SKIN_SELECT_DROPDOWN".equals(triggerName);
-		baseStyle.font = title ? (large ? theme.bodyBold : theme.smallBold) : drawerTextStyle().font;
+		baseStyle.font = title ? (large ? theme.bodyBold : theme.smallBold) : rowStyle(safeText).font;
 		baseStyle.fontColor = theme.cText;
 		final TextButton trigger = new TextButton(safeText, baseStyle);
 		trigger.setName(triggerName);
 		final Label lbl = trigger.getLabel();
 		lbl.setAlignment(Align.right);
 		lbl.setEllipsis(true);
-		final Image chevron = theme.icon(Symbol.CHEVRON_DOWN, highlighted ? theme.cText : theme.cSoft);
+		final Image chevron = theme.icon(Symbol.CHEVRON_DOWN, theme.cText);
 		trigger.clearChildren();
-		trigger.pad(2f, 8f, 2f, 6f);
+		trigger.pad(2f, 0f, 2f, 0f);
 		trigger.add(lbl).growX().minWidth(0f).left().spaceRight(4f);
-		trigger.add(chevron).size(12f, 12f).right();
+		trigger.add(chevron).size(large ? 18f : 14f).right();
 		trigger.addListener(new ChangeListener() {
 			@Override
 			public void changed(ChangeEvent event, Actor actor) {
@@ -1800,7 +1932,9 @@ public final class SkinSettingsPanel {
 		final TextButton btn = new TextButton("", style);
 		btn.clearChildren();
 		btn.center().pad(0f);
-		btn.add(theme.icon(symbol, iconTint)).size(14f, 14f);
+		boolean large = (symbol == Symbol.PIN || symbol == Symbol.DRAWER_COLLAPSE)
+				&& isDockedDrawer() && controller.getPanelHeight() >= 670f && controller.getPanelWidth() >= 340f;
+		btn.add(theme.icon(symbol, iconTint)).size(large ? 23f : 14f);
 		btn.addListener(new ChangeListener() {
 			@Override
 			public void changed(ChangeEvent event, Actor actor) {

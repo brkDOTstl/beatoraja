@@ -100,6 +100,12 @@ final class MenuTheme implements Disposable {
 
 	final BitmapFont body, headline, small;
 	final BitmapFont bodyBold, smallBold;
+	BitmapFont latin;
+
+	BitmapFont rowFont(String text) {
+		if (latin != null && text != null && text.chars().allMatch(c -> c >= 32 && c <= 126)) return latin;
+		return body;
+	}
 	final Label.LabelStyle title, normal, emphasis, secondary, faint, accent, hint, error;
 	final Label.LabelStyle teal, kicker, onAccentSmall, whiteKey, blackKey;
 	final TextButton.TextButtonStyle action, primary, primarySmall, quiet, danger, link, focusAction;
@@ -169,7 +175,7 @@ final class MenuTheme implements Disposable {
 
 	/** Creates a secondary theme sharing the primary theme's GPU atlases, scale, and fonts (never double-disposes). */
 	static MenuTheme withSharedAtlas(MenuTheme primary, PaletteMode mode) {
-		return new MenuTheme(
+		MenuTheme shared = new MenuTheme(
 				primary.body, primary.headline, primary.small,
 				primary.bodyBold, primary.smallBold,
 				mode != null ? mode : PaletteMode.DARK,
@@ -178,6 +184,8 @@ final class MenuTheme implements Disposable {
 				primary.uiAtlas,
 				primary.iconAtlas,
 				false);
+		shared.latin = primary.latin;
+		return shared;
 	}
 
 	static int computeAtlasScale(float rasterScale) {
@@ -412,8 +420,8 @@ final class MenuTheme implements Disposable {
 		focusedLeave = roundedButton(body, 5, dangerHover, dangerHover, dangerDown, cDanger, disabledFill, cDanger, cDanger, disabledInk);
 
 		// Inverted monochrome active navigation & segmented tabs (ZERO slanted cyan pills!)
-		navActive = solidRoundedButton(this.bodyBold, 5, cAccent, accentHover, accentDown, disabledFill, cOnAccent, disabledInk);
-		navActiveCompact = solidRoundedButton(this.smallBold, 5, cAccent, accentHover, accentDown, disabledFill, cOnAccent, disabledInk);
+		navActive = solidRoundedButton(this.bodyBold, 0, cAccent, accentHover, accentDown, disabledFill, cOnAccent, disabledInk);
+		navActiveCompact = solidRoundedButton(this.smallBold, 0, cAccent, accentHover, accentDown, disabledFill, cOnAccent, disabledInk);
 		tbModeActive = solidRoundedButton(this.smallBold, 5, cAccent, accentHover, accentDown, disabledFill, cOnAccent, disabledInk);
 		segmentedItemActive = solidRoundedButton(this.smallBold, 4, cAccent, accentHover, accentDown, disabledFill, cOnAccent, disabledInk);
 
@@ -744,7 +752,7 @@ final class MenuTheme implements Disposable {
 	}
 
 	Drawable round(int radius, Color color) {
-		if (uiAtlas == null) return solid.tint(color);
+		if (radius <= 0 || uiAtlas == null) return solid.tint(color);
 		final int clampedR = Math.max(3, Math.min(16, radius));
 		final int size = clampedR * 2 + 3;
 		final int split = clampedR + 1;
@@ -1579,17 +1587,12 @@ final class MenuTheme implements Disposable {
 				p.line(4.5f, 16.4f, 12f, 20f, 19.5f, 16.4f);
 				p.dot(19.5f, 4.2f);
 			}
-			case CHEVRON_DOWN -> p.line(6, 9, 12, 15, 18, 9);
+			case CHEVRON_DOWN -> p.line(5, 9, 12, 16, 19, 9);
 			case PIN -> {
-				p.line(8, 5, 16, 5);
-				p.line(10, 5, 9, 12, 6, 14, 18, 14, 15, 12, 14, 5);
-				p.line(12, 14, 12, 20);
+				p.line(13, 3, 21, 11, 19, 13, 18, 12, 13, 16, 13, 19, 5, 11, 8, 11, 12, 6, 11, 5, 13, 3);
+				p.line(9, 15, 3, 21);
 			}
-			case DRAWER_COLLAPSE -> {
-				p.line(18, 5, 18, 19);
-				p.line(5, 12, 14, 12);
-				p.line(10, 8, 14, 12, 10, 16);
-			}
+			case DRAWER_COLLAPSE -> p.line(8, 4, 16, 12, 8, 20);
 			case DRAWER_EXPAND -> {
 				p.line(18, 5, 18, 19);
 				p.line(14, 12, 5, 12);
@@ -1608,6 +1611,7 @@ final class MenuTheme implements Disposable {
 				iconAtlas.dispose();
 			}
 			if (uiAtlas != null || iconAtlas != null) {
+				if (latin != null) latin.dispose();
 				body.dispose();
 				headline.dispose();
 				small.dispose();

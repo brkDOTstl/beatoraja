@@ -125,6 +125,28 @@ final class CrispMenuFont {
 		return new PhysicalSnappedBitmapFont(delegate, clampedScale);
 	}
 
+	/** The web design uses a narrower face for Latin text. Keep explicit user fonts intact. */
+	static BitmapFont latin(String face, float scale) {
+		if (Gdx.files == null || (face != null && !face.isBlank()
+				&& !face.replace('\\', '/').endsWith("VL-Gothic-Regular.ttf"))) return null;
+		final String win = System.getenv("WINDIR");
+		if (win == null || win.isBlank()) return null;
+		final FileHandle file = Gdx.files.absolute(Path.of(win, "Fonts", "bahnschrift.ttf").toString());
+		if (!file.exists()) return null;
+		final var params = new FreeTypeFontGenerator.FreeTypeFontParameter();
+		params.size = Math.round(18f * scale);
+		params.hinting = FreeTypeFontGenerator.Hinting.AutoSlight;
+		params.renderCount = 1;
+		params.minFilter = Texture.TextureFilter.Linear;
+		params.magFilter = Texture.TextureFilter.Linear;
+		params.characters = FreeTypeFontGenerator.DEFAULT_CHARS + "\u2026";
+		BitmapFont font = loadFont(file, params, new String[0]);
+		if (font == null) return null;
+		font.getData().setScale(1f / scale);
+		font.setUseIntegerPositions(false);
+		return new PhysicalSnappedBitmapFont(font, scale);
+	}
+
 	/**
 	 * Snaps a logical vertex coordinate (with active Batch transform offset) so that
 	 * {@code (result + transformOffset) * snapScale} lands on an exact integer physical pixel.

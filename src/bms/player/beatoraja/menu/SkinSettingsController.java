@@ -379,6 +379,39 @@ public final class SkinSettingsController {
 	private boolean hasUserSize;
 	private PlayerConfig loadedLayoutProfile;
 	private boolean drawerSession;
+	private float preferredDockedWidth;
+
+	void resizeDockedWidth(float width, float viewportWidth, float viewportHeight) {
+		if (!isDockedDrawer() || !Float.isFinite(width)) return;
+		preferredDockedWidth = Math.max(MIN_DRAWER_WIDTH,
+				Math.min(width, Math.min(FloatingPanelLayout.MAX_PANEL_WIDTH, viewportWidth - 16f)));
+		applyViewportLayout(viewportWidth, viewportHeight, DEFAULT_PANEL_WIDTH, viewportHeight);
+	}
+
+	void cancelDockedWidth(float width, float height) {
+		preferredDockedWidth = loadedLayoutProfile == null ? 0f : loadedLayoutProfile.getSkinPanelLayout().getDockedWidth();
+		applyViewportLayout(width, height, DEFAULT_PANEL_WIDTH, height);
+	}
+
+	void restoreDefaultWidth(float width, float height) {
+		if (!isDockedDrawer()) return;
+		preferredDockedWidth = 0f;
+		applyViewportLayout(width, height, DEFAULT_PANEL_WIDTH, height);
+		commitDockedWidth();
+	}
+
+	void commitDockedWidth() {
+		final PlayerConfig profile = playerSupplier.get();
+		if (profile == null || profile != loadedLayoutProfile || !drawerSession || !isDockedDrawer()) return;
+		final var prefs = profile.getSkinPanelLayout();
+		final float previous = prefs.getDockedWidth();
+		if (previous == preferredDockedWidth) return;
+		prefs.setDockedWidth(preferredDockedWidth);
+		if (!persistProfileLayout(profile)) {
+			prefs.setDockedWidth(previous);
+			setStatus(MenuI18n.t("common.savePlayerFailed"), true);
+		}
+	}
 
 	/** The persistent menu owns a fresh right-edge drawer. Old floating window
 	 * preferences are left intact for the legacy panel and explicitly detached windows. */
@@ -394,6 +427,7 @@ public final class SkinSettingsController {
 	}
 
 	private void startDocked() {
+		preferredDockedWidth = loadedLayoutProfile == null ? 0f : loadedLayoutProfile.getSkinPanelLayout().getDockedWidth();
 		hasUserPosition = false;
 		hasUserSize = false;
 		panelScale = FloatingPanelLayout.DEFAULT_USER_SCALE;
@@ -405,7 +439,8 @@ public final class SkinSettingsController {
 		}
 		float pixels = com.badlogic.gdx.Gdx.graphics != null ? com.badlogic.gdx.Gdx.graphics.getBackBufferWidth() : worldWidth;
 		if (pixels <= 0f) pixels = worldWidth;
-		float ideal = Math.max(346f, Math.min(586f, pixels * .276f)) * worldWidth / pixels;
+		float ideal = preferredDockedWidth > 0 ? preferredDockedWidth
+				: Math.max(346f, Math.min(586f, pixels * .276f)) * worldWidth / pixels;
 		return Math.min(Math.max(FloatingPanelLayout.MIN_PANEL_WIDTH, worldWidth - 16f),
 				Math.max(MIN_DRAWER_WIDTH, Math.round(ideal)));
 	}
@@ -678,10 +713,56 @@ public final class SkinSettingsController {
 		return changePreview(candidate, draft);
 	}
 
+	private static final java.util.regex.Pattern PERCENT_RANGE = java.util.regex.Pattern.compile(
+			"[(（]\\s*0\\s*(?:[~～–-]\\s*100\\b|:\\s*[^0-9,()]+,\\s*100\\s*:)");
+
+	boolean percentAxis(int row, int axis) {
+		return axis == AXIS_A && row >= 0 && row < offsets.size()
+				&& offsets.get(row).definition.name != null
+				&& PERCENT_RANGE.matcher(offsets.get(row).definition.name).find();
+	}
+
+	private static final java.util.regex.Pattern CUSTOM_ONLY = java.util.regex.Pattern.compile(
+			"(?i)\\s+custom\\s*[(（][^()]*\\bcustom\\s+only\\b");
+
+	/** Only honor an explicit 'Custom only' hint with a matching choice from this skin. */
+	String requiredCustomChoice(int row) {
+		if (row < 0 || row >= offsets.size()) return null;
+		String label = offsets.get(row).definition.name;
+		if (label == null) return null;
+		var marker = CUSTOM_ONLY.matcher(label);
+		if (!marker.find()) return null;
+		final String target = label.substring(0, marker.start()).trim();
+		MutableOption result = null;
+		for (var option : options) {
+			if (option.name != null && (target.equals(option.name) || target.endsWith(" " + option.name))
+					&& option.labels.stream().anyMatch(s -> s.startsWith("Custom"))
+					&& (result == null || option.name.length() > result.name.length())) {
+				result = option;
+			}
+		}
+		return result == null || result.currentLabel().startsWith("Custom") ? null : result.name;
+	}
+
+	boolean reloadForOffset(int row, int axis) {
+		return boundSkin != null && row >= 0 && row < offsets.size()
+				&& boundSkin.readsOffsetAtLoad(offsets.get(row).definition.id, axis);
+	}
+
 	boolean previewOffset(int row, int axis, int value) {
 		if (!canEditPreview() || row < 0 || row >= offsets.size() || !offsets.get(row).isEnabled(axis)) return false;
 		final MutableOffset offset = offsets.get(row);
+		if (requiredCustomChoice(row) != null) return false;
+		if (percentAxis(row, axis)) value = Math.max(0, Math.min(100, value));
 		if (offset.values[axis] == value) return true;
+		if (reloadForOffset(row, axis)) {
+			final StageDraft draft = candidateDraft();
+			final int previous = offset.values[axis];
+			offset.values[axis] = Math.max(OFFSET_MIN, Math.min(OFFSET_MAX, value));
+			final Selection candidate = capture();
+			offset.values[axis] = previous;
+			return changePreview(candidate, draft);
+		}
 		final StageDraft draft = startDraft();
 		final boolean changed = stepOffset(row, axis, value - offset.values[axis]);
 		if (!draft.reloaded && !hasUnsavedOffsetEdits()) drafts.remove(boundSlot);
@@ -882,6 +963,15 @@ public final class SkinSettingsController {
 		return lastApplyTiming;
 	}
 
+	String drawerContext() {
+		String side = (activePlaySide == null ? PlaySide.P1 : activePlaySide).label();
+		if (boundState instanceof BMSPlayer && activeSkinType != null && activeSkinType.getMode() != null) {
+			return MenuI18n.t("skin.screen.play") + "    /    "
+					+ InGameMenuOverlay.modeLabel(activeSkinType.getMode()) + " · " + side;
+		}
+		return getScreenLabel() + "    /    " + side;
+	}
+
 	public String getScreenLabel() {
 		if (boundState instanceof BMSPlayer) {
 			return activeSkinType != null
@@ -912,6 +1002,17 @@ public final class SkinSettingsController {
 			return Path.of(activeSkinPath).getFileName().toString();
 		}
 		return MenuI18n.t("skin.currentFallback");
+	}
+
+	String drawerSkinName() {
+		final String name = getSelectedSkinName();
+		final SkinHeader shown = selectedSkinIndex >= 0 && selectedSkinIndex < availableSkins.size()
+				? availableSkins.get(selectedSkinIndex) : activeHeader;
+		if (shown != null && shown.getPath() != null && ("beatoraja default".equalsIgnoreCase(name)
+				|| "beatoraja default (lua)".equalsIgnoreCase(name))) {
+			return "Default / " + shown.getPath().getFileName();
+		}
+		return name;
 	}
 
 	public String getSelectedSkinName() {
@@ -1212,6 +1313,7 @@ public final class SkinSettingsController {
 	}
 
 	public void resetPanelLayout(float viewportWidth, float viewportHeight) {
+		preferredDockedWidth = 0f;
 		final float drawerW = defaultDrawerWidth(viewportWidth);
 		final float drawerH = defaultDrawerHeight(viewportHeight);
 		final float drawerX = defaultDrawerX(viewportWidth, drawerW);
@@ -1299,17 +1401,16 @@ public final class SkinSettingsController {
 		panelHeight = preferredPanelHeight;
 	}
 
-	private void persistProfileLayout(PlayerConfig profile) {
+	private boolean persistProfileLayout(PlayerConfig profile) {
 		if (profile == null || PreviewGuard.blocks("player config write")) {
-			return;
+			return false;
 		}
 		Config cfg = configSupplier != null ? configSupplier.get() : null;
 		if (cfg == null && boundState != null && boundState.resource != null) {
 			cfg = boundState.resource.getConfig();
 		}
-		if (cfg != null && cfg.getPlayerpath() != null) {
-			PlayerConfig.writeWithResult(cfg.getPlayerpath(), profile);
-		}
+		return cfg != null && cfg.getPlayerpath() != null
+				&& PlayerConfig.writeWithResult(cfg.getPlayerpath(), profile);
 	}
 
 	// ---- Internal Helpers ----------------------------------------------------------------------

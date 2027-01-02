@@ -185,6 +185,7 @@ public final class Phase7JOfflineRivalAndFloatingTest {
 
 			skinCtrl.setUserPanelBounds(1500f, 520f, 680f, 610f, w4k, h4k);
 			skinCtrl.setPanelScale(1.30f);
+			player.getSkinPanelLayout().setDockedWidth(461f);
 			skinCtrl.commitPanelLayout();
 
 			// Changing skin layout must NOT mutate hotkey layout
@@ -205,6 +206,8 @@ public final class Phase7JOfflineRivalAndFloatingTest {
 			checkFloatEq(1500f, skinPrefs.getX(), 0.01f, "reloaded skin X");
 			checkFloatEq(520f, skinPrefs.getY(), 0.01f, "reloaded skin Y");
 			checkFloatEq(680f, skinPrefs.getWidth(), 0.01f, "reloaded skin W");
+			checkFloatEq(461f, skinPrefs.getDockedWidth(), 0.01f, "docked width persists independently");
+			checkFloatEq(0f, hkPrefs.getDockedWidth(), 0.01f, "skin dock does not resize hotkeys");
 			checkFloatEq(610f, skinPrefs.getHeight(), 0.01f, "reloaded skin H");
 			checkFloatEq(1.30f, skinPrefs.getScale(), 0.001f, "reloaded skin scale");
 
@@ -275,6 +278,7 @@ public final class Phase7JOfflineRivalAndFloatingTest {
 			checkFloatEq(900f, skin2.getPanelHeight(), 0.01f, "skin reset H == viewportHeight");
 			checkFloatEq(1600f - expectedSkinW, skin2.getPanelX(), 0.01f, "skin reset X == right-edge docked X");
 			checkFloatEq(0f, skin2.getPanelY(), 0.01f, "skin reset Y == 0");
+			checkFloatEq(0f, reloaded.getSkinPanelLayout().getDockedWidth(), 0.01f, "reset clears docked width");
 			check(!reloaded.getSkinPanelLayout().isHasPosition() && !reloaded.getSkinPanelLayout().isHasSize(),
 					"skin reset clears persisted prefs");
 

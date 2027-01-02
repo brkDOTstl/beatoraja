@@ -1379,6 +1379,36 @@ public class SkinLuaAccessor implements com.badlogic.gdx.utils.Disposable {
 	 * @param property Property (スキン設定データ)
 	 * @param filePathGetter スキン設定を元にファイルパスを解決する関数
 	 */
+	// Track only axes evaluated while constructing a Lua skin. Those values can be
+	// baked into destinations and won't follow MainController's live offsets.
+	private java.util.Map<Integer, Integer> loadingOffsetAxes;
+
+	void beginOffsetObservation() {
+		loadingOffsetAxes = new java.util.HashMap<>();
+	}
+
+	java.util.Map<Integer, Integer> endOffsetObservation() {
+		final var observed = loadingOffsetAxes;
+		loadingOffsetAxes = null;
+		return observed;
+	}
+
+	private final class ConfigOffsetTable extends LuaTable {
+		private final int id;
+
+		ConfigOffsetTable(int id) { this.id = id; }
+
+		@Override public LuaValue rawget(LuaValue key) {
+			final LuaValue value = super.rawget(key);
+			if (loadingOffsetAxes != null && !value.isnil() && key.type() == LuaValue.TSTRING) {
+				final String field = key.tojstring();
+				final int axis = field.length() == 1 ? "xywhra".indexOf(field) : -1;
+				if (axis >= 0) loadingOffsetAxes.merge(id, 1 << axis, (a, b) -> a | b);
+			}
+			return value;
+		}
+	}
+
 	public void exportSkinProperty(SkinHeader header, SkinConfig.Property property, Function<String, String> filePathGetter) {
 		LuaTable table = new LuaTable();
 		exportSkinPropertyToTable(header, property, filePathGetter, table);
@@ -1424,7 +1454,7 @@ public class SkinLuaAccessor implements com.badlogic.gdx.utils.Disposable {
 				ofs = new SkinConfig.Offset();
 				ofs.name = offset.name;
 			}
-			LuaTable offsetTable = new LuaTable();
+			LuaTable offsetTable = new ConfigOffsetTable(offset.id);
 			offsetTable.set("x", ofs.x);
 			offsetTable.set("y", ofs.y);
 			offsetTable.set("w", ofs.w);

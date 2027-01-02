@@ -447,11 +447,13 @@ public final class InGameMenuOverlay implements Disposable {
 		// Recipe E (msyh.ttc + AutoSlight + gamma=1.0 + renderCount=1 + prewarm + physical-pixel snap)
 		// for body/small, paired with Recipe G (msyhbd.ttc) strictly for headings and emphasized buttons.
 		final BitmapFont body = CrispMenuFont.create(face, 16, fallbacks, effectiveScale, false);
-		final BitmapFont headline = CrispMenuFont.create(face, 22, fallbacks, Math.max(1.65f, effectiveScale), true);
+		final BitmapFont headline = CrispMenuFont.create(face, 22, fallbacks, Math.max(2.75f, effectiveScale), true);
 		final BitmapFont small = CrispMenuFont.create(face, 13, fallbacks, effectiveScale, false);
 		final BitmapFont bodyBold = CrispMenuFont.create(face, 16, fallbacks, effectiveScale, true);
 		final BitmapFont smallBold = CrispMenuFont.create(face, 13, fallbacks, effectiveScale, true);
-		return new MenuTheme(body, headline, small, bodyBold, smallBold, mode, effectiveScale);
+		final MenuTheme result = new MenuTheme(body, headline, small, bodyBold, smallBold, mode, effectiveScale);
+		result.latin = CrispMenuFont.latin(face, effectiveScale);
+		return result;
 	}
 
 	MenuTheme theme() {
@@ -1737,8 +1739,19 @@ public final class InGameMenuOverlay implements Disposable {
 	private Table brand(boolean compact) {
 		Table brand = new Table();
 		brand.left();
-		Label mark = new Label("///", theme.title);
-		brand.add(mark).padRight(compact ? 5f : 10f);
+		Actor mark = new Actor() {
+			@Override public void draw(Batch batch, float parentAlpha) {
+				Color ink = theme.cText;
+				batch.setColor(ink.r, ink.g, ink.b, ink.a * parentAlpha);
+				for (int i = 0; i < 3; i++) {
+					float x = getX() + getWidth() * (.09f + .27f * i);
+					batch.draw(theme.solid.getRegion(), x, getY(), 0f, 0f,
+							getWidth() * .15f, getHeight() * 1.04f, 1, 1, -20f);
+				}
+				batch.setColor(Color.WHITE);
+			}
+		};
+		brand.add(mark).size(compact ? 23f : 34f, compact ? 17f : 25f).padRight(compact ? 5f : 14f);
 		brand.add(truncate("beatoraja-e", compact ? theme.emphasis : theme.title)).growX().left().minWidth(0f);
 		return brand;
 	}
@@ -1852,13 +1865,13 @@ public final class InGameMenuOverlay implements Disposable {
 	private Table buildSidebar(StructuralKey key, float sidebarW, boolean compact, boolean shortScreen) {
 		final Table sidebar = new Table();
 		sidebar.top().left();
-		final float padY = shortScreen ? 6f : Math.min(38f, stage.getHeight() * .036f);
+		final float padY = shortScreen ? 6f : Math.min(44f, stage.getHeight() * .045f);
 		sidebar.pad(padY, 0f, padY * .48f, 0f);
 		final float innerW = sidebarW;
 
 		final Table navList = new Table();
 		navList.top().left();
-		final float btnH = shortScreen ? 24f : Math.max(29f, Math.min(48f, stage.getHeight() * .048f));
+		final float btnH = shortScreen ? 24f : Math.max(29f, Math.min(52f, stage.getHeight() * .055f));
 		final boolean compactNav = compact || shortScreen;
 
 		addSidebarNavItem(navList, innerW, btnH, compactNav, shortScreen,
@@ -1872,7 +1885,9 @@ public final class InGameMenuOverlay implements Disposable {
 		for (String category : order) {
 			if (!compact && "PLAYER_PROFILE".equals(category)) continue;
 			if (!shortScreen && ("KEY_CONFIG".equals(category) || "LIBRARY".equals(category))) {
-				navList.add(new Image(divider)).width(innerW - 24f).height(1f).padTop(6f).padBottom(6f).row();
+				final float gap = compact ? 6f : Math.min(14f, stage.getHeight() * .016f);
+				navList.add(new Image(divider)).width(innerW - (compact ? 24f : 34f)).height(1f)
+						.padTop(gap).padBottom(gap).row();
 			}
 			if ("KEY_CONFIG".equals(category)) {
 				final var sys = controller.getSystemSettingsController();
@@ -2061,15 +2076,26 @@ public final class InGameMenuOverlay implements Disposable {
 		text.setEllipsis(true);
 		final Image icon = theme.icon(symbol, theme.cSoft);
 		final Image rightDot = new Image(theme.circle);
-		rightDot.setColor(theme.cYellowDot);
+		rightDot.setColor(theme.cGold);
 		rightDot.setTouchable(Touchable.disabled);
 		rightDot.setVisible(false);
+		final float side = compact ? 5f : 7.5f;
+		final Image diamond = new Image(theme.solid);
+		diamond.setName(actorName + "_SELECTED");
+		diamond.setTouchable(Touchable.disabled);
+		diamond.setColor(theme.cOnAccent);
+		diamond.setOrigin(side / 2, side / 2);
+		diamond.setRotation(45f);
+		diamond.setVisible(false);
 
 		btn.clearChildren();
-		btn.pad(0f, compact ? 7f : 12f, 0f, compact ? 5f : 10f);
-		btn.add(icon).size(compact ? 14f : 16f).spaceRight(compact ? 5f : 8f);
+		final boolean roomyNav = !compact && width >= 214f;
+		btn.pad(0f, compact ? 6f : roomyNav ? 18f : 10f, 0f, compact ? 6f : roomyNav ? 22f : 10f);
+		btn.add(icon).size(compact ? 14f : roomyNav ? 20f : 16f).spaceRight(compact ? 4f : roomyNav ? 15f : 7f);
+		if (roomyNav) text.setFontScale(theme.body.getData().scaleX * 1.09f);
 		btn.add(text).growX().minWidth(0f).left();
 		btn.add(rightDot).size(compact ? 5f : 6f).padLeft(compact ? 2f : 4f);
+		btn.add(diamond).size(side).padLeft(roomyNav ? 8f : 3f);
 
 		navList.add(btn).width(width).height(height).spaceBottom(shortScreen ? 1f : (compact ? 2f : 3f)).row();
 
@@ -2078,22 +2104,17 @@ public final class InGameMenuOverlay implements Disposable {
 			final boolean isActive = mappedView != null && curView == mappedView;
 			final boolean isRootFocused = curView == InGameMenuController.View.ROOT
 					&& rootActionIdx >= 0 && controller.getFocusedIndex() == rootActionIdx;
-			final boolean hasAmber = shouldShowAmberDot(actionId);
+			rightDot.setVisible(shouldShowAmberDot(actionId));
+			diamond.setVisible(isActive && !isRootFocused);
 			if (isRootFocused) {
 				btn.setStyle(focusStyle);
 				icon.setColor(theme.cAccent);
-				rightDot.setVisible(hasAmber);
-				rightDot.setColor(theme.cGold);
 			} else if (isActive) {
 				btn.setStyle(activeStyle);
 				icon.setColor(theme.cOnAccent);
-				rightDot.setVisible(hasAmber);
-				rightDot.setColor(theme.cGold);
 			} else {
 				btn.setStyle(idleStyle);
 				icon.setColor(enabled ? theme.cSoft : theme.cMuted);
-				rightDot.setVisible(hasAmber);
-				rightDot.setColor(theme.cGold);
 			}
 		});
 	}
@@ -2177,7 +2198,7 @@ public final class InGameMenuOverlay implements Disposable {
 						|| key.view() == InGameMenuController.View.SYSTEM_SETTINGS);
 		final Table eyebrow = new Table();
 		eyebrow.left();
-		final Label subLbl = truncate("", theme.faint);
+		final Label subLbl = truncate("", root && !compact ? new Label.LabelStyle(theme.body, theme.cSoft) : theme.faint);
 		final Cell<Label> subLblCell = eyebrow.add(subLbl).left().minWidth(0f)
 				.maxWidth(compact ? 115f : (compactEyebrowMeta ? 0f : 220f))
 				.spaceRight(compactEyebrowMeta ? 0f : 8f);
@@ -2732,10 +2753,10 @@ public final class InGameMenuOverlay implements Disposable {
 						final float y = getY() + height * (.5f + envelope * (float)(
 								.31 * Math.sin(phase + 3.1) + .073 * Math.cos(phase * 2.9 + t + z * 3.4)));
 						final float dx = x - px, dy = y - py;
-						final float alpha = .035f + .17f * envelope * (.6f + .4f * z);
+						final float alpha = .015f + .24f * envelope * (.42f + .58f * z);
 						batch.setColor(ink.r, ink.g, ink.b, alpha * parentAlpha);
 						batch.draw(line, px, py, 0f, 0f, (float)Math.sqrt(dx*dx + dy*dy)+.38f,
-								.84f, 1f, 1f, (float)Math.toDegrees(Math.atan2(dy, dx)));
+								1.5f, 1f, 1f, (float)Math.toDegrees(Math.atan2(dy, dx)));
 						px = x;
 						py = y;
 					}
@@ -2753,7 +2774,7 @@ public final class InGameMenuOverlay implements Disposable {
 
 	private void addOverviewTitle(Table target, String order, String title, TextButton link, boolean compact) {
 		Table heading = new Table();
-		Label number = new Label(order, theme.kicker);
+		Label number = new Label(order, new Label.LabelStyle(theme.smallBold, Color.WHITE));
 		number.setColor(theme.mode == MenuTheme.PaletteMode.LIGHT ? theme.cAccent : theme.cDanger);
 		heading.add(number).padRight(8f);
 		heading.add(truncate(title, theme.emphasis)).growX().minWidth(0f).left();
@@ -2775,14 +2796,15 @@ public final class InGameMenuOverlay implements Disposable {
 		final boolean percent = key == PlaySettingKey.LANECOVER;
 		final Table row = new Table();
 		final Label name = truncate(initial.label(), compact ? theme.secondary : theme.normal);
-		row.add(name).left().minWidth(0f).growX().padRight(4f);
+		row.add(name).left().minWidth(0f).growX().padRight(4f).padLeft(compact ? 0f : 10f);
 		final var slider = new MenuWidgets.SmoothSlider(theme, spec[0], spec[1], spec[2], spec[0],
-				initial.formattedValue(), compact ? 58f : 72f, null, null, null, null,
+				initial.formattedValue(), compact ? 58f : 88f, null, null, null, null,
 				value -> commitPlaySettingNumber(key, value, spec[4]),
 				green ? InGameMenuController.GREEN_NUMBER_MIN : key.min(),
 				green ? InGameMenuController.GREEN_NUMBER_MAX : key.max(),
 				key.type() == PlaySettingKey.Type.FLOAT, key.min() < 0, percent ? 100.0 : 1.0,
 				() -> formatPlayRawValue(key, percent), this::onNumericEditStateChanged, "HOME_VALUE_" + key);
+		if (!compact) slider.emphasizeValue();
 		slider.setTrackName("HOME_SLIDER_" + key);
 		row.add(slider).width(Math.max(165f, width * .627f)).right();
 		parent.add(row).growX().height(compact ? 36f : Math.min(60f, stage.getHeight() * .066f)).row();
@@ -2801,10 +2823,10 @@ public final class InGameMenuOverlay implements Disposable {
 		final TextButton row = button("", theme.link, action, compact);
 		row.setName(id);
 		row.setDisabled(action == null);
-		final Label value = truncate("", theme.secondary);
+		final Label value = truncate("", compact ? theme.secondary : new Label.LabelStyle(theme.body, theme.cSoft));
 		value.setAlignment(Align.right);
 		row.clearChildren();
-		row.pad(0f, 4f, 0f, 6f);
+		row.pad(0f, compact ? 4f : 10f, 0f, compact ? 6f : 12f);
 		row.add(truncate(title, compact ? theme.secondary : theme.normal)).left().minWidth(0f).padRight(6f);
 		row.add(value).right().minWidth(0f).growX();
 		if (action != null) row.add(theme.icon(Symbol.NEXT, theme.cMuted)).size(11f).spaceLeft(8f);
@@ -2819,19 +2841,45 @@ public final class InGameMenuOverlay implements Disposable {
 		final Table hero = new Table();
 		final Table info = new Table();
 		info.left();
-		final Label section = truncate(controller.getScreenTitle(), theme.faint);
+		final Label section = truncate(controller.getScreenTitle(), new Label.LabelStyle(theme.smallBold, theme.cSoft));
 		final Label song = truncate(resolveCurrentTrackTitle(), theme.title);
 		song.setName("HOME_SONG");
-		song.setFontScale(theme.headline.getData().scaleX * (compact ? 1.15f : 1.68f));
-		final Label detail = truncate("", theme.secondary);
-		info.add(section).growX().minWidth(0f).left().padBottom(7f).row();
-		info.add(song).growX().minWidth(0f).left().padBottom(9f).row();
-		info.add(detail).growX().minWidth(0f).left().row();
-		hero.add(info).growX().minWidth(0f).left();
+		final Label difficulty = truncate("", new Label.LabelStyle(theme.bodyBold, theme.cDanger));
+		final Label detail = truncate("", new Label.LabelStyle(theme.smallBold, theme.cSoft));
+		final Table metadataRow = new Table();
+		metadataRow.add(difficulty).left();
+		metadataRow.add(detail).growX().minWidth(0f).left();
+		final Table caption = new Table();
+		for (int h : new int[]{5, 10, 14, 8}) {
+			caption.add(new Image(theme.solid.tint(theme.cDanger))).width(2f).height(h).spaceRight(2f);
+		}
+		caption.add(section).growX().minWidth(0f).left().padLeft(10f);
+		info.add(caption).growX().minWidth(0f).left().padBottom(compact ? 7f : 16f).row();
+		info.add(song).growX().minWidth(0f).left().padBottom(compact ? 9f : 23f).row();
+		info.add(metadataRow).growX().minWidth(0f).left().row();
 		final Actor wave = createWave();
 		wave.setTouchable(Touchable.disabled);
-		hero.add(wave).width(contentW * (compact ? .33f : .49f)).growY();
-		content.add(hero).height(shortScreen ? 92f : Math.min(226f, stage.getHeight() * .23f)).row();
+		final Table backdrop = new Table();
+		backdrop.right().add(wave).width(contentW * (compact ? .41f : .66f)).growY();
+		if (!shortScreen && !compact) {
+			final Actor ruler = new Actor() {
+				@Override public void draw(Batch batch, float parentAlpha) {
+					final Color ink = theme.cSoft;
+					batch.setColor(ink.r, ink.g, ink.b, .4f * parentAlpha);
+					final int count = Math.max(10, (int) (getWidth() / 9f));
+					for (int i = 0; i < count; i++) {
+						float h = i % 8 == 0 ? 9f : i % 4 == 0 ? 6f : 3f;
+						theme.solid.draw(batch, getX() + i * getWidth() / count, getY() + 10f - h, 1f, h);
+					}
+					batch.setColor(Color.WHITE);
+				}
+			};
+			ruler.setTouchable(Touchable.disabled);
+			backdrop.row();
+			backdrop.add(ruler).width(contentW * .63f).right().height(18f);
+		}
+		hero.left().add(info).width(contentW * (compact ? .72f : .76f)).left();
+		content.add(new Stack(backdrop, hero)).height(shortScreen ? 92f : Math.min(240f, stage.getHeight() * .255f)).row();
 		addHairline(content);
 
 		final TextButton speedQuickBtn = button(MenuI18n.t("ui.root.quickSpeed"), theme.link,
@@ -2924,15 +2972,32 @@ public final class InGameMenuOverlay implements Disposable {
 		content.add(grid).growX().padTop(shortScreen ? 0f : 10f).row();
 
 		inPlaceUpdaters.add(() -> {
-			song.setText(resolveCurrentTrackTitle());
+			final String title = resolveCurrentTrackTitle();
+			if (!title.equals(song.getUserObject())) {
+				song.setText(title);
+				final float natural = new GlyphLayout(theme.headline, title).width;
+				final float fit = contentW * .7f / Math.max(1f, natural);
+				song.setFontScale(theme.headline.getData().scaleX
+						* Math.max(compact ? 1.05f : 1.48f, Math.min(compact ? 1.48f : 3.05f, fit)));
+				song.setUserObject(title);
+			}
 			SongData sd = currentMenuSong();
+			String rank = sd == null ? "" : switch (sd.getDifficulty()) {
+				case 1 -> "BEGINNER";
+				case 2 -> "NORMAL";
+				case 3 -> "HYPER";
+				case 4 -> "ANOTHER";
+				case 5 -> "INSANE";
+				default -> "";
+			};
+			difficulty.setText(rank.isEmpty() ? "" : rank + (sd.getLevel() > 0 ? " " + sd.getLevel() : "") + "   ");
 			String metadata = modeLabel(activeDisplayMode(InGameMenuController.View.ROOT));
 			if (sd != null) {
-				if (sd.getLevel() > 0) metadata += "   /   LV " + sd.getLevel();
-				if (sd.getMaxbpm() > 0) metadata += "   /   BPM " + sd.getMaxbpm();
+				if (rank.isEmpty() && sd.getLevel() > 0) metadata += "   ·   LV " + sd.getLevel();
+				if (sd.getMaxbpm() > 0) metadata += "   ·   BPM " + sd.getMaxbpm();
 				if (sd.getLength() > 0) {
 					int seconds = sd.getLength()/1000;
-					metadata += "   /   " + seconds / 60 + ":" + (seconds % 60 < 10 ? "0" : "") + seconds % 60;
+					metadata += "   ·   " + seconds / 60 + ":" + (seconds % 60 < 10 ? "0" : "") + seconds % 60;
 				}
 			}
 			detail.setText(metadata);
@@ -8668,7 +8733,7 @@ public final class InGameMenuOverlay implements Disposable {
 		return rt != null ? rt.getActiveMode() : controller.getActiveMode();
 	}
 
-	private static String modeLabel(Mode mode) {
+	static String modeLabel(Mode mode) {
 		if (mode == null) return "SP 7K";
 		return switch (mode) {
 			case BEAT_5K -> "5K";

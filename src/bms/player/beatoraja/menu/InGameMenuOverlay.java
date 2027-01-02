@@ -2339,8 +2339,11 @@ public final class InGameMenuOverlay implements Disposable {
 		final Label info = new Label(MenuI18n.tf("rt.page.digitHint", count), theme.secondary);
 		info.setWrap(true);
 		dialog.add(info).padTop(9f).row();
+		final Drawable fieldBackground = theme.roundedThickBordered(theme.cCard, theme.cAccentBright);
+		fieldBackground.setLeftWidth(12f);
+		fieldBackground.setRightWidth(12f);
 		final var style = new com.badlogic.gdx.scenes.scene2d.ui.TextField.TextFieldStyle(
-				theme.body, theme.cText, theme.solid.tint(theme.cAccent), theme.selected, theme.numInputFocused);
+				theme.body, theme.cText, theme.solid.tint(theme.cAccent), theme.selected, fieldBackground);
 		final var field = new com.badlogic.gdx.scenes.scene2d.ui.TextField(
 				RandomTrainerConfig.formatLaneDigits(rt.getEffectiveFixedLanes(side)), style);
 		field.setName("RT_CODE_FIELD");
@@ -5084,7 +5087,7 @@ public final class InGameMenuOverlay implements Disposable {
 	}
 
 	private RandomTrainerMenuController.RowId focusedRandomTrainerRowId(RandomTrainerMenuController rt) {
-		final List<RandomTrainerMenuController.NavRow> navRows = controller.trainerRows();
+		final List<RandomTrainerMenuController.NavRow> navRows = rt.getNavRows();
 		final int idx = controller.getFocusedIndex();
 		return (idx >= 0 && idx < navRows.size()) ? navRows.get(idx).id() : null;
 	}

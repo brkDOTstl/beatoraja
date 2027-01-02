@@ -2332,20 +2332,27 @@ public final class InGameMenuController {
 		setAdjustMode(false);
 		trainerPage = page;
 		focusedIndex = 0;
+		if (page != TrainerPage.RECENT) {
+			final var rows = randomTrainerMenuController.getNavRows();
+			for (int i = 0; i < rows.size(); i++) {
+				if (trainerPageFor(rows.get(i).id()) == page) {
+					focusedIndex = i;
+					break;
+				}
+			}
+		}
 		focusChanged = true;
 		dirty = true;
 	}
 
-	List<RandomTrainerMenuController.NavRow> trainerRows() {
-		if (trainerPage == TrainerPage.RECENT) return List.of();
-		return randomTrainerMenuController.getNavRows().stream().filter(row -> {
-			final boolean training = switch (row.id()) {
-				case TRAINING_SPEED, TRAINING_JUDGE_RANK, MANUAL_IR_POLICY, CONSTRAINED_IR_POLICY,
-						CONSTRAINED_AS_TRAINING, RESET_TRAINING, RESET_ALL -> true;
-				default -> false;
-			};
-			return training == (trainerPage == TrainerPage.TRAINING);
-		}).toList();
+	// Keyboard navigation retains the original global row order. Switch the
+	// visible page with focus so left / right always adjust the displayed row.
+	private static TrainerPage trainerPageFor(RandomTrainerMenuController.RowId id) {
+		return switch (id) {
+			case TRAINING_SPEED, TRAINING_JUDGE_RANK, MANUAL_IR_POLICY, CONSTRAINED_IR_POLICY,
+					CONSTRAINED_AS_TRAINING, RESET_TRAINING, RESET_ALL -> TrainerPage.TRAINING;
+			default -> TrainerPage.ORDER;
+		};
 	}
 
 	private void handleRecentNav(InGameMenuState.PrePlayNavAction action) {
@@ -2390,21 +2397,18 @@ public final class InGameMenuController {
 			handleRecentNav(action);
 			return;
 		}
-		final List<RandomTrainerMenuController.NavRow> rows = trainerRows();
+		final List<RandomTrainerMenuController.NavRow> rows = randomTrainerMenuController.getNavRows();
 		if (rows.isEmpty()) {
 			return;
 		}
 		clampFocus(rows.size());
 		final RandomTrainerMenuController.NavRow focused = rows.get(focusedIndex);
 		switch (action) {
-			case UP -> {
+			case UP, DOWN -> {
 				setAdjustMode(false);
-				focusedIndex = Math.floorMod(focusedIndex - 1, rows.size());
-				focusChanged = true;
-			}
-			case DOWN -> {
-				setAdjustMode(false);
-				focusedIndex = Math.floorMod(focusedIndex + 1, rows.size());
+				final int step = action == InGameMenuState.PrePlayNavAction.UP ? -1 : 1;
+				focusedIndex = Math.floorMod(focusedIndex + step, rows.size());
+				trainerPage = trainerPageFor(rows.get(focusedIndex).id());
 				focusChanged = true;
 			}
 			case LEFT -> {

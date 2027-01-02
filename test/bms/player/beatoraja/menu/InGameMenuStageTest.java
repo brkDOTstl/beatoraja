@@ -937,6 +937,17 @@ public final class InGameMenuStageTest extends ApplicationAdapter {
 				&& "1234567".equals(RandomTrainerConfig.formatLaneDigits(rt.getEffectiveFixedLanes(0))),
 				"apply a valid order and release focus");
 
+		for (int i = 0; i < rt.getNavRows().size() && findVisibleByName("RT_SPEED_TRACK") == null; i++) {
+			controller.handleNavAction(InGameMenuState.PrePlayNavAction.DOWN);
+			overlay.draw();
+		}
+		check(findVisibleByName("RT_SPEED_TRACK") != null && findVisibleByName("RT_LANE_0") == null,
+				"keyboard focus on training must display the training tab");
+		controller.handleNavAction(InGameMenuState.PrePlayNavAction.UP);
+		overlay.draw();
+		check(findVisibleByName("RT_LANE_0") != null && findVisibleByName("RT_SPEED_TRACK") == null,
+				"moving keyboard focus back to arrangement restores the order tab");
+
 		// 1) SP MANUAL_FIXED + #792 KeyDeckCanvas.isTransform() & pads inside keyWell + 3617425 Dark PNG
 		clickByNameScrolled("RT_MODE_MANUAL_FIXED");
 		checkNoClippedButtonsOrMissingGlyphs("RANDOM_TRAINER:SP_MANUAL");

@@ -126,6 +126,54 @@ public final class DualRuleIrAndClientNameTest {
 			check(text.contains("MainController.getVersion().contains(name)"),
 					"MainLoader GitHub version check must keep MainController.getVersion()");
 		}
+
+		// Build-time display-version manifest resolution: valid formal release suffixes resolve cleanly,
+		// while missing/blank/invalid/non-beatoraja-e values always fall back to default "beatoraja-e 0.9.0".
+		Method resolveDisplay = MainController.class.getDeclaredMethod("resolveDisplayVersion", String.class);
+		resolveDisplay.setAccessible(true);
+		checkEq("beatoraja-e 0.9.0", resolveDisplay.invoke(null, new Object[] { null }), "null manifest value");
+		checkEq("beatoraja-e 0.9.0", resolveDisplay.invoke(null, ""), "empty manifest value");
+		checkEq("beatoraja-e 0.9.0", resolveDisplay.invoke(null, "   "), "blank manifest value");
+		checkEq("beatoraja-e 0.9.0", resolveDisplay.invoke(null, "beatoraja 0.9.0_e1"), "wrong client prefix rejected");
+		checkEq("beatoraja-e 0.9.0", resolveDisplay.invoke(null, "beatoraja-e 0.9.0_e1\nEvil"), "multiline rejected");
+		checkEq("beatoraja-e 0.9.0", resolveDisplay.invoke(null, "beatoraja-e 0.9.0 bad"), "space in suffix rejected");
+		checkEq("beatoraja-e 0.9.0_e1", resolveDisplay.invoke(null, "beatoraja-e 0.9.0_e1"), "_e1 suffix accepted");
+		checkEq("beatoraja-e 0.9.0_e01", resolveDisplay.invoke(null, "  beatoraja-e 0.9.0_e01  "), "_e01 trimmed & accepted");
+
+		// Real JAR manifest read path (both absent header -> default and formal release header -> injected).
+		Method readManifest = MainController.class.getDeclaredMethod("readManifestDisplayVersion", Path.class);
+		readManifest.setAccessible(true);
+		Path tempDir = Files.createTempDirectory("beatoraja-display-ver-test-");
+		try {
+			checkEq("beatoraja-e 0.9.0", readManifest.invoke(null, tempDir), "directory falls back to default");
+			Path defaultJar = tempDir.resolve("dev-default.jar");
+			java.util.jar.Manifest defaultMf = new java.util.jar.Manifest();
+			defaultMf.getMainAttributes().put(java.util.jar.Attributes.Name.MANIFEST_VERSION, "1.0");
+			try (java.util.jar.JarOutputStream jos = new java.util.jar.JarOutputStream(
+					Files.newOutputStream(defaultJar), defaultMf)) {
+				// manifest-only JAR
+			}
+			checkEq("beatoraja-e 0.9.0", readManifest.invoke(null, defaultJar), "JAR without header stays default");
+
+			Path releaseJar = tempDir.resolve("release-e1.jar");
+			java.util.jar.Manifest releaseMf = new java.util.jar.Manifest();
+			releaseMf.getMainAttributes().put(java.util.jar.Attributes.Name.MANIFEST_VERSION, "1.0");
+			releaseMf.getMainAttributes().putValue("Beatoraja-Enhanced-Display-Version", "beatoraja-e 0.9.0_e1");
+			try (java.util.jar.JarOutputStream jos = new java.util.jar.JarOutputStream(
+					Files.newOutputStream(releaseJar), releaseMf)) {
+				// manifest-only JAR
+			}
+			checkEq("beatoraja-e 0.9.0_e1", readManifest.invoke(null, releaseJar), "JAR with header resolves _e1");
+		} finally {
+			try (var walk = Files.walk(tempDir)) {
+				walk.sorted(java.util.Comparator.reverseOrder()).forEach(p -> {
+					try {
+						Files.deleteIfExists(p);
+					} catch (Exception ignored) {
+					}
+				});
+			}
+		}
 	}
 
 	// =========================================================================

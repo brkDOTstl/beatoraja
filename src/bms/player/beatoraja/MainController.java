@@ -89,7 +89,11 @@ public final class MainController {
 	private static final String CLIENT_NAME = "beatoraja-e";
 	private static final String VERSION_NUMBER = "0.9.0";
 	private static final String VERSION = "beatoraja " + VERSION_NUMBER;
-	private static final String DISPLAY_VERSION = CLIENT_NAME + " " + VERSION_NUMBER;
+	private static final String DEFAULT_DISPLAY_VERSION = CLIENT_NAME + " " + VERSION_NUMBER;
+	static final String DISPLAY_VERSION_MANIFEST_HEADER = "Beatoraja-Enhanced-Display-Version";
+	private static final java.util.regex.Pattern VALID_DISPLAY_VERSION =
+			java.util.regex.Pattern.compile("^beatoraja-e [A-Za-z0-9][A-Za-z0-9._+-]*$");
+	private static final String DISPLAY_VERSION = resolveDisplayVersion();
 
 	public static final boolean debug = false;
 	public static final int debugTextXpos = 10;
@@ -2617,6 +2621,45 @@ public final class MainController {
 
 	public static String getVersion() {
 		return VERSION;
+	}
+
+	private static String resolveDisplayVersion() {
+		try {
+			final java.security.CodeSource source = MainController.class.getProtectionDomain().getCodeSource();
+			if (source == null || source.getLocation() == null) {
+				return DEFAULT_DISPLAY_VERSION;
+			}
+			final Path location = Paths.get(source.getLocation().toURI());
+			return readManifestDisplayVersion(location);
+		} catch (Exception | LinkageError ignored) {
+			return DEFAULT_DISPLAY_VERSION;
+		}
+	}
+
+	static String readManifestDisplayVersion(Path codeLocation) {
+		if (codeLocation == null || !java.nio.file.Files.isRegularFile(codeLocation)) {
+			return DEFAULT_DISPLAY_VERSION;
+		}
+		try (java.util.jar.JarFile jar = new java.util.jar.JarFile(codeLocation.toFile())) {
+			final java.util.jar.Manifest manifest = jar.getManifest();
+			if (manifest == null || manifest.getMainAttributes() == null) {
+				return DEFAULT_DISPLAY_VERSION;
+			}
+			return resolveDisplayVersion(manifest.getMainAttributes().getValue(DISPLAY_VERSION_MANIFEST_HEADER));
+		} catch (Exception ignored) {
+			return DEFAULT_DISPLAY_VERSION;
+		}
+	}
+
+	static String resolveDisplayVersion(String manifestValue) {
+		if (manifestValue == null) {
+			return DEFAULT_DISPLAY_VERSION;
+		}
+		final String trimmed = manifestValue.trim();
+		if (VALID_DISPLAY_VERSION.matcher(trimmed).matches()) {
+			return trimmed;
+		}
+		return DEFAULT_DISPLAY_VERSION;
 	}
 
 	abstract class UpdateThread extends Thread {

@@ -233,13 +233,31 @@ tasks.named<JavaExec>("run") {
 }
 val modApiVersion = "1.1"
 val modApiCapabilities = "anti-double-activation,isolated-play,lifecycle-events-v2,mod-api:1.1,result-snapshot-v1,root-song-folders,select-bar-session,select-filter-session,short-text-input,single-song-ir-gate"
+val enhancedReleaseDisplayVersionPattern = Regex("^beatoraja-e [A-Za-z0-9][A-Za-z0-9._+-]*$")
+val enhancedReleaseDisplayVersion = providers.gradleProperty("enhancedReleaseDisplayVersion")
+    .map { raw ->
+        val trimmed = raw.trim()
+        if (trimmed.isNotEmpty()) {
+            require(enhancedReleaseDisplayVersionPattern.matches(trimmed)) {
+                "Invalid enhancedReleaseDisplayVersion '$trimmed': expected 'beatoraja-e <version>'"
+            }
+        }
+        trimmed
+    }
+    .filter { it.isNotEmpty() }
 
 tasks.named<Jar>("jar") {
+    inputs.property("enhancedReleaseDisplayVersion", enhancedReleaseDisplayVersion.orElse(""))
     manifest.attributes(
         "Main-Class" to application.mainClass.get(),
         "Beatoraja-Mod-Api-Version" to modApiVersion,
         "Beatoraja-Mod-Capabilities" to modApiCapabilities
     )
+    doFirst {
+        enhancedReleaseDisplayVersion.orNull?.let { displayVersion ->
+            manifest.attributes("Beatoraja-Enhanced-Display-Version" to displayVersion)
+        }
+    }
 }
 
 // Separate build tooling: neither ordinary distributions nor fatJar require test/.
@@ -348,11 +366,17 @@ val fatJar by tasks.registering(Jar::class) {
     from(prepareFatJarContent)
     from("LICENSE") { into("META-INF/beatoraja") }
     duplicatesStrategy = DuplicatesStrategy.FAIL
+    inputs.property("enhancedReleaseDisplayVersion", enhancedReleaseDisplayVersion.orElse(""))
     manifest.attributes(
         "Main-Class" to application.mainClass.get(),
         "Beatoraja-Mod-Api-Version" to modApiVersion,
         "Beatoraja-Mod-Capabilities" to modApiCapabilities
     )
+    doFirst {
+        enhancedReleaseDisplayVersion.orNull?.let { displayVersion ->
+            manifest.attributes("Beatoraja-Enhanced-Display-Version" to displayVersion)
+        }
+    }
 }
 
 // The existing regression tests are standalone Java programs, not JUnit tests.
@@ -1102,6 +1126,10 @@ val enhancedReleaseSmokeTest by tasks.registering(JavaExec::class) {
     classpath = sourceSets.test.get().runtimeClasspath
     mainClass.set("bms.player.beatoraja.build.EnhancedReleasePackageTest")
     systemProperty("beatoraja.enhancedRelease.expectedGameVersion", project.version.toString())
+    systemProperty(
+        "beatoraja.enhancedRelease.expectedDisplayVersion",
+        enhancedReleaseDisplayVersion.getOrElse("beatoraja-e ${project.version}")
+    )
     args(enhancedReleaseDir.get().asFile.absolutePath)
     timeout.set(Duration.ofMinutes(4))
 }

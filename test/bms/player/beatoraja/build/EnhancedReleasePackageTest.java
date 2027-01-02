@@ -123,7 +123,11 @@ public final class EnhancedReleasePackageTest {
         verifyZipAgainstManifest(releaseDir, runtime);
 
         // 6. Simulate clean first-install extraction + ensureDirs + probe bundled runtime & DesktopLauncher
-        verifyCleanInstallAndRuntimeProbes(releaseDir, core, deps, runtime);
+        String expectedDisplayVersion = System.getProperty("beatoraja.enhancedRelease.expectedDisplayVersion");
+        if (expectedDisplayVersion == null || expectedDisplayVersion.isBlank()) {
+            expectedDisplayVersion = "beatoraja-e " + gameVersion;
+        }
+        verifyCleanInstallAndRuntimeProbes(releaseDir, core, deps, runtime, gameVersion, expectedDisplayVersion);
 
         // 7. Direct negative-guard tests on EnhancedReleasePackager
         verifyPackagerNegativeGuards();
@@ -358,7 +362,9 @@ public final class EnhancedReleasePackageTest {
             Path releaseDir,
             ParsedComponent core,
             ParsedComponent deps,
-            ParsedComponent runtime
+            ParsedComponent runtime,
+            String gameVersion,
+            String expectedDisplayVersion
     ) throws Exception {
         Path tempRoot = Files.createTempDirectory("beatoraja-enhanced-smoke-").toRealPath();
         try {
@@ -422,8 +428,53 @@ public final class EnhancedReleasePackageTest {
                     "--runtime-smoke");
             check(smokeOut.contains("Native probe failures=0"),
                     "DesktopLauncher --runtime-smoke failed on clean extracted install:\n" + smokeOut);
+
+            // Probe 4: Verify extracted core JAR manifest & live MainController display/protocol versions under bundled JRE
+            Path coreJar = installRoot.resolve(core.coreJarPath);
+            String defaultDisplay = "beatoraja-e " + gameVersion;
+            try (java.util.jar.JarFile jar = new java.util.jar.JarFile(coreJar.toFile())) {
+                String manifestVal = jar.getManifest() == null || jar.getManifest().getMainAttributes() == null
+                        ? null : jar.getManifest().getMainAttributes().getValue("Beatoraja-Enhanced-Display-Version");
+                if (defaultDisplay.equals(expectedDisplayVersion)) {
+                    check(manifestVal == null || defaultDisplay.equals(manifestVal),
+                            "Default/Beta build must not inject non-default display version header: " + manifestVal);
+                } else {
+                    check(expectedDisplayVersion.equals(manifestVal),
+                            "Release core JAR manifest display version mismatch: actual=" + manifestVal
+                                    + " expected=" + expectedDisplayVersion);
+                }
+            }
+            Path probeDir = tempRoot.resolve("version-probe");
+            String probeRel = VersionProbe.class.getName().replace('.', '/') + ".class";
+            Path probeTarget = probeDir.resolve(probeRel);
+            Files.createDirectories(probeTarget.getParent());
+            try (InputStream in = VersionProbe.class.getClassLoader().getResourceAsStream(probeRel)) {
+                check(in != null, "Could not locate compiled VersionProbe.class resource");
+                Files.copy(in, probeTarget);
+            }
+            String versionOut = runProcess(installRoot, tempRoot, bundledJava, 0,
+                    "-Dfile.encoding=UTF-8",
+                    "-Djava.awt.headless=true",
+                    "-cp", installRoot.resolve("lib") + File.separator + "*" + File.pathSeparator + probeDir,
+                    VersionProbe.class.getName());
+            check(versionOut.contains("DISPLAY=" + expectedDisplayVersion),
+                    "Bundled JRE MainController.getDisplayVersion() mismatch:\n" + versionOut
+                            + "\nexpected DISPLAY=" + expectedDisplayVersion);
+            check(versionOut.contains("VERSION=beatoraja " + gameVersion),
+                    "Bundled JRE MainController.getVersion() must stay protocol-compatible:\n" + versionOut);
+            check(versionOut.contains("CLIENT=beatoraja-e"),
+                    "Bundled JRE MainController.getClientName() mismatch:\n" + versionOut);
         } finally {
             deleteTree(tempRoot);
+        }
+    }
+
+    public static final class VersionProbe {
+        public static void main(String[] args) throws Exception {
+            Class<?> mc = Class.forName("bms.player.beatoraja.MainController");
+            System.out.println("CLIENT=" + mc.getMethod("getClientName").invoke(null));
+            System.out.println("DISPLAY=" + mc.getMethod("getDisplayVersion").invoke(null));
+            System.out.println("VERSION=" + mc.getMethod("getVersion").invoke(null));
         }
     }
 

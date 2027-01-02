@@ -20,6 +20,11 @@ on:
         required: false
         type: boolean
         default: false
+      release_title:
+        description: 'Optional GitHub Release title override (blank = auto from tag)'
+        required: false
+        type: string
+        default: ''
 
 permissions:
   contents: write
@@ -54,6 +59,7 @@ jobs:
           INPUT_TAG: ${{ inputs.tag }}
           INPUT_BUILD_ID: ${{ inputs.build_id }}
           INPUT_PRERELEASE: ${{ inputs.prerelease }}
+          INPUT_RELEASE_TITLE: ${{ inputs.release_title }}
         run: |
           set -euo pipefail
 
@@ -138,16 +144,27 @@ jobs:
           fi
 
           PUBLISHED_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          TAG_VERSION="${RELEASE_TAG#enhanced-v}"
+          DISPLAY_VERSION=""
+          if [ "${IS_PRERELEASE}" = "false" ] && [[ "${TAG_VERSION}" =~ ^[0-9]+\.[0-9]+\.[0-9]+_e[0-9]+$ ]]; then
+            DISPLAY_VERSION="beatoraja-e ${TAG_VERSION}"
+            DEFAULT_RELEASE_TITLE="${DISPLAY_VERSION}"
+          else
+            DEFAULT_RELEASE_TITLE="${RELEASE_TAG}"
+          fi
+          RELEASE_TITLE="${INPUT_RELEASE_TITLE:-${DEFAULT_RELEASE_TITLE}}"
 
           {
             echo "RELEASE_TAG=${RELEASE_TAG}"
+            echo "RELEASE_TITLE=${RELEASE_TITLE}"
+            echo "DISPLAY_VERSION=${DISPLAY_VERSION}"
             echo "BUILD_ID=${BUILD_ID}"
             echo "TARGET_SHA=${TARGET_SHA}"
             echo "PUBLISHED_AT=${PUBLISHED_AT}"
             echo "IS_PRERELEASE=${IS_PRERELEASE}"
           } >> "${GITHUB_ENV}"
 
-          echo "Verified enhanced release gate: tag=${RELEASE_TAG} buildId=${BUILD_ID} sha=${TARGET_SHA} prerelease=${IS_PRERELEASE}"
+          echo "Verified enhanced release gate: tag=${RELEASE_TAG} title=${RELEASE_TITLE} displayVersion=${DISPLAY_VERSION:-<default>} buildId=${BUILD_ID} sha=${TARGET_SHA} prerelease=${IS_PRERELEASE}"
 
       - name: Java 17 with JavaFX (Liberica Full)
         id: java
@@ -198,6 +215,10 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p build-gradle/ci
+          EXTRA_GRADLE_ARGS=()
+          if [ -n "${DISPLAY_VERSION:-}" ]; then
+            EXTRA_GRADLE_ARGS+=("-PenhancedReleaseDisplayVersion=${DISPLAY_VERSION}")
+          fi
           bash ./gradlew --no-daemon --stacktrace --console=plain \
             enhancedReleasePackage \
             enhancedReleaseSmokeTest \
@@ -206,6 +227,7 @@ jobs:
             "-PenhancedReleaseBuildId=${BUILD_ID}" \
             "-PenhancedReleaseCommitSha=${TARGET_SHA}" \
             "-PenhancedReleasePublishedAt=${PUBLISHED_AT}" \
+            ${EXTRA_GRADLE_ARGS[@]+"${EXTRA_GRADLE_ARGS[@]}"} \
             2>&1 | tee build-gradle/ci/enhanced-package.log
 
       - name: Verify manifest metadata and SHA256SUMS before publishing
@@ -233,9 +255,13 @@ jobs:
               if actual != value:
                   sys.exit(f"Manifest field '{key}' mismatch: expected={value!r}, actual={actual!r}")
 
+          release_title = os.environ.get("RELEASE_TITLE") or data["tag"]
+          display_version = os.environ.get("DISPLAY_VERSION") or f"beatoraja-e {data['gameVersion']}"
           notes = [
-              f"## {data['tag']}",
+              f"## {release_title}",
               "",
+              f"- **Release Tag**: `{data['tag']}`",
+              f"- **Display Version**: `{display_version}`",
               f"- **Channel**: `{data['channel']}` (`{data['platform']}`)",
               f"- **Game Version**: `{data['gameVersion']}`",
               f"- **Build ID**: `{data['buildId']}`",
@@ -271,7 +297,7 @@ jobs:
           fi
           gh release create "${RELEASE_TAG}" \
             --target "${TARGET_SHA}" \
-            --title "${RELEASE_TAG}" \
+            --title "${RELEASE_TITLE}" \
             --notes-file build-gradle/ci/release-notes.md \
             ${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"} \
             build-gradle/enhanced-release/beatoraja-enhanced-core-win-x64.zip \

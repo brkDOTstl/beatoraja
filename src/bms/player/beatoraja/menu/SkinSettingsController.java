@@ -514,7 +514,8 @@ public final class SkinSettingsController {
 		activeSkinPath = resolveActiveSkinPath();
 		boundSlot = new Slot(activeSkinType, boundProfile != null && boundProfile.isIndependentPlaySides()
 				&& PlaySide.supports(activeSkinType) ? activePlaySide : PlaySide.P1);
-		baseProperty = previewProperty != null ? previewProperty : resolveBaseProperty();
+		baseProperty = SkinCustomization.resolveJsonFileLabels(activeHeader,
+				previewProperty != null ? previewProperty : resolveBaseProperty());
 		clearStatus();
 		loadLayoutFromProfileIfNeeded();
 

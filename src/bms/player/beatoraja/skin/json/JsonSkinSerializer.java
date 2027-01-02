@@ -12,7 +12,6 @@ import com.badlogic.gdx.utils.reflect.ReflectionException;
 
 import java.io.File;
 import java.io.FileNotFoundException;
-import java.io.FileReader;
 import java.io.IOException;
 import java.io.Reader;
 import java.lang.reflect.Array;
@@ -45,7 +44,7 @@ public class JsonSkinSerializer {
 	}
 
 	private Reader openIncludeReader(File file) throws IOException {
-		return includeReaderFactory != null ? includeReaderFactory.open(file) : new FileReader(file);
+		return includeReaderFactory != null ? includeReaderFactory.open(file) : SkinJsonText.open(file.toPath());
 	}
 
 	public void setSerializers(Json json, HashSet<Integer> enabledOptions, Path path) {

@@ -139,12 +139,12 @@ public class JSONSkinLoader extends SkinLoader {
 			Map<Path, SkinCatalog.FileSnapshot> snapshotSink,
 			boolean[] nonCacheableFlag) throws IOException {
 		if (snapshotSink == null) {
-			return new FileReader(path.toFile());
+			return SkinJsonText.open(path);
 		}
 		final Path normalized = path.toAbsolutePath().normalize();
 		if (java.nio.file.Files.isSymbolicLink(normalized)) {
 			if (nonCacheableFlag != null) nonCacheableFlag[0] = true;
-			return new FileReader(path.toFile());
+			return SkinJsonText.open(path);
 		}
 		if (!java.nio.file.Files.exists(normalized, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
 			recordSnapshot(snapshotSink, nonCacheableFlag, SkinCatalog.FileSnapshot.ofMissing(normalized));
@@ -159,7 +159,7 @@ public class JSONSkinLoader extends SkinLoader {
 			final long size = java.nio.file.Files.size(normalized);
 			if (size > SkinCatalog.MAX_HASHABLE_DEPENDENCY_BYTES) {
 				if (nonCacheableFlag != null) nonCacheableFlag[0] = true;
-				return new FileReader(path.toFile());
+				return SkinJsonText.open(path);
 			}
 			bytes = java.nio.file.Files.readAllBytes(normalized);
 		} catch (IOException e) {
@@ -167,7 +167,7 @@ public class JSONSkinLoader extends SkinLoader {
 			throw e;
 		}
 		recordSnapshot(snapshotSink, nonCacheableFlag, SkinCatalog.FileSnapshot.ofBytes(normalized, bytes));
-		return new InputStreamReader(new ByteArrayInputStream(bytes), java.nio.charset.Charset.defaultCharset());
+		return SkinJsonText.open(bytes);
 	}
 
 	private SkinHeader loadHeaderInternal(
@@ -360,6 +360,7 @@ public class JSONSkinLoader extends SkinLoader {
 			return null;
 		}
 		try {
+			property = SkinCustomization.resolveJsonFileLabels(header, property);
 			header.setSkinConfigProperty(property);
 			if(lua != null) {
 				lua.setDirectory(p.getParent());
@@ -381,7 +382,9 @@ public class JSONSkinLoader extends SkinLoader {
 			});
 
 			var parse = SkinLoadEvents.begin("json-parse");
-			sk = json.fromJson(JsonSkin.Skin.class, new FileReader(p.toFile()));
+			try (Reader reader = SkinJsonText.open(p)) {
+				sk = json.fromJson(JsonSkin.Skin.class, reader);
+			}
 			SkinLoadEvents.end(parse, p.toString());
 			skin = loadJsonSkin(header, sk, type, property, p);
 		} catch (FileNotFoundException e) {

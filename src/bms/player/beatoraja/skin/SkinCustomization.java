@@ -57,6 +57,59 @@ public final class SkinCustomization {
         return choices.isEmpty() ? null : choices.get(0);
     }
 
+    /**
+     * Old UTF-8-only clients sometimes persisted a legacy JSON file label with U+FFFD.
+     * Resolve an exact, unambiguous legacy spelling on a copy. Never infer by row order
+     * or change an already correct selection, the original profile or skin files.
+     */
+    public static SkinConfig.Property resolveJsonFileLabels(SkinHeader header, SkinConfig.Property property) {
+        if (header == null || header.getPath() == null || property == null || property.getFile() == null
+                || !header.getPath().toString().toLowerCase(Locale.ROOT).endsWith(".json")) return property;
+        boolean damaged = false;
+        for (var saved : property.getFile()) {
+            if (saved != null && saved.name != null && saved.name.indexOf('\ufffd') >= 0) {
+                damaged = true;
+                break;
+            }
+        }
+        if (!damaged || !java.nio.charset.Charset.isSupported("windows-31j")) return property;
+        final var charset = java.nio.charset.Charset.forName("windows-31j");
+        final Map<String, String> aliases = new HashMap<>();
+        final var names = new java.util.HashSet<String>();
+        for (var file : header.getCustomFiles()) {
+            if (file == null || file.name == null) continue;
+            names.add(file.name);
+            byte[] original = file.name.getBytes(charset);
+            if (!file.name.equals(new String(original, charset))) continue;
+            String old = new String(original, java.nio.charset.StandardCharsets.UTF_8);
+            if (old.indexOf('\ufffd') >= 0) {
+                aliases.merge(old, file.name, (first, other) -> first.equals(other) ? first : "");
+            }
+        }
+        if (aliases.isEmpty()) return property;
+        final var stored = new java.util.HashSet<String>();
+        for (var file : property.getFile()) if (file != null) stored.add(file.name);
+        final var files = new ArrayList<SkinConfig.FilePath>();
+        boolean changed = false;
+        for (var file : property.getFile()) {
+            String canonical = file == null ? null : aliases.get(file.name);
+            if (canonical == null || canonical.isEmpty() || names.contains(file.name)) {
+                files.add(file);
+                continue;
+            }
+            changed = true;
+            if (stored.contains(canonical)) continue;
+            var entry = new SkinConfig.FilePath();
+            entry.name = canonical;
+            entry.path = file.path;
+            files.add(entry);
+        }
+        if (!changed) return property;
+        final var match = property.candidateFor(property.getRequiredSelection());
+        match.setFile(files.toArray(SkinConfig.FilePath[]::new));
+        return match;
+    }
+
     /** Resolve and validate changed choices before the loader uses them to map paths. */
     static Map<String, String> resolveRequiredFiles(SkinHeader header, SkinConfig.Selection selection) {
         if (selection == null) return Map.of();

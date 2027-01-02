@@ -2089,8 +2089,12 @@ public final class InGameMenuOverlay implements Disposable {
 		diamond.setVisible(false);
 
 		btn.clearChildren();
-		final boolean roomyNav = !compact && width >= 214f;
-		btn.pad(0f, compact ? 6f : roomyNav ? 18f : 10f, 0f, compact ? 6f : roomyNav ? 22f : 10f);
+		final float wideStart = 214f;
+		final boolean roomyNav = !compact && width >= wideStart;
+		// Grow both margins only from spare width. At the wide breakpoint the larger
+		// icon, label and two state markers already consume most of the extra space.
+		final float inset = compact ? 6f : 10f + Math.min(8f, Math.max(0f, width - wideStart) / 2f);
+		btn.pad(0f, inset, 0f, inset + (roomyNav ? 4f : 0f));
 		btn.add(icon).size(compact ? 14f : roomyNav ? 20f : 16f).spaceRight(compact ? 4f : roomyNav ? 15f : 7f);
 		if (roomyNav) text.setFontScale(theme.body.getData().scaleX * 1.09f);
 		btn.add(text).growX().minWidth(0f).left();

@@ -135,6 +135,8 @@ public final class DualRuleIrAndClientNameTest {
 		checkEq("beatoraja-e 0.9.0", resolveDisplay.invoke(null, ""), "empty manifest value");
 		checkEq("beatoraja-e 0.9.0", resolveDisplay.invoke(null, "   "), "blank manifest value");
 		checkEq("beatoraja-e 0.9.0", resolveDisplay.invoke(null, "beatoraja 0.9.0_e1"), "wrong client prefix rejected");
+		checkEq("beatoraja-e 0.9.0", resolveDisplay.invoke(null, "beatoraja-e 0.9.1_e1"), "mismatched base version rejected");
+		checkEq("beatoraja-e 0.9.0", resolveDisplay.invoke(null, "beatoraja-e 0.9.0_e"), "empty _e digits rejected");
 		checkEq("beatoraja-e 0.9.0", resolveDisplay.invoke(null, "beatoraja-e 0.9.0_e1\nEvil"), "multiline rejected");
 		checkEq("beatoraja-e 0.9.0", resolveDisplay.invoke(null, "beatoraja-e 0.9.0 bad"), "space in suffix rejected");
 		checkEq("beatoraja-e 0.9.0_e1", resolveDisplay.invoke(null, "beatoraja-e 0.9.0_e1"), "_e1 suffix accepted");

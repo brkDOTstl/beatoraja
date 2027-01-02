@@ -20,11 +20,6 @@ on:
         required: false
         type: boolean
         default: false
-      release_title:
-        description: 'Optional GitHub Release title override (blank = auto from tag)'
-        required: false
-        type: string
-        default: ''
 
 permissions:
   contents: write
@@ -59,7 +54,6 @@ jobs:
           INPUT_TAG: ${{ inputs.tag }}
           INPUT_BUILD_ID: ${{ inputs.build_id }}
           INPUT_PRERELEASE: ${{ inputs.prerelease }}
-          INPUT_RELEASE_TITLE: ${{ inputs.release_title }}
         run: |
           set -euo pipefail
 
@@ -148,11 +142,10 @@ jobs:
           DISPLAY_VERSION=""
           if [ "${IS_PRERELEASE}" = "false" ] && [[ "${TAG_VERSION}" =~ ^[0-9]+\.[0-9]+\.[0-9]+_e[0-9]+$ ]]; then
             DISPLAY_VERSION="beatoraja-e ${TAG_VERSION}"
-            DEFAULT_RELEASE_TITLE="${DISPLAY_VERSION}"
+            RELEASE_TITLE="${DISPLAY_VERSION}"
           else
-            DEFAULT_RELEASE_TITLE="${RELEASE_TAG}"
+            RELEASE_TITLE="${RELEASE_TAG}"
           fi
-          RELEASE_TITLE="${INPUT_RELEASE_TITLE:-${DEFAULT_RELEASE_TITLE}}"
 
           {
             echo "RELEASE_TAG=${RELEASE_TAG}"
@@ -234,7 +227,7 @@ jobs:
         run: |
           set -euo pipefail
           python - <<'PY'
-          import json, os, pathlib, sys
+          import json, os, pathlib, re, sys
 
           release_dir = pathlib.Path("build-gradle/enhanced-release")
           manifest_path = release_dir / "enhanced-manifest.json"
@@ -255,8 +248,29 @@ jobs:
               if actual != value:
                   sys.exit(f"Manifest field '{key}' mismatch: expected={value!r}, actual={actual!r}")
 
-          release_title = os.environ.get("RELEASE_TITLE") or data["tag"]
-          display_version = os.environ.get("DISPLAY_VERSION") or f"beatoraja-e {data['gameVersion']}"
+          tag_match = re.fullmatch(r"enhanced-v([0-9]+\.[0-9]+\.[0-9]+)_e([0-9]+)", data["tag"])
+          if tag_match and tag_match.group(1) != data["gameVersion"]:
+              sys.exit(
+                  f"Release tag base version '{tag_match.group(1)}' in '{data['tag']}' does not match manifest gameVersion '{data['gameVersion']}'"
+              )
+
+          is_prerelease = os.environ.get("IS_PRERELEASE") == "true"
+          actual_display = os.environ.get("DISPLAY_VERSION", "")
+          actual_title = os.environ.get("RELEASE_TITLE", "")
+          if not is_prerelease and tag_match:
+              expected_display = f"beatoraja-e {data['gameVersion']}_e{tag_match.group(2)}"
+              if actual_display != expected_display:
+                  sys.exit(f"DISPLAY_VERSION mismatch: expected={expected_display!r}, actual={actual_display!r}")
+              if actual_title != expected_display:
+                  sys.exit(f"RELEASE_TITLE mismatch: expected={expected_display!r}, actual={actual_title!r}")
+          else:
+              if actual_display:
+                  sys.exit(f"Unexpected non-empty DISPLAY_VERSION for prerelease/non-_eN tag: {actual_display!r}")
+              if actual_title != data["tag"]:
+                  sys.exit(f"RELEASE_TITLE mismatch: expected={data['tag']!r}, actual={actual_title!r}")
+
+          release_title = actual_title
+          display_version = actual_display or f"beatoraja-e {data['gameVersion']}"
           notes = [
               f"## {release_title}",
               "",

@@ -233,13 +233,13 @@ tasks.named<JavaExec>("run") {
 }
 val modApiVersion = "1.1"
 val modApiCapabilities = "anti-double-activation,isolated-play,lifecycle-events-v2,mod-api:1.1,result-snapshot-v1,root-song-folders,select-bar-session,select-filter-session,short-text-input,single-song-ir-gate"
-val enhancedReleaseDisplayVersionPattern = Regex("^beatoraja-e [A-Za-z0-9][A-Za-z0-9._+-]*$")
+val enhancedReleaseDisplayVersionPattern = Regex("^beatoraja-e ${Regex.escape(project.version.toString())}(?:_e[0-9]+)?$")
 val enhancedReleaseDisplayVersion = providers.gradleProperty("enhancedReleaseDisplayVersion")
     .map { raw ->
         val trimmed = raw.trim()
         if (trimmed.isNotEmpty()) {
             require(enhancedReleaseDisplayVersionPattern.matches(trimmed)) {
-                "Invalid enhancedReleaseDisplayVersion '$trimmed': expected 'beatoraja-e <version>'"
+                "Invalid enhancedReleaseDisplayVersion '$trimmed': expected 'beatoraja-e ${project.version}' or 'beatoraja-e ${project.version}_e<N>'"
             }
         }
         trimmed

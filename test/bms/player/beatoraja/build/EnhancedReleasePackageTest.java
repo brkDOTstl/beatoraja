@@ -80,6 +80,7 @@ public final class EnhancedReleasePackageTest {
             check(expectedGameVersion.equals(gameVersion),
                     "gameVersion mismatch: manifest=" + gameVersion + " expected=" + expectedGameVersion);
         }
+        verifyEnhancedTagBaseVersion(tag, gameVersion);
         String commitSha = asString(manifest, "commitSha");
         check(commitSha.matches("[0-9a-f]{40}"), "Invalid commitSha: " + commitSha);
         String publishedAt = asString(manifest, "publishedAt");
@@ -457,16 +458,47 @@ public final class EnhancedReleasePackageTest {
                     "-Djava.awt.headless=true",
                     "-cp", installRoot.resolve("lib") + File.separator + "*" + File.pathSeparator + probeDir,
                     VersionProbe.class.getName());
-            check(versionOut.contains("DISPLAY=" + expectedDisplayVersion),
-                    "Bundled JRE MainController.getDisplayVersion() mismatch:\n" + versionOut
-                            + "\nexpected DISPLAY=" + expectedDisplayVersion);
-            check(versionOut.contains("VERSION=beatoraja " + gameVersion),
-                    "Bundled JRE MainController.getVersion() must stay protocol-compatible:\n" + versionOut);
-            check(versionOut.contains("CLIENT=beatoraja-e"),
-                    "Bundled JRE MainController.getClientName() mismatch:\n" + versionOut);
+            Map<String, String> probeLines = parseExactVersionProbeLines(versionOut);
+            check("beatoraja-e".equals(probeLines.get("CLIENT")),
+                    "Bundled JRE MainController.getClientName() exact-line mismatch: actual="
+                            + probeLines.get("CLIENT") + "\n" + versionOut);
+            check(expectedDisplayVersion.equals(probeLines.get("DISPLAY")),
+                    "Bundled JRE MainController.getDisplayVersion() exact-line mismatch: actual="
+                            + probeLines.get("DISPLAY") + " expected=" + expectedDisplayVersion + "\n" + versionOut);
+            check(("beatoraja " + gameVersion).equals(probeLines.get("VERSION")),
+                    "Bundled JRE MainController.getVersion() exact-line mismatch: actual="
+                            + probeLines.get("VERSION") + " expected=beatoraja " + gameVersion + "\n" + versionOut);
         } finally {
             deleteTree(tempRoot);
         }
+    }
+
+    private static void verifyEnhancedTagBaseVersion(String tag, String gameVersion) {
+        java.util.regex.Matcher enhancedTagMatch = java.util.regex.Pattern
+                .compile("^enhanced-v([0-9]+\\.[0-9]+\\.[0-9]+)_e([0-9]+)$")
+                .matcher(tag);
+        if (enhancedTagMatch.matches() && !gameVersion.equals(enhancedTagMatch.group(1))) {
+            throw new IllegalArgumentException("Enhanced tag base version '" + enhancedTagMatch.group(1)
+                    + "' does not match manifest gameVersion '" + gameVersion + "'");
+        }
+    }
+
+    private static Map<String, String> parseExactVersionProbeLines(String output) {
+        Map<String, String> parsed = new LinkedHashMap<>();
+        for (String rawLine : output.lines().toList()) {
+            String line = rawLine.trim();
+            int eq = line.indexOf('=');
+            if (eq <= 0) {
+                continue;
+            }
+            String key = line.substring(0, eq);
+            if ("CLIENT".equals(key) || "DISPLAY".equals(key) || "VERSION".equals(key)) {
+                String value = line.substring(eq + 1);
+                check(parsed.putIfAbsent(key, value) == null,
+                        "Duplicate " + key + "= line in VersionProbe output:\n" + output);
+            }
+        }
+        return parsed;
     }
 
     public static final class VersionProbe {
@@ -615,6 +647,26 @@ public final class EnhancedReleasePackageTest {
                                 ? new InputFile("runtime/release", brokenRelease) : f)
                         .toList();
                 EnhancedReleasePackager.validateSpec(withRuntimeManaged(validSpec, rt));
+            });
+
+            // 14. Enhanced _eN tag base version parity & exact-line version probe guards
+            verifyEnhancedTagBaseVersion("enhanced-v0.9.0_e1", "0.9.0");
+            verifyEnhancedTagBaseVersion("enhanced-v0.9.0_e01", "0.9.0");
+            verifyEnhancedTagBaseVersion("enhanced-v0.9.0-local", "0.9.0");
+            expectReject("mismatched _eN base version vs gameVersion", () ->
+                    verifyEnhancedTagBaseVersion("enhanced-v0.9.1_e1", "0.9.0"));
+            Map<String, String> exactSample = parseExactVersionProbeLines(
+                    "CLIENT=beatoraja-e\nDISPLAY=beatoraja-e 0.9.0_e1\nVERSION=beatoraja 0.9.0\n");
+            check(!"beatoraja-e 0.9.0".equals(exactSample.get("DISPLAY")),
+                    "Exact-line parser must not treat suffixed display version as default prefix");
+            check("beatoraja-e 0.9.0_e1".equals(exactSample.get("DISPLAY")),
+                    "Exact-line parser must preserve full suffixed display version");
+            expectReject("duplicate DISPLAY line rejected", () -> {
+                try {
+                    parseExactVersionProbeLines("DISPLAY=beatoraja-e 0.9.0\nDISPLAY=beatoraja-e 0.9.0_e1\n");
+                } catch (AssertionError e) {
+                    throw new IllegalArgumentException(e.getMessage(), e);
+                }
             });
         } finally {
             deleteTree(temp);

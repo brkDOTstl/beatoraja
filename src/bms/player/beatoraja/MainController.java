@@ -92,7 +92,7 @@ public final class MainController {
 	private static final String DEFAULT_DISPLAY_VERSION = CLIENT_NAME + " " + VERSION_NUMBER;
 	static final String DISPLAY_VERSION_MANIFEST_HEADER = "Beatoraja-Enhanced-Display-Version";
 	private static final java.util.regex.Pattern VALID_DISPLAY_VERSION =
-			java.util.regex.Pattern.compile("^beatoraja-e [A-Za-z0-9][A-Za-z0-9._+-]*$");
+			java.util.regex.Pattern.compile("^beatoraja-e " + java.util.regex.Pattern.quote(VERSION_NUMBER) + "(?:_e[0-9]+)?$");
 	private static final String DISPLAY_VERSION = resolveDisplayVersion();
 
 	public static final boolean debug = false;

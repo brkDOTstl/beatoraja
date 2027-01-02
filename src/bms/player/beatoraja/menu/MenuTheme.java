@@ -62,6 +62,8 @@ final class MenuTheme implements Disposable {
 	}
 
 	// Base logical atlas layout constants (uiAtlas is scaled by atlasScale S in 1..3; iconAtlas stays 1024x512)
+	// Space after the first ten symbols. A pin state shares the atlas without changing Symbol ordinals.
+	private static final int PIN_FILLED_X = 10 * 72, PIN_FILLED_Y = 48;
 	private static final int ATLAS_W = 1024;
 	private static final int ATLAS_H = 512;
 	private static final int BORDER_R4_X = 732, BORDER_R4_Y = 4, BORDER_R4_SZ = 13;
@@ -791,9 +793,16 @@ final class MenuTheme implements Disposable {
 	}
 
 	Image icon(Symbol symbol, Color tint) {
+		return iconAt(iconAtlasX(symbol.ordinal()), iconAtlasY(symbol.ordinal()), tint);
+	}
+
+	Image filledPin(Color tint) {
+		return iconAt(PIN_FILLED_X, PIN_FILLED_Y, tint);
+	}
+
+	private Image iconAt(int x, int y, Color tint) {
 		if (iconAtlas == null) return new Image();
-		int index = symbol.ordinal();
-		Image icon = new Image(new TextureRegion(iconAtlas, iconAtlasX(index), iconAtlasY(index), 72, 72));
+		Image icon = new Image(new TextureRegion(iconAtlas, x, y, 72, 72));
 		icon.setColor(tint);
 		icon.setTouchable(Touchable.disabled);
 		return icon;
@@ -1051,6 +1060,15 @@ final class MenuTheme implements Disposable {
 			for (Symbol sym : Symbol.values()) {
 				drawIcon(new Pen(pix, sym.ordinal()), sym);
 			}
+
+			final Pen locked = new Pen(pix, PIN_FILLED_X, PIN_FILLED_Y);
+			drawIcon(locked, Symbol.PIN);
+			// Fill the head, neck and base inside the same outline. The needle stays thin.
+			locked.triangle(13, 3, 21, 11, 19, 13);
+			locked.triangle(13, 3, 19, 13, 11, 5);
+			locked.triangle(12, 6, 18, 12, 13, 16);
+			locked.triangle(12, 6, 13, 16, 8, 11);
+			locked.triangle(5, 11, 13, 19, 13, 11);
 
 			// y = 200..299: warm neutral monochrome waveform artwork (zero cyan/blue)
 			for (int i = 0; i < 65; i++) {
@@ -1423,6 +1441,9 @@ final class MenuTheme implements Disposable {
 	private record Pen(Pixmap pix, int x, int y) {
 		Pen(Pixmap p, int i) {
 			this(p, iconAtlasX(i), iconAtlasY(i));
+		}
+		void triangle(int ax, int ay, int bx, int by, int cx, int cy) {
+			pix.fillTriangle(x + 3 * ax, y + 3 * ay, x + 3 * bx, y + 3 * by, x + 3 * cx, y + 3 * cy);
 		}
 		void dot(int a, int b) { pix.fillCircle(x + 3 * a, y + 3 * b, 3); }
 		void dot(float a, float b) { pix.fillCircle(x + Math.round(3f * a), y + Math.round(3f * b), 3); }

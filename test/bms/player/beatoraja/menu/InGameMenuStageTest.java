@@ -1978,6 +1978,12 @@ public final class InGameMenuStageTest extends ApplicationAdapter {
 		check(controller.getCurrentView() == InGameMenuController.View.ROOT, "returned to ROOT after ZH Dark showcase");
 	}
 
+	private TextureRegion drawerPinRegion() {
+		var button = (TextButton) findVisibleByName("SKIN_DRAWER_PIN");
+		var image = (com.badlogic.gdx.scenes.scene2d.ui.Image) button.getChildren().first();
+		return ((com.badlogic.gdx.scenes.scene2d.utils.TextureRegionDrawable) image.getDrawable()).getRegion();
+	}
+
 	private void verifyZeroClippedSidebarNavButtons(String ctx) {
 		String[] navNames = {
 				"NAV_ROOT", "PLAY_SETTINGS", "RANDOM_TRAINER", "SKIN_SETTINGS",
@@ -3216,14 +3222,22 @@ public final class InGameMenuStageTest extends ApplicationAdapter {
 		check(findVisibleByName("SKIN_REVERT") != null && findVisibleByName("SKIN_APPLY") != null,
 				"reset and save remain accessible after scrolling");
 
-		// 6. Pin button blocks auto-retract even when pointer leaves drawer!
+		// 6. Keep a distinct filled glyph when locked, not just a background highlight.
+		final var outline = drawerPinRegion();
 		clickByName("SKIN_DRAWER_PIN");
 		check(panel.isDrawerPinned(), "Wave1 SKIN_DRAWER_PIN toggled pinned=true");
+		final var filled = drawerPinRegion();
+		check(outline.getTexture() == filled.getTexture()
+				&& (outline.getRegionX() != filled.getRegionX() || outline.getRegionY() != filled.getRegionY()),
+				"pin switches to a dedicated locked glyph on the existing atlas");
 		stage.mouseMoved((int) playfieldScr.x, (int) playfieldScr.y);
 		panel.actDrawer(0.60f);
 		check(panel.isDrawerExpanded(), "Wave1 pinned drawer must NEVER auto-retract");
 		clickByName("SKIN_DRAWER_PIN");
 		check(!panel.isDrawerPinned(), "Wave1 SKIN_DRAWER_PIN toggled pinned=false");
+		final var restoredPin = drawerPinRegion();
+		check(outline.getRegionX() == restoredPin.getRegionX() && outline.getRegionY() == restoredPin.getRegionY(),
+				"unlock restores the outline glyph");
 
 		// 6B. Holding a drawer button OR dragging ScrollPane outside drawer blocks auto-retract for 650ms+;
 		// only after release does the 320ms grace timer start!

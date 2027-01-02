@@ -1032,10 +1032,13 @@ public final class SkinSettingsPanel {
 		if (spacious) heading.setFontScale(theme.headline.getData().scaleX * 1.3f);
 		headerLeft.add(heading).minWidth(0f).growX().left();
 
-		final TextButton pinBtn = iconActionButton(
-				Symbol.PIN,
-				drawerPinned ? squareAction(theme.miniIconBtn, theme.cHover, theme.cText) : theme.miniIconBtn,
-				drawerPinned ? theme.cText : theme.cSoft,
+		final boolean light = theme.mode == MenuTheme.PaletteMode.LIGHT;
+		final Color pinInk = Color.valueOf(light ? "191918" : "F4F3F0");
+		final Color pinWash = Color.valueOf(light ? "E6E3DC" : "1E1E1F");
+		final var pinStyle = new TextButton.TextButtonStyle(theme.miniIconBtn);
+		pinStyle.over = pinStyle.down = theme.solid.tint(pinWash);
+		if (drawerPinned) pinStyle.up = pinStyle.over;
+		final TextButton pinBtn = iconActionButton(Symbol.PIN, pinStyle, drawerPinned ? pinInk : theme.cSoft,
 				() -> setDrawerPinned(!drawerPinned));
 		pinBtn.setName("SKIN_DRAWER_PIN");
 
@@ -1934,7 +1937,8 @@ public final class SkinSettingsPanel {
 		btn.center().pad(0f);
 		boolean large = (symbol == Symbol.PIN || symbol == Symbol.DRAWER_COLLAPSE)
 				&& isDockedDrawer() && controller.getPanelHeight() >= 670f && controller.getPanelWidth() >= 340f;
-		btn.add(theme.icon(symbol, iconTint)).size(large ? 23f : 14f);
+		final Image icon = symbol == Symbol.PIN && drawerPinned ? theme.filledPin(iconTint) : theme.icon(symbol, iconTint);
+		btn.add(icon).size(large ? 23f : 14f);
 		btn.addListener(new ChangeListener() {
 			@Override
 			public void changed(ChangeEvent event, Actor actor) {
